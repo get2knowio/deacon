@@ -320,7 +320,14 @@ fn omitted_file_name(case: &str) -> String {
 
 /// Current UTC time as an RFC3339 second-precision `Z` timestamp.
 pub fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    // Whole seconds with a `Z` offset, e.g. `2026-11-28T16:03:48Z`. Formatting a
+    // UTC `OffsetDateTime` as RFC 3339 cannot fail (the year is in 0..=9999 and
+    // the offset is whole minutes), so a failure here is a `time` bug.
+    let now = time::OffsetDateTime::now_utc()
+        .replace_nanosecond(0)
+        .expect("0 is a valid nanosecond");
+    now.format(&time::format_description::well_known::Rfc3339)
+        .expect("a UTC timestamp always formats as RFC 3339")
 }
 
 // ===========================================================================

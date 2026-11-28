@@ -477,9 +477,9 @@ mod tests {
         assert_eq!(summary.phases[1].status, "executed");
 
         // Check skipped phases with reasons
-        for i in 2..6 {
-            assert_eq!(summary.phases[i].status, "skipped");
-            assert_eq!(summary.phases[i].reason, Some("prebuild mode".to_string()));
+        for phase in &summary.phases[2..6] {
+            assert_eq!(phase.status, "skipped");
+            assert_eq!(phase.reason, Some("prebuild mode".to_string()));
         }
     }
 
@@ -559,12 +559,9 @@ mod tests {
         assert_eq!(summary.mode, "resume");
 
         // Non-runtime phases should be skipped
-        for i in 0..4 {
-            assert_eq!(summary.phases[i].status, "skipped");
-            assert_eq!(
-                summary.phases[i].reason,
-                Some("prior completion marker".to_string())
-            );
+        for phase in &summary.phases[0..4] {
+            assert_eq!(phase.status, "skipped");
+            assert_eq!(phase.reason, Some("prior completion marker".to_string()));
         }
 
         // Runtime hooks should execute

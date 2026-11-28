@@ -229,8 +229,12 @@ pub struct LifecyclePhaseState {
     /// Filesystem path to the completion marker for this phase
     pub marker_path: PathBuf,
     /// Timestamp when the marker was written (if available)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub timestamp: Option<time::OffsetDateTime>,
     /// Resolved-config hash at the time this marker was written.
     ///
     /// Per #93, re-invocations of `up` with a different `--override-config`
@@ -267,7 +271,7 @@ impl LifecyclePhaseState {
             status: PhaseStatus::Executed,
             reason: None,
             marker_path,
-            timestamp: Some(chrono::Utc::now()),
+            timestamp: Some(time::OffsetDateTime::now_utc()),
             config_hash: None,
         }
     }
@@ -316,7 +320,7 @@ impl LifecyclePhaseState {
     pub fn mark_executed(&mut self) {
         self.status = PhaseStatus::Executed;
         self.reason = None;
-        self.timestamp = Some(chrono::Utc::now());
+        self.timestamp = Some(time::OffsetDateTime::now_utc());
     }
 
     /// Mark this phase as skipped with a reason

@@ -625,11 +625,17 @@ fn write_marker(config: &DaemonConfig) -> Result<()> {
             PortForwardError::io(format!("create marker dir {}", parent.display()), e)
         })?;
     }
+    let started_at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|source| PortForwardError::Timestamp {
+            context: "marker started_at".to_string(),
+            source,
+        })?;
     let marker = DaemonMarker {
         pid: std::process::id(),
         container_id: config.container_id.clone(),
         workspace: config.workspace.display().to_string(),
-        started_at: chrono::Utc::now().to_rfc3339(),
+        started_at,
         log_path: log.display().to_string(),
     };
     let content =

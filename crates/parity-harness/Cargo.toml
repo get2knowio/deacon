@@ -17,9 +17,8 @@ thiserror = { workspace = true }
 # `tokio::time::timeout` over a `tokio::process` child.
 tokio = { workspace = true, features = ["sync", "rt", "macros", "time", "process"] }
 tracing = { workspace = true }
-# RFC3339 report timestamps. Not a [workspace.dependencies] entry (only used by
-# deacon-core today), so pinned directly here; `clock` (default) provides Utc::now.
-chrono = "0.4"
+# RFC3339 report timestamps.
+time = { workspace = true }
 # Parses `.config/nextest.toml` in the lane cross-check (registry.rs) so profile-filter
 # drift fails structurally rather than by review.
 toml = "1.1"
