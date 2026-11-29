@@ -2010,6 +2010,7 @@ pub async fn execute_read_configuration(
         let config = adopt_running_container_for_substitution(
             config,
             workspace_folder,
+            resolved_config_path.as_deref(),
             &args,
             secrets.as_ref(),
         )
@@ -2431,6 +2432,9 @@ fn references_container_env(config: &DevContainerConfig) -> bool {
 async fn adopt_running_container_for_substitution(
     config: DevContainerConfig,
     workspace_folder: &Path,
+    // The document the configuration was loaded from, so the container is found by the
+    // labels `up` stamped even after that document is edited (#798).
+    config_file: Option<&Path>,
     args: &ReadConfigurationArgs,
     secrets: Option<&SecretsCollection>,
 ) -> DevContainerConfig {
@@ -2460,6 +2464,7 @@ async fn adopt_running_container_for_substitution(
         &docker,
         workspace_folder,
         &config,
+        config_file,
         &config_dir,
         None,
         &args.docker_path,

@@ -1118,6 +1118,78 @@
         "tempdir": true
       },
       "notes": "The NEGATIVE arm of the cwd default, and the loose end batch 4 named as the cheapest remaining item on either queue: an EXISTING current directory with no devcontainer config, no `--workspace-folder` and no `--container-id` must exit 1 rather than attach to something arbitrary. Omitting the flag is the entire test, exactly as in its positive twin `case-exec-default-workspace-folder` — the runner anchors each operation's cwd to the case workspace, so a fixture that is empty by construction (`fx-errors-missing-config` holds only a `.gitkeep`) is a cwd with nothing in it.\n\nDistinct from BOTH existing `exec` negatives, which is why it is not redundant. `case-exec-missing-workspace-rejected` names a path that does not exist and fails during workspace RESOLUTION, before any config is looked for; `case-exec-malformed-config-rejected` has a config that exists and will not parse. This one resolves the workspace fine, finds no document, and has no container to fall back on — a third path, and the one a developer meets by `cd`-ing into the wrong directory.\n\nMEASURED at oracle 0.87.0 in an empty directory: both CLIs exit 1 and both print the SAME sentence — `Dev container config (<abs>/.devcontainer/devcontainer.json) not found.` — deacon on stderr as its `Error:` line, the reference on stderr behind its timestamp prefix. The regex is upstream's own assertion (`/Dev container config \\(.*\\) not found./`) and is separator-agnostic on purpose, because this case runs on Windows where the path inside the parentheses uses backslashes.\n\nHERMETIC — no `resourceGroup`, so it runs on every profile including `dev-fast` and on all three operating systems, joining `case-exec-missing-workspace-rejected` as the second `exec` case that gates every pull request. The lane is a claim, not a convenience: config resolution fails before any daemon contact, verified by re-running with `DOCKER_HOST` pointed at a nonexistent socket and getting the identical diagnostic. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\nIt pins DEACON's answer rather than comparing, on `case-exec-missing-workspace-rejected`'s precedent — a differential would need the nightly lane, which gates nothing, to assert a sentence the two CLIs already word identically.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.exec.base.ts` at v0.87.0), [#480](https://github.com/get2knowio/deacon/issues/480) batch 6."
+    },
+    {
+      "id": "case-exec-finds-container-after-config-edit",
+      "behaviors": [
+        "bhv-exec-resolves-after-config-edit"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-exec-config-edit"
+          ]
+        },
+        {
+          "id": "op-edit",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "sh",
+            "-c",
+            "sed -i 's|\"image\": \"alpine:3.19\"|\"image\": \"alpine:3.19\", \"containerEnv\": { \"EDITED\": \"1\" }|' .devcontainer/devcontainer.json && grep -c EDITED .devcontainer/devcontainer.json"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "sh",
+            "-c",
+            "echo found-the-running-container"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-edit"
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-edit"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec"
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#798: an edit to devcontainer.json must not hide the running container from `exec`. The reference resolves an existing container by its id labels (`devcontainer.local_folder` + `devcontainer.config_file`), which an edit does not change; deacon pinned `configHash`, which every edit changes, so `exec` reported no running container while it was still Up. The edit is made THROUGH `exec` (the workspace is bind-mounted, so the container's write is the host file), because the harness materializes fixtures once at setup and has no between-operations edit; both sides perform the identical edit. `op-edit`'s stdout (`1`) proves the edit landed, so a green `op-exec` cannot be a case where nothing changed. The edit adds `containerEnv`: content that moves `configHash` and neither id label, which is the shape of the reported incident (a new `mounts` entry)."
     }
   ]
 }
