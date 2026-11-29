@@ -47,6 +47,14 @@ pub enum PortForwardError {
         source: serde_json::Error,
     },
 
+    /// The marker's start timestamp could not be formatted as RFC 3339.
+    #[error("port-forward timestamp error ({context}): {source}")]
+    Timestamp {
+        context: String,
+        #[source]
+        source: time::error::Format,
+    },
+
     /// The user's home directory could not be resolved and no
     /// `--user-data-folder` was supplied.
     #[error("could not determine user home directory for the port-forward registry")]

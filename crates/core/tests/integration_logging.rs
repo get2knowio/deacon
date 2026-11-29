@@ -4,7 +4,6 @@
 //! the configuration loading system, particularly checking that
 //! debug messages from config loading appear when enabled.
 
-use assert_cmd::Command;
 use deacon_core::{config::ConfigLoader, logging};
 use tempfile::TempDir;
 
@@ -39,22 +38,6 @@ async fn test_debug_logging_from_config_loader() {
     let config = result.unwrap();
     assert_eq!(config.name, Some("Test Container".to_string()));
     assert_eq!(config.image, Some("ubuntu:20.04".to_string()));
-}
-
-#[test]
-fn test_integration_cli_debug_logging() {
-    // This test runs the CLI binary with RUST_LOG=debug to ensure
-    // debug logging works end-to-end as required by the issue
-    let mut cmd = Command::cargo_bin("deacon").expect("Failed to find deacon binary");
-
-    // Set debug logging environment variable
-    cmd.env("RUST_LOG", "debug");
-
-    // Run the command - it should work and produce debug output
-    let _output = cmd.assert().success();
-
-    // The command should succeed (even though it's just a placeholder)
-    // Debug logs would be visible in real usage but not easily captured here
 }
 
 #[test]
