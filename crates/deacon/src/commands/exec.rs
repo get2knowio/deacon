@@ -17,7 +17,7 @@ use deacon_core::errors::{ConfigError, DeaconError};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 /// Arguments for the exec command
 #[derive(Debug, Clone)]
@@ -150,12 +150,65 @@ pub fn build_exec_config(
     }
 }
 
-/// Resolve the target container for the current workspace/config
+/// Which of the running containers the id labels found `exec` should use (#798).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IdLabelPick {
+    /// No running container carries the labels.
+    None,
+    /// Exactly one container to use. `is_stale` when it was created from a different
+    /// configuration than the current one (its `configHash` differs, or it has none), so
+    /// the caller can say an edit has not been applied yet.
+    One { id: String, is_stale: bool },
+    /// Several, and the current configuration does not single one out.
+    Ambiguous(Vec<String>),
+}
+
+/// The reference attaches to the container its id labels name, whichever configuration
+/// created it; one match is therefore THE container, current or not. Several matches are
+/// rare (two `up`s that each kept their container), and `configHash` is the tie-break:
+/// the one created from the current contents wins. Anything else is a genuine ambiguity
+/// and is reported rather than guessed.
+pub(crate) fn pick_id_label_match(
+    found: Vec<deacon_core::container::IdLabelMatch>,
+    current_config_hash: &str,
+) -> IdLabelPick {
+    let is_current = |m: &deacon_core::container::IdLabelMatch| {
+        m.config_hash.as_deref() == Some(current_config_hash)
+    };
+    match found.len() {
+        0 => IdLabelPick::None,
+        1 => {
+            let is_stale = !is_current(&found[0]);
+            let id = found.into_iter().next().map(|m| m.id).unwrap_or_default();
+            IdLabelPick::One { id, is_stale }
+        }
+        _ => {
+            let current: Vec<&deacon_core::container::IdLabelMatch> =
+                found.iter().filter(|m| is_current(m)).collect();
+            match current.as_slice() {
+                [only] => IdLabelPick::One {
+                    id: only.id.clone(),
+                    is_stale: false,
+                },
+                _ => IdLabelPick::Ambiguous(found.into_iter().map(|m| m.id).collect()),
+            }
+        }
+    }
+}
+
+/// Resolve the target container for the current workspace/config.
+///
+/// `config_file` is the document the configuration was loaded from. With it, a
+/// single-container configuration resolves the way the reference CLI does, by the
+/// `devcontainer.local_folder` + `devcontainer.config_file` labels an edit to the document
+/// does not change (#798); without it, by deacon's own `configHash`-pinned selector alone.
 #[instrument(skip(docker_client))]
+#[allow(clippy::too_many_arguments)]
 pub async fn resolve_target_container<D>(
     docker_client: &D,
     workspace_folder: &Path,
     config: &DevContainerConfig,
+    config_file: Option<&Path>,
     config_dir: &Path,
     target_service: Option<&str>,
     docker_path: &str,
@@ -192,12 +245,54 @@ where
     debug!("Configuration uses single container, resolving via container identity");
 
     // Create container identity for this workspace/config. Built from the
-    // config as loaded so it matches the label `up` stamped (#187); `exec`
-    // only resolves (never creates), so the custom name / config-file label
-    // are irrelevant here.
-    let identity = canonical_reconnect_identity(workspace_folder, config, None, None);
+    // config as loaded so it matches the labels `up` stamped (#187), with the
+    // document it was loaded from, which is what `up` stamps as
+    // `devcontainer.config_file`. `exec` only resolves (never creates), so the
+    // custom name is irrelevant here.
+    let identity = canonical_reconnect_identity(workspace_folder, config, None, config_file);
     debug!("Created container identity: {:?}", identity);
 
+    // First, as the reference does: the running container whose id labels name this
+    // workspace and document, whatever configuration it was created from (#798).
+    if let Some(found) =
+        deacon_core::container::find_running_by_id_labels(docker_client, &identity).await?
+    {
+        match pick_id_label_match(found, &identity.config_hash) {
+            IdLabelPick::One { id, is_stale } => {
+                if is_stale {
+                    warn!(
+                        container_id = %id,
+                        "The running container was created from an earlier version of this \
+                         configuration; run `deacon up --remove-existing-container` to apply \
+                         the changes"
+                    );
+                }
+                return Ok(id);
+            }
+            IdLabelPick::Ambiguous(ids) => {
+                return Err(anyhow::anyhow!(
+                    "Found {} running containers for workspace '{}' and configuration '{}', \
+                     none of them created from its current contents. Remove the ones you do \
+                     not need, or run 'deacon up --remove-existing-container'. Container IDs: {:?}",
+                    ids.len(),
+                    workspace_folder.display(),
+                    config_file
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
+                    ids
+                ));
+            }
+            IdLabelPick::None => {
+                debug!(
+                    "No running container carries the id labels; trying the configHash selector"
+                );
+            }
+        }
+    }
+
+    // Then deacon's own selector, pinned to the current `configHash`: it still finds a
+    // container whose labels this lookup cannot see (no config file was given, or one
+    // created before the id labels were stamped).
     // Find matching containers and only keep running ones
     let label_selector = identity.label_selector();
     let containers = docker_client.list_containers(Some(&label_selector)).await?;
@@ -646,6 +741,7 @@ where
                 docker_client,
                 config_ctx.workspace_folder.as_path(),
                 &config_ctx.config,
+                Some(config_ctx.config_path.as_path()),
                 config_dir,
                 args.service.as_deref(),
                 &args.docker_path,
@@ -867,6 +963,64 @@ where
                 Err(e.into())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod id_label_pick_tests {
+    use super::{IdLabelPick, pick_id_label_match};
+    use deacon_core::container::IdLabelMatch;
+
+    fn m(id: &str, hash: Option<&str>) -> IdLabelMatch {
+        IdLabelMatch {
+            id: id.to_string(),
+            config_hash: hash.map(str::to_string),
+        }
+    }
+
+    /// #798's case: the only container for the document was created before an edit.
+    /// It is THE container; it is used, and reported stale so `exec` can say so.
+    #[test]
+    fn one_match_is_used_and_marked_stale_when_its_hash_differs() {
+        assert_eq!(
+            pick_id_label_match(vec![m("c1", Some("old"))], "new"),
+            IdLabelPick::One {
+                id: "c1".to_string(),
+                is_stale: true
+            }
+        );
+        assert_eq!(
+            pick_id_label_match(vec![m("c1", Some("new"))], "new"),
+            IdLabelPick::One {
+                id: "c1".to_string(),
+                is_stale: false
+            }
+        );
+        // Another tool's container carries no configHash: used, and marked stale,
+        // since nothing shows it reflects the current contents.
+        assert_eq!(
+            pick_id_label_match(vec![m("ref", None)], "new"),
+            IdLabelPick::One {
+                id: "ref".to_string(),
+                is_stale: true
+            }
+        );
+    }
+
+    #[test]
+    fn several_matches_are_settled_by_the_current_hash_or_reported() {
+        assert_eq!(
+            pick_id_label_match(vec![m("old", Some("old")), m("cur", Some("new"))], "new"),
+            IdLabelPick::One {
+                id: "cur".to_string(),
+                is_stale: false
+            }
+        );
+        assert_eq!(
+            pick_id_label_match(vec![m("a", Some("x")), m("b", Some("y"))], "new"),
+            IdLabelPick::Ambiguous(vec!["a".to_string(), "b".to_string()])
+        );
+        assert_eq!(pick_id_label_match(vec![], "new"), IdLabelPick::None);
     }
 }
 

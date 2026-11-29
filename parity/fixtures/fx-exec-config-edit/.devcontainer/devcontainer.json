@@ -1,0 +1,4 @@
+{
+  "name": "ParityExecConfigEdit",
+  "image": "alpine:3.19"
+}

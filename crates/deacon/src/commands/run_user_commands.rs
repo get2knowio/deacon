@@ -245,12 +245,15 @@ async fn execute_run_user_commands_inner(
         && args.workspace_folder.is_none();
 
     // Load configuration with override and secrets support via shared helper
-    let (mut config, workspace_folder) = if container_only_mode {
+    // `loaded_config_path` is the document the configuration came from: what `up` stamps
+    // as `devcontainer.config_file`, and so what finds its container again after the
+    // document is edited (#798). None in container-only mode, which loads no document.
+    let (mut config, workspace_folder, loaded_config_path) = if container_only_mode {
         debug!("Container-only mode: taking the configuration from the container's metadata label");
         let cwd = std::env::current_dir().context(
             "Failed to resolve the current directory for container-only run-user-commands",
         )?;
-        (DevContainerConfig::default(), cwd)
+        (DevContainerConfig::default(), cwd, None)
     } else {
         // `${devcontainerId}` is resolved during this load and computed from the
         // caller's id-labels when given (#670).
@@ -259,6 +262,7 @@ async fn execute_run_user_commands_inner(
         let ConfigLoadResult {
             config,
             workspace_folder,
+            config_path,
             ..
         } = load_config(ConfigLoadArgs {
             workspace_folder: args.workspace_folder.as_deref(),
@@ -271,7 +275,7 @@ async fn execute_run_user_commands_inner(
             id_labels: &ruc_id_labels,
         })
         .await?;
-        (config, workspace_folder)
+        (config, workspace_folder, Some(config_path))
     };
 
     debug!("Loaded configuration with overrides and secrets support");
@@ -349,6 +353,7 @@ async fn execute_run_user_commands_inner(
                 &docker_client,
                 workspace_folder.as_path(),
                 &config,
+                loaded_config_path.as_deref(),
                 &target_config_dir,
                 None,
                 &args.docker_path,

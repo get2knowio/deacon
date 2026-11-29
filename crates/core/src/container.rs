@@ -1884,6 +1884,83 @@ fn names_the_same_config_document(
     })
 }
 
+/// A running container found by the reference CLI's id labels ([`find_running_by_id_labels`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdLabelMatch {
+    /// The container's id.
+    pub id: String,
+    /// Its `devcontainer.configHash` label, when it carries one: deacon's record of the
+    /// configuration it was created from. Absent on a container another tool created.
+    pub config_hash: Option<String>,
+}
+
+/// The RUNNING containers this identity's id labels name: `devcontainer.local_folder` and
+/// `devcontainer.config_file`, the pair the reference CLI finds an existing container by
+/// (`findContainerAndIdLabels`, `spec-node/utils.ts:682-726`) (#798).
+///
+/// That pair is what an existing container IS, for the reference and the VS Code
+/// extension alike, and editing the document changes neither. deacon's own
+/// [`ContainerIdentity::label_selector`] pins `configHash` too, which every edit moves,
+/// so resolving through it lost a running container the moment `devcontainer.json`
+/// changed. Use this to find a container that already exists; `up`'s generation and
+/// supersede logic (#584) keeps `configHash`, and is not about this.
+///
+/// Not pinned to `devcontainer.source=deacon`, unlike the supersede sweep: the sweep
+/// STOPS what it finds and so must never reach another tool's container, while this only
+/// attaches, and the reference attaches to whatever carries the labels.
+///
+/// The daemon filters on the workspace label; the document is then compared from each
+/// candidate's inspected labels with both sides normalized
+/// ([`names_the_same_config_document`]), because `list_containers` does not return
+/// labels and a candidate's label is a foreign string.
+///
+/// `Ok(None)` when the identity lacks either label: there is nothing to look up by, and
+/// the caller falls back to its own selector rather than guessing.
+#[instrument(skip(docker))]
+pub async fn find_running_by_id_labels<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+) -> Result<Option<Vec<IdLabelMatch>>>
+where
+    D: crate::docker::Docker + ?Sized,
+{
+    let (Some(local_folder), Some(config_file)) = (
+        identity.local_folder.as_ref(),
+        identity.config_file.as_ref(),
+    ) else {
+        debug!("Identity lacks local_folder or config_file; no id-label lookup");
+        return Ok(None);
+    };
+    let current_config = config_file.display().to_string();
+    let selector = format!("{}={}", LABEL_LOCAL_FOLDER, local_folder.display());
+
+    let mut found = Vec::new();
+    for candidate in docker.list_containers(Some(&selector)).await? {
+        if candidate.state != "running" {
+            continue;
+        }
+        let Some(inspected) = docker.inspect_container(&candidate.id).await? else {
+            continue; // removed between the list and the inspect
+        };
+        if !names_the_same_config_document(
+            crate::label_path::Platform::HOST,
+            &current_config,
+            inspected.labels.get(LABEL_CONFIG_FILE).map(String::as_str),
+        ) {
+            continue;
+        }
+        found.push(IdLabelMatch {
+            id: candidate.id,
+            config_hash: inspected.labels.get(LABEL_CONFIG_HASH).cloned(),
+        });
+    }
+    debug!(
+        matches = found.len(),
+        "Resolved running containers by id labels"
+    );
+    Ok(Some(found))
+}
+
 #[instrument(skip(docker))]
 pub async fn stop_superseded_containers<D>(
     docker: &D,
@@ -2192,6 +2269,82 @@ mod supersede_tests {
             id_labels: None,
             metadata_label: None,
         }
+    }
+
+    /// The selector the id-label lookup asks the daemon for: the workspace label alone.
+    fn id_label_selector() -> String {
+        format!("{LABEL_LOCAL_FOLDER}={WS}")
+    }
+
+    /// #798: the lookup finds the running container for THIS document whatever
+    /// configuration created it, asks the daemon by workspace alone (never `configHash`,
+    /// which an edit moves, and never `source=deacon`, which another tool's container
+    /// lacks), and leaves out a stopped container and a sibling document's.
+    #[tokio::test]
+    async fn id_label_lookup_finds_this_documents_running_containers_only() {
+        let docker = RecordingDocker {
+            listings: vec![(
+                id_label_selector(),
+                vec![
+                    // Created before the document was edited: an older configHash.
+                    info(
+                        "edited-since",
+                        "running",
+                        &[
+                            (LABEL_CONFIG_HASH, "cfgold00"),
+                            (LABEL_SOURCE, DEACON_SOURCE),
+                        ],
+                    ),
+                    // Created by another tool: the id labels and nothing of deacon's.
+                    info("reference-made", "running", &[]),
+                    info("stopped", "exited", &[(LABEL_CONFIG_HASH, "cfgnew00")]),
+                    info_raw(
+                        "sibling-document",
+                        "running",
+                        &[(LABEL_CONFIG_FILE, SIBLING_CONFIG)],
+                    ),
+                ],
+            )],
+            ..Default::default()
+        };
+
+        let found = find_running_by_id_labels(&docker, &identity_for(Some(WS)))
+            .await
+            .unwrap()
+            .expect("an identity with both labels is looked up");
+
+        assert_eq!(
+            found,
+            vec![
+                IdLabelMatch {
+                    id: "edited-since".to_string(),
+                    config_hash: Some("cfgold00".to_string()),
+                },
+                IdLabelMatch {
+                    id: "reference-made".to_string(),
+                    config_hash: None,
+                },
+            ]
+        );
+        assert_eq!(
+            *docker.selectors_seen.lock().unwrap(),
+            vec![id_label_selector()]
+        );
+    }
+
+    /// Without both labels there is nothing to look up by: `None`, and no query at all,
+    /// so the caller falls back to its own selector instead of matching on half a key.
+    #[tokio::test]
+    async fn id_label_lookup_needs_both_labels() {
+        let docker = RecordingDocker::default();
+
+        for identity in [identity_with_config(Some(WS), None), identity_for(None)] {
+            assert_eq!(
+                find_running_by_id_labels(&docker, &identity).await.unwrap(),
+                None
+            );
+        }
+        assert!(docker.selectors_seen.lock().unwrap().is_empty());
     }
 
     /// The document test is symmetric under normalization, on a platform where
