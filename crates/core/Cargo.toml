@@ -33,7 +33,7 @@ async-trait = "0.1"
 linked-hash-map = "0.5"
 indexmap = { version = "2.0", features = ["serde"] }
 shell-words.workspace = true
-chrono = { version = "0.4", features = ["serde"] }
+time.workspace = true
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 zip.workspace = true
 fastrand = "2.3.0"
@@ -75,7 +75,6 @@ nix.workspace = true
 process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 
 [dev-dependencies]
-assert_cmd = "2.0"
 tokio-test = "0.4"
 wiremock = "0.6"
 testcontainers = "0.28"

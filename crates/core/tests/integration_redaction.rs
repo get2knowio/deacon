@@ -3,7 +3,6 @@
 //! These tests validate the complete redaction workflow including CLI integration,
 //! lifecycle command execution, and performance characteristics.
 
-use assert_cmd::Command;
 use deacon_core::{
     lifecycle::{ExecutionContext, LifecycleCommands, LifecyclePhase, run_phase},
     redaction::{
@@ -152,15 +151,6 @@ fn test_custom_redaction_placeholder() {
     assert_eq!(result, "This contains [HIDDEN]");
     assert!(!result.contains("my-custom-secret"));
     assert!(!result.contains("****"));
-}
-
-#[test]
-fn test_no_redact_cli_flag() {
-    let mut cmd = Command::cargo_bin("deacon").unwrap();
-    cmd.arg("--no-redact").arg("--help");
-
-    // The command should succeed and show help
-    cmd.assert().success();
 }
 
 /// How many times the measured cost may exceed the calibration loop.

@@ -16,9 +16,9 @@
 //! `SECURITY.md` and `CLAUDE.md` for the rationale.
 
 use crate::errors::{DeaconError, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
 use tracing::{debug, warn};
 
 /// Policy governing how an untrusted workspace is handled at a host-side hook.
@@ -87,8 +87,8 @@ pub struct TrustedWorkspace {
     /// added.
     pub path: PathBuf,
     /// Last-trusted-at timestamp in UTC.
-    #[serde(rename = "lastTrustedAt")]
-    pub last_trusted_at: DateTime<Utc>,
+    #[serde(rename = "lastTrustedAt", with = "time::serde::rfc3339")]
+    pub last_trusted_at: OffsetDateTime,
 }
 
 /// On-disk trust store. Serialized as `{ "workspaces": [...] }` for forward
@@ -106,7 +106,7 @@ impl TrustStore {
     }
 
     /// Insert-or-update an entry, refreshing the timestamp on existing matches.
-    pub fn upsert(&mut self, canonical: PathBuf, now: DateTime<Utc>) {
+    pub fn upsert(&mut self, canonical: PathBuf, now: OffsetDateTime) {
         if let Some(existing) = self.workspaces.iter_mut().find(|w| w.path == canonical) {
             existing.last_trusted_at = now;
         } else {
@@ -252,7 +252,7 @@ pub async fn record_trusted_workspace(
     let store_path = trust_store_path(user_data_folder)?;
     let mut store = load_trust_store(&store_path).await?;
     let canon = canonicalize_workspace(workspace);
-    store.upsert(canon, Utc::now());
+    store.upsert(canon, OffsetDateTime::now_utc());
     save_trust_store(&store_path, &store).await?;
     Ok(())
 }
@@ -390,6 +390,27 @@ mod tests {
         p
     }
 
+    /// Stores written before the chrono → time migration must still load.
+    /// chrono serialized `DateTime<Utc>` as RFC 3339 with a `Z` offset and
+    /// as many fractional digits as the value needed.
+    #[test]
+    fn loads_store_written_by_chrono() {
+        let json = r#"{"workspaces":[
+            {"path":"/a","lastTrustedAt":"2026-06-08T14:03:22.123456789Z"},
+            {"path":"/b","lastTrustedAt":"2026-06-08T14:03:22Z"}
+        ]}"#;
+        let store: TrustStore = serde_json::from_str(json).unwrap();
+        assert_eq!(store.workspaces.len(), 2);
+        assert_eq!(
+            store.workspaces[0].last_trusted_at.nanosecond(),
+            123_456_789
+        );
+        assert_eq!(
+            store.workspaces[1].last_trusted_at.unix_timestamp(),
+            1_780_927_402
+        );
+    }
+
     #[tokio::test]
     async fn always_allow_returns_trusted() {
         let tmp = TempDir::new().unwrap();
@@ -434,7 +455,7 @@ mod tests {
 
         // Record and re-check.
         let mut store = TrustStore::default();
-        store.upsert(canonicalize_workspace(&ws), Utc::now());
+        store.upsert(canonicalize_workspace(&ws), OffsetDateTime::now_utc());
         save_trust_store(&store_path, &store).await.unwrap();
         let hit = check_workspace_trust(&ws, WorkspaceTrustPolicy::Allowlist(store_path))
             .await
@@ -450,7 +471,7 @@ mod tests {
         let store_path = tmp.path().join("trusted_workspaces.json");
 
         let mut store = TrustStore::default();
-        store.upsert(canonicalize_workspace(&trusted), Utc::now());
+        store.upsert(canonicalize_workspace(&trusted), OffsetDateTime::now_utc());
         save_trust_store(&store_path, &store).await.unwrap();
 
         let decision =
@@ -466,7 +487,7 @@ mod tests {
         let ws = make_workspace(&tmp, "round-trip");
         let store_path = tmp.path().join("trusted_workspaces.json");
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let mut store = TrustStore::default();
         store.upsert(canonicalize_workspace(&ws), now);
         save_trust_store(&store_path, &store).await.unwrap();
@@ -510,7 +531,7 @@ mod tests {
 
         // Good write #1.
         let mut store = TrustStore::default();
-        store.upsert(PathBuf::from("/good/path"), Utc::now());
+        store.upsert(PathBuf::from("/good/path"), OffsetDateTime::now_utc());
         save_trust_store(&store_path, &store).await.unwrap();
         let bytes_before = tokio::fs::read(&store_path).await.unwrap();
 
@@ -522,7 +543,7 @@ mod tests {
             .unwrap();
 
         // Good write #2 — must rename our fresh temp over the previous file.
-        store.upsert(PathBuf::from("/another/path"), Utc::now());
+        store.upsert(PathBuf::from("/another/path"), OffsetDateTime::now_utc());
         save_trust_store(&store_path, &store).await.unwrap();
 
         let bytes_after = tokio::fs::read(&store_path).await.unwrap();

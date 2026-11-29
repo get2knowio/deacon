@@ -856,17 +856,37 @@ fn features_install_without_buildkit_build_contexts() {
         .output()
         .ok();
     // The staged content image is a throwaway; nothing should be left holding it.
+    //
+    // Scoped to THIS build's content image, never every `deacon-feature-content`
+    // image on the daemon (#442). Sibling cases build their own concurrently: on
+    // the Podman lane `integration_compose_features_build` stages them mid-run, and
+    // a daemon-wide listing reported those live images as this case's leak. `build`
+    // tags it `deacon-feature-content:<workspace_hash>-build-<pid>`, and the hash
+    // depends only on the workspace path, so the prefix names this case alone.
+    let own_hash = deacon_core::container::ContainerIdentity::new(
+        temp_dir.path(),
+        &deacon_core::config::DevContainerConfig::default(),
+    )
+    .workspace_hash;
+    let own_prefix = format!("deacon-feature-content:{own_hash}-build-");
     let leaked = std::process::Command::new(runtime_bin())
         .args([
             "images",
             "--format",
-            "{{.Repository}}",
+            "{{.Repository}}:{{.Tag}}",
             "--filter",
             "reference=deacon-feature-content",
         ])
         .output()
         .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                // Podman spells the repository `localhost/deacon-feature-content`.
+                .filter(|l| l.contains(&own_prefix))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
         .unwrap_or_default();
     let _ = std::process::Command::new(runtime_bin())
         .args(["rmi", "-f", tag])
