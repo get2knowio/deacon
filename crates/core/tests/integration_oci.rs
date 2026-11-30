@@ -68,7 +68,7 @@ async fn test_oci_feature_fetch_with_mock_client() {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(&tar_data);
-        format!("sha256:{:x}", hasher.finalize())
+        format!("sha256:{}", hex_lower(hasher.finalize()))
     };
 
     // Create the manifest JSON
@@ -115,7 +115,7 @@ async fn test_oci_feature_fetch_with_mock_client() {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(manifest_json.as_bytes());
-        format!("sha256:{:x}", hasher.finalize())
+        format!("sha256:{}", hex_lower(hasher.finalize()))
     };
 
     fetcher
@@ -354,4 +354,9 @@ fn test_feature_ref_functionality() {
         feature_ref_default.reference(),
         "ghcr.io/devcontainers/python:latest"
     );
+}
+
+/// Lowercase hex of digest bytes (`sha2` 0.11 output no longer implements `LowerHex`).
+fn hex_lower(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }

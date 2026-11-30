@@ -25,6 +25,7 @@ pub mod feature_ref;
 pub mod feature_syntax_directive;
 pub mod features;
 pub mod gpu;
+pub(crate) mod hex;
 pub mod host_ca;
 pub mod host_requirements;
 pub mod io;

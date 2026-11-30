@@ -7142,7 +7142,7 @@ pub mod merge {
             use sha2::{Digest, Sha256};
             let mut hasher = Sha256::new();
             hasher.update(content.as_bytes());
-            format!("{:x}", hasher.finalize())
+            crate::hex::lower_hex(hasher.finalize())
         }
 
         /// Calculate SHA-256 hash of a file's raw bytes. Returns io::Error on failure.
@@ -7151,7 +7151,7 @@ pub mod merge {
             let bytes = std::fs::read(path)?;
             let mut hasher = Sha256::new();
             hasher.update(&bytes);
-            Ok(format!("{:x}", hasher.finalize()))
+            Ok(crate::hex::lower_hex(hasher.finalize()))
         }
     }
 
@@ -7320,6 +7320,16 @@ pub mod merge {
             assert_ne!(hash1, hash3);
             // Hash should be 64 characters (SHA-256 in hex)
             assert_eq!(hash1.len(), 64);
+
+            // Known answers (lowercase hex, no prefix)
+            assert_eq!(
+                LayeredConfigMerger::calculate_hash(""),
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            );
+            assert_eq!(
+                LayeredConfigMerger::calculate_hash("abc"),
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            );
         }
 
         #[test]

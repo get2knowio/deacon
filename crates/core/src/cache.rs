@@ -114,7 +114,7 @@ pub(crate) fn hash_key<K: Debug>(key: &K) -> String {
     let key_str = format!("{:?}", key);
     let mut hasher = Sha256::new();
     hasher.update(key_str.as_bytes());
-    format!("{:x}", hasher.finalize())
+    crate::hex::lower_hex(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -177,5 +177,20 @@ mod tests {
             memory_usage_bytes: 1024,
         };
         assert_eq!(stats.hit_rate(), 0.7);
+    }
+}
+
+#[cfg(test)]
+mod digest_known_answer_tests {
+    use super::hash_key;
+
+    /// `hash_key` hashes the `Debug` rendering of the key, so the Debug form of
+    /// `"abc"` (quotes included) is the hashed input. Output is bare lowercase hex.
+    #[test]
+    fn hash_key_is_lowercase_hex_sha256_of_debug_form() {
+        assert_eq!(
+            hash_key(&"abc"),
+            "6cc43f858fbb763301637b5af970e2a46b46f461f27e5a0f41e009c59b827b25"
+        );
     }
 }

@@ -321,7 +321,7 @@ fn cache_path_for(cache_dir: &Path, url: &str) -> PathBuf {
     // Keyed by URL so two configured sources never overwrite each other.
     cache_dir
         .join("control-manifest")
-        .join(format!("{:x}.json", digest))
+        .join(format!("{}.json", crate::hex::lower_hex(digest)))
 }
 
 /// Write `bytes` to `path` atomically.
@@ -789,6 +789,22 @@ mod tests {
         assert_ne!(
             cache_path_for(dir, "https://a.invalid/m.json"),
             cache_path_for(dir, "https://b.invalid/m.json")
+        );
+    }
+}
+
+#[cfg(test)]
+mod digest_known_answer_tests {
+    use super::cache_path_for;
+    use std::path::Path;
+
+    #[test]
+    fn cache_path_is_sha256_hex_of_url() {
+        // sha256("https://example.com/m.json")
+        assert_eq!(
+            cache_path_for(Path::new("/c"), "https://example.com/m.json"),
+            Path::new("/c/control-manifest")
+                .join("86ca7ae470f84ccd9d4bc1b7ef6e76a42de5eab1de0cb11182d7e3a5a06f63c9.json")
         );
     }
 }

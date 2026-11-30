@@ -546,7 +546,7 @@ fn sha256_hash(input: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
     let result = hasher.finalize();
-    format!("{:x}", result)
+    crate::hex::lower_hex(result)
 }
 
 #[cfg(test)]
@@ -1215,6 +1215,23 @@ mod tests {
             "hash redaction exceeded {MAX_RATIO}x the calibration loop (floor {FLOOR:?}) \
              on all {ATTEMPTS} attempts: {}",
             attempts.join("; ")
+        );
+    }
+}
+
+#[cfg(test)]
+mod digest_known_answer_tests {
+    use super::sha256_hash;
+
+    #[test]
+    fn sha256_hash_matches_known_vectors() {
+        assert_eq!(
+            sha256_hash(""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 }

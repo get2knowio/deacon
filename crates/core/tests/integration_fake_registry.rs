@@ -40,7 +40,7 @@ impl FakeRegistry {
 
     /// Add a feature to the fake registry
     pub async fn add_feature(&self, feature_ref: &FeatureRef, tar_data: Vec<u8>) {
-        let layer_digest = format!("sha256:{:x}", sha2::Sha256::digest(&tar_data));
+        let layer_digest = format!("sha256:{}", hex_lower(sha2::Sha256::digest(&tar_data)));
 
         // Create manifest
         let manifest = serde_json::json!({
@@ -90,7 +90,7 @@ impl FakeRegistry {
 
     /// Add a template to the fake registry
     pub async fn add_template(&self, template_ref: &TemplateRef, tar_data: Vec<u8>) {
-        let layer_digest = format!("sha256:{:x}", sha2::Sha256::digest(&tar_data));
+        let layer_digest = format!("sha256:{}", hex_lower(sha2::Sha256::digest(&tar_data)));
 
         // Create manifest
         let manifest = serde_json::json!({
@@ -378,4 +378,9 @@ async fn test_fake_registry_no_network_dependency() {
         template_result.is_ok(),
         "Template fetch should work offline"
     );
+}
+
+/// Lowercase hex of digest bytes (`sha2` 0.11 output no longer implements `LowerHex`).
+fn hex_lower(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
