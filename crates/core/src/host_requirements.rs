@@ -266,19 +266,27 @@ pub struct RequirementEvaluation {
     pub description: String,
 }
 
+/// Build the system snapshot, keeping the failure reason instead of panicking.
+fn init_system() -> std::result::Result<System, String> {
+    let mut system = System::new_all().map_err(|e| e.to_string())?;
+    system.refresh_all();
+    Ok(system)
+}
+
 /// Host requirements evaluator that can inspect system resources.
 pub struct HostRequirementsEvaluator<F: FilesystemProvider = DefaultFilesystemProvider> {
-    system: System,
+    /// System snapshot, or the reason it could not be initialised. sysinfo 0.40 made
+    /// `System` construction fallible; the constructors stay infallible and the failure
+    /// surfaces from `get_host_info` / `evaluate_requirements`, which already return `Result`.
+    system: std::result::Result<System, String>,
     filesystem_provider: F,
 }
 
 impl HostRequirementsEvaluator {
     /// Create a new evaluator with system information.
     pub fn new() -> Self {
-        let mut system = System::new_all();
-        system.refresh_all();
         Self {
-            system,
+            system: init_system(),
             filesystem_provider: DefaultFilesystemProvider,
         }
     }
@@ -289,23 +297,30 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
     pub fn with_filesystem_provider<P: FilesystemProvider>(
         filesystem_provider: P,
     ) -> HostRequirementsEvaluator<P> {
-        let mut system = System::new_all();
-        system.refresh_all();
         HostRequirementsEvaluator {
-            system,
+            system: init_system(),
             filesystem_provider,
         }
     }
 
     /// Get current host system information.
     pub fn get_host_info(&mut self, workspace_path: Option<&std::path::Path>) -> Result<HostInfo> {
+        let system = self
+            .system
+            .as_mut()
+            .map_err(|reason| ConfigError::Validation {
+                message: format!("Failed to read host system information: {reason}"),
+            })?;
+
         // Refresh system information
-        self.system.refresh_all();
+        system.refresh_all();
 
-        let cpu_cores =
-            System::physical_core_count().unwrap_or_else(|| self.system.cpus().len()) as f64;
+        let cpu_cores = System::physical_core_count().unwrap_or_else(|e| {
+            debug!("Physical core count unavailable ({e}); using logical CPU count");
+            system.cpus().len()
+        }) as f64;
 
-        let total_memory = self.system.total_memory();
+        let total_memory = system.total_memory();
 
         // Get available storage for the workspace path or current directory
         let available_storage = self.get_available_storage(workspace_path)?;

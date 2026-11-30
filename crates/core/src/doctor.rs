@@ -949,18 +949,30 @@ fn collect_resource_info() -> ResourceInfo {
 
     use sysinfo::System;
 
-    let mut sys = System::new_all();
-    sys.refresh_all();
-
-    let total_memory = sys.total_memory();
-    let available_memory = sys.available_memory();
-    let cpu_count = sys.cpus().len();
+    // sysinfo 0.40 made `System` construction fallible. Diagnostics must not fail, so an
+    // initialisation error is reported the way missing data already is: zeroed counters.
+    let (total_memory, available_memory, cpu_count) = match System::new_all() {
+        Ok(mut sys) => {
+            sys.refresh_all();
+            (sys.total_memory(), sys.available_memory(), sys.cpus().len())
+        }
+        Err(e) => {
+            debug!("System information unavailable: {}", e);
+            (0, 0, 0)
+        }
+    };
 
     // Load average is only available on Unix-like systems
     let load_average = if cfg!(unix) {
-        sysinfo::System::load_average();
-        let load_avg = sysinfo::System::load_average();
-        Some((load_avg.one, load_avg.five, load_avg.fifteen))
+        // Prime the sampler; the first reading may be stale.
+        let _ = sysinfo::System::load_average();
+        match sysinfo::System::load_average() {
+            Ok(load_avg) => Some((load_avg.one, load_avg.five, load_avg.fifteen)),
+            Err(e) => {
+                debug!("Load average unavailable: {}", e);
+                None
+            }
+        }
     } else {
         None
     };
