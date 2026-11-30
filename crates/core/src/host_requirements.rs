@@ -305,22 +305,26 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
 
     /// Get current host system information.
     pub fn get_host_info(&mut self, workspace_path: Option<&std::path::Path>) -> Result<HostInfo> {
-        let system = self
-            .system
-            .as_mut()
-            .map_err(|reason| ConfigError::Validation {
-                message: format!("Failed to read host system information: {reason}"),
-            })?;
+        // `HostInfo` has fixed (non-optional) CPU/memory fields. When `System` could not be
+        // initialised (sysinfo's `Unsupported` error on targets without a backend), report
+        // 0 for both, as sysinfo 0.39 did there. `evaluate_requirements*` does not evaluate
+        // CPU/memory against these placeholders.
+        let (cpu_cores, total_memory) = match self.system.as_mut() {
+            Ok(system) => {
+                // Refresh system information
+                system.refresh_all();
 
-        // Refresh system information
-        system.refresh_all();
-
-        let cpu_cores = System::physical_core_count().unwrap_or_else(|e| {
-            debug!("Physical core count unavailable ({e}); using logical CPU count");
-            system.cpus().len()
-        }) as f64;
-
-        let total_memory = system.total_memory();
+                let cpu_cores = System::physical_core_count().unwrap_or_else(|e| {
+                    debug!("Physical core count unavailable ({e}); using logical CPU count");
+                    system.cpus().len()
+                }) as f64;
+                (cpu_cores, system.total_memory())
+            }
+            Err(reason) => {
+                debug!("Host system information unavailable: {reason}");
+                (0.0, 0)
+            }
+        };
 
         // Get available storage for the workspace path or current directory
         let available_storage = self.get_available_storage(workspace_path)?;
@@ -356,46 +360,61 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
     ) -> Result<HostRequirementsEvaluation> {
         let host_info = self.get_host_info(workspace_path)?;
 
-        let cpu_evaluation = requirements.cpus.as_ref().map(|req| {
-            let required = req.parse_cpu_cores().unwrap_or(0.0);
-            let available = host_info.cpu_cores;
-            let met = available >= required;
+        // CPU/memory can only be evaluated when `System` initialised. Otherwise leave them
+        // out of the evaluation (hostRequirements stay advisory) rather than compare
+        // against placeholder values; storage and gpu are unaffected.
+        let system_available = self.system.is_ok();
+        if !system_available && (requirements.cpus.is_some() || requirements.memory.is_some()) {
+            warn!(
+                "CPU/memory host requirements could not be evaluated on this platform \
+                 (system information unavailable); skipping them"
+            );
+        }
 
-            RequirementEvaluation {
-                required,
-                available,
-                met,
-                description: format!(
-                    "CPU: {} cores required, {} cores available",
-                    required, available
-                ),
-            }
-        });
+        let cpu_evaluation = requirements
+            .cpus
+            .as_ref()
+            .filter(|_| system_available)
+            .map(|req| {
+                let required = req.parse_cpu_cores().unwrap_or(0.0);
+                let available = host_info.cpu_cores;
+                let met = available >= required;
 
-        let memory_evaluation =
-            requirements
-                .memory
-                .as_ref()
-                .and_then(|req| match req.parse_bytes() {
-                    Ok(required) => {
-                        let available = host_info.total_memory;
-                        let met = available >= required;
+                RequirementEvaluation {
+                    required,
+                    available,
+                    met,
+                    description: format!(
+                        "CPU: {} cores required, {} cores available",
+                        required, available
+                    ),
+                }
+            });
 
-                        Some(RequirementEvaluation {
-                            required: required as f64,
-                            available: available as f64,
-                            met,
-                            description: format!(
-                                "Memory: {} bytes required, {} bytes available",
-                                required, available
-                            ),
-                        })
-                    }
-                    Err(e) => {
-                        warn!("Failed to parse memory requirement: {}", e);
-                        None
-                    }
-                });
+        let memory_evaluation = requirements
+            .memory
+            .as_ref()
+            .filter(|_| system_available)
+            .and_then(|req| match req.parse_bytes() {
+                Ok(required) => {
+                    let available = host_info.total_memory;
+                    let met = available >= required;
+
+                    Some(RequirementEvaluation {
+                        required: required as f64,
+                        available: available as f64,
+                        met,
+                        description: format!(
+                            "Memory: {} bytes required, {} bytes available",
+                            required, available
+                        ),
+                    })
+                }
+                Err(e) => {
+                    warn!("Failed to parse memory requirement: {}", e);
+                    None
+                }
+            });
 
         let storage_evaluation =
             requirements
@@ -631,6 +650,44 @@ mod tests {
                     .into()
                 })
         }
+    }
+
+    #[test]
+    fn test_system_unavailable_skips_cpu_and_memory_only() {
+        let mut mock_provider = MockFilesystemProvider::new();
+        mock_provider.set_available_space(".", 10 * 1024 * 1024 * 1024);
+        let mut evaluator =
+            HostRequirementsEvaluator::<MockFilesystemProvider>::with_filesystem_provider(
+                mock_provider,
+            );
+        evaluator.system = Err("unsupported".into());
+
+        let requirements = HostRequirements {
+            cpus: Some(ResourceSpec::Number(1000.0)),
+            memory: Some(ResourceSpec::String("1TB".to_string())),
+            storage: Some(ResourceSpec::String("1MB".to_string())),
+            gpu: None,
+        };
+        let evaluation = evaluator
+            .evaluate_requirements(&requirements, None)
+            .expect("system init failure must not be an error");
+        assert!(evaluation.cpu_evaluation.is_none());
+        assert!(evaluation.memory_evaluation.is_none());
+        let storage = evaluation.storage_evaluation.expect("storage evaluated");
+        assert!(storage.met);
+        assert!(evaluation.requirements_met);
+
+        // Storage-only requirements are unaffected, and an unmet one still fails.
+        let storage_only = HostRequirements {
+            cpus: None,
+            memory: None,
+            storage: Some(ResourceSpec::String("1TB".to_string())),
+            gpu: None,
+        };
+        let evaluation = evaluator
+            .evaluate_requirements(&storage_only, None)
+            .expect("evaluates");
+        assert!(!evaluation.requirements_met);
     }
 
     #[test]
