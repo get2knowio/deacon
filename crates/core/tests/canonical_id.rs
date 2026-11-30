@@ -30,7 +30,7 @@ fn test_canonical_id_computation() {
     // Compute expected digest
     let mut hasher = Sha256::new();
     hasher.update(manifest_bytes);
-    let expected_digest = format!("sha256:{:x}", hasher.finalize());
+    let expected_digest = format!("sha256:{}", hex_lower(hasher.finalize()));
 
     // Verify the digest format
     assert!(expected_digest.starts_with("sha256:"));
@@ -40,7 +40,7 @@ fn test_canonical_id_computation() {
     let different_manifest = r#"{"schemaVersion": 2, "layers": []}"#;
     let mut hasher2 = Sha256::new();
     hasher2.update(different_manifest.as_bytes());
-    let different_digest = format!("sha256:{:x}", hasher2.finalize());
+    let different_digest = format!("sha256:{}", hex_lower(hasher2.finalize()));
 
     // Digests should be different for different content
     assert_ne!(expected_digest, different_digest);
@@ -53,11 +53,16 @@ fn test_canonical_id_deterministic() {
 
     let mut hasher1 = Sha256::new();
     hasher1.update(manifest_json.as_bytes());
-    let digest1 = format!("sha256:{:x}", hasher1.finalize());
+    let digest1 = format!("sha256:{}", hex_lower(hasher1.finalize()));
 
     let mut hasher2 = Sha256::new();
     hasher2.update(manifest_json.as_bytes());
-    let digest2 = format!("sha256:{:x}", hasher2.finalize());
+    let digest2 = format!("sha256:{}", hex_lower(hasher2.finalize()));
 
     assert_eq!(digest1, digest2);
+}
+
+/// Lowercase hex of digest bytes (`sha2` 0.11 output no longer implements `LowerHex`).
+fn hex_lower(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }

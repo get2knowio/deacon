@@ -435,7 +435,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
     ) -> Result<String> {
         let mut hasher = Sha256::new();
         hasher.update(manifest_data);
-        let digest_hex = format!("{:x}", hasher.finalize());
+        let digest_hex = crate::hex::lower_hex(hasher.finalize());
 
         // A registry that ignores the digest we asked for, or serves a
         // different body than the one it names, must not be believed. Both
@@ -870,7 +870,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
         let mut hasher = Sha256::new();
         hasher.update(digest.as_bytes());
         let hash = hasher.finalize();
-        format!("{:x}", hash)[..16].to_string()
+        crate::hex::lower_hex(hash)[..16].to_string()
     }
 
     /// Execute the install script with environment variables
@@ -1271,7 +1271,7 @@ mod cache_publish_tests {
     fn sha256_digest(bytes: &[u8]) -> String {
         let mut hasher = Sha256::new();
         hasher.update(bytes);
-        format!("sha256:{:x}", hasher.finalize())
+        format!("sha256:{}", crate::hex::lower_hex(hasher.finalize()))
     }
 
     /// Wire a mock registry serving `layer` for the feature above, and return it
@@ -1312,7 +1312,7 @@ mod cache_publish_tests {
         // Mirrors `FeatureFetcher::get_cache_key`.
         let mut hasher = Sha256::new();
         hasher.update(digest.as_bytes());
-        let cache_key = format!("{:x}", hasher.finalize())[..16].to_string();
+        let cache_key = crate::hex::lower_hex(hasher.finalize())[..16].to_string();
         (client, cache_key)
     }
 
@@ -1641,7 +1641,7 @@ mod tests {
     fn digest_of(body: &[u8]) -> String {
         let mut hasher = Sha256::new();
         hasher.update(body);
-        format!("sha256:{:x}", hasher.finalize())
+        format!("sha256:{}", crate::hex::lower_hex(hasher.finalize()))
     }
 
     #[test]
@@ -1752,5 +1752,18 @@ mod tests {
             !unpinned.contains("No mock response"),
             "an unpinned fetch should have found the tag manifest; got: {unpinned}"
         );
+    }
+}
+
+#[cfg(test)]
+mod digest_known_answer_tests {
+    use super::*;
+    use crate::oci::client::MockHttpClient;
+
+    #[test]
+    fn cache_key_is_first_16_hex_chars_of_sha256_of_digest_string() {
+        let fetcher = FeatureFetcher::new(MockHttpClient::new());
+        // sha256("sha256:abc") = 67e9bc3cfd2163c2978358dfe00d2f912cd4ee0c...
+        assert_eq!(fetcher.get_cache_key("sha256:abc"), "67e9bc3cfd2163c2");
     }
 }

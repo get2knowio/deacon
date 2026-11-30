@@ -933,7 +933,7 @@ fn test_hash_redaction_in_lifecycle() {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         hasher.update(secret.as_bytes());
-        format!("{:x}", hasher.finalize())
+        hex_lower(hasher.finalize())
     };
 
     // Create commands that will output both the secret and its hash
@@ -1017,7 +1017,7 @@ fn test_hash_and_exact_redaction_coexist() {
     // Compute hash manually
     let mut hasher = Sha256::new();
     hasher.update(secret.as_bytes());
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = hex_lower(hasher.finalize());
 
     let config = RedactionConfig::with_custom_registry(registry);
 
@@ -1058,7 +1058,7 @@ fn test_structured_secret_redaction_with_hashes() {
     // Compute hash of regular secret
     let mut hasher = Sha256::new();
     hasher.update(regular_secret.as_bytes());
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = hex_lower(hasher.finalize());
 
     // Test structured secret in context
     let text1 = format!("password={}", secret_value);
@@ -1107,7 +1107,7 @@ fn test_cryptographic_hash_security_properties() {
 
     let mut hasher = Sha256::new();
     hasher.update(secret.as_bytes());
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = hex_lower(hasher.finalize());
 
     // Hash should be 64 characters (256 bits in hex)
     assert_eq!(hash.len(), 64);
@@ -1121,13 +1121,13 @@ fn test_cryptographic_hash_security_properties() {
     // Hash should be deterministic
     let mut hasher2 = Sha256::new();
     hasher2.update(secret.as_bytes());
-    let hash2 = format!("{:x}", hasher2.finalize());
+    let hash2 = hex_lower(hasher2.finalize());
     assert_eq!(hash, hash2);
 
     // Different input should produce different hash
     let mut hasher3 = Sha256::new();
     hasher3.update("different-secret".as_bytes());
-    let hash3 = format!("{:x}", hasher3.finalize());
+    let hash3 = hex_lower(hasher3.finalize());
     assert_ne!(hash, hash3);
 }
 
@@ -1286,4 +1286,9 @@ async fn test_oci_install_env_secret_not_in_logs() {
         !captured.contains(secret_value),
         "OCI install logs leaked the registered secret: {captured:?}"
     );
+}
+
+/// Lowercase hex of digest bytes (`sha2` 0.11 output no longer implements `LowerHex`).
+fn hex_lower(bytes: impl AsRef<[u8]>) -> String {
+    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }

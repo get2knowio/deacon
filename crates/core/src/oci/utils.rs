@@ -96,7 +96,10 @@ pub fn canonical_id(manifest: &Manifest) -> Result<String> {
     let manifest_json = serde_json::to_vec(manifest).map_err(FeatureError::Json)?;
     let mut hasher = Sha256::new();
     hasher.update(&manifest_json);
-    Ok(format!("sha256:{:x}", hasher.finalize()))
+    Ok(format!(
+        "sha256:{}",
+        crate::hex::lower_hex(hasher.finalize())
+    ))
 }
 
 /// Verify that the SHA256 digest of `data` matches the `expected` OCI digest.
@@ -132,7 +135,7 @@ pub(crate) fn verify_content_digest(data: &[u8], expected: &str, context: &str) 
 
     let mut hasher = Sha256::new();
     hasher.update(data);
-    let actual_hex = format!("{:x}", hasher.finalize());
+    let actual_hex = crate::hex::lower_hex(hasher.finalize());
 
     if !actual_hex.eq_ignore_ascii_case(expected_hex) {
         return Err(FeatureError::IntegrityMismatch {
@@ -341,5 +344,40 @@ mod tests {
             }),
             RetryDecision::Retry
         );
+    }
+}
+
+#[cfg(test)]
+mod digest_known_answer_tests {
+    use super::*;
+
+    #[test]
+    fn canonical_id_is_sha256_prefixed_lowercase_hex_of_manifest_json() {
+        let manifest = Manifest {
+            schema_version: 2,
+            media_type: "m".to_string(),
+            layers: vec![],
+        };
+        // sha256 of {"schemaVersion":2,"mediaType":"m","layers":[]}
+        assert_eq!(
+            canonical_id(&manifest).unwrap(),
+            "sha256:308016f01209e593f36da33db50b7acab25a7643c7e0375b13409f0e1ae13ce5"
+        );
+    }
+
+    #[test]
+    fn verify_content_digest_accepts_known_answer_vectors() {
+        verify_content_digest(
+            b"",
+            "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "empty",
+        )
+        .unwrap();
+        verify_content_digest(
+            b"abc",
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "abc",
+        )
+        .unwrap();
     }
 }
