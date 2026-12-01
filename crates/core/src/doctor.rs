@@ -949,18 +949,33 @@ fn collect_resource_info() -> ResourceInfo {
 
     use sysinfo::System;
 
-    let mut sys = System::new_all();
-    sys.refresh_all();
-
-    let total_memory = sys.total_memory();
-    let available_memory = sys.available_memory();
-    let cpu_count = sys.cpus().len();
+    // sysinfo 0.40 made `System` construction fallible; it only fails on targets with no
+    // sysinfo backend (`Unsupported`). Diagnostics must not fail, so on error the counters
+    // are 0, which is what sysinfo 0.39 reported there. This is NOT this file's usual way of
+    // representing missing data (elsewhere absent values are omitted, not zeroed), but
+    // `ResourceInfo`'s fields are not `Option`, and making them so would change the JSON shape.
+    let (total_memory, available_memory, cpu_count) = match System::new_all() {
+        Ok(mut sys) => {
+            sys.refresh_all();
+            (sys.total_memory(), sys.available_memory(), sys.cpus().len())
+        }
+        Err(e) => {
+            debug!("System information unavailable: {}", e);
+            (0, 0, 0)
+        }
+    };
 
     // Load average is only available on Unix-like systems
     let load_average = if cfg!(unix) {
-        sysinfo::System::load_average();
-        let load_avg = sysinfo::System::load_average();
-        Some((load_avg.one, load_avg.five, load_avg.fifteen))
+        // Redundant first call, kept from the pre-0.40 code; its result is unused.
+        let _ = sysinfo::System::load_average();
+        match sysinfo::System::load_average() {
+            Ok(load_avg) => Some((load_avg.one, load_avg.five, load_avg.fifteen)),
+            Err(e) => {
+                debug!("Load average unavailable: {}", e);
+                None
+            }
+        }
     } else {
         None
     };

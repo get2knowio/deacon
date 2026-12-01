@@ -22,7 +22,7 @@ keywords = ["devcontainer", "containers", "docker", "development", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 # Minimum Supported Rust Version. Verified in CI by a dedicated job pinned to
 # this exact toolchain. edition 2024 requires >= 1.85; raised to 1.95 because
-# direct/transitive dependencies (e.g. sysinfo 0.39, testcontainers 0.27) now
+# direct/transitive dependencies (e.g. sysinfo 0.40, testcontainers 0.27) now
 # require a newer rustc than 1.85, and pinning them down is no longer practical.
 rust-version = "1.95"
 

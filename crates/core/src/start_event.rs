@@ -809,7 +809,7 @@ mod tests {
         let grandchild = grandchild.expect("the shim never started its grandchild");
 
         let alive = |pid: Pid| {
-            let mut system = System::new();
+            let mut system = System::new().expect("sysinfo System");
             system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
             system.process(pid).is_some()
         };
