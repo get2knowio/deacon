@@ -6,7 +6,14 @@
 |---------|-----------|
 | `main`  | ✅ (active development) |
 | `1.0.x` | ✅ (once cut) |
-| `< 1.0` | ❌ |
+| Latest published `0.x` release | ✅ urgent security fixes only (patch release on the same minor line) |
+| Older, non-Latest `0.x` releases | ❌ upgrade to the Latest release |
+
+"Latest" means the newest non-prerelease GitHub Release whose tag is in the
+`0.x` line (the release list is <https://github.com/get2knowio/deacon/releases>).
+A `0.x` release stops receiving security fixes as soon as a newer `0.x` release
+is published. That is independent of a later `1.0.x` release, which is covered
+by its own row.
 
 ## Reporting a vulnerability
 

@@ -36,6 +36,12 @@ jobs:
           key: ${{ runner.os }}-verify-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-verify-
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Dependency advisories and yanked crates
+        run: cargo deny check
       - name: Fmt check
         run: cargo fmt --all -- --check
       - name: Clippy (deny warnings)
