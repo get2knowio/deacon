@@ -1,0 +1,273 @@
+# Deacon readiness ledger
+
+Living evidence ledger for the "Before We Announce" readiness plan: 38 tasks
+(`01`–`38`) and 12 final gates (`G01`–`G12`). **This file is the shared authority.**
+Later batches update rows **in place**; do not fork a second ledger.
+
+- Seeded by: spec [`018-release-baseline`](../../specs/018-release-baseline/spec.md)
+  (batch 01), measured 2026-12-12.
+- Schema: [`contracts/readiness-ledger.md`](../../specs/018-release-baseline/contracts/readiness-ledger.md);
+  entities: [`data-model.md`](../../specs/018-release-baseline/data-model.md).
+- IDs are readiness-plan identifiers, **not** spec directory numbers (`specs/0NN-*`).
+
+## Rules
+
+- **Status vocabulary:** `not-started` | `in-progress` | `in-review` | `verified` | `deferred`.
+- **Result vocabulary:** `pass` | `fail` | `skip` | `NOT-RUN`.
+- `verified` requires a non-empty command, environment and `pass` result. A test that was
+  not run is `NOT-RUN`, never `pass`. Missing hardware or access is `NOT-RUN`.
+- `deferred` on a P0 row requires owner approval recorded in the row.
+- A green **parity nightly** (`parity.yml`) does **not** mark CI-wide status or `G01` verified.
+  Parity success is one input to `G04` only.
+- Roadmap prose (`docs/ROADMAP_TO_1.0.md`) and design history (specs `004`–`017`) are **not**
+  gate evidence.
+- No tag, GitHub Release, user contact or public advisory is made without explicit owner approval.
+
+## Baseline snapshot (measured 2026-12-12)
+
+| Field | Value |
+|-------|-------|
+| Base commit (`main`) | `18fe9e9d2cfedc780eb381e6d99c7d76b3232f63` (`build(deps): bump nix from 0.31.3 to 0.32.0 (#805)`) |
+| Latest stable tag | `v0.5.0` → commit `da0e6669487de84a36ff0cf17d39b6db894dd465` (annotated tag object `42e7f88fe30e39e7e58e05d439be8e9a6222feda`), published 2026-11-28 (not a prerelease) |
+| Commits on `main` since `v0.5.0` | 11 |
+| Crate versions / toolchain | `deacon` and `deacon-core` `0.5.0`; MSRV `1.95`; edition `2024` |
+| Failing CI run | [`CI` run 48904886457](https://github.com/get2knowio/deacon/actions/runs/48904886457) — `schedule`, conclusion `failure`, head `18fe9e9`. Only the `security` (cargo deny) job runs on `schedule`; every other CI job is `if: github.event_name != 'schedule'` and therefore **skipped**, so that run says nothing about lint/test/MSRV. |
+| Preceding scheduled CI runs | 2026-12-10, 12-09, 12-08, 12-07 all `failure` at the same head SHA |
+| Parity nightlies | Latest three (`parity.yml`) `success` — [2026-12-11](https://github.com/get2knowio/deacon/actions/runs/48882195172), 12-10, 12-09. **Not** evidence of CI-wide green. |
+| Parity ledger (as reported by the vision, not re-measured here) | 253 recorded behaviors in `parity/SPEC_STATUS.md`; oracle pin `0.89.0` (`parity/oracle.json`); spec pin `c95ffeed`. |
+| `deny.toml` | `advisories.version = 2`, `yanked = "deny"`, no `ignore` entries (unchanged by this batch) |
+| Release workflow | `release.yml` `verify` job had no `cargo deny` / MSRV step at baseline; this batch adds `cargo deny check` |
+
+### Known issues referenced by the plan (anchors, not re-verified here)
+
+[#791](https://github.com/get2knowio/deacon/issues/791) (pinned authority drift, open),
+[#480](https://github.com/get2knowio/deacon/issues/480) (upstream fixture mining),
+[#799](https://github.com/get2knowio/deacon/issues/799) (non-default Docker contexts),
+[#723](https://github.com/get2knowio/deacon/issues/723) (Podman exec flake),
+[#785](https://github.com/get2knowio/deacon/issues/785) (concurrent container-removal flake on `down --all`),
+[#30](https://github.com/get2knowio/deacon/issues/30) (Podman gaps),
+[#74](https://github.com/get2knowio/deacon/issues/74) (example scripts blocked),
+[#198](https://github.com/get2knowio/deacon/issues/198) (settings CLI),
+[#186](https://github.com/get2knowio/deacon/issues/186), [#189](https://github.com/get2knowio/deacon/issues/189)–[#194](https://github.com/get2knowio/deacon/issues/194) (auto-forward).
+No new GitHub issues were filed by batch 01 (no duplicates of vision tasks).
+
+## Task 01 / G01 remediation record (dependency vulnerabilities)
+
+Findings at baseline (identical at `main` `18fe9e9` and at `v0.5.0`; all are **runtime**
+dependencies of the shipped `deacon` / `deacon-core`, none dev-only):
+
+| Finding | Package | Locked before | Locked after | Status |
+|---------|---------|---------------|--------------|--------|
+| RUSTSEC-2026-0649 (`RawValue` from map skips validation) | `serde_json` | 1.0.154 | 1.0.157 | remediated |
+| RUSTSEC-2026-0650 (stack overflow parsing untrusted `Value`) | `serde_json` | 1.0.154 | 1.0.157 | remediated |
+| RUSTSEC-2026-0659 (non-UTF-8 error on `bool` map key) | `serde_json` | 1.0.154 | 1.0.157 | remediated |
+| yanked | `serde` | 1.0.229 | 1.0.230 | remediated |
+| yanked | `serde_core` | 1.0.229 | 1.0.230 | remediated |
+| yanked | `serde_derive` | 1.0.229 | 1.0.230 | remediated |
+| yanked | `pin-project-lite` | 0.2.17 | 0.2.19 | remediated |
+
+- Command: `cargo update -p serde_json -p serde -p serde_core -p serde_derive -p pin-project-lite`
+  (lockfile only; 5 packages, 10 insertions / 10 deletions, no manifest change, no `deny.toml` change).
+- No advisory ignores and no `yanked` downgrade were introduced.
+
+Verification evidence (environment: Linux x86_64 dev VM, rustc 1.100.1 stable, cargo-deny 0.22.3;
+MSRV leg rustc 1.95.0). Working tree on top of base `18fe9e9`; **commit SHA:** `dd31e21c22b908828d623e00b439f01ca0ee3291`.
+
+| Check | Command | Result |
+|-------|---------|--------|
+| Advisory/yank gate | `cargo deny check` | pass (`advisories ok, bans ok, licenses ok, sources ok`) |
+| Format | `cargo fmt --all && cargo fmt --all -- --check` | pass |
+| Lint | `cargo clippy --all-targets --all-features -- -D warnings` | pass (exit 0; pre-existing cargo manifest notes did not fail `-D warnings`) |
+| MSRV locked check | `CARGO_TARGET_DIR=/tmp/msrv-target cargo +1.95 check --workspace --all-targets --all-features --locked` | pass (rustc 1.95.0) |
+| Fast tests | `make test-nextest-fast` | pass — 3792 passed, 28 skipped, 44s |
+| Full suite | `make test-nextest` (profile `full`, fail-fast) | fail — stopped on the timeouts below. A follow-up `cargo nextest run --profile full --no-fail-fast` ran every selected test: **4151 passed, 1 failed, 5 timed out, 34 skipped** (723s). Failures are pre-existing and unrelated to the lockfile bump (see Limitations). |
+| Release gate | `make release-check` | NOT-RUN — it repeats fmt, clippy, and the same `full` nextest profile, which already failed for the reasons below |
+
+Remaining for `verified`: run `CI` (`security`, `lint`, `msrv`, `test-*`) on the merged remediation
+commit; the scheduled run must also go green after merge.
+
+Full-suite failures on this VM (not introduced by the lockfile bump; no product code changed):
+
+- `deacon::integration_auto_forward compose_service_port_is_forwarded` fails in isolation
+  (~33s). `up --auto-forward` succeeds and the registry binds `db:5432`, but the in-container
+  `nc` relay returns no bytes (`curl` to `127.0.0.1:5432` times out). Reproduced outside the
+  suite against alpine 3.18. Not a serde/pin-project change.
+- Five host-shell probe tests hit the `full` profile's 90s `slow-timeout` only while the
+  daemon is saturated. Run alone they pass in under a second:
+  `env_probe::tests::test_caching_behavior`,
+  `env_probe::tests::test_different_modes_cache_separately`,
+  `integration_env_probe_env_capture::test_path_capture_in_probed_environment`,
+  `integration_env_probe_remote::test_remote_env_precedence_over_probed`,
+  `integration_env_probe_user::test_environment_probing_error_handling`.
+  `probe_environment` skips this path when `CI` is set (GitHub Actions). `dev-fast` does not
+  select these tests. The 10s in-process timeout then `join`s the shell thread, so a stalled
+  `bash -i` holds the test until nextest kills it.
+
+## Patch recommendation for the published Latest release
+
+| Field | Value |
+|-------|-------|
+| Affected tag | `v0.5.0` — **affected**. Its `Cargo.lock` pins the same five packages at the same versions as the baseline `main` (measured: `cargo deny check advisories` on an extracted `v0.5.0` tree fails with the same three advisories and four yanks). |
+| Timeline note | The advisories (dated 2026-12-06 per research) post-date the 2026-11-28 release: the tag was clean at publish time, but the distributed binaries and `cargo install --locked` from the tag now carry the vulnerable/yanked pins. |
+| Proposed version | `v0.5.1` |
+| Decision | **GO** |
+| Rationale | Minimal, lockfile-only, semver-compatible remediation with no behavior change; users of the Latest release have no fixed binary otherwise. Independent of the 1.0 timeline. |
+| Lock delta | `serde_json` 1.0.154→1.0.157; `serde`/`serde_core`/`serde_derive` 1.0.229→1.0.230; `pin-project-lite` 0.2.17→0.2.19 |
+| **publish_authorized** | **false** — tag creation, GitHub Release and any public advisory require explicit owner approval |
+| Owner steps (manual) | Recreate or cherry-pick the lockfile delta on a release branch from `v0.5.0`, bump crate versions in all four spots (see `CLAUDE.md` Release Process), re-run the verify list above, then the owner tags `v0.5.1` and decides on advisory text. |
+
+## Security support policy reconciliation
+
+`SECURITY.md` now reads (mirrors `SupportPolicyEntry` in `data-model.md`):
+
+| Version line | Security supported |
+|--------------|--------------------|
+| `main` | yes (active development) |
+| `1.0.x` | yes (once cut) |
+| Latest published `0.x` | yes — urgent security fixes only |
+| Older, non-Latest `0.x` | no — upgrade to the Latest release |
+
+## Platform matrix — **hypotheses, not verified**
+
+Taken from the vision's proposed scope. Nothing below is verified: binary availability and cross
+compilation do not establish runtime support. Native evidence is owned by tasks 08, 10, 25, 26.
+
+| Platform / runtime | Hypothesis | Evidence today |
+|--------------------|------------|----------------|
+| Linux x64 + Docker | proposed **primary** | CI `test-fast`/`test-integration` run on `ubuntu-latest`; not re-measured by this batch |
+| macOS ARM64 + Docker | proposed **primary** | CI `test-fast` on `macos-15` (no Docker); runtime NOT-RUN |
+| Linux rootless Podman | primary where qualified | CI `test-podman` lane exists; not re-measured |
+| Linux ARM64 | qualify | no native run recorded — NOT-RUN |
+| macOS Intel | qualify | no native run recorded — NOT-RUN |
+| Windows x64 / WSL2 | qualify | CI `test-fast` on `windows-latest` (`dev-fast`, no Docker); runtime NOT-RUN |
+| Windows ARM64 | qualify | no native run recorded — NOT-RUN |
+| macOS Podman | separately qualify | NOT-RUN |
+| Windows Podman | preview | `windows-podman-smoke.yml` nightly passed 2026-12-11 but is non-required smoke only |
+
+## Completed specs `004`–`017` — design history, not gate proof
+
+Each has a `plan.md` under `specs/`. They record what was designed/shipped, **not** that any
+announcement gate is verified.
+
+`004-mergedconfig-metadata`, `005-compose-mount-env`, `006-align-workspace-mounts`,
+`007-up-build-parity`, `008-up-lifecycle-hooks`, `009-complete-feature-support`,
+`010-remove-feature-authoring`, `011-update-readme-scope`, `012-fix-lifecycle-formats`,
+`013-fix-merge-rules`, `014-named-config-search`, `015-auto-forward-ports`,
+`016-host-ca-injection`, `017-user-profiles`. (`018-release-baseline` is this batch.)
+
+## Task 13 planning — release-commit gate checklist
+
+Goal: the designated release commit is gated on **all** of the following before a tag is cut.
+Execution belongs to batch 04 (release integrity) and batch 09 (qualification); this table maps
+what exists today against gaps. Status of task 13 stays `not-started`.
+
+| Gate input | Exists today | Gap |
+|------------|--------------|-----|
+| Security (`cargo deny`) | `ci.yml` `security` (PR/push + daily 07:00 UTC); `release.yml` `verify` **now** runs `cargo deny check` (this batch) | Daily schedule failure does not block a tag by itself; need required-check / tag-ruleset coupling (task 31) |
+| MSRV 1.95 locked check | `ci.yml` `msrv` | `release.yml` `verify` has no MSRV step |
+| Fmt / clippy | `ci.yml` `lint`; `release.yml` `verify` (clippy without `--all-features`) | Align release clippy flags with the CI gate (`--all-features`) |
+| Cross-platform tests | `ci.yml` `test-fast` on ubuntu / macos-15 / windows (`dev-fast`) | Release `verify` runs Linux only; no Linux ARM64 / macOS Intel / Windows ARM64 native runs |
+| Real runtime integration | `ci.yml` `test-integration` (Docker), `test-podman` | Not part of release `verify`; macOS/Windows runtime NOT-RUN |
+| Pinned differential parity | `release.yml` `verify` runs `parity_hermetic` / `parity_registry` / `parity_docker` | — |
+| Live differential parity vs oracle | `parity.yml` nightly (gates nothing) | Needs a pre-tag review against the **exact** release commit; pin reconciliation (task 06 / #791) |
+| Packaged artifacts | `release.yml` `build` (8 targets, `.sha256`, SPDX SBOM), `checksums`, `provenance` | Smoke-run the packaged binaries; draft-then-publish staging; provenance may be skipped on download failure (task 12) |
+
+## Task 14 planning — stable consumer CLI contract and RC qualification
+
+**Contract surface (stability promise at 1.0)** — consumer commands only (feature/template
+authoring is permanently out of scope): `up`, `down`, `exec`, `build`, `read-configuration`,
+`run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`/`pull` where shipped,
+`config substitute`, `doctor`. For each, the 1.0 promise must cover:
+
+1. **Commands and flags** — names, aliases, env-var equivalents (`DEACON_*` via clap `env=`), precedence (flag > env > default).
+2. **JSON output** — key names, presence/null semantics, ordering; stdout carries exactly one JSON document, logs and diagnostics on stderr.
+3. **Exit codes** — per command and per output mode (never gated on one mode).
+4. **Configuration** — `devcontainer.json` discovery, `extends`, merge/override/profile layering, unknown-field preservation.
+5. **State and identity** — container identity labels, lifecycle markers, lockfile, trusted-workspace store, env-probe cache layout.
+6. **Trust behavior** — workspace-trust gate semantics and `DEACON_NO_PROMPT` fail-closed behavior.
+
+**RC qualification requirements:** `v1.0.0-rc.1` (or later RC) cut from a release commit that
+passes the task 13 checklist; platform support tiers published with evidence (task 25); contract
+surface above documented and covered by tests; exceptions and intentional divergences recorded in
+parity data; **owner approval is required before a stable `v1.0.0`**.
+
+**Coordination:** contract finalization with batch 03 (parity/runtime correctness), batch 04
+(release integrity), batch 06 (CLI / agent experience: tasks 15–17, 19, 21–22). Status of task 14
+stays `not-started`.
+
+## Tasks 01–38
+
+Columns: `Pri` priority from the vision; `Commit/tag`, `Command`, `Environment`, `Result` are
+filled when evidence exists. Batch = workstream that owns execution.
+
+| ID | Title | Pri | Batch | Status | Commit/tag | Command | Environment | Result | Links | Limitations / notes |
+|----|-------|-----|-------|--------|------------|---------|-------------|--------|-------|---------------------|
+| 01 | Remediate current dependency vulnerabilities (RUSTSEC-2026-0649/0650/0659; yanked pin-project-lite, serde, serde_core, serde_derive); assess v0.5.0 exposure and urgent patch need | P0 | 01 | in-review | `dd31e21c22b908828d623e00b439f01ca0ee3291` (on top of base `18fe9e9`) | `cargo deny check` (+ fmt, clippy `--all-features`, `cargo +1.95 check --locked`, `make test-nextest-fast`; see record above) | Linux x86_64 VM, rustc 1.100.1 / 1.95.0, cargo-deny 0.22.3 | pass | [CI failure](https://github.com/get2knowio/deacon/actions/runs/48904886457) | `verified` pending CI on the merged commit. `make test-nextest` is fail on this VM for 1 pre-existing auto-forward failure and 5 host-shell probe timeouts (see remediation record); not a dependency-gate failure. Patch decision GO `v0.5.1`, `publish_authorized=false` |
+| 02 | Audit workspace trust across initializeCommand, host hooks, dotfiles, extends, overlays, profiles and every invocation path; distinguish consent from sandboxing | P0 | 02 | not-started | | | | | | |
+| 03 | Audit secrets and credentials: OCI auth, lifecycle and BuildKit secrets, metadata, logs, JSON, files, doctor bundles; negative tests with synthetic secrets | P0 | 02 | not-started | | | | | | |
+| 04 | Harden installer: fail closed on missing checksum tools / malformed or mismatched digests, verify provenance, safe temp/extraction, atomic replacement, preserve previous binary on failure | P0 | 04 | not-started | | | | | | |
+| 05 | Qualify macOS and Windows executable trust; decide signing/notarization and honest unsigned distribution policy; remove automatic quarantine bypass | P0 | 04 | not-started | | | | | | |
+| 06 | Refresh pinned authorities deliberately (oracle 0.89.0 vs 0.92.0 drift report; spec `c95ffeed`); rebaseline and adjudicate each change | P0 | 03 | not-started | | | | | [#791](https://github.com/get2knowio/deacon/issues/791) | |
+| 07 | Finish bounded consumer-side upstream fixture audit, especially real execution and artifacts; record exclusions and gaps | P0 | 03 | not-started | | | | | [#480](https://github.com/get2knowio/deacon/issues/480) | |
+| 08 | Qualify packaged binaries on nondefault Docker contexts, OrbStack, custom Buildx builders, remote daemons; verify v0.5.0 fix before closing stale issue | P0 | 03 | not-started | | | | | [#799](https://github.com/get2knowio/deacon/issues/799) | |
+| 09 | Stabilize intermittent Podman exec and concurrent-removal tests with root-cause evidence, not broad retries | P0 | 03 | not-started | | | | | [#723](https://github.com/get2knowio/deacon/issues/723), [#785](https://github.com/get2knowio/deacon/issues/785) | |
+| 10 | Complete evidence-backed host/architecture/runtime/configuration matrix; native execution is not implied by cross compilation | P0 | 05 | not-started | | | | | [#30](https://github.com/get2knowio/deacon/issues/30) | Hypotheses only so far (see platform matrix) |
+| 11 | Verify lifecycle, cancellation, hook timeouts, rebuild, signal/exit propagation, workspace identity and cleanup; never remove unrelated resources or user data | P0 | 03 | not-started | | | | | | |
+| 12 | Stage releases as drafts; complete all eight assets plus checksums, SPDX SBOMs and attestations; validate, then publish; avoid clobbering published assets; coordinate Pages/tap | P0 | 04 | not-started | | | | | | |
+| 13 | Gate designated release commit on security, cross-platform tests, real runtime integration, pinned/live differential parity and actual packaged artifacts | P0 | 01 (plan) / 09 (exec) | not-started | | | | | | Planning content above; `release.yml` `verify` gained `cargo deny check` (this batch) |
+| 14 | Define 1.0 stability promises for commands, flags, JSON, exit codes, config and state; qualify v1.0.0-rc.1 (or later RC), then stable only after owner approval | P0 | 01 (plan) / 09 (exec) | not-started | | | | | | Planning content above |
+| 15 | Predictable noninteractive/CI operation: prompts, trust, output, browser behavior and exit status (mandatory for automation claims) | P1 | 06 | not-started | | | | | | |
+| 16 | Stable machine-readable output, stdout/stderr separation, meaningful failures and exit codes (mandatory for automation claims) | P1 | 06 | not-started | | | | | | |
+| 17 | Machine-owner settings get/set/list/reset or equivalent, validated atomic writes; preserve layering, no workspace control | P1 | 06 | not-started | | | | | [#198](https://github.com/get2knowio/deacon/issues/198) | |
+| 18 | Inspect and revoke persisted trusted workspace entries; safe concurrency and explicit consent | P1 | 02 | not-started | | | | | | |
+| 19 | Forwarder reliability: collisions, restart, stale daemon, interruption, loopback isolation and browser policy; reconcile implemented items | P1 | 06 | not-started | | | | | [#186](https://github.com/get2knowio/deacon/issues/186), [#189](https://github.com/get2knowio/deacon/issues/189)–[#194](https://github.com/get2knowio/deacon/issues/194) | |
+| 20 | Corporate environment qualification: proxy, authenticated registries, host CA discovery, injected CA and failure modes; machine owner only | P1 | 02 | not-started | | | | | | |
+| 21 | Safe inspection/cleanup of machine caches, lifecycle markers, forwarding registry and state; do not remove unrelated data | P1 | 06 | not-started | | | | | | |
+| 22 | Improve doctor context/socket/BuildKit/Compose diagnosis and redacted support bundles | P1 | 06 | not-started | | | | | | |
+| 23 | Complete supported Homebrew tap/formula and version/digest updates, upgrade and rollback; test on macOS | P1 | 04 | not-started | | | | | | |
+| 24 | Provide native PowerShell install and evaluate WinGet/Scoop; at least one tested native Windows route | P1 | 04 | not-started | | | | | | |
+| 25 | Publish support tiers with test evidence; distinguish distribution targets and runtime-qualified combinations, limitations and prerequisites | P1 | 05 | not-started | | | | | | |
+| 26 | Qualify image, Dockerfile+Features, Compose+Features across supported Docker Engine/Desktop, OrbStack, rootless Podman/SELinux, remote contexts | P1 | 05 | not-started | | | | | [#30](https://github.com/get2knowio/deacon/issues/30) | |
+| 27 | Reconcile example inventory; complete or remove unfinished examples; self-cleaning canaries run on the actual release binary | P1 | 07 | not-started | | | | | [#74](https://github.com/get2knowio/deacon/issues/74) | |
+| 28 | Fix stale prerelease wording, hardcoded v0.2.0 latest URLs, Rust 1.82 badge vs 1.95 MSRV, oracle 0.87.0 vs actual pin, Windows Podman docs, Pages old RC, stale Notion and security policy; derive version facts | P1 | 07 | in-progress | `dd31e21c22b908828d623e00b439f01ca0ee3291` (SECURITY.md support-table reconciliation on this branch; remainder of task 28 not started) | | | | | `SECURITY.md` support table reconciled in batch 01; remainder not started |
+| 29 | Migration guide from @devcontainers/cli: flags, config, lockfiles, identity, trust, CI, known differences and switching back | P1 | 07 | not-started | | | | | | |
+| 30 | Generate command help/reference from Clap where practical; cover env flags, profile overlays, precedence, supported features and extensions | P1 | 07 | not-started | | | | | | |
+| 31 | Hangar-style repository governance: protected branches/tags, CI permissions, SHA-pinned actions, disclosure, contribution; audit tracked state/artifacts and history for accidental public content | P1 | 07 | not-started | | | | | | Rotate confirmed secrets via owner; no history rewrite without approval |
+| 32 | Reproducible benchmark against equivalent pinned upstream CLI (startup, read-configuration, exec, warm/cold up, cached build, peak memory, installed footprint); no unmeasured speed claims | P1 | 08 | not-started | | | | | | |
+| 33 | Downstream Remo integration against pinned candidate using existing runtime-default spec; independent of Remo launch | P1 | 05 | not-started | | | | | | |
+| 34 | Position as "Dev Containers, beyond the IDE": native Rust, automation, evidenced compatibility, security-conscious defaults, IDE-independent DX; consumer only, not a sandbox | P1 | 08 | not-started | | | | | | |
+| 35 | Expand existing GitHub Pages site into a lightweight product site; release-specific install, compatibility, benchmarks, migration, docs | P1 | 08 | not-started | | | | | | |
+| 36 | Prepare demo and seven article drafts using the actual candidate and sanitized output | P1 | 08 | not-started | | | | | | |
+| 37 | Community entry point, Discussions/approved channel, issue templates, private vulnerability reporting, support and contributor process; wild bug becomes scenario | P1 | 08 | not-started | | | | | | |
+| 38 | External preview with about 5–10 users across OS/runtimes and real configs, unaided install and migration; address material feedback, requalify, owner go/no-go | P1 | 09 | not-started | | | | | | |
+
+## Final gates G01–G12
+
+`Related tasks` is a planning aid for finding the evidence that should feed the gate; it is not
+a claim that those tasks are complete.
+
+| ID | Gate | Related tasks | Status | Commit/tag | Command | Environment | Result | Links | Limitations / notes |
+|----|------|---------------|--------|------------|---------|-------------|--------|-------|---------------------|
+| G01 | Dependency CI failures resolved; affected releases assessed and urgent patch decision documented | 01 | in-review | `dd31e21c22b908828d623e00b439f01ca0ee3291` (on top of base `18fe9e9`) | `cargo deny check` (see remediation record) | Linux x86_64 VM, rustc 1.100.1 / 1.95.0, cargo-deny 0.22.3 | pass | [CI failure](https://github.com/get2knowio/deacon/actions/runs/48904886457) | Assessment + decision recorded (v0.5.0 affected; GO `v0.5.1`; `publish_authorized=false`). `verified` requires the CI `security` job green on the merged commit. Parity nightly success is not used as evidence. |
+| G02 | Reference CLI and spec pins reviewed/reconciled, with explicit rationale | 06 | not-started | | | | | [#791](https://github.com/get2knowio/deacon/issues/791) | |
+| G03 | No unresolved critical/high-impact security or correctness issues affecting supported configurations | 02, 03, 07, 09, 11 | not-started | | | | | | |
+| G04 | Differential parity qualification passes against exact release; no unexplained or stale tolerances | 06, 07, 13 | not-started | | | | | | |
+| G05 | Packaged binaries pass advertised platform/runtime qualification; untested variants clearly marked | 08, 10, 25, 26 | not-started | | | | | | |
+| G06 | Workspace trust, credential handling, CA injection and forwarding boundaries validated | 02, 03, 18, 19, 20 | not-started | | | | | | |
+| G07 | Complete verifiable artifacts, SBOMs, checksums and provenance; atomic publication | 04, 05, 12 | not-started | | | | | | |
+| G08 | Supported install, upgrade and rollback paths work without silently bypassing platform protections | 04, 05, 23, 24 | not-started | | | | | | |
+| G09 | Representative existing configurations work without modification, with documented intentional differences | 07, 29 | not-started | | | | | | |
+| G10 | Predictable headless JSON, exit codes, prompt and trust behavior | 14, 15, 16 | not-started | | | | | | |
+| G11 | Docs, website, compatibility report and benchmark claims accurate for the qualified release | 27, 28, 30, 32, 35 | not-started | | | | | | |
+| G12 | External preview feedback addressed, retested and explicit owner go/no-go recorded | 38 | not-started | | | | | | |
+
+## Limitations of this baseline
+
+- `make test-nextest` on this VM is not green. See the remediation record above: one pre-existing
+  compose auto-forward failure and five host-shell probe timeouts under the `full` profile's 90s
+  cap. `make test-nextest-fast` passed. `make release-check` was not run.
+- Seeded from repository state, `gh` metadata and local tool runs on 2026-12-12. No live release
+  binary was executed, no native hardware matrix was run, no benchmarks were taken.
+- The vision's description of the parity ledger (253 behaviors, oracle pin) was not re-measured.
+- Advisory contents come from the RustSec database as of cargo-deny 0.22.3's fetch on 2026-12-12;
+  re-run `cargo deny check` on the final merge commit — the database moves.
