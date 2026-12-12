@@ -22,8 +22,14 @@ jobs:
     name: Verify (tests & lint) before release
     runs-on: ubuntu-latest
     steps:
+      # Checkout the tree that will be built: the pushed tag on `push`, or
+      # `inputs.version` on `workflow_dispatch`. Without an explicit ref a
+      # manual rebuild of an old tag would verify `main` (clean pins) and then
+      # build the tagged tree (possibly vulnerable) — or the reverse.
       - name: Checkout code
         uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.version || github.ref }}
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo registry
@@ -36,6 +42,13 @@ jobs:
           key: ${{ runner.os }}-verify-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-verify-
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          # Pin deliberately; bump in lockstep with the CI security job.
+          tool: cargo-deny@0.22.3
+      - name: Dependency advisories and yanked crates
+        run: cargo deny check
       - name: Fmt check
         run: cargo fmt --all -- --check
       - name: Clippy (deny warnings)

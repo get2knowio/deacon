@@ -200,6 +200,20 @@ exploration. Recording here as an audit trail:
   `f4997b9` / `65af5bb`). Issue can be verified-and-closed; no implementation
   work needed.
 
+### Security
+
+- **Dependency remediation (lockfile only).** `Cargo.lock` now resolves
+  `serde_json` 1.0.157 (was 1.0.154, affected by RUSTSEC-2026-0649, -0650 and
+  -0659), `serde` / `serde_core` / `serde_derive` 1.0.230 (were 1.0.229, yanked) and
+  `pin-project-lite` 0.2.19 (was 0.2.17, yanked). `cargo deny check` is clean with
+  no advisory ignores and `yanked = "deny"` unchanged; MSRV 1.95 and edition 2024
+  are unchanged. The published `v0.5.0` tag carries the same pre-remediation
+  pins; see `docs/readiness/LEDGER.md` for the exposure assessment and patch
+  recommendation (no release has been cut). `release.yml`'s `verify` job now also
+  runs `cargo deny check` (pinned `cargo-deny@0.22.3`, and checks out the same
+  ref the build will use on `workflow_dispatch`), and `SECURITY.md` states that
+  the Latest published `0.x` receives urgent security fixes until `1.0.0`.
+
 ## [Pre-history]
 
 Earlier releases were not formally tracked here. Notable inflection points:
