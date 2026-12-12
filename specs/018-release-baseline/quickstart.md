@@ -31,7 +31,7 @@ make release-check
 ## Docs / policy
 
 1. Ensure `docs/readiness/LEDGER.md` exists with all task/gate rows and updated evidence for task 01 / G01.
-2. Ensure `SECURITY.md` states Latest `0.x` security-fix support.
+2. Ensure `SECURITY.md` states Latest `0.x` security-fix support until `1.0.0`.
 3. Ensure `release.yml` `verify` runs `cargo deny check`.
 4. Do **not** `git tag` or publish a GitHub Release without owner approval.
 

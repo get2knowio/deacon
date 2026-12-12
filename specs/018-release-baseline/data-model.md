@@ -56,7 +56,7 @@ This feature does not introduce runtime product entities. The durable artifacts 
 
 | Field | Type | Notes |
 |-------|------|-------|
-| version_line | string | `main`, `Latest 0.x`, older `0.x`, `1.0.x` |
+| version_line | string | `main`, `Latest 0.x` (until `1.0.0`), older `0.x`, any `0.x` after `1.0.0`, `1.0.x` |
 | security_supported | bool | |
 | notes | string | |
 
