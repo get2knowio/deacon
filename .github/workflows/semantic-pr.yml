@@ -1,7 +1,10 @@
 name: Semantic Pull Request
 
+# Use pull_request (not pull_request_target): since 2026-12-07 every
+# pull_request_target run of this workflow ends as startup_failure with 0 jobs
+# for all actors (bots and humans). Title validation only needs GITHUB_TOKEN.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
