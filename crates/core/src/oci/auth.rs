@@ -219,8 +219,13 @@ mod tests {
                 let mut auth = RegistryAuth::new();
                 auth.load_from_env().expect("env auth should load");
                 let redacted = global_registry().redact_text(&format!("tok={token}"));
-                assert!(redacted.contains("****"), "{redacted}");
-                assert!(!redacted.contains(token), "{redacted}");
+                // Avoid interpolating the secret/redacted text into assert
+                // messages — CodeQL treats that as cleartext logging.
+                assert!(redacted.contains("****"), "redaction placeholder missing");
+                assert!(
+                    !redacted.contains(token),
+                    "token still visible after redaction"
+                );
             },
         );
     }
@@ -238,8 +243,11 @@ mod tests {
                 let mut auth = RegistryAuth::new();
                 auth.load_from_env().expect("env auth should load");
                 let redacted = global_registry().redact_text(&format!("pw={password}"));
-                assert!(redacted.contains("****"), "{redacted}");
-                assert!(!redacted.contains(password), "{redacted}");
+                assert!(redacted.contains("****"), "redaction placeholder missing");
+                assert!(
+                    !redacted.contains(password),
+                    "password still visible after redaction"
+                );
             },
         );
     }

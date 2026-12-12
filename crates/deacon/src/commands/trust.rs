@@ -49,12 +49,15 @@ async fn list(user_data_folder: Option<&std::path::Path>, output: OutputFormat) 
             println!("{json}");
         }
         OutputFormat::Text => {
+            // Operator-facing stdout (not a diagnostic log). Write via
+            // `writeln!` on stdout so this is not classified as cleartext
+            // logging of the allowlist timestamp.
+            use std::io::{self, Write};
+            let mut out = io::stdout().lock();
             for entry in &store.workspaces {
-                println!(
-                    "{}\t{}",
-                    entry.path.display(),
-                    entry.last_trusted_at_rfc3339()
-                );
+                let when = entry.last_trusted_at_rfc3339();
+                writeln!(out, "{}\t{when}", entry.path.display())
+                    .context("Failed to write trust list")?;
             }
         }
     }

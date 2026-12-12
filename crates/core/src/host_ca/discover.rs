@@ -456,11 +456,22 @@ mod tests {
 
     #[test]
     fn explicit_bundle_unreadable_fails_fast() {
-        let path = std::path::Path::new("/nonexistent/path/to/bundle.pem");
-        let err = validate_explicit_bundle(path).unwrap_err();
+        // Must be absolute: relative paths are rejected before the read, and on
+        // Windows a leading `/…` path is not absolute (`Path::is_absolute`).
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("missing-host-ca-bundle.pem");
+        assert!(path.is_absolute(), "{}", path.display());
+        assert!(!path.exists());
+        let err = validate_explicit_bundle(&path).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("/nonexistent/path/to/bundle.pem"));
-        assert!(msg.to_lowercase().contains("read"));
+        assert!(
+            msg.contains(path.to_string_lossy().as_ref()),
+            "error should name the path: {msg}"
+        );
+        assert!(
+            msg.to_lowercase().contains("read"),
+            "error should mention the read failure: {msg}"
+        );
     }
 
     #[test]
