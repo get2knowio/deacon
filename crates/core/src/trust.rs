@@ -1,35 +1,58 @@
 //! Workspace-trust policy and persistence.
 //!
-//! Host-side hooks (`initializeCommand`, dotfiles `installCommand` when sourced
-//! from a workspace) execute arbitrary shell on the developer's machine before
-//! any container sandboxing. A hostile `devcontainer.json` cloned into a
-//! workspace would otherwise gain that capability the moment a user runs
-//! `deacon up`. This module gates those entry points behind an explicit trust
-//! decision.
+//! Host-side hooks (`initializeCommand`) execute arbitrary shell on the
+//! developer's machine before any container sandboxing. A hostile
+//! `devcontainer.json` cloned into a workspace would otherwise gain that
+//! capability the moment a user runs `deacon up`. This module gates those
+//! entry points behind an explicit trust decision.
+//!
+//! Production dotfiles installation runs **inside the container**. The library
+//! still exposes a host-side dotfiles trust source for a future caller; the
+//! CLI does not exec a workspace-sourced dotfiles install on the host.
 //!
 //! The trust set is persisted as a JSON file under the configured
-//! `user_data_folder` (see [`trust_store_path`]). Entries store the canonical
-//! (`fs::canonicalize`d) workspace path and a last-trusted-at timestamp.
+//! `user_data_folder` (see [`trust_store_path`], default `~/.deacon/`). Entries
+//! store the canonical (`fs::canonicalize`d) workspace path and a
+//! last-trusted-at timestamp. Writes take an advisory lock and publish via a
+//! unique temp file plus `rename`.
 //!
 //! The model is consumer-only and intentionally upstream-divergent: the
 //! containers.dev spec does not mandate a workspace-trust check. See
 //! `SECURITY.md` and `CLAUDE.md` for the rationale.
 
 use crate::errors::{DeaconError, Result};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use time::OffsetDateTime;
 use tracing::{debug, warn};
 
+/// How long a trust-store writer waits for the advisory lock.
+///
+/// Bounded on purpose: these calls run from async command paths, and a plain
+/// blocking `flock` on a tokio worker would stall every other future on that
+/// thread. Mirrors the cache-index lock.
+const TRUST_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Poll interval while the trust-store lock is contended.
+const TRUST_LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// Process-local counter so concurrent writers in one process never share a temp path.
+static TRUST_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Policy governing how an untrusted workspace is handled at a host-side hook.
 ///
-/// `AlwaysAllow` corresponds to the legacy / spec-aligned behavior; the other
-/// variants are the new fail-closed surface.
+/// The default from [`resolve_policy`] is [`WorkspaceTrustPolicy::Allowlist`].
+/// [`WorkspaceTrustPolicy::AlwaysAllow`] is only selected by an explicit
+/// `--trust-workspace` or `--trust-workspace-persist` flag.
 #[derive(Debug, Clone)]
 pub enum WorkspaceTrustPolicy {
-    /// Skip the gate entirely. The default when neither
-    /// `--trust-workspace[-persist]` nor `DEACON_NO_PROMPT=1` is set today.
-    /// Future: flip the default to `Allowlist(...)`.
+    /// Skip the gate entirely. Selected only by `--trust-workspace` or
+    /// `--trust-workspace-persist` (those flags also beat `DEACON_NO_PROMPT`).
+    /// This is not the default.
     AlwaysAllow,
     /// Prompt the user interactively. In non-interactive contexts (no TTY) the
     /// caller should downgrade this to `Deny` — `DEACON_NO_PROMPT=1` makes
@@ -70,6 +93,9 @@ pub enum TrustError {
     /// Trust store on disk could not be parsed as JSON.
     #[error("Corrupt workspace trust store at {path}: {message}")]
     Corrupt { path: PathBuf, message: String },
+    /// `revoke` was asked to forget a workspace that is not in the store.
+    #[error("workspace `{path}` is not in the trust store")]
+    NotFound { path: PathBuf },
 }
 
 impl From<TrustError> for DeaconError {
@@ -89,6 +115,15 @@ pub struct TrustedWorkspace {
     /// Last-trusted-at timestamp in UTC.
     #[serde(rename = "lastTrustedAt", with = "time::serde::rfc3339")]
     pub last_trusted_at: OffsetDateTime,
+}
+
+impl TrustedWorkspace {
+    /// RFC3339 rendering of [`Self::last_trusted_at`] for text CLI output.
+    pub fn last_trusted_at_rfc3339(&self) -> String {
+        self.last_trusted_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| self.last_trusted_at.unix_timestamp().to_string())
+    }
 }
 
 /// On-disk trust store. Serialized as `{ "workspaces": [...] }` for forward
@@ -115,6 +150,14 @@ impl TrustStore {
                 last_trusted_at: now,
             });
         }
+    }
+
+    /// Remove the entry whose canonical path matches. Returns whether an entry
+    /// was removed. A miss leaves the store unchanged.
+    pub fn remove(&mut self, canonical: &Path) -> bool {
+        let before = self.workspaces.len();
+        self.workspaces.retain(|w| w.path != canonical);
+        self.workspaces.len() != before
     }
 }
 
@@ -159,12 +202,44 @@ pub fn canonicalize_workspace(workspace: &Path) -> PathBuf {
         Ok(canon) => canon,
         Err(e) => {
             debug!(
-                "canonicalize failed for {} ({}); using path as-is",
+                "canonicalize failed for {} ({}); using a lexical absolute path",
                 workspace.display(),
                 e
             );
-            workspace.to_path_buf()
+            lexical_absolute(workspace)
         }
+    }
+}
+
+/// Absolutize and collapse `.` / `..` without touching the filesystem.
+///
+/// Used when [`canonicalize_workspace`] cannot resolve the path because a
+/// component does not exist (a revoked workspace that has been deleted).
+/// Symlinks in the surviving prefix are not resolved; callers that need that
+/// must use `fs::canonicalize` on a path that exists.
+fn lexical_absolute(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(_) => return path.to_path_buf(),
+        }
+    };
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        absolute
+    } else {
+        out
     }
 }
 
@@ -184,21 +259,104 @@ pub async fn load_trust_store(path: &Path) -> std::result::Result<TrustStore, Tr
     }
 }
 
-/// Persist the trust store atomically. Writes to a sibling temp file in the
-/// same directory and `rename`s it into place so a mid-write crash leaves
-/// either the previous file or the new file on disk — never a partial one.
-pub async fn save_trust_store(
-    path: &Path,
-    store: &TrustStore,
-) -> std::result::Result<(), TrustError> {
+/// Sibling lock file for `trusted_workspaces.json` (`trusted_workspaces.lock`).
+fn trust_lock_path(store_path: &Path) -> PathBuf {
+    store_path.with_extension("lock")
+}
+
+fn ensure_parent_dir(path: &Path) -> std::result::Result<(), TrustError> {
     if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| TrustError::Io {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| TrustError::Io {
                 path: parent.to_path_buf(),
                 source: e,
             })?;
+        }
     }
+    Ok(())
+}
+
+/// Acquire the advisory lock guarding a trust-store read-modify-write.
+///
+/// The lock auto-releases when the returned file is dropped (or the holder
+/// dies). `try_lock` plus a bounded poll keeps the wait off an indefinite
+/// `flock` on an async worker; callers invoke this from `spawn_blocking`.
+fn lock_trust_store(store_path: &Path) -> std::result::Result<std::fs::File, TrustError> {
+    ensure_parent_dir(store_path)?;
+    let lock_path = trust_lock_path(store_path);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| TrustError::Io {
+            path: lock_path.clone(),
+            source: e,
+        })?;
+
+    let deadline = std::time::Instant::now() + TRUST_LOCK_TIMEOUT;
+    loop {
+        match FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.kind() == fs2::lock_contended_error().kind() => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(TrustError::Io {
+                        path: lock_path,
+                        source: std::io::Error::new(
+                            ErrorKind::TimedOut,
+                            "timed out waiting for the workspace trust store lock",
+                        ),
+                    });
+                }
+                std::thread::sleep(TRUST_LOCK_POLL);
+            }
+            Err(e) => {
+                return Err(TrustError::Io {
+                    path: lock_path,
+                    source: e,
+                });
+            }
+        }
+    }
+}
+
+fn unique_temp_path(store_path: &Path) -> PathBuf {
+    let seq = TRUST_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = store_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("trusted_workspaces.json");
+    let temp_name = format!(".{file_name}.tmp.{}.{}", std::process::id(), seq);
+    match store_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
+        _ => PathBuf::from(temp_name),
+    }
+}
+
+fn load_trust_store_sync(path: &Path) -> std::result::Result<TrustStore, TrustError> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| TrustError::Corrupt {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        }),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(TrustStore::default()),
+        Err(e) => Err(TrustError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        }),
+    }
+}
+
+/// Publish `store` to `path` without taking the lock.
+///
+/// Callers that read-modify-write MUST already hold [`lock_trust_store`].
+/// The publish itself is a unique temp file in the same directory plus
+/// `rename`, so a crash leaves either the previous file or the new one.
+fn save_trust_store_unlocked(
+    path: &Path,
+    store: &TrustStore,
+) -> std::result::Result<(), TrustError> {
+    ensure_parent_dir(path)?;
 
     let mut json = serde_json::to_string_pretty(store).map_err(|e| TrustError::Corrupt {
         path: path.to_path_buf(),
@@ -206,55 +364,133 @@ pub async fn save_trust_store(
     })?;
     json.push('\n');
 
-    let temp_path = match path.parent() {
-        Some(parent) => parent.join(format!(
-            ".{}.tmp",
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("trusted_workspaces.json")
-        )),
-        None => PathBuf::from(".trusted_workspaces.json.tmp"),
-    };
-
-    tokio::fs::write(&temp_path, json.as_bytes())
-        .await
-        .map_err(|e| TrustError::Io {
-            path: temp_path.clone(),
+    let temp_path = unique_temp_path(path);
+    if let Err(e) = std::fs::write(&temp_path, json.as_bytes()) {
+        return Err(TrustError::Io {
+            path: temp_path,
             source: e,
-        })?;
+        });
+    }
 
     #[cfg(windows)]
     {
-        if tokio::fs::try_exists(path).await.unwrap_or(false) {
-            tokio::fs::remove_file(path)
-                .await
-                .map_err(|e| TrustError::Io {
+        if path.exists() {
+            if let Err(e) = std::fs::remove_file(path) {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(TrustError::Io {
                     path: path.to_path_buf(),
                     source: e,
-                })?;
+                });
+            }
         }
     }
 
-    tokio::fs::rename(&temp_path, path)
-        .await
-        .map_err(|e| TrustError::Io {
+    if let Err(e) = std::fs::rename(&temp_path, path) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(TrustError::Io {
             path: path.to_path_buf(),
             source: e,
-        })
+        });
+    }
+    Ok(())
+}
+
+async fn with_trust_lock<T, F>(path: &Path, op: F) -> std::result::Result<T, TrustError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> std::result::Result<T, TrustError> + Send + 'static,
+{
+    let path_for_task = path.to_path_buf();
+    let path_for_err = path_for_task.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = lock_trust_store(&path_for_task)?;
+        op()
+    })
+    .await
+    .map_err(|e| TrustError::Io {
+        path: path_for_err,
+        source: std::io::Error::other(format!("trust store task failed: {e}")),
+    })?
+}
+
+/// Persist the trust store atomically under the advisory lock.
+///
+/// Writes to a unique sibling temp file and `rename`s it into place so a
+/// mid-write crash leaves either the previous file or the new file on disk —
+/// never a partial one. Concurrent writers serialize on the lock so two
+/// read-modify-write sequences cannot tear the file or share a temp path.
+pub async fn save_trust_store(
+    path: &Path,
+    store: &TrustStore,
+) -> std::result::Result<(), TrustError> {
+    let path_for_save = path.to_path_buf();
+    let store = store.clone();
+    with_trust_lock(path, move || {
+        save_trust_store_unlocked(&path_for_save, &store)
+    })
+    .await
 }
 
 /// Persist `workspace` (canonicalized) into the store at
 /// `trust_store_path(user_data_folder)`.
+///
+/// The load, upsert, and save run under one advisory lock.
 pub async fn record_trusted_workspace(
     workspace: &Path,
     user_data_folder: Option<&Path>,
 ) -> Result<()> {
     let store_path = trust_store_path(user_data_folder)?;
-    let mut store = load_trust_store(&store_path).await?;
-    let canon = canonicalize_workspace(workspace);
-    store.upsert(canon, OffsetDateTime::now_utc());
-    save_trust_store(&store_path, &store).await?;
+    let workspace = workspace.to_path_buf();
+    let store_path_for_op = store_path.clone();
+    with_trust_lock(&store_path, move || {
+        let mut store = load_trust_store_sync(&store_path_for_op)?;
+        let canon = canonicalize_workspace(&workspace);
+        store.upsert(canon, OffsetDateTime::now_utc());
+        save_trust_store_unlocked(&store_path_for_op, &store)
+    })
+    .await?;
     Ok(())
+}
+
+/// Remove `workspace` (canonicalized) from the store at
+/// `trust_store_path(user_data_folder)`.
+///
+/// Returns [`TrustError::NotFound`] when no entry matches. A corrupt store is
+/// returned as [`TrustError::Corrupt`] and is not rewritten.
+pub async fn revoke_trusted_workspace(
+    workspace: &Path,
+    user_data_folder: Option<&Path>,
+) -> std::result::Result<(), TrustError> {
+    let store_path = trust_store_path(user_data_folder).map_err(|e| TrustError::Io {
+        path: PathBuf::from("trusted_workspaces.json"),
+        source: std::io::Error::other(e.to_string()),
+    })?;
+    let workspace = workspace.to_path_buf();
+    let store_path_for_op = store_path.clone();
+    with_trust_lock(&store_path, move || {
+        let mut store = load_trust_store_sync(&store_path_for_op)?;
+        let canon = canonicalize_workspace(&workspace);
+        if !store.remove(&canon) {
+            return Err(TrustError::NotFound { path: canon });
+        }
+        save_trust_store_unlocked(&store_path_for_op, &store)
+    })
+    .await
+}
+
+/// Read `DEACON_NO_PROMPT`. `1`, `true`, and `yes` (case-insensitive) are
+/// truthy; anything else, including unset, is false.
+///
+/// Env-only: there is no backing CLI flag. [`resolve_policy`] applies explicit
+/// trust flags before this deny.
+pub fn deacon_no_prompt_from_env() -> bool {
+    std::env::var("DEACON_NO_PROMPT")
+        .ok()
+        .map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            v == "1" || v == "true" || v == "yes"
+        })
+        .unwrap_or(false)
 }
 
 /// Apply the trust policy to a workspace path.
@@ -522,40 +758,243 @@ mod tests {
 
     #[tokio::test]
     async fn atomic_write_no_partial_file_on_simulated_failure() {
-        // Crash safety: simulate by writing to a temp path manually, then
-        // verifying that an aborted rename leaves the previous good file
-        // untouched. We do this by writing a known-good store, then attempting
-        // to write a second one with a path whose temp sibling we control.
+        // Crash safety: a unique temp that is never renamed must not replace
+        // the published file, and a successful save must leave no temp behind.
         let tmp = TempDir::new().unwrap();
         let store_path = tmp.path().join("trusted_workspaces.json");
 
-        // Good write #1.
         let mut store = TrustStore::default();
         store.upsert(PathBuf::from("/good/path"), OffsetDateTime::now_utc());
         save_trust_store(&store_path, &store).await.unwrap();
         let bytes_before = tokio::fs::read(&store_path).await.unwrap();
 
-        // Pre-create a stale temp file with garbage; the next save must
-        // overwrite it cleanly (write-then-rename), leaving no partial state.
-        let temp_path = tmp.path().join(".trusted_workspaces.json.tmp");
-        tokio::fs::write(&temp_path, b"PARTIAL_GARBAGE")
+        // An abandoned unique temp (the crash-before-rename case) is not the
+        // published file. A fixed sibling name is no longer reused, so a stale
+        // `.tmp` from an older writer is left alone rather than clobbered.
+        let abandoned = tmp.path().join("abandoned-partial.bin");
+        tokio::fs::write(&abandoned, b"PARTIAL_GARBAGE")
+            .await
+            .unwrap();
+        let stale_fixed = tmp.path().join(".trusted_workspaces.json.tmp");
+        tokio::fs::write(&stale_fixed, b"OLD_FIXED_TEMP")
             .await
             .unwrap();
 
-        // Good write #2 — must rename our fresh temp over the previous file.
         store.upsert(PathBuf::from("/another/path"), OffsetDateTime::now_utc());
         save_trust_store(&store_path, &store).await.unwrap();
 
         let bytes_after = tokio::fs::read(&store_path).await.unwrap();
         assert_ne!(bytes_before, bytes_after);
-        // Stale temp must have been consumed by the second save.
-        assert!(
-            !temp_path.exists(),
-            "temp file should have been renamed away"
-        );
-        // Final file must parse cleanly.
         let loaded = load_trust_store(&store_path).await.unwrap();
         assert_eq!(loaded.workspaces.len(), 2);
+        assert!(abandoned.exists(), "abandoned temp is not the publish path");
+        assert!(
+            stale_fixed.exists(),
+            "a fixed temp name is no longer the publish path"
+        );
+        let our_temps: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .contains(".trusted_workspaces.json.tmp.")
+            })
+            .collect();
+        assert!(
+            our_temps.is_empty(),
+            "successful save must not leave its unique temp behind: {our_temps:?}"
+        );
+    }
+
+    #[test]
+    fn remove_hit_and_miss() {
+        let mut store = TrustStore::default();
+        let now = OffsetDateTime::now_utc();
+        store.upsert(PathBuf::from("/a"), now);
+        store.upsert(PathBuf::from("/b"), now);
+        assert!(!store.remove(Path::new("/missing")));
+        assert_eq!(store.workspaces.len(), 2);
+        assert!(store.remove(Path::new("/a")));
+        assert_eq!(store.workspaces.len(), 1);
+        assert!(!store.contains(Path::new("/a")));
+        assert!(store.contains(Path::new("/b")));
+    }
+
+    #[tokio::test]
+    async fn revoke_removes_canonical_entry() {
+        let tmp = TempDir::new().unwrap();
+        let ws = make_workspace(&tmp, "revoke-me");
+        record_trusted_workspace(&ws, Some(tmp.path()))
+            .await
+            .unwrap();
+        revoke_trusted_workspace(&ws, Some(tmp.path()))
+            .await
+            .unwrap();
+        let loaded = load_trust_store(&trust_store_path(Some(tmp.path())).unwrap())
+            .await
+            .unwrap();
+        assert!(loaded.workspaces.is_empty());
+        let decision = check_workspace_trust(
+            &ws,
+            WorkspaceTrustPolicy::Allowlist(trust_store_path(Some(tmp.path())).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(decision, TrustDecision::Denied { .. }));
+    }
+
+    #[tokio::test]
+    async fn revoke_missing_is_not_found_and_preserves_store() {
+        let tmp = TempDir::new().unwrap();
+        let kept = make_workspace(&tmp, "kept");
+        let missing = make_workspace(&tmp, "missing");
+        record_trusted_workspace(&kept, Some(tmp.path()))
+            .await
+            .unwrap();
+        let err = revoke_trusted_workspace(&missing, Some(tmp.path()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TrustError::NotFound { .. }));
+        let loaded = load_trust_store(&trust_store_path(Some(tmp.path())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(loaded.workspaces.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn revoke_deleted_workspace_matches_lexical_spelling() {
+        let tmp = TempDir::new().unwrap();
+        let ws = make_workspace(&tmp, "revoke-gone");
+        record_trusted_workspace(&ws, Some(tmp.path()))
+            .await
+            .unwrap();
+        let stored = canonicalize_workspace(&ws);
+        std::fs::remove_dir_all(&ws).unwrap();
+        let spelling = stored
+            .parent()
+            .unwrap()
+            .join("missing-dir")
+            .join("..")
+            .join(stored.file_name().unwrap());
+        assert!(
+            std::fs::canonicalize(&spelling).is_err(),
+            "the spelling must miss canonicalize so the lexical fallback is what matches"
+        );
+        revoke_trusted_workspace(&spelling, Some(tmp.path()))
+            .await
+            .unwrap();
+        let loaded = load_trust_store(&trust_store_path(Some(tmp.path())).unwrap())
+            .await
+            .unwrap();
+        assert!(loaded.workspaces.is_empty());
+    }
+
+    #[tokio::test]
+    async fn revoke_corrupt_store_errors_without_rewriting() {
+        let tmp = TempDir::new().unwrap();
+        let ws = make_workspace(&tmp, "ws");
+        let store_path = trust_store_path(Some(tmp.path())).unwrap();
+        std::fs::create_dir_all(tmp.path()).unwrap();
+        std::fs::write(&store_path, b"{not valid json").unwrap();
+        let err = revoke_trusted_workspace(&ws, Some(tmp.path()))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, TrustError::Corrupt { .. }));
+        let bytes = std::fs::read(&store_path).unwrap();
+        assert_eq!(bytes, b"{not valid json");
+    }
+
+    #[tokio::test]
+    async fn concurrent_writers_leave_a_well_formed_store() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let mut workspaces = Vec::new();
+        for i in 0..8 {
+            workspaces.push(make_workspace(&tmp, &format!("ws{i}")));
+        }
+
+        let mut set = tokio::task::JoinSet::new();
+        for ws in &workspaces {
+            let dir = dir.clone();
+            let ws = ws.clone();
+            set.spawn(async move {
+                record_trusted_workspace(&ws, Some(&dir)).await.unwrap();
+            });
+        }
+        let victim = workspaces[0].clone();
+        let dir_revoke = dir.clone();
+        set.spawn(async move {
+            let _ = revoke_trusted_workspace(&victim, Some(&dir_revoke)).await;
+        });
+        while let Some(joined) = set.join_next().await {
+            joined.unwrap();
+        }
+
+        let loaded = load_trust_store(&trust_store_path(Some(&dir)).unwrap())
+            .await
+            .unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for entry in &loaded.workspaces {
+            assert!(
+                seen.insert(entry.path.clone()),
+                "duplicate path {}",
+                entry.path.display()
+            );
+            assert!(
+                workspaces
+                    .iter()
+                    .any(|ws| canonicalize_workspace(ws) == entry.path),
+                "unexpected path {}",
+                entry.path.display()
+            );
+        }
+        assert!(
+            loaded.workspaces.len() >= 7 && loaded.workspaces.len() <= 8,
+            "expected 7 or 8 entries, got {}",
+            loaded.workspaces.len()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_repoint_does_not_keep_trust() {
+        let tmp = TempDir::new().unwrap();
+        let target_a = make_workspace(&tmp, "target-a");
+        let target_b = make_workspace(&tmp, "target-b");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&target_a, &link).unwrap();
+
+        record_trusted_workspace(&link, Some(tmp.path()))
+            .await
+            .unwrap();
+        let store_path = trust_store_path(Some(tmp.path())).unwrap();
+        let hit = check_workspace_trust(&link, WorkspaceTrustPolicy::Allowlist(store_path.clone()))
+            .await
+            .unwrap();
+        assert_eq!(hit, TrustDecision::Trusted);
+
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target_b, &link).unwrap();
+        let miss =
+            check_workspace_trust(&link, WorkspaceTrustPolicy::Allowlist(store_path.clone()))
+                .await
+                .unwrap();
+        assert!(matches!(miss, TrustDecision::Denied { .. }));
+
+        let still = check_workspace_trust(&target_a, WorkspaceTrustPolicy::Allowlist(store_path))
+            .await
+            .unwrap();
+        assert_eq!(still, TrustDecision::Trusted);
+    }
+
+    #[test]
+    fn resolve_policy_trust_flags_beat_no_prompt() {
+        let tmp = TempDir::new().unwrap();
+        let one_shot = resolve_policy(true, false, true, Some(tmp.path())).unwrap();
+        assert!(matches!(one_shot, WorkspaceTrustPolicy::AlwaysAllow));
+        let persist = resolve_policy(false, true, true, Some(tmp.path())).unwrap();
+        assert!(matches!(persist, WorkspaceTrustPolicy::AlwaysAllow));
     }
 
     #[tokio::test]

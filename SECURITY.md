@@ -69,29 +69,55 @@ The following are **out of scope**:
 
 ## Workspace-trust model (host-side lifecycle hooks)
 
-`initializeCommand` (and any other host-side hook that runs unsandboxed
-shell on the developer's machine, e.g. a workspace-sourced dotfiles
-install command) is gated by a workspace-trust check. The threat the
-gate addresses: `git clone <hostile-repo> && deacon up` would otherwise
-execute arbitrary shell from `devcontainer.json` on the host before any
-container sandboxing.
+`initializeCommand` — host-side shell that runs on the developer's machine
+before any container sandboxing — is gated by a workspace-trust check.
+Dotfiles installation runs **inside the container** (`docker exec`); it is
+not a host-shell trust vector on the shipped CLI. The threat the gate
+addresses: `git clone <hostile-repo> && deacon up` would otherwise execute
+arbitrary shell from `devcontainer.json` on the host before any container
+sandboxing.
+
+**Consent is not a sandbox.** Trusting a workspace authorizes that host
+hook only. A trusted `devcontainer.json` may still request privileged
+runtime settings (`privileged`, `capAdd`, `securityOpt`), bind mounts, and
+third-party Features whose `install.sh` runs with the privileges of the
+container. Those are the developer's responsibility once the workspace is
+trusted. The gate is not isolation against a hostile repository.
 
 **Policy resolution** (see `crates/core/src/trust.rs`):
 
-- `--trust-workspace` — one-shot trust for the current invocation.
+- `--trust-workspace` — one-shot trust for the current invocation. This
+  flag wins over `DEACON_NO_PROMPT`.
 - `--trust-workspace-persist` — one-shot trust plus appends the
   canonicalized workspace path to
-  `{user_data_folder}/trusted_workspaces.json` so future invocations
-  pass the gate without a flag.
-- `DEACON_NO_PROMPT=1` — switches the default from "allowlist-then-fail"
-  to a hard `Deny`. Set this in CI so untrusted workspaces fail loudly
-  instead of silently looking like a normal run failure.
+  `{user_data_folder}/trusted_workspaces.json` (default
+  `~/.deacon/trusted_workspaces.json`) so future invocations pass the gate
+  without a flag. Also wins over `DEACON_NO_PROMPT`.
+- `deacon trust list` — print each persisted canonical path and
+  last-trusted timestamp. Does not run host hooks.
+- `deacon trust revoke <path>` — remove the canonicalized workspace from
+  the store. A missing path or a corrupt store is a non-zero exit and does
+  not rewrite a corrupt file into an allow-all.
+- `deacon trust check [path]` — report whether the current policy would
+  allow host hooks. No mutation.
+- `DEACON_NO_PROMPT=1` — env-only (no flag). Switches the default from
+  "allowlist-then-fail" to a hard `Deny` unless a trust flag is also set.
+  `doctor` reports whether the variable is set. Set this in CI so untrusted
+  workspaces fail loudly.
 - Default (no flag, no env) — consult the persisted allowlist; if the
   current canonical workspace path is present, allow; otherwise refuse.
 
-The trust file is written atomically (write-temp-then-rename) so a
-mid-write crash leaves either the previous file or the new file on
-disk, never a partial one.
+An `initializeCommand` that comes from an owner-authored profile fragment
+inside the user-data folder (FR-020a) is not workspace content. That hook
+bypasses the gate, including under `DEACON_NO_PROMPT`. Workspace config,
+`--override-config`, and CLI `--merge-config` stay gated.
+
+The trust file is written under an advisory file lock: load, mutate, write
+a unique temp file in the same directory, then `rename` into place. A
+mid-write crash leaves either the previous file or the new file, and
+concurrent persist/revoke writers do not share a temp path. A corrupt
+store fails closed (deny); it is never treated as allow-all. `doctor`
+reports the store path and entry count and does not add trust.
 
 This trust check is **deacon-specific**: the upstream
 [containers.dev spec](https://containers.dev) does not mandate it.
@@ -177,9 +203,11 @@ sources above; adding a workspace-sourced input there is a security regression
 and must be rejected in review.
 
 **Degraded paths never silent.** Unsupported distro / non-root → warn + the
-six CA env vars still point at the written bundle (env-var-only). Unreadable or
-non-PEM explicit bundle → fail fast naming the path. Zero corporate certs
-discovered → log and proceed without injection.
+six CA env vars still point at the written bundle (env-var-only). A non-absolute
+explicit bundle path is rejected before the read. Unreadable or non-PEM
+explicit bundle → fail fast naming the path. Zero corporate certs discovered →
+log and proceed without injection. TLS verification is not weakened to make a
+corporate or private registry succeed.
 
 **User-authored Dockerfiles are not rewritten.** deacon never edits a
 user-authored `Dockerfile`. If your own Dockerfile needs the CA at build time,

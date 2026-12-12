@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tar::Archive;
@@ -98,6 +98,169 @@ fn publish_cache_entry(staging: &Path, dest: &Path, marker: &str, cache_dir: &Pa
         }
         .into()),
     }
+}
+
+/// True when an archive member name is absolute, root-relative, or contains `..`.
+///
+/// OCI layer entry names must stay inside the staging directory. `tar` 0.4
+/// skips these rather than rejecting them; deacon refuses the layer instead
+/// of installing a partial tree. `is_absolute` is not enough on Windows: a
+/// root-relative `\Windows\...` path is not absolute there, and a symlink
+/// target is not stripped the way a file name is.
+fn entry_path_escapes(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
+}
+
+fn path_is_rooted(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
+}
+
+/// Walk `target` starting at `depth` directories under the archive root.
+/// A `..` that would climb past the root escapes.
+fn relative_target_escapes(mut depth: usize, target: &Path) -> bool {
+    if path_is_rooted(target) {
+        return true;
+    }
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+/// Symlink targets are resolved against the link's parent directory.
+///
+/// `./bin/tool` and `lib/tool -> ../bin/tool` stay. `/etc/passwd`,
+/// `\Windows\System32`, and a `..` chain that climbs out of the archive do not.
+fn symlink_target_escapes(entry_path: &Path, target: &Path) -> bool {
+    if entry_path_escapes(entry_path) || path_is_rooted(target) {
+        return true;
+    }
+    let mut depth = 0usize;
+    for component in entry_path.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => return true,
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    // The link node is not part of the directory the kernel resolves against.
+    depth = depth.saturating_sub(1);
+    relative_target_escapes(depth, target)
+}
+
+/// Hard-link targets are joined onto the archive root, matching `tar`'s
+/// `unpack_in`, not onto the link's directory.
+fn hardlink_target_escapes(target: &Path) -> bool {
+    relative_target_escapes(0, target)
+}
+
+/// Unpack an OCI layer tar into `dest`, refusing entries that escape it.
+///
+/// Covers feature and template layers (both go through [`FeatureFetcher::extract_layer`]).
+/// Symlink targets that are absolute, root-relative, or climb out of the archive
+/// with `..` are refused. A relative target that stays inside (`./bin/tool`,
+/// or `../bin/tool` from a nested directory) is kept.
+fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest).map_err(|e| FeatureError::Extraction {
+        message: format!("Failed to create extraction directory: {}", e),
+    })?;
+
+    let cursor = std::io::Cursor::new(layer_data);
+    let mut archive = Archive::new(cursor);
+    let entries = archive.entries().map_err(|e| FeatureError::Extraction {
+        message: format!("Failed to read OCI layer archive: {e}"),
+    })?;
+
+    for entry in entries {
+        let mut entry = entry.map_err(|e| FeatureError::Extraction {
+            message: format!("Failed to read OCI layer entry: {e}"),
+        })?;
+        let path = entry
+            .path()
+            .map_err(|e| FeatureError::Extraction {
+                message: format!("Invalid path in OCI layer entry: {e}"),
+            })?
+            .into_owned();
+        let link_target = match entry.link_name() {
+            Ok(Some(link)) => Some(link.into_owned()),
+            Ok(None) => None,
+            Err(e) => {
+                return Err(FeatureError::Extraction {
+                    message: format!(
+                        "Invalid link target in OCI layer entry `{}`: {e}",
+                        path.display()
+                    ),
+                }
+                .into());
+            }
+        };
+        let kind = entry.header().entry_type();
+        if entry_path_escapes(&path) {
+            return Err(FeatureError::Extraction {
+                message: format!(
+                    "Refusing to extract OCI layer entry `{}`: path escapes the destination",
+                    path.display()
+                ),
+            }
+            .into());
+        }
+        if let Some(link) = &link_target {
+            let escapes = if kind.is_symlink() {
+                symlink_target_escapes(&path, link)
+            } else if kind.is_hard_link() {
+                hardlink_target_escapes(link)
+            } else {
+                false
+            };
+            if escapes {
+                return Err(FeatureError::Extraction {
+                    message: format!(
+                        "Refusing to extract OCI layer symlink `{}` -> `{}`: target escapes the destination",
+                        path.display(),
+                        link.display()
+                    ),
+                }
+                .into());
+            }
+        }
+        // `unpack_in` returns Ok(false) when it skips a `..` member instead of
+        // failing. A skip we did not already reject would install a partial tree.
+        let unpacked = entry
+            .unpack_in(dest)
+            .map_err(|e| FeatureError::Extraction {
+                message: format!(
+                    "Failed to extract tar archive entry `{}`: {e}",
+                    path.display()
+                ),
+            })?;
+        if !unpacked {
+            return Err(FeatureError::Extraction {
+                message: format!(
+                    "Refusing to extract OCI layer entry `{}`: path escapes the destination",
+                    path.display()
+                ),
+            }
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Feature fetcher for OCI registries
@@ -774,20 +937,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
                     .as_nanos(),
             ));
 
-            let unpack = (|| -> Result<()> {
-                std::fs::create_dir_all(&staging).map_err(|e| FeatureError::Extraction {
-                    message: format!("Failed to create extraction directory: {}", e),
-                })?;
-
-                let cursor = std::io::Cursor::new(layer_data);
-                let mut archive = Archive::new(cursor);
-                archive
-                    .unpack(&staging)
-                    .map_err(|e| FeatureError::Extraction {
-                        message: format!("Failed to extract tar archive: {}", e),
-                    })?;
-                Ok(())
-            })();
+            let unpack = unpack_oci_layer(&layer_data, &staging);
 
             if let Err(e) = unpack {
                 // Publish nothing on a failed extraction: the destination must
@@ -1481,6 +1631,108 @@ mod cache_publish_tests {
             !dest.join("half-written.sh").exists(),
             "the stale tree must be gone, not merged with ours"
         );
+    }
+
+    /// A `..` entry and an absolute or escaping symlink target must fail the
+    /// extract and must not write outside the staging directory. A normal file
+    /// and a relative symlink that stays inside the archive still extract.
+    #[test]
+    fn oci_layer_rejects_path_traversal() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("stage");
+        let outside = tmp.path().join("escaped.txt");
+
+        let hostile = ustar_file("../escaped.txt", b"pwned");
+        let err = unpack_oci_layer(&hostile, &dest).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("escapes"), "{msg}");
+        assert!(
+            !outside.exists(),
+            "parent-dir entry wrote outside the staging directory"
+        );
+
+        let safe = ustar_file("ok.txt", b"fine");
+        unpack_oci_layer(&safe, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("ok.txt")).unwrap(), b"fine");
+
+        let relative = ustar_symlink("tool", "./bin/helper");
+        let rel_dest = tmp.path().join("stage-rel");
+        unpack_oci_layer(&relative, &rel_dest).unwrap();
+        assert_eq!(
+            std::fs::read_link(rel_dest.join("tool")).unwrap(),
+            std::path::Path::new("./bin/helper"),
+            "a relative symlink that stays inside the archive must be kept"
+        );
+
+        // `lib/tool -> ../bin/tool` normalizes to `bin/tool` inside the archive.
+        let nested = ustar_symlink("lib/tool", "../bin/tool");
+        let nested_dest = tmp.path().join("stage-nested");
+        unpack_oci_layer(&nested, &nested_dest).unwrap();
+        assert_eq!(
+            std::fs::read_link(nested_dest.join("lib/tool")).unwrap(),
+            std::path::Path::new("../bin/tool")
+        );
+
+        let link = ustar_symlink("tool", "/etc/passwd");
+        let err = unpack_oci_layer(&link, &tmp.path().join("stage-link")).unwrap_err();
+        assert!(err.to_string().contains("escapes"), "{err}");
+        assert!(!tmp.path().join("etc").exists());
+
+        let climb = ustar_symlink("tool", "../escaped.txt");
+        let err = unpack_oci_layer(&climb, &tmp.path().join("stage-climb")).unwrap_err();
+        assert!(err.to_string().contains("escapes"), "{err}");
+        assert!(!outside.exists(), "symlink .. wrote outside staging");
+
+        let deep = ustar_symlink("sub/link", "../../escaped.txt");
+        let err = unpack_oci_layer(&deep, &tmp.path().join("stage-deep")).unwrap_err();
+        assert!(err.to_string().contains("escapes"), "{err}");
+        assert!(!outside.exists());
+    }
+
+    fn ustar_file(name: &str, contents: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", contents.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        let checksum = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum.as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(contents);
+        let pad = (512 - (contents.len() % 512)) % 512;
+        out.extend(std::iter::repeat_n(0, pad));
+        out.extend(std::iter::repeat_n(0, 1024));
+        out
+    }
+
+    fn ustar_symlink(name: &str, target: &str) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000777\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(b"00000000000\0");
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'2';
+        let target_bytes = target.as_bytes();
+        header[157..157 + target_bytes.len()].copy_from_slice(target_bytes);
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        let checksum = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum.as_bytes());
+        let mut out = header.to_vec();
+        out.extend(std::iter::repeat_n(0, 1024));
+        out
     }
 }
 

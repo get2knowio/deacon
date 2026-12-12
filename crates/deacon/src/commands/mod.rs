@@ -13,6 +13,7 @@ pub mod run_user_commands;
 pub mod set_up;
 pub mod shared;
 pub mod templates;
+pub mod trust;
 pub mod up;
 pub mod upgrade;
 

@@ -519,7 +519,7 @@ All Docker functionality is available when Docker is installed and running. If t
 
 ## Workspace Trust
 
-`deacon up` runs `initializeCommand` and any custom dotfiles install command on the **host** — outside the container sandbox. To prevent arbitrary host-side execution when cloning hostile repos, deacon gates these hooks behind a workspace-trust check that fails closed by default.
+`deacon up` runs `initializeCommand` on the **host** — outside the container sandbox. Dotfiles installation runs **inside the container**, not as a host shell. To prevent arbitrary host-side execution when cloning hostile repos, deacon gates `initializeCommand` behind a workspace-trust check that fails closed by default.
 
 ```bash
 # Untrusted workspaces error out:
@@ -530,14 +530,18 @@ Error: workspace is not trusted: /path/to/workspace
 # Opt in for this run only:
 deacon --trust-workspace up
 
-# Opt in and remember (persisted to ~/.local/share/deacon/trusted_workspaces.json):
+# Opt in and remember (persisted to ~/.deacon/trusted_workspaces.json):
 deacon --trust-workspace-persist up
+
+# See what is persisted, and forget one workspace:
+deacon trust list
+deacon trust revoke /path/to/workspace
 
 # CI fail-closed mode — never auto-trust, error immediately on first untrusted run:
 DEACON_NO_PROMPT=1 deacon up
 ```
 
-The check only fires when host-side hooks are actually configured. Containers without `initializeCommand` or a host-side dotfiles install are unaffected. See [SECURITY.md](./SECURITY.md#workspace-trust-model-host-side-lifecycle-hooks) for the full threat model.
+The check only fires when a host-side `initializeCommand` is configured. Trusting a workspace authorizes that host hook only; it is not a sandbox against privileged mounts, capabilities, or third-party Features. See [SECURITY.md](./SECURITY.md#workspace-trust-model-host-side-lifecycle-hooks) for the full threat model.
 
 ### Refusing Features
 

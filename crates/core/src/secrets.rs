@@ -217,6 +217,19 @@ impl SecretsCollection {
         &self.redaction_registry
     }
 
+    /// Copy secret values into `registry`.
+    ///
+    /// Loading a secrets file fills this collection's private registry only.
+    /// Host logs and command output redact against the process registry the
+    /// caller passes here (the global registry on `up`). `load_from_files`
+    /// does not publish on its own, so a command that echoes substituted
+    /// values (`read-configuration`) is unchanged unless it opts in.
+    pub fn register_into(&self, registry: &SecretRegistry) {
+        for value in self.secrets.values() {
+            registry.add_secret(value);
+        }
+    }
+
     /// Check if the collection is empty
     pub fn is_empty(&self) -> bool {
         self.secrets.is_empty()
@@ -242,6 +255,7 @@ impl Default for SecretsCollection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::redaction::SecretRegistry;
     use std::fs;
     use tempfile::TempDir;
 
@@ -411,6 +425,24 @@ KEY3=value3
         let redacted = registry.redact_text("Found very-secret-value in logs");
         assert!(redacted.contains("****"));
         assert!(!redacted.contains("very-secret-value"));
+        Ok(())
+    }
+
+    #[test]
+    fn register_into_publishes_to_the_caller_registry_only() -> Result<()> {
+        let temp_dir = TempDir::new().unwrap();
+        let secrets_file = temp_dir.path().join("secrets.env");
+        let token = "synthetic-up-secret-019abcdef";
+        fs::write(&secrets_file, format!("TOKEN={token}\n")).unwrap();
+
+        let collection = SecretsCollection::load_from_files(&[secrets_file])?;
+        let target = SecretRegistry::new();
+        // Not published until the caller asks.
+        assert!(target.redact_text(token).contains(token));
+        collection.register_into(&target);
+        let redacted = target.redact_text(&format!("leak={token}"));
+        assert!(redacted.contains("****"));
+        assert!(!redacted.contains(token));
         Ok(())
     }
 }

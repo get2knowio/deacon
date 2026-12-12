@@ -146,6 +146,11 @@ impl RegistryAuth {
                         if let Ok(auth_str) = String::from_utf8(decoded) {
                             if let Some((username, password)) = auth_str.split_once(':') {
                                 debug!("Loaded Docker config auth for registry: {}", registry);
+                                // The raw `auth` field is the credential in base64.
+                                // Redacting only the decoded password leaves that
+                                // encoding visible if a log quotes the config entry.
+                                redaction::add_global_secret(&auth_string);
+                                redaction::add_global_secret(password);
                                 self.set_credentials(
                                     registry,
                                     RegistryCredentials::Basic {
@@ -163,6 +168,7 @@ impl RegistryAuth {
                         "Loaded Docker config username/password for registry: {}",
                         registry
                     );
+                    redaction::add_global_secret(&password);
                     self.set_credentials(
                         registry,
                         RegistryCredentials::Basic { username, password },
@@ -193,4 +199,69 @@ struct DockerConfigAuth {
 #[derive(Debug, Deserialize)]
 struct DockerConfig {
     auths: Option<HashMap<String, DockerConfigAuth>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::redaction::global_registry;
+
+    #[test]
+    fn load_from_env_registers_token_for_redaction() {
+        let token = "synthetic-registry-token-019abcdef";
+        temp_env::with_vars(
+            [
+                ("DEACON_REGISTRY_TOKEN", Some(token)),
+                ("DEACON_REGISTRY_USER", None::<&str>),
+                ("DEACON_REGISTRY_PASS", None::<&str>),
+            ],
+            || {
+                let mut auth = RegistryAuth::new();
+                auth.load_from_env().expect("env auth should load");
+                let redacted = global_registry().redact_text(&format!("tok={token}"));
+                assert!(redacted.contains("****"), "{redacted}");
+                assert!(!redacted.contains(token), "{redacted}");
+            },
+        );
+    }
+
+    #[test]
+    fn load_from_env_registers_password_for_redaction() {
+        let password = "synthetic-registry-pass-019wxyz";
+        temp_env::with_vars(
+            [
+                ("DEACON_REGISTRY_TOKEN", None::<&str>),
+                ("DEACON_REGISTRY_USER", Some("env-user")),
+                ("DEACON_REGISTRY_PASS", Some(password)),
+            ],
+            || {
+                let mut auth = RegistryAuth::new();
+                auth.load_from_env().expect("env auth should load");
+                let redacted = global_registry().redact_text(&format!("pw={password}"));
+                assert!(redacted.contains("****"), "{redacted}");
+                assert!(!redacted.contains(password), "{redacted}");
+            },
+        );
+    }
+
+    #[test]
+    fn load_from_docker_config_registers_password_for_redaction() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let password = "synthetic-docker-config-pass-019xyz";
+        std::fs::create_dir(dir.path().join(".docker")).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(format!("user:{password}"));
+        std::fs::write(
+            dir.path().join(".docker").join("config.json"),
+            format!(r#"{{"auths":{{"example.test":{{"auth":"{encoded}"}}}}}}"#),
+        )
+        .unwrap();
+        let home = dir.path().to_str().unwrap();
+        temp_env::with_vars([("HOME", Some(home)), ("USERPROFILE", Some(home))], || {
+            let mut auth = RegistryAuth::new();
+            auth.load_from_docker_config()
+                .expect("docker config should load");
+            let redacted = global_registry().redact_text(password);
+            assert_eq!(redacted, "****");
+        });
+    }
 }

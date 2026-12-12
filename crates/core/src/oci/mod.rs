@@ -2,7 +2,9 @@
 //!
 //! This module implements OCI registry v2 support with authentication for fetching
 //! and installing DevContainer features. It supports authentication via environment
-//! variables, Docker credential helpers, custom CA certificates, and proxy configuration.
+//! variables, Docker `config.json` `auths` entries (credential helpers and
+//! `credsStore` are not implemented), custom CA certificates, and the process
+//! proxy environment.
 //!
 //! ## Core Capabilities
 //!

@@ -263,6 +263,18 @@ pub fn discover_corporate_set(activation: &HostCaActivation) -> Result<Corporate
 /// Read + validate an explicit PEM bundle, failing fast with the path + reason
 /// when it is unreadable or does not parse as PEM certificates (FR-005, SC-008).
 pub fn validate_explicit_bundle(path: &std::path::Path) -> Result<CorporateCaSet> {
+    // Relative paths are CWD-dependent and are not a stable machine-owner
+    // setting. Reject them before the read so the failure names the path
+    // rather than whatever file happens to be in the current directory.
+    if !path.is_absolute() {
+        return Err(DeaconError::Internal(InternalError::Generic {
+            message: format!(
+                "Host-CA bundle path must be absolute, got {}",
+                path.display()
+            ),
+        }));
+    }
+
     let bytes = std::fs::read(path).map_err(|e| {
         DeaconError::Internal(InternalError::Generic {
             message: format!("Failed to read host-CA bundle at {}: {}", path.display(), e),
@@ -449,6 +461,15 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("/nonexistent/path/to/bundle.pem"));
         assert!(msg.to_lowercase().contains("read"));
+    }
+
+    #[test]
+    fn explicit_bundle_relative_path_is_rejected() {
+        let err =
+            validate_explicit_bundle(std::path::Path::new("relative/bundle.pem")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("absolute"), "{msg}");
+        assert!(msg.contains("relative/bundle.pem"), "{msg}");
     }
 
     #[test]
