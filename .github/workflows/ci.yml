@@ -24,7 +24,8 @@ jobs:
     - name: Install cargo-deny
       uses: taiki-e/install-action@v2
       with:
-        tool: cargo-deny
+        # Pin deliberately; bump in lockstep with release.yml verify.
+        tool: cargo-deny@0.22.3
 
     - name: Run cargo deny
       run: cargo deny check

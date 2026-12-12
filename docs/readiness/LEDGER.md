@@ -71,7 +71,12 @@ dependencies of the shipped `deacon` / `deacon-core`, none dev-only):
 - No advisory ignores and no `yanked` downgrade were introduced.
 
 Verification evidence (environment: Linux x86_64 dev VM, rustc 1.100.1 stable, cargo-deny 0.22.3;
-MSRV leg rustc 1.95.0). Working tree on top of base `18fe9e9`; **commit SHA:** `dd31e21c22b908828d623e00b439f01ca0ee3291`.
+MSRV leg rustc 1.95.0). Working tree on top of base `18fe9e9`.
+
+**Commit SHA:** pending the squash-merge commit on `main` (PR branch tip at review time was
+`9fce5f4c54e9287f695de4fe865c0d499151848a` on `cursor/018-release-baseline-cdb2`; that SHA will
+not survive squash merge + branch deletion — update this field and the Task 01 / 28 / G01
+Commit/tag cells to the merge commit after merge).
 
 | Check | Command | Result |
 |-------|---------|--------|
@@ -114,7 +119,7 @@ Full-suite failures on this VM (not introduced by the lockfile bump; no product 
 | Rationale | Minimal, lockfile-only, semver-compatible remediation with no behavior change; users of the Latest release have no fixed binary otherwise. Independent of the 1.0 timeline. |
 | Lock delta | `serde_json` 1.0.154→1.0.157; `serde`/`serde_core`/`serde_derive` 1.0.229→1.0.230; `pin-project-lite` 0.2.17→0.2.19 |
 | **publish_authorized** | **false** — tag creation, GitHub Release and any public advisory require explicit owner approval |
-| Owner steps (manual) | Recreate or cherry-pick the lockfile delta on a release branch from `v0.5.0`, bump crate versions in all four spots (see `CLAUDE.md` Release Process), re-run the verify list above, then the owner tags `v0.5.1` and decides on advisory text. |
+| Owner steps (manual) | Recreate or cherry-pick **both** the lockfile delta **and** the `release.yml` / `ci.yml` deny-gate changes (verify checkout ref + pinned `cargo-deny@0.22.3`) onto a release branch from `v0.5.0` (a lockfile-only cherry-pick would tag a tree whose `release.yml` still lacks `cargo deny check`). Bump crate versions in all four spots (see `CLAUDE.md` Release Process). Re-run the verify list above, and run `cargo deny check` by hand on the exact tagged tree before pushing the tag. Then the owner tags `v0.5.1` and decides on advisory text. |
 
 ## Security support policy reconciliation
 
@@ -124,8 +129,9 @@ Full-suite failures on this VM (not introduced by the lockfile bump; no product 
 |--------------|--------------------|
 | `main` | yes (active development) |
 | `1.0.x` | yes (once cut) |
-| Latest published `0.x` | yes — urgent security fixes only |
+| Latest published `0.x` (until `1.0.0`) | yes — urgent security fixes only |
 | Older, non-Latest `0.x` | no — upgrade to the Latest release |
+| Any `0.x` after `1.0.0` is published | no — upgrade to supported `1.0.x` |
 
 ## Platform matrix — **hypotheses, not verified**
 
@@ -202,7 +208,7 @@ filled when evidence exists. Batch = workstream that owns execution.
 
 | ID | Title | Pri | Batch | Status | Commit/tag | Command | Environment | Result | Links | Limitations / notes |
 |----|-------|-----|-------|--------|------------|---------|-------------|--------|-------|---------------------|
-| 01 | Remediate current dependency vulnerabilities (RUSTSEC-2026-0649/0650/0659; yanked pin-project-lite, serde, serde_core, serde_derive); assess v0.5.0 exposure and urgent patch need | P0 | 01 | in-review | `dd31e21c22b908828d623e00b439f01ca0ee3291` (on top of base `18fe9e9`) | `cargo deny check` (+ fmt, clippy `--all-features`, `cargo +1.95 check --locked`, `make test-nextest-fast`; see record above) | Linux x86_64 VM, rustc 1.100.1 / 1.95.0, cargo-deny 0.22.3 | pass | [CI failure](https://github.com/get2knowio/deacon/actions/runs/48904886457) | `verified` pending CI on the merged commit. `make test-nextest` is fail on this VM for 1 pre-existing auto-forward failure and 5 host-shell probe timeouts (see remediation record); not a dependency-gate failure. Patch decision GO `v0.5.1`, `publish_authorized=false` |
+| 01 | Remediate current dependency vulnerabilities (RUSTSEC-2026-0649/0650/0659; yanked pin-project-lite, serde, serde_core, serde_derive); assess v0.5.0 exposure and urgent patch need | P0 | 01 | in-review | pending squash-merge commit on `main` (PR tip was `9fce5f4`; see remediation record) | `cargo deny check` (+ fmt, clippy `--all-features`, MSRV locked, `make test-nextest-fast`; full suite separately) | Linux x86_64 VM, rustc 1.100.1 / 1.95.0, cargo-deny 0.22.3 | pass (deny/fmt/clippy/msrv/fast); fail (full nextest on this VM — 1 pre-existing + 5 timeouts, see record) | [CI failure](https://github.com/get2knowio/deacon/actions/runs/48904886457); [PR #810 CI green](https://github.com/get2knowio/deacon/pull/810) | `verified` pending merge commit + post-merge scheduled `security` green. Full-suite fail is pre-existing, not a dependency-gate failure. Patch decision GO `v0.5.1`, `publish_authorized=false` |
 | 02 | Audit workspace trust across initializeCommand, host hooks, dotfiles, extends, overlays, profiles and every invocation path; distinguish consent from sandboxing | P0 | 02 | not-started | | | | | | |
 | 03 | Audit secrets and credentials: OCI auth, lifecycle and BuildKit secrets, metadata, logs, JSON, files, doctor bundles; negative tests with synthetic secrets | P0 | 02 | not-started | | | | | | |
 | 04 | Harden installer: fail closed on missing checksum tools / malformed or mismatched digests, verify provenance, safe temp/extraction, atomic replacement, preserve previous binary on failure | P0 | 04 | not-started | | | | | | |
@@ -229,7 +235,7 @@ filled when evidence exists. Batch = workstream that owns execution.
 | 25 | Publish support tiers with test evidence; distinguish distribution targets and runtime-qualified combinations, limitations and prerequisites | P1 | 05 | not-started | | | | | | |
 | 26 | Qualify image, Dockerfile+Features, Compose+Features across supported Docker Engine/Desktop, OrbStack, rootless Podman/SELinux, remote contexts | P1 | 05 | not-started | | | | | [#30](https://github.com/get2knowio/deacon/issues/30) | |
 | 27 | Reconcile example inventory; complete or remove unfinished examples; self-cleaning canaries run on the actual release binary | P1 | 07 | not-started | | | | | [#74](https://github.com/get2knowio/deacon/issues/74) | |
-| 28 | Fix stale prerelease wording, hardcoded v0.2.0 latest URLs, Rust 1.82 badge vs 1.95 MSRV, oracle 0.87.0 vs actual pin, Windows Podman docs, Pages old RC, stale Notion and security policy; derive version facts | P1 | 07 | in-progress | `dd31e21c22b908828d623e00b439f01ca0ee3291` (SECURITY.md support-table reconciliation on this branch; remainder of task 28 not started) | | | | | `SECURITY.md` support table reconciled in batch 01; remainder not started |
+| 28 | Fix stale prerelease wording, hardcoded v0.2.0 latest URLs, Rust 1.82 badge vs 1.95 MSRV, oracle 0.87.0 vs actual pin, Windows Podman docs, Pages old RC, stale Notion and security policy; derive version facts | P1 | 07 | in-progress | pending squash-merge commit on `main` (SECURITY.md support-table reconciliation in PR #810; remainder of task 28 not started) | | | | [#810](https://github.com/get2knowio/deacon/pull/810) | `SECURITY.md` support table reconciled in batch 01 (Latest 0.x until 1.0.0); remainder not started |
 | 29 | Migration guide from @devcontainers/cli: flags, config, lockfiles, identity, trust, CI, known differences and switching back | P1 | 07 | not-started | | | | | | |
 | 30 | Generate command help/reference from Clap where practical; cover env flags, profile overlays, precedence, supported features and extensions | P1 | 07 | not-started | | | | | | |
 | 31 | Hangar-style repository governance: protected branches/tags, CI permissions, SHA-pinned actions, disclosure, contribution; audit tracked state/artifacts and history for accidental public content | P1 | 07 | not-started | | | | | | Rotate confirmed secrets via owner; no history rewrite without approval |
@@ -248,7 +254,7 @@ a claim that those tasks are complete.
 
 | ID | Gate | Related tasks | Status | Commit/tag | Command | Environment | Result | Links | Limitations / notes |
 |----|------|---------------|--------|------------|---------|-------------|--------|-------|---------------------|
-| G01 | Dependency CI failures resolved; affected releases assessed and urgent patch decision documented | 01 | in-review | `dd31e21c22b908828d623e00b439f01ca0ee3291` (on top of base `18fe9e9`) | `cargo deny check` (see remediation record) | Linux x86_64 VM, rustc 1.100.1 / 1.95.0, cargo-deny 0.22.3 | pass | [CI failure](https://github.com/get2knowio/deacon/actions/runs/48904886457) | Assessment + decision recorded (v0.5.0 affected; GO `v0.5.1`; `publish_authorized=false`). `verified` requires the CI `security` job green on the merged commit. Parity nightly success is not used as evidence. |
+| G01 | Dependency CI failures resolved; affected releases assessed and urgent patch decision documented | 01 | in-review | pending squash-merge commit on `main` (PR tip was `9fce5f4`) | `cargo deny check` (see remediation record) | Linux x86_64 VM, rustc 1.100.1 / 1.95.0, cargo-deny 0.22.3 | pass (deny gate + PR required CI); local full nextest fail pre-existing (see task 01) | [CI failure](https://github.com/get2knowio/deacon/actions/runs/48904886457); [PR #810](https://github.com/get2knowio/deacon/pull/810) | Assessment + decision recorded (v0.5.0 affected; GO `v0.5.1`; `publish_authorized=false`). `verified` requires post-merge `security` green. Parity nightly success is not used as evidence. |
 | G02 | Reference CLI and spec pins reviewed/reconciled, with explicit rationale | 06 | not-started | | | | | [#791](https://github.com/get2knowio/deacon/issues/791) | |
 | G03 | No unresolved critical/high-impact security or correctness issues affecting supported configurations | 02, 03, 07, 09, 11 | not-started | | | | | | |
 | G04 | Differential parity qualification passes against exact release; no unexplained or stale tolerances | 06, 07, 13 | not-started | | | | | | |

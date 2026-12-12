@@ -44,9 +44,9 @@
 
 ## Decision 5 — Support policy reconciliation
 
-**Decision**: Update `SECURITY.md` so **Latest published `0.x` receives urgent security fixes** (supported for security response), while older non-Latest `0.x` remain unsupported. `main` and future `1.0.x` remain supported as today.
+**Decision**: Update `SECURITY.md` so **Latest published `0.x` receives urgent security fixes** (supported for security response) **until `1.0.0` is published**, while older non-Latest `0.x` remain unsupported. Publishing the first stable `1.0.0` ends the `0.x` security-support window (pre-1.0 is not a long-term support line). `main` and future `1.0.x` remain supported as today.
 
-**Rationale**: Spec clarification session; contradicts neither consumer protection nor the intent that pre-1.0 is not a long-term support line.
+**Rationale**: Spec clarification session; review on #810 caught that ending support only on a newer `0.x` would leave Latest `0.x` supported forever after `1.0.0` if no `0.6` ever ships.
 
 ## Decision 6 — Readiness ledger location and depth
 
@@ -56,7 +56,7 @@
 
 ## Decision 7 — Minimal release-verify deny gate
 
-**Decision**: Add `cargo deny check` to `.github/workflows/release.yml` `verify` job (install cargo-deny like `ci.yml`). Optionally note deny in `make release-check` docs; full staged-release redesign is out of scope (batch 04).
+**Decision**: Add `cargo deny check` to `.github/workflows/release.yml` `verify` job (install cargo-deny like `ci.yml`, pinned). Checkout the same ref the build will use (`inputs.version` on dispatch, else the pushed tag). Optionally note deny in `make release-check` docs; full staged-release redesign, and adding MSRV + clippy `--all-features` to `release.yml` verify, are out of scope (batch 04) — see `tasks.md` Deferred Work.
 
 **Rationale**: Spec allows the minimal hook that prevents regressing on the next tag. `release.yml` today has no deny/MSRV steps — a tag can ship while daily CI security is red.
 

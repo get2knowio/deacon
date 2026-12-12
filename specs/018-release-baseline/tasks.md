@@ -132,8 +132,20 @@ US1 alone delivers the urgent security CI fix. US2/US3 complete the batch accept
 
 ---
 
+## Deferred Work
+
+- [ ] T028 [Deferral] Staged-release redesign (draft releases, atomic asset publish, no checksum clobber, Pages/tap coordination) per research.md Decision 7 and vision tasks 12 / batch 04
+  - **Decision**: Decision 7 — this batch only adds the minimal `cargo deny` release-verify hook
+  - **Rationale**: Full release-integrity plumbing is owned by batch 04; landing it here would expand scope past G01 remediation
+  - **Acceptance**: `release.yml` stages draft → complete assets/SBOMs/attestations → publish; no clobber of published assets; coordinated Pages/tap updates
+
+- [ ] T029 [Deferral] Add MSRV locked check and clippy `--all-features` to `release.yml` `verify` (plan.md Phase C / Decision 7 residual)
+  - **Decision**: Decision 7 deferred the non-deny verify gaps; `ci.yml` already covers MSRV and full-features clippy on PRs
+  - **Rationale**: Minimal deny hook was the batch-01 acceptance criterion; aligning release verify with CI lint/MSRV is batch 04 / task 13 execution
+  - **Acceptance**: `release.yml` `verify` runs the same MSRV `--locked` check and `clippy --all-targets --all-features -- -D warnings` as the PR CI lint/MSRV jobs
+
 ## Notes
 
 - Parent session owns git commit/push/PR after implement agent finishes.
 - Never publish/tag/contact users.
-- Deferred work → tracked issues or ledger `deferred` rows with owner approval — never silent TODOs in production code.
+- Deferred work → tracked issues or ledger `deferred` rows / this Deferred Work section with owner approval — never silent TODOs in production code.
