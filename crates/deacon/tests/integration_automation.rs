@@ -30,7 +30,9 @@ fn assert_single_error_json(stdout: &[u8]) -> Value {
 }
 
 #[test]
-fn read_configuration_invalid_config_is_json_on_stdout() {
+fn read_configuration_invalid_config_keeps_empty_stdout() {
+    // Live differential compares structured output against the reference, which
+    // does not emit a synthetic failure document on this path.
     let tmp = TempDir::new().unwrap();
     let workspace = tmp.path().join("ws");
     let config_dir = workspace.join(".devcontainer");
@@ -46,11 +48,10 @@ fn read_configuration_invalid_config_is_json_on_stdout() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert_single_error_json(&output.stdout);
-    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        !stdout.contains("INFO") && !stdout.contains("DEBUG"),
-        "logs must stay off stdout: {stdout}"
+        output.stdout.is_empty(),
+        "read-configuration failure must leave stdout empty: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
 
@@ -185,7 +186,6 @@ fn unknown_profile_failures_are_one_json_document() {
 
     for args in [
         vec!["up", "--workspace-folder"],
-        vec!["read-configuration", "--workspace-folder"],
         vec!["build", "--output-format", "json", "--workspace-folder"],
         vec!["outdated", "--output", "json", "--workspace-folder"],
     ] {
@@ -210,6 +210,28 @@ fn unknown_profile_failures_are_one_json_document() {
             args[0]
         );
     }
+
+    // read-configuration: same fail-closed profile reject, empty stdout (parity).
+    let rc = deacon()
+        .env("DEACON_NO_PROMPT", "1")
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["--docker-path", NO_RUNTIME, "--profile", "nope"])
+        .args(["read-configuration", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(!rc.status.success());
+    assert!(
+        rc.stdout.is_empty(),
+        "read-configuration profile failure must leave stdout empty: {}",
+        String::from_utf8_lossy(&rc.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&rc.stderr);
+    assert!(
+        stderr.contains("profile") || stderr.contains("Profile"),
+        "stderr: {stderr}"
+    );
 }
 
 #[test]

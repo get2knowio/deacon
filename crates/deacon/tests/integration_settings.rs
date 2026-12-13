@@ -6,7 +6,7 @@
 use assert_cmd::Command;
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use tempfile::TempDir;
 
@@ -15,6 +15,15 @@ fn deacon(user_data: &Path) -> Command {
     cmd.arg("--user-data-folder").arg(user_data);
     cmd.env_remove("DEACON_WORKSPACE_FOLDER");
     cmd
+}
+
+/// Platform-absolute path for settings validation (`Path::is_absolute`).
+fn absolute_overlay_path() -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(r"C:\deacon\overlay.json")
+    } else {
+        PathBuf::from("/etc/deacon/overlay.json")
+    }
 }
 
 #[test]
@@ -37,7 +46,12 @@ fn settings_round_trip_list_get_reset() {
         .success();
 
     deacon(&user_data)
-        .args(["settings", "set", "mergeConfig", "/etc/deacon/overlay.json"])
+        .args([
+            "settings",
+            "set",
+            "mergeConfig",
+            absolute_overlay_path().to_str().unwrap(),
+        ])
         .assert()
         .success();
 

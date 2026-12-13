@@ -2081,16 +2081,17 @@ impl Cli {
                 // to layer beneath any `--override-config`. The subcommand-local
                 // `--user-data-folder` (a compat shim) is honored, else the
                 // global one. Fails fast on an unknown/dangling profile.
-                let resolved_profile =
-                    match crate::commands::shared::profile::resolve_active_profile(
-                        user_data_folder
-                            .as_deref()
-                            .or(self.user_data_folder.as_deref()),
-                        self.profile.as_deref(),
-                    ) {
-                        Ok(resolved) => resolved,
-                        Err(err) => return fail_if_json(true, err),
-                    };
+                // Failures keep empty stdout (stderr diagnostics only): the
+                // reference CLI's `read-configuration` error path does not emit
+                // a synthetic `{"outcome":"error"}` document, and live
+                // differential cases compare structured output. Success remains
+                // one JSON configuration document.
+                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
+                    user_data_folder
+                        .as_deref()
+                        .or(self.user_data_folder.as_deref()),
+                    self.profile.as_deref(),
+                )?;
 
                 let args = ReadConfigurationArgs {
                     include_merged_configuration,
@@ -2116,13 +2117,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                 };
 
-                match execute_read_configuration(args, self.runtime.map(|r| r.into())).await {
-                    Ok(()) => Ok(()),
-                    Err(err) => {
-                        print_automation_json_error(&err);
-                        Err(err)
-                    }
-                }
+                execute_read_configuration(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::Config { command }) => {
                 use crate::commands::config::{ConfigArgs, execute_config};

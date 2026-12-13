@@ -1150,6 +1150,14 @@ mod tests {
         assert_eq!(resolved.host_ca.as_deref(), Some("auto"));
     }
 
+    fn absolute_test_path(leaf: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"C:\deacon").join(leaf)
+        } else {
+            PathBuf::from("/etc/deacon").join(leaf)
+        }
+    }
+
     #[test]
     fn save_round_trips_and_preserves_extra() {
         let tmp = TempDir::new().unwrap();
@@ -1157,11 +1165,12 @@ mod tests {
             tmp.path(),
             r#"{ "futureKey": 42, "profiles": { "dev": {} } }"#,
         );
+        let merge = absolute_test_path("merge.json");
         Settings::update(Some(tmp.path()), |settings| {
             settings.set_key("hostCa", "auto")?;
             settings.set_key("browser", "none")?;
             settings.set_key("defaultProfile", "dev")?;
-            settings.set_key("mergeConfig", "/etc/deacon/merge.json")?;
+            settings.set_key("mergeConfig", merge.to_str().unwrap())?;
             Ok(())
         })
         .unwrap();
@@ -1191,12 +1200,13 @@ mod tests {
         );
         settings.set_key("hostCa", "auto").unwrap();
         settings.set_key("browser", "none").unwrap();
-        settings
-            .set_key("mergeConfig", r#"["/a.json","/b.json"]"#)
-            .unwrap();
+        let a = absolute_test_path("a.json");
+        let b = absolute_test_path("b.json");
+        let merge_json = serde_json::json!([a.to_str().unwrap(), b.to_str().unwrap()]).to_string();
+        settings.set_key("mergeConfig", &merge_json).unwrap();
         assert_eq!(
             settings.merge_config.as_ref().unwrap().as_slice().as_ref(),
-            &[PathBuf::from("/a.json"), PathBuf::from("/b.json")]
+            &[a, b]
         );
     }
 

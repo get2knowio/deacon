@@ -14,7 +14,7 @@
 |---------|-----------|--------------|------------|
 | `up` | always | yes (`outcome` / error fields) | 1 on failure; trust deny fail-closed |
 | `build` | `--output-format json` | yes when JSON selected | 1 on failure |
-| `read-configuration` | always | yes | 1 on failure |
+| `read-configuration` | success always JSON | **no** synthetic failure document (empty stdout; stderr diagnostics) — matches reference / live differential | 1 on failure |
 | `run-user-commands` | always | yes | 1 on failure |
 | `outdated` | `--output json` | yes when JSON | 2 with `--fail-on-outdated` when outdated |
 | `trust check\|list\|revoke` | `--output json` | yes when JSON | non-zero on deny / missing revoke target |

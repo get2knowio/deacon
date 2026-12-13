@@ -191,11 +191,18 @@ fn forwarder_clean_drops_dead_markers_and_keeps_live_ones() {
         .success();
 
     assert!(!dead.exists());
-    assert!(live.exists(), "a live forwarder marker must be kept");
     let registry: Value =
         serde_json::from_str(&fs::read_to_string(user_data.join("forwarded_ports.json")).unwrap())
             .unwrap();
     let entries = registry["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0]["container_id"], "livecid");
+    // `pid_alive` is Unix-only; on Windows every pid is treated as dead (auto-forward
+    // itself is Unix-only), so the "live" marker is also pruned.
+    if cfg!(unix) {
+        assert!(live.exists(), "a live forwarder marker must be kept");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["container_id"], "livecid");
+    } else {
+        assert!(!live.exists());
+        assert!(entries.is_empty(), "entries: {entries:?}");
+    }
 }

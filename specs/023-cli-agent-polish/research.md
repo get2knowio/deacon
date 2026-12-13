@@ -19,7 +19,8 @@
 |---------|-------|------------|
 | `up` | Always JSON success+failure | Add hermetic/headless tests; improve trust-denied field clarity if missing |
 | `build` | JSON when `--output-format json` | Test failure JSON; document default text |
-| `read-configuration` / `run-user-commands` | Always JSON | Headless invalid-config tests |
+| `read-configuration` | Success JSON; **empty stdout on failure** (reference parity) | Restored after live-cert diverged on synthetic failure JSON |
+| `run-user-commands` | Always JSON incl. failure | Headless invalid-config tests |
 | `doctor` | `--json` | Keep flag; ensure failure still emits JSON when `--json` |
 | `trust` | `--output json` | Already solid; cite in inventory |
 | `outdated` | `--output json` | Cite; no redesign |
