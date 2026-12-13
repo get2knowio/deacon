@@ -18,8 +18,12 @@ uname -srm
 # Minimal image config
 WORKDIR=$(mktemp -d)
 mkdir -p "$WORKDIR/.devcontainer"
-printf '%s\n' '{ "name": "q", "image": "alpine:3.18", "workspaceFolder": "/workspace" }' \
-  > "$WORKDIR/.devcontainer/devcontainer.json"
+printf '%s\n' '{
+  "name": "q",
+  "image": "alpine:3.18",
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind"
+}' > "$WORKDIR/.devcontainer/devcontainer.json"
 "$BIN" up --workspace-folder "$WORKDIR" --trust-workspace --remove-existing-container
 "$BIN" exec --workspace-folder "$WORKDIR" -- true
 # Plain `down` only stops. `--remove` deletes the container this run created.

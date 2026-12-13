@@ -14,20 +14,25 @@
 #
 # `down` is always `--remove`. Plain `down` only stops: the container (and,
 # for Compose, the project network) would stay behind. `--remove` does not
-# delete named volumes, and it does not delete images the build created.
+# delete named volumes. Helper-owned intermediate images (`deacon-build:`,
+# `deacon-devcontainer-features:`) are removed explicitly — there is no prune.
 #
 # Usage:
 #   scripts/qualify/run-shapes.sh --runtime docker --bin /path/to/deacon
 #   scripts/qualify/run-shapes.sh --runtime podman --bin /path/to/deacon
 set -euo pipefail
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=scripts/qualify/common.sh
+source "$SCRIPT_DIR/common.sh"
+
 usage() {
   cat <<'EOF'
 Usage: scripts/qualify/run-shapes.sh --runtime docker|podman --bin PATH
 
 Runs image, Dockerfile+Features, and Compose+Features. Removes each
-workspace's containers with `down --remove` (plain `down` only stops) and
-deletes the temp directory.
+workspace's containers with `down --remove` (plain `down` only stops),
+removes helper-owned feature/build image tags, and deletes the temp dir.
 
 Exit 2, JSON result NOT-RUN: the runtime or binary cannot be used, or the
 only gap is a missing prerequisite (Podman API socket) and no shape command
@@ -42,7 +47,7 @@ EOF
 }
 
 RUNTIME=""
-BIN=""
+BIN_RAW=""
 require_value() {
   if [[ $# -lt 2 || -z "${2:-}" ]]; then
     echo "missing value for $1" >&2
@@ -60,7 +65,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --bin)
       require_value "$@"
-      BIN="$2"
+      BIN_RAW="$2"
       shift 2
       ;;
     -h|--help)
@@ -75,7 +80,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$RUNTIME" || -z "$BIN" ]]; then
+if [[ -z "$RUNTIME" || -z "$BIN_RAW" ]]; then
   usage >&2
   exit 2
 fi
@@ -87,26 +92,38 @@ fi
 DATE_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 HOST_UNAME="$(uname -srm)"
 ROOT=""
+BIN=""
+START_DIGEST=""
+declare -a CLEANUP_ERRORS=()
 
 emit_json() {
   # Args: top_result cause image_result image_cause docker_result docker_cause compose_result compose_cause
+  local cleanup_json=""
+  if ((${#CLEANUP_ERRORS[@]} > 0)); then
+    cleanup_json=$(printf '%s\n' "${CLEANUP_ERRORS[@]}" | python3 -c 'import json,sys; print(json.dumps([l.rstrip("\n") for l in sys.stdin if l.strip()]))')
+  else
+    cleanup_json="[]"
+  fi
   DATE_ISO="$DATE_ISO" HOST_UNAME="$HOST_UNAME" RUNTIME="$RUNTIME" BIN="$BIN" \
+    BIN_SHA256="${START_DIGEST:-}" CLEANUP_JSON="$cleanup_json" \
     TOP_RESULT="$1" TOP_CAUSE="$2" \
     IMAGE_RESULT="$3" IMAGE_CAUSE="$4" \
     DOCKERFILE_RESULT="$5" DOCKERFILE_CAUSE="$6" \
     COMPOSE_RESULT="$7" COMPOSE_CAUSE="$8" \
     python3 - <<'PY'
-import json, os, hashlib, subprocess
+import json, os, subprocess
 bin_path = os.environ["BIN"]
-digest = None
+digest = os.environ.get("BIN_SHA256") or None
 version = None
 runtime_version = None
-if os.path.isfile(bin_path):
+if digest is None and os.path.isfile(bin_path):
+    import hashlib
     h = hashlib.sha256()
     with open(bin_path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     digest = h.hexdigest()
+if os.path.isfile(bin_path):
     try:
         version = subprocess.check_output([bin_path, "--version"], text=True, stderr=subprocess.STDOUT).strip()
     except Exception as exc:
@@ -126,6 +143,7 @@ doc = {
     "binary_sha256": digest,
     "result": os.environ["TOP_RESULT"],
     "cause": os.environ["TOP_CAUSE"] or None,
+    "cleanup_errors": json.loads(os.environ["CLEANUP_JSON"]),
     "shapes": [
         {"id": "image", "result": os.environ["IMAGE_RESULT"], "cause": os.environ["IMAGE_CAUSE"] or None},
         {"id": "dockerfile+features", "result": os.environ["DOCKERFILE_RESULT"], "cause": os.environ["DOCKERFILE_CAUSE"] or None},
@@ -143,12 +161,18 @@ not_run() {
   exit 2
 }
 
+BIN=$(resolve_bin_to_absolute "$BIN_RAW") || not_run "could not resolve binary path: $BIN_RAW"
 if [[ ! -f "$BIN" ]]; then
   not_run "binary not found: $BIN"
 fi
 if [[ ! -x "$BIN" ]]; then
   not_run "binary is not executable: $BIN"
 fi
+if ! assert_deacon_binary "$BIN"; then
+  not_run "binary failed deacon identification (see stderr)"
+fi
+START_DIGEST=$(sha256_file "$BIN")
+
 if ! command -v "$RUNTIME" >/dev/null 2>&1; then
   not_run "no '$RUNTIME' on PATH (container runtime unavailable)"
 fi
@@ -167,15 +191,46 @@ fi
 
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/deacon-qualify.XXXXXX")"
 
+is_helper_owned_ref() {
+  case "$1" in
+    deacon-build:* | deacon-devcontainer-features:*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+list_helper_image_refs() {
+  "$RUNTIME" image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
+    | grep -E '^(deacon-build|deacon-devcontainer-features):' \
+    | sort -u || true
+}
+
+remove_image_refs() {
+  local ref
+  for ref in "$@"; do
+    [[ -z "$ref" || "$ref" == "<none>:<none>" ]] && continue
+    if ! "$RUNTIME" image rm -f "$ref" >/dev/null 2>&1; then
+      CLEANUP_ERRORS+=("image rm failed for $ref")
+    fi
+  done
+}
+
 # Called from the EXIT trap. Shellcheck cannot see that invocation.
 # shellcheck disable=SC2317
 down_workspace() {
   local ws="$1"
-  # `--remove`: plain `down` stops and leaves the container (Compose also
-  # leaves the project network). Named volumes are not deleted.
-  if [[ -d "$ws" && -x "$BIN" ]]; then
+  if [[ -d "$ws" && -n "$BIN" && -x "$BIN" ]]; then
     "$BIN" --runtime "$RUNTIME" down --workspace-folder "$ws" --remove >/dev/null 2>&1 || true
   fi
+}
+
+declare -a TRAP_OWNED_REFS=()
+
+remove_image_refs_quiet() {
+  local ref
+  for ref in "$@"; do
+    [[ -z "$ref" || "$ref" == "<none>:<none>" ]] && continue
+    "$RUNTIME" image rm -f "$ref" >/dev/null 2>&1 || true
+  done
 }
 
 # Called from the EXIT trap (and from INT/TERM via exit).
@@ -187,6 +242,7 @@ cleanup() {
     down_workspace "$ROOT/image"
     down_workspace "$ROOT/dockerfile"
     down_workspace "$ROOT/compose"
+    remove_image_refs_quiet "${TRAP_OWNED_REFS[@]}"
     rm -rf "$ROOT" || true
   fi
   exit "$status"
@@ -215,9 +271,6 @@ EOF
   chmod 755 "$dest/hello-feature/install.sh"
 }
 
-# Last lines of a shape log. Python, not `tail | head`, so `pipefail` cannot
-# turn SIGPIPE into a shape-result failure, and the trim is the same on
-# Linux and macOS.
 capture_tail() {
   local log="$1"
   if [[ -f "$log" ]]; then
@@ -242,28 +295,124 @@ fail_shape() {
   fi
 }
 
+extract_container_id_from_log() {
+  local log="$1"
+  python3 -c 'import json, pathlib, sys
+
+def extract_json(text: str):
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("{") and t.endswith("}"):
+            try:
+                return json.loads(t)
+            except json.JSONDecodeError:
+                pass
+    lines = text.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip().startswith("{"):
+            blob = "\n".join(lines[i:])
+            try:
+                return json.loads(blob)
+            except json.JSONDecodeError:
+                continue
+    raise SystemExit(1)
+
+text = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+obj = extract_json(text)
+if obj.get("outcome") != "success":
+    raise SystemExit(2)
+cid = obj.get("containerId") or ""
+if not str(cid).strip():
+    raise SystemExit(3)
+print(cid)' "$log"
+}
+
 run_shape() {
   # $1 name, $2 workspace. Returns 0 on success. Logs beside the workspace.
   local name="$1"
   local ws="$2"
   local log="$ROOT/${name}.log"
+  local -a owned_refs=()
+  local tags_before tags_after ref cid img marker
+
+  collect_owned_refs_after_up() {
+    cid=$(extract_container_id_from_log "$log" 2>/dev/null || true)
+    if [[ -n "${cid:-}" ]]; then
+      img=$("$RUNTIME" inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)
+      if [[ -n "$img" ]] && is_helper_owned_ref "$img"; then
+        owned_refs+=("$img")
+      fi
+    fi
+    tags_after=$(list_helper_image_refs)
+    while IFS= read -r ref; do
+      [[ -z "$ref" ]] && continue
+      owned_refs+=("$ref")
+    done < <(comm -13 <(printf '%s\n' "$tags_before") <(printf '%s\n' "$tags_after"))
+  }
+
+  shape_abort() {
+    collect_owned_refs_after_up
+    "$BIN" --runtime "$RUNTIME" down --workspace-folder "$ws" --remove >>"$log" 2>&1 || true
+    if ((${#owned_refs[@]} > 0)); then
+      mapfile -t owned_refs < <(printf '%s\n' "${owned_refs[@]}" | sort -u)
+      remove_image_refs "${owned_refs[@]}"
+      TRAP_OWNED_REFS+=("${owned_refs[@]}")
+    fi
+  }
+
+  tags_before=$(list_helper_image_refs)
+
   if ! "$BIN" --runtime "$RUNTIME" up --workspace-folder "$ws" --trust-workspace --remove-existing-container >"$log" 2>&1; then
     echo "qualify: up exited non-zero" >>"$log"
+    "$BIN" --runtime "$RUNTIME" down --workspace-folder "$ws" --remove >>"$log" 2>&1 || true
     return 1
   fi
+
+  if ! extract_container_id_from_log "$log" >/dev/null; then
+    echo "qualify: up JSON missing outcome=success or containerId" >>"$log"
+    shape_abort
+    return 1
+  fi
+
+  collect_owned_refs_after_up
+
+  if ! "$BIN" --runtime "$RUNTIME" exec --workspace-folder "$ws" -- test -d /workspace >>"$log" 2>&1; then
+    echo "qualify: workspace folder /workspace not present (workspaceMount?)" >>"$log"
+    shape_abort
+    return 1
+  fi
+
   if ! "$BIN" --runtime "$RUNTIME" exec --workspace-folder "$ws" -- true >>"$log" 2>&1; then
     echo "qualify: exec exited non-zero" >>"$log"
+    shape_abort
     return 1
   fi
+
   if [[ "$name" != "image" ]]; then
-    if ! "$BIN" --runtime "$RUNTIME" exec --workspace-folder "$ws" -- cat /usr/local/share/deacon-qualify/marker >>"$log" 2>&1; then
+    marker=$("$BIN" --runtime "$RUNTIME" exec --workspace-folder "$ws" -- cat /usr/local/share/deacon-qualify/marker 2>>"$log") || {
       echo "qualify: feature marker missing" >>"$log"
+      shape_abort
+      return 1
+    }
+    marker=${marker//$'\r'/}
+    marker=${marker//$'\n'/}
+    if [[ "$marker" != "qualify-marker" ]]; then
+      echo "qualify: feature marker content mismatch (got: ${marker})" >>"$log"
+      shape_abort
       return 1
     fi
   fi
+
   if ! "$BIN" --runtime "$RUNTIME" down --workspace-folder "$ws" --remove >>"$log" 2>&1; then
     echo "qualify: down --remove exited non-zero" >>"$log"
+    shape_abort
     return 1
+  fi
+
+  if ((${#owned_refs[@]} > 0)); then
+    mapfile -t owned_refs < <(printf '%s\n' "${owned_refs[@]}" | sort -u)
+    remove_image_refs "${owned_refs[@]}"
+    TRAP_OWNED_REFS+=("${owned_refs[@]}")
   fi
   return 0
 }
@@ -274,6 +423,7 @@ cat >"$ROOT/image/.devcontainer/devcontainer.json" <<'EOF'
   "name": "qualify-image",
   "image": "alpine:3.18",
   "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
   "overrideCommand": true
 }
 EOF
@@ -288,6 +438,7 @@ cat >"$ROOT/dockerfile/.devcontainer/devcontainer.json" <<'EOF'
   "name": "qualify-dockerfile",
   "build": { "dockerfile": "Dockerfile" },
   "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
   "overrideCommand": true,
   "features": { "./hello-feature": {} }
 }
@@ -304,6 +455,8 @@ services:
       context: .
       dockerfile: Dockerfile
     command: sleep infinity
+    volumes:
+      - ../:/workspace
 EOF
 write_local_feature "$ROOT/compose/.devcontainer"
 cat >"$ROOT/compose/.devcontainer/devcontainer.json" <<'EOF'
@@ -347,6 +500,19 @@ elif run_shape compose "$ROOT/compose"; then
 else
   COMPOSE_CAUSE="$(fail_shape compose "$ROOT/compose.log")"
   SHAPE_FAIL=1
+fi
+
+END_DIGEST=$(sha256_file "$BIN")
+if [[ "$END_DIGEST" != "$START_DIGEST" ]]; then
+  emit_json "fail" "binary sha256 changed during qualification run" \
+    "$IMAGE_RESULT" "$IMAGE_CAUSE" "$DOCKERFILE_RESULT" "$DOCKERFILE_CAUSE" \
+    "$COMPOSE_RESULT" "$COMPOSE_CAUSE"
+  exit 1
+fi
+
+if ((${#CLEANUP_ERRORS[@]} > 0)); then
+  printf 'cleanup warnings:\n' >&2
+  printf '  %s\n' "${CLEANUP_ERRORS[@]}" >&2
 fi
 
 if [[ "$SHAPE_FAIL" -eq 0 && "$PREREQ_GAP" -eq 0 ]]; then

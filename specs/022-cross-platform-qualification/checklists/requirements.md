@@ -16,7 +16,7 @@
 | FR-012 | Remo record | T022–T024 | met as NOT-RUN/blocker — pin checked; live surfaces not run; no Remo spec copy |
 | FR-013 | Bug→scenario before fix | T012–T014 notes | met — no product defect reproduced (runtime absent); no Rust change |
 | FR-014 | No unauthorized publish | T029 | met — no tag, no release, no Remo announcement |
-| FR-015 | Qualify scripts cleanup | T007 | met — `scripts/qualify/run-shapes.sh` traps `down --remove` (plain `down` only stops) and removes the temp dir; missing runtime exits 2 with JSON `NOT-RUN` and creates nothing; a Podman socket gap with no failed command is top-level `NOT-RUN` (exit 2), not a product fail |
+| FR-015 | Qualify scripts cleanup | T007 | met — `scripts/qualify/run-shapes.sh` traps `down --remove`, removes helper-owned `deacon-build:` / `deacon-devcontainer-features:` tags (no prune), reports `cleanup_errors` in JSON; missing runtime exits 2 `NOT-RUN` |
 | SC-001 | Primary cells complete | T009, T012–T015 | met — every primary cell is NOT-RUN with a cause; none empty |
 | SC-002 | Supported⇒pass mapping | T017–T018 | met — supported claims removed; allowed tiers are unverified or preview |
 | SC-003 | Win Podman / GPU honesty | T011, T019 | met — preview and unsupported, including in README |
