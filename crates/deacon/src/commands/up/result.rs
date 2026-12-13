@@ -288,6 +288,22 @@ impl UpResult {
         }
     }
 
+    /// Pretty-print this result after redacting every string in the JSON tree.
+    ///
+    /// Serializing first and then scanning the text misses a secret that
+    /// contains `"`, `\`, or a newline: those bytes are escaped in the JSON
+    /// document, and parsing the document recovers the original secret.
+    /// [`deacon_core::redaction::redact_json_if_enabled`] runs on the value
+    /// tree, then the redacted tree is pretty-printed.
+    pub fn to_redacted_pretty_json(
+        &self,
+        redaction: &deacon_core::redaction::RedactionConfig,
+    ) -> Result<String> {
+        let mut value = serde_json::to_value(self)?;
+        deacon_core::redaction::redact_json_if_enabled(&mut value, redaction);
+        Ok(serde_json::to_string_pretty(&value)?)
+    }
+
     /// Check if this is a success result
     #[allow(dead_code)] // TODO: Helper method for future use
     pub fn is_success(&self) -> bool {
@@ -466,4 +482,109 @@ pub struct UpContainerInfo {
     /// Subject DNs of corporate CAs injected into the container (016). Empty
     /// when injection was off or yielded zero certs.
     pub injected_ca_subjects: Vec<String>,
+}
+
+#[cfg(test)]
+mod redacted_json_tests {
+    use super::*;
+    use deacon_core::redaction::{RedactionConfig, SecretRegistry};
+
+    /// Quote, backslash, and newline: long enough to register, and not a
+    /// contiguous substring of its own JSON encoding.
+    fn escaped_secret() -> &'static str {
+        "p@ss\"word\\with\nnewlineXX"
+    }
+
+    fn registry_config(secret: &str) -> RedactionConfig {
+        let registry = SecretRegistry::new();
+        registry.add_secret(secret);
+        RedactionConfig::with_custom_registry(registry)
+    }
+
+    fn collect_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => out.push(text.clone()),
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect_strings(item, out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    out.push(key.clone());
+                    collect_strings(child, out);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+
+    fn assert_emitted_json_hides_secret(result: &UpResult, secret: &str) {
+        assert!(secret.contains('"') && secret.contains('\\') && secret.contains('\n'));
+        let config = registry_config(secret);
+
+        // Scanning the serialized text does not see the secret: JSON escaping
+        // breaks the substring, and parsing brings the original string back.
+        let raw = serde_json::to_string_pretty(result).unwrap();
+        let scanned = deacon_core::redaction::redact_if_enabled(&raw, &config);
+        let scanned_parsed: serde_json::Value = serde_json::from_str(&scanned).unwrap();
+        let mut scanned_leaves = Vec::new();
+        collect_strings(&scanned_parsed, &mut scanned_leaves);
+        assert!(
+            scanned_leaves.iter().any(|s| s.contains(secret)),
+            "fixture no longer shows the escaped-secret gap: {scanned_leaves:?}"
+        );
+
+        let json = result.to_redacted_pretty_json(&config).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut leaves = Vec::new();
+        collect_strings(&parsed, &mut leaves);
+        assert!(
+            leaves.iter().all(|s| !s.contains(secret)),
+            "secret recovered from a parsed JSON string: {leaves:?}\n{json}"
+        );
+        assert!(
+            leaves.iter().any(|s| s.contains("****")),
+            "redaction placeholder missing: {leaves:?}"
+        );
+    }
+
+    #[test]
+    fn up_json_success_redacts_escaped_secret_in_configuration_and_env() {
+        let secret = escaped_secret();
+        let mut configuration = serde_json::json!({
+            "remoteEnv": {
+                "TOKEN": secret,
+                "NOTE": format!("prefix {secret} suffix"),
+            },
+            "containerEnv": {
+                "FLAGS": [secret, "plain-value"]
+            }
+        });
+        configuration["remoteEnv"][secret] = serde_json::Value::String("kept".to_string());
+
+        let mut env = HashMap::new();
+        env.insert("MY_SECRET".to_string(), secret.to_string());
+
+        let result = UpResult::success(
+            "container-1".to_string(),
+            "dev".to_string(),
+            "/workspaces/demo".to_string(),
+        )
+        .with_configuration(configuration)
+        .with_effective_env(env);
+
+        assert_emitted_json_hides_secret(&result, secret);
+    }
+
+    #[test]
+    fn up_json_error_redacts_escaped_secret() {
+        let secret = escaped_secret();
+        let result = UpResult::error(
+            format!("up failed ({secret})"),
+            format!("command quoted the secret:\n{secret}"),
+        );
+        assert_emitted_json_hides_secret(&result, secret);
+    }
 }

@@ -1717,11 +1717,11 @@ impl Cli {
                         result =
                             result.with_injected_ca_subjects(container_info.injected_ca_subjects);
 
-                        // Emit JSON to stdout. Error text can quote a command
-                        // or env value that contains a registered secret.
-                        let json = serde_json::to_string_pretty(&result)?;
-                        let json =
-                            deacon_core::redaction::redact_if_enabled(&json, &redaction_config);
+                        // Emit JSON to stdout. Redact the value tree before
+                        // serialization so a secret containing quotes,
+                        // backslashes, or newlines is not hidden by JSON
+                        // escaping and then recovered by a parser.
+                        let json = result.to_redacted_pretty_json(&redaction_config)?;
                         println!("{json}");
                         Ok(())
                     }
@@ -1729,10 +1729,8 @@ impl Cli {
                         // Map error to standardized JSON result
                         let result = crate::commands::UpResult::from_error(e);
 
-                        // Emit JSON to stdout
-                        let json = serde_json::to_string_pretty(&result)?;
-                        let json =
-                            deacon_core::redaction::redact_if_enabled(&json, &redaction_config);
+                        // Same value-tree redaction as the success path.
+                        let json = result.to_redacted_pretty_json(&redaction_config)?;
                         println!("{json}");
 
                         // Extract message and description for exit error

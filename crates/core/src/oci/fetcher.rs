@@ -171,12 +171,42 @@ fn hardlink_target_escapes(target: &Path) -> bool {
     relative_target_escapes(0, target)
 }
 
+/// Unpack one already-checked archive member into `dest`.
+///
+/// `unpack_in` returns `Ok(false)` when it skips a `..` member instead of
+/// failing. A skip we did not already reject would install a partial tree.
+fn unpack_member(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path) -> Result<()> {
+    let display = entry
+        .path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "<invalid path>".to_string());
+    let unpacked = entry
+        .unpack_in(dest)
+        .map_err(|e| FeatureError::Extraction {
+            message: format!("Failed to extract tar archive entry `{display}`: {e}"),
+        })?;
+    if !unpacked {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "Refusing to extract OCI layer entry `{display}`: path escapes the destination"
+            ),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Unpack an OCI layer tar into `dest`, refusing entries that escape it.
 ///
 /// Covers feature and template layers (both go through [`FeatureFetcher::extract_layer`]).
 /// Symlink targets that are absolute, root-relative, or climb out of the archive
 /// with `..` are refused. A relative target that stays inside (`./bin/tool`,
 /// or `../bin/tool` from a nested directory) is kept.
+///
+/// Directory entries are buffered and unpacked after every other member,
+/// children before parents — the same order as `tar::Archive::unpack`. Applying
+/// a directory mode such as `0555` at the moment the directory header is seen
+/// makes a later file create inside it fail for a non-root extractor.
 fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest).map_err(|e| FeatureError::Extraction {
         message: format!("Failed to create extraction directory: {}", e),
@@ -188,6 +218,9 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
         message: format!("Failed to read OCI layer archive: {e}"),
     })?;
 
+    // Held until the iterator finishes so directory modes land after the files
+    // that need to be created inside them.
+    let mut directories = Vec::new();
     for entry in entries {
         let mut entry = entry.map_err(|e| FeatureError::Extraction {
             message: format!("Failed to read OCI layer entry: {e}"),
@@ -240,25 +273,18 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
                 .into());
             }
         }
-        // `unpack_in` returns Ok(false) when it skips a `..` member instead of
-        // failing. A skip we did not already reject would install a partial tree.
-        let unpacked = entry
-            .unpack_in(dest)
-            .map_err(|e| FeatureError::Extraction {
-                message: format!(
-                    "Failed to extract tar archive entry `{}`: {e}",
-                    path.display()
-                ),
-            })?;
-        if !unpacked {
-            return Err(FeatureError::Extraction {
-                message: format!(
-                    "Refusing to extract OCI layer entry `{}`: path escapes the destination",
-                    path.display()
-                ),
-            }
-            .into());
+        if kind.is_dir() {
+            directories.push(entry);
+            continue;
         }
+        unpack_member(&mut entry, dest)?;
+    }
+
+    // Descending path order puts children before parents, matching tar-rs:
+    // a parent mode of `0555` applied first would block creating the child.
+    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+    for mut entry in directories {
+        unpack_member(&mut entry, dest)?;
     }
     Ok(())
 }
@@ -1687,6 +1713,74 @@ mod cache_publish_tests {
         let err = unpack_oci_layer(&deep, &tmp.path().join("stage-deep")).unwrap_err();
         assert!(err.to_string().contains("escapes"), "{err}");
         assert!(!outside.exists());
+    }
+
+    /// A read-only directory header listed before the file inside it must not
+    /// block extraction. `tar::Archive::unpack` defers directory modes for this
+    /// reason; applying `0555` immediately makes the file create fail for a
+    /// user that honors the directory write bit. The empty child directory is
+    /// listed after its parent so the final pass has to apply children first.
+    #[cfg(unix)]
+    #[test]
+    fn oci_layer_unpacks_file_inside_readonly_directory_listed_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let probe = TempDir::new().unwrap();
+        let probe_dir = probe.path().join("ro");
+        std::fs::create_dir(&probe_dir).unwrap();
+        let mut probe_perms = std::fs::metadata(&probe_dir).unwrap().permissions();
+        probe_perms.set_mode(0o555);
+        std::fs::set_permissions(&probe_dir, probe_perms).unwrap();
+        let honors_write_bit = std::fs::File::create(probe_dir.join("child")).is_err();
+        let mut restore = std::fs::metadata(&probe_dir).unwrap().permissions();
+        restore.set_mode(0o755);
+        std::fs::set_permissions(&probe_dir, restore).unwrap();
+        assert!(
+            honors_write_bit,
+            "mode 0555 did not block file creation; this regression is invisible to a caller that bypasses directory write checks"
+        );
+
+        let mut builder = tar::Builder::new(Vec::new());
+        append_tar_dir(&mut builder, "rodir", 0o555);
+        append_tar_dir(&mut builder, "rodir/child", 0o700);
+        let contents = b"inside-readonly-dir";
+        let mut file = tar::Header::new_gnu();
+        file.set_mode(0o644);
+        file.set_size(contents.len() as u64);
+        file.set_cksum();
+        builder
+            .append_data(&mut file, "rodir/file.txt", &contents[..])
+            .unwrap();
+        let archive = builder.into_inner().unwrap();
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("stage");
+        unpack_oci_layer(&archive, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read(dest.join("rodir/file.txt")).unwrap(),
+            contents
+        );
+        assert_eq!(unix_mode(&dest.join("rodir")), 0o555);
+        assert_eq!(unix_mode(&dest.join("rodir/child")), 0o700);
+    }
+
+    #[cfg(unix)]
+    fn append_tar_dir(builder: &mut tar::Builder<Vec<u8>>, path: &str, mode: u32) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(mode);
+        header.set_size(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, path, std::io::empty())
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn unix_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
     }
 
     fn ustar_file(name: &str, contents: &[u8]) -> Vec<u8> {

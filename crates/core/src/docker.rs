@@ -1636,6 +1636,15 @@ fn redact_assignment_value(arg: &str) -> String {
     }
 }
 
+/// Env key names only, for span fields. Values stay off the span: an
+/// unregistered secret in `ExecConfig::env` would otherwise be recorded at
+/// span creation and again at close.
+fn span_env_keys(env: &HashMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<String> = env.keys().cloned().collect();
+    keys.sort_unstable();
+    keys
+}
+
 fn build_exec_args(container_id: &str, command: &[String], config: &ExecConfig) -> Vec<String> {
     let mut args = vec!["exec".to_string()];
 
@@ -2161,7 +2170,14 @@ impl Docker for CliRuntime {
         self.inspect_image(image_ref).await
     }
 
-    #[instrument(skip(self))]
+    // `command` and `config` carry the argv and env values. Recording them
+    // on the span writes unregistered secrets into the tracing event at
+    // creation and close. Env key names are safe; values are redacted in the
+    // `sanitize_runtime_args` debug line below.
+    #[instrument(
+        skip(self, command, config),
+        fields(env_keys = ?span_env_keys(&config.env))
+    )]
     async fn exec(
         &self,
         container_id: &str,
@@ -2382,7 +2398,10 @@ impl Docker for CliRuntime {
         })
     }
 
-    #[instrument(skip(self, line_prefix))]
+    #[instrument(
+        skip(self, command, config, line_prefix),
+        fields(env_keys = ?span_env_keys(&config.env))
+    )]
     async fn exec_with_line_prefix(
         &self,
         container_id: &str,
@@ -3047,8 +3066,15 @@ impl CliRuntime {
     ///
     /// # Returns
     ///
-    /// Returns the image ID on success
-    #[instrument(skip(self, io))]
+    /// Returns the image ID on success.
+    ///
+    /// Raw `args` are skipped: `--build-arg` and `--secret` values are
+    /// secrets. The span records [`sanitize_runtime_args`] instead, which is
+    /// the same view the debug line below prints.
+    #[instrument(
+        skip(self, io, args),
+        fields(sanitized_args = ?sanitize_runtime_args(args))
+    )]
     pub async fn build_image(
         &self,
         args: &[String],
@@ -3460,7 +3486,7 @@ pub mod mock {
             }))
         }
 
-        #[instrument(skip(self, config))]
+        #[instrument(skip(self, command, config))]
         async fn exec(
             &self,
             container_id: &str,
@@ -3844,6 +3870,107 @@ mod tests {
         assert!(joined.contains("MY_SECRET=<redacted>"), "{joined}");
         assert!(joined.contains("--build-arg=<redacted>"), "{joined}");
         assert!(joined.contains("echo"), "{joined}");
+    }
+
+    /// Span creation and close must not record an unregistered secret that
+    /// lives in exec env or build args. The sanitized debug lines stay.
+    #[test]
+    fn exec_and_build_spans_omit_unregistered_secret_values() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        let secret = "UNREG_SPAN_SECRET_z9Q4mK2p";
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let writer_buffer = Arc::clone(&buffer);
+
+        struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for SharedWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("trace buffer poisoned")
+                    .extend_from_slice(data);
+                Ok(data.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_span_events(
+                tracing_subscriber::fmt::format::FmtSpan::NEW
+                    | tracing_subscriber::fmt::format::FmtSpan::CLOSE,
+            )
+            .with_writer(move || SharedWriter(Arc::clone(&writer_buffer)))
+            .finish();
+
+        let runtime = CliRuntime::with_runtime_path("/nonexistent/deacon-runtime-bin".to_string());
+        let mut env = HashMap::new();
+        env.insert("SPAN_PROBE_KEY".to_string(), secret.to_string());
+        let config = ExecConfig {
+            user: None,
+            working_dir: None,
+            env,
+            tty: false,
+            interactive: false,
+            detach: false,
+            silent: true,
+            stdout_to_stderr: false,
+            terminal_size: None,
+        };
+        let build_args = vec![
+            "build".to_string(),
+            "--build-arg".to_string(),
+            format!("TOKEN={secret}"),
+            "--secret".to_string(),
+            format!("id=tok,env={secret}"),
+        ];
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            rt.block_on(async {
+                let _ = runtime
+                    .exec("cid", &["true".to_string()], config.clone())
+                    .await;
+                let _ = runtime
+                    .exec_with_line_prefix("cid", &["true".to_string()], config, "prefix")
+                    .await;
+                let _ = runtime
+                    .build_image(&build_args, crate::docker_retry::BuildIo::Captured(None))
+                    .await;
+            });
+        });
+
+        let captured = String::from_utf8(buffer.lock().expect("trace buffer poisoned").clone())
+            .expect("span trace is utf-8");
+        assert!(
+            !captured.contains(secret),
+            "unregistered secret appeared in span fields or logs:\n{captured}"
+        );
+        assert!(
+            captured.contains("SPAN_PROBE_KEY=<redacted>"),
+            "sanitize_runtime_args debug line missing:\n{captured}"
+        );
+        assert!(
+            captured.contains("TOKEN=<redacted>"),
+            "sanitized build args missing:\n{captured}"
+        );
+        assert!(
+            captured.contains("env_keys"),
+            "exec span did not record env key names:\n{captured}"
+        );
+        assert!(
+            captured.contains("sanitized_args"),
+            "build span did not record sanitized args:\n{captured}"
+        );
     }
 
     #[test]

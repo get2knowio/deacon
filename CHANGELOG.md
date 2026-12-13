@@ -15,7 +15,9 @@ The 1.0 release is being assembled across a series of PRs tracked in
   revoke workspaces persisted by `--trust-workspace-persist` in
   `{user_data_folder}/trusted_workspaces.json` (default
   `~/.deacon/trusted_workspaces.json`). The store write takes an advisory
-  lock and publishes via a unique temp file plus rename. `doctor` reports
+  lock and publishes via a unique temp file plus rename. On Windows the
+  current file is moved to a unique `.bak` and restored if the publish
+  rename fails, so it is not deleted first. `doctor` reports
   `DEACON_NO_PROMPT` and the trust-store path and entry count, and does not
   grant trust.
 

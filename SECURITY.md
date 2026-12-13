@@ -112,10 +112,18 @@ inside the user-data folder (FR-020a) is not workspace content. That hook
 bypasses the gate, including under `DEACON_NO_PROMPT`. Workspace config,
 `--override-config`, and CLI `--merge-config` stay gated.
 
-The trust file is written under an advisory file lock: load, mutate, write
-a unique temp file in the same directory, then `rename` into place. A
-mid-write crash leaves either the previous file or the new file, and
-concurrent persist/revoke writers do not share a temp path. A corrupt
+The trust file is written under an advisory file lock. The writer loads the
+store, mutates it in memory, and writes a unique temp file in the same
+directory. On Unix, `rename` replaces the existing file in one step, so a
+crash leaves either the previous file or the new file. On Windows, `rename`
+cannot replace an existing file. The writer moves the current file to a
+unique `.bak` sibling, renames the temp into place, then deletes the `.bak`.
+If that publish rename fails, the `.bak` is moved back, so the previous
+store stays readable. A crash in the short window after the aside and before
+the publish rename leaves the previous bytes in the `.bak` sibling and no
+file at the store path; readers fail closed rather than seeing a partial
+file. The previous file is not deleted before the new one is published.
+Concurrent persist and revoke writers do not share a temp path. A corrupt
 store fails closed (deny); it is never treated as allow-all. `doctor`
 reports the store path and entry count and does not add trust.
 

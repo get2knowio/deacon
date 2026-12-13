@@ -14,7 +14,9 @@
 //! `user_data_folder` (see [`trust_store_path`], default `~/.deacon/`). Entries
 //! store the canonical (`fs::canonicalize`d) workspace path and a
 //! last-trusted-at timestamp. Writes take an advisory lock and publish via a
-//! unique temp file plus `rename`.
+//! unique temp file plus `rename`. On Windows, where `rename` does not replace
+//! an existing file, the current file is moved to a unique `.bak` and restored
+//! if the publish rename fails.
 //!
 //! The model is consumer-only and intentionally upstream-divergent: the
 //! containers.dev spec does not mandate a workspace-trust check. See
@@ -42,6 +44,13 @@ const TRUST_LOCK_POLL: Duration = Duration::from_millis(20);
 
 /// Process-local counter so concurrent writers in one process never share a temp path.
 static TRUST_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+// When set, the next Windows publish rename fails once so tests can observe
+// that the previous store is restored. Consumed on the check.
+#[cfg(test)]
+thread_local! {
+    static FAIL_TRUST_PUBLISH_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Policy governing how an untrusted workspace is handled at a host-side hook.
 ///
@@ -320,17 +329,89 @@ fn lock_trust_store(store_path: &Path) -> std::result::Result<std::fs::File, Tru
     }
 }
 
-fn unique_temp_path(store_path: &Path) -> PathBuf {
+fn unique_sibling_path(store_path: &Path, kind: &str) -> PathBuf {
     let seq = TRUST_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let file_name = store_path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("trusted_workspaces.json");
-    let temp_name = format!(".{file_name}.tmp.{}.{}", std::process::id(), seq);
+    let name = format!(".{file_name}.{kind}.{}.{}", std::process::id(), seq);
     match store_path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.join(temp_name),
-        _ => PathBuf::from(temp_name),
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
     }
+}
+
+fn unique_temp_path(store_path: &Path) -> PathBuf {
+    unique_sibling_path(store_path, "tmp")
+}
+
+/// Move `temp_path` onto `dest`.
+///
+/// Unix `rename` replaces `dest` atomically. Windows `rename` does not, so
+/// that publish moves the current file aside to a unique `.bak` and restores
+/// it if the new name fails to land.
+fn publish_temp_over_dest(temp_path: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        publish_via_bak_swap(temp_path, dest)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(temp_path, dest)
+    }
+}
+
+/// Replace `dest` with `temp_path` without deleting `dest` first.
+///
+/// Windows `rename` fails when the destination exists. Deleting it first
+/// would leave readers with no store and would drop the previous contents if
+/// the process died before the new name landed. The sequence is:
+///
+/// 1. `rename(dest, bak)` — the previous bytes keep a name.
+/// 2. `rename(temp, dest)` — the new file takes the store path.
+/// 3. remove `bak`.
+///
+/// If step 2 fails, step 1 is undone (`rename(bak, dest)`), so the previous
+/// store stays readable. A crash between steps 1 and 2 is the one window
+/// where `dest` is absent: the previous bytes are the unique `.bak` sibling,
+/// and a reader that finds no store fails closed. That window is two names
+/// wide. The previous file is never deleted outright.
+#[cfg(any(windows, test))]
+fn publish_via_bak_swap(temp_path: &Path, dest: &Path) -> std::io::Result<()> {
+    if !dest.exists() {
+        return std::fs::rename(temp_path, dest);
+    }
+    let bak = unique_sibling_path(dest, "bak");
+    std::fs::rename(dest, &bak)?;
+    if let Err(e) = rename_publish_temp(temp_path, dest) {
+        if let Err(restore_err) = std::fs::rename(&bak, dest) {
+            return Err(std::io::Error::new(
+                e.kind(),
+                format!(
+                    "{e}; failed to restore the previous trust store from {}: {restore_err}",
+                    bak.display()
+                ),
+            ));
+        }
+        return Err(e);
+    }
+    let _ = std::fs::remove_file(&bak);
+    Ok(())
+}
+
+/// The temp → dest rename. Tests can force this to fail without touching the
+/// aside or the restore rename.
+#[cfg(any(windows, test))]
+fn rename_publish_temp(temp_path: &Path, dest: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_TRUST_PUBLISH_RENAME.with(|flag| flag.replace(false)) {
+        return Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "injected trust-store publish failure",
+        ));
+    }
+    std::fs::rename(temp_path, dest)
 }
 
 fn load_trust_store_sync(path: &Path) -> std::result::Result<TrustStore, TrustError> {
@@ -350,8 +431,10 @@ fn load_trust_store_sync(path: &Path) -> std::result::Result<TrustStore, TrustEr
 /// Publish `store` to `path` without taking the lock.
 ///
 /// Callers that read-modify-write MUST already hold [`lock_trust_store`].
-/// The publish itself is a unique temp file in the same directory plus
-/// `rename`, so a crash leaves either the previous file or the new one.
+/// The publish writes a unique temp file in the same directory and moves it
+/// onto `path`. On Unix that move is one replacing `rename`. On Windows the
+/// current file is moved to a unique `.bak` first and restored if the publish
+/// rename fails (see `publish_via_bak_swap`).
 fn save_trust_store_unlocked(
     path: &Path,
     store: &TrustStore,
@@ -372,20 +455,7 @@ fn save_trust_store_unlocked(
         });
     }
 
-    #[cfg(windows)]
-    {
-        if path.exists() {
-            if let Err(e) = std::fs::remove_file(path) {
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(TrustError::Io {
-                    path: path.to_path_buf(),
-                    source: e,
-                });
-            }
-        }
-    }
-
-    if let Err(e) = std::fs::rename(&temp_path, path) {
+    if let Err(e) = publish_temp_over_dest(&temp_path, path) {
         let _ = std::fs::remove_file(&temp_path);
         return Err(TrustError::Io {
             path: path.to_path_buf(),
@@ -415,10 +485,14 @@ where
 
 /// Persist the trust store atomically under the advisory lock.
 ///
-/// Writes to a unique sibling temp file and `rename`s it into place so a
-/// mid-write crash leaves either the previous file or the new file on disk —
-/// never a partial one. Concurrent writers serialize on the lock so two
-/// read-modify-write sequences cannot tear the file or share a temp path.
+/// Writes to a unique sibling temp file and publishes it onto `path`. On Unix
+/// `rename` replaces the existing file, so a crash leaves either the previous
+/// file or the new file — never a partial one. On Windows the current file is
+/// moved aside to a unique `.bak` and restored if the publish rename fails; a
+/// crash in that short aside window leaves the previous bytes in the `.bak`
+/// and no file at `path` (readers fail closed). Concurrent writers serialize
+/// on the lock so two read-modify-write sequences cannot tear the file or
+/// share a temp path.
 pub async fn save_trust_store(
     path: &Path,
     store: &TrustStore,
@@ -1070,5 +1144,99 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("/repo"));
         assert!(msg.contains("--trust-workspace"));
+    }
+
+    #[test]
+    fn bak_swap_replaces_destination_and_removes_bak() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("trusted_workspaces.json");
+        std::fs::write(&dest, b"old-store").unwrap();
+        let temp = unique_temp_path(&dest);
+        std::fs::write(&temp, b"new-store").unwrap();
+
+        publish_via_bak_swap(&temp, &dest).unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new-store");
+        assert!(!temp.exists(), "published temp must be renamed away");
+        let names = sibling_names(tmp.path());
+        assert!(
+            names.iter().all(|name| !name.contains(".bak.")),
+            "successful publish must remove the aside file: {names:?}"
+        );
+    }
+
+    #[test]
+    fn bak_swap_restores_destination_when_publish_rename_fails() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("trusted_workspaces.json");
+        std::fs::write(&dest, b"old-store").unwrap();
+        let temp = unique_temp_path(&dest);
+        std::fs::write(&temp, b"new-store").unwrap();
+
+        FAIL_TRUST_PUBLISH_RENAME.with(|flag| flag.set(true));
+        let err = publish_via_bak_swap(&temp, &dest).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("injected trust-store publish failure"),
+            "{err}"
+        );
+
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"old-store",
+            "the previous store must stay readable when publish fails"
+        );
+        assert_eq!(std::fs::read(&temp).unwrap(), b"new-store");
+        let names = sibling_names(tmp.path());
+        assert!(
+            names.iter().all(|name| !name.contains(".bak.")),
+            "failed publish must restore the aside file onto dest: {names:?}"
+        );
+    }
+
+    /// The save path on Windows uses the bak-swap. Forcing the publish rename
+    /// to fail must leave the original store readable.
+    #[cfg(windows)]
+    #[test]
+    fn windows_save_failure_leaves_original_store_readable() {
+        let tmp = TempDir::new().unwrap();
+        let store_path = tmp.path().join("trusted_workspaces.json");
+        let mut store = TrustStore::default();
+        store.upsert(
+            PathBuf::from("/original/workspace"),
+            OffsetDateTime::now_utc(),
+        );
+        save_trust_store_unlocked(&store_path, &store).unwrap();
+        let before = std::fs::read(&store_path).unwrap();
+
+        store.upsert(
+            PathBuf::from("/should/not/publish"),
+            OffsetDateTime::now_utc(),
+        );
+        FAIL_TRUST_PUBLISH_RENAME.with(|flag| flag.set(true));
+        let err = save_trust_store_unlocked(&store_path, &store).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("injected trust-store publish failure"),
+            "{err}"
+        );
+
+        let after = std::fs::read(&store_path).unwrap();
+        assert_eq!(before, after);
+        let loaded = load_trust_store_sync(&store_path).unwrap();
+        assert!(loaded.contains(Path::new("/original/workspace")));
+        assert!(!loaded.contains(Path::new("/should/not/publish")));
+        let names = sibling_names(tmp.path());
+        assert!(
+            names.iter().all(|name| !name.contains(".bak.")),
+            "restore must not leave the previous store only in the aside file: {names:?}"
+        );
+    }
+
+    fn sibling_names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
     }
 }
