@@ -11,11 +11,20 @@ on:
         required: true
         type: string
 
+# Serialize tag push and workflow_dispatch for the same version so uploads
+# and promote cannot race. Never cancel an in-flight release.
+concurrency:
+  group: release-${{ github.event.inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  # Release helpers always come from the default branch so a dispatch against
+  # a historical tag that predates scripts/release/ still uses trusted tooling.
+  RELEASE_TOOLS_REF: ${{ github.event.repository.default_branch }}
 
 jobs:
   verify:
@@ -129,26 +138,38 @@ jobs:
           else
             echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
           fi
-      - name: Checkout code at tag
+      - name: Checkout tagged source
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.get_version.outputs.version }}
+          path: source
+      - name: Checkout release tooling (default branch)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          path: .release-tools
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - name: Require release helpers before any release mutation
+        run: |
+          set -euo pipefail
+          helper=.release-tools/scripts/release/upload-immutable.sh
+          if [[ ! -f "$helper" ]]; then
+            echo "ERROR: trusted release helpers missing on ${{ env.RELEASE_TOOLS_REF }} ($helper)." >&2
+            echo "Refusing to create or mutate a release." >&2
+            exit 1
+          fi
       - name: Validate tag matches crate version
         run: |
           TAG_VERSION='${{ steps.get_version.outputs.version }}'
-          CRATE_VERSION=$(grep '^version = ' crates/deacon/Cargo.toml | head -n1 | sed -E 's/version = "(.*)"/v\1/')
+          CRATE_VERSION=$(grep '^version = ' source/crates/deacon/Cargo.toml | head -n1 | sed -E 's/version = "(.*)"/v\1/')
           echo "Tag version:    $TAG_VERSION"
-            echo "Crate version:  $CRATE_VERSION"
+          echo "Crate version:  $CRATE_VERSION"
           if [ "$TAG_VERSION" != "$CRATE_VERSION" ]; then
             echo "Tag version does not match crates/deacon/Cargo.toml version" >&2
             exit 1
           fi
-      - name: Install Rust toolchain (capture version)
-        uses: dtolnay/rust-toolchain@stable
-      - name: Capture rustc version
-        run: |
-          rustc -Vv > RUSTC_VERSION.txt
-          cat RUSTC_VERSION.txt
       - name: Create GitHub Release (draft until promote)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -168,7 +189,8 @@ jobs:
           else
             echo "Release $VERSION already exists; not changing draft or latest state here"
           fi
-          bash scripts/release/upload-immutable.sh "$VERSION" RUSTC_VERSION.txt
+          # Per-target RUSTC_VERSION-<triple>.txt is uploaded by each build job
+          # (the create-release runner is not the builder).
       - name: Enhance release notes (append sections)
         env:
           VERSION: ${{ steps.get_version.outputs.version }}
@@ -192,6 +214,7 @@ jobs:
               echo
               echo "## Artifacts and SBOM"
               echo "Each archive bundles README and LICENSE. SPDX SBOMs are attached as sbom-<version>-<target>.spdx.json."
+              echo "Per-target toolchain notes are attached as RUSTC_VERSION-<target>.txt."
               echo
               echo "## Changes"
               echo "The auto-generated notes above enumerate PRs and commits since the previous release."
@@ -234,20 +257,52 @@ jobs:
       VERSION: ${{ needs.create-release.outputs.version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout code
+      - name: Checkout tagged source
         uses: actions/checkout@v7
         with:
           # Ensure we build from the exact tag commit when dispatched manually
           ref: ${{ env.VERSION }}
+      - name: Checkout release tooling (default branch)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          path: .release-tools
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Capture build toolchain for this target
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "target=${{ matrix.target }}"
+            echo "host=$(rustc -vV | awk '/^host:/{print $2}')"
+            echo "--- rustc -Vv ---"
+            rustc -Vv
+            if command -v cross >/dev/null 2>&1 || [[ "${{ matrix.target }}" == *musl* ]]; then
+              echo "--- cross (if installed after this step, see later) ---"
+            fi
+          } > "RUSTC_VERSION-${{ matrix.target }}.txt"
+          cat "RUSTC_VERSION-${{ matrix.target }}.txt"
       - name: Install cross (for musl targets)
         if: contains(matrix.target, 'musl')
         uses: taiki-e/install-action@v2
         with:
           tool: cross
+      - name: Append cross version to toolchain note
+        if: contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "--- cross -V ---"
+            cross -V || cross --version || true
+          } >> "RUSTC_VERSION-${{ matrix.target }}.txt"
+          cat "RUSTC_VERSION-${{ matrix.target }}.txt"
       - name: Install musl tools (x86_64)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -269,17 +324,17 @@ jobs:
             ${{ runner.os }}-${{ matrix.target }}-cargo-
       - name: Build (musl)
         if: contains(matrix.target, 'musl')
-        run: cross build --release --target ${{ matrix.target }}
+        run: cross build --locked --release --target ${{ matrix.target }}
       - name: Build (standard)
         if: ${{ !contains(matrix.target, 'musl') && matrix.target != 'aarch64-unknown-linux-gnu' }}
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Build (standard, aarch64 gnu)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Ad-hoc codesign (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -364,16 +419,18 @@ jobs:
         run: |
           set -euo pipefail
           ARCHIVE="deacon-${VERSION}-${{ matrix.target }}.tar.gz"
-          bash scripts/release/upload-immutable.sh "$VERSION" \
-            "$ARCHIVE" "${ARCHIVE}.sha256" "sbom-${VERSION}-${{ matrix.target }}.spdx.json"
+          bash .release-tools/scripts/release/upload-immutable.sh "$VERSION" \
+            "$ARCHIVE" "${ARCHIVE}.sha256" "sbom-${VERSION}-${{ matrix.target }}.spdx.json" \
+            "RUSTC_VERSION-${{ matrix.target }}.txt"
       - name: Upload release assets (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           archive="deacon-${VERSION}-${{ matrix.target }}.zip"
-          bash scripts/release/upload-immutable.sh "$VERSION" \
-            "$archive" "${archive}.sha256" "sbom-${VERSION}-${{ matrix.target }}.spdx.json"
+          bash .release-tools/scripts/release/upload-immutable.sh "$VERSION" \
+            "$archive" "${archive}.sha256" "sbom-${VERSION}-${{ matrix.target }}.spdx.json" \
+            "RUSTC_VERSION-${{ matrix.target }}.txt"
       - name: Upload checksum artifact (for aggregation)
         uses: actions/upload-artifact@v7
         with:
@@ -389,10 +446,13 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.create-release.outputs.version }}
     steps:
-      - name: Checkout release scripts
+      - name: Checkout release tooling (default branch)
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
       - name: Download checksum artifacts
         uses: actions/download-artifact@v8
         with:
@@ -440,21 +500,25 @@ jobs:
       VERSION: ${{ needs.create-release.outputs.version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout release scripts
+      - name: Checkout release tooling (default branch)
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
-      - name: Download release artifacts for attestation
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - name: Download release artifacts for attestation and staging
         run: |
           set -euo pipefail
           # A download failure fails the job. Provenance is not optional.
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" \
-            --pattern "deacon-*.tar.gz" \
-            --pattern "deacon-*.zip" \
-            --pattern "SHA256SUMS" \
-            --clobber
+          # contents: write is required so GITHUB_TOKEN can see draft assets.
+          mkdir -p staged
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir staged --clobber
           # shellcheck source=scripts/release/inventory.sh
           source scripts/release/inventory.sh
+          bash scripts/release/validate-inventory.sh "$VERSION" staged
+          # Copy attestation subjects to the workspace root for subject-path globs.
+          cp staged/deacon-*.tar.gz staged/deacon-*.zip staged/SHA256SUMS .
           expected=$(expected_checksum_count)
           archives=$(find . -maxdepth 1 -type f \( -name 'deacon-*.tar.gz' -o -name 'deacon-*.zip' \) | wc -l | awk '{print $1}')
           if [[ "$archives" -ne "$expected" || ! -s SHA256SUMS ]]; then
@@ -468,11 +532,20 @@ jobs:
             deacon-*.tar.gz
             deacon-*.zip
             SHA256SUMS
+      - name: Upload staged release bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle
+          path: staged/
+          if-no-files-found: error
 
   validate-release:
     name: Validate release inventory
     needs: [create-release, provenance]
     runs-on: ubuntu-latest
+    # Read-only against the GitHub Releases API: staged bytes arrive as a
+    # workflow artifact (draft visibility does not require contents: write here).
+    # promote-release independently re-downloads from the draft with write.
     permissions:
       actions: read
       contents: read
@@ -481,15 +554,18 @@ jobs:
       VERSION: ${{ needs.create-release.outputs.version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout release scripts
+      - name: Checkout release tooling (default branch)
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
-      - name: Download draft assets
-        run: |
-          set -euo pipefail
-          mkdir -p assets
-          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - name: Download staged release bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: release-bundle
+          path: assets
       - name: Assert expected inventory and digests
         run: bash scripts/release/validate-inventory.sh "$VERSION" assets
       - name: Verify attestations (fail closed)
@@ -508,16 +584,19 @@ jobs:
       VERSION: ${{ needs.create-release.outputs.version }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout release scripts
+      - name: Checkout release tooling (default branch)
         uses: actions/checkout@v7
         with:
-          ref: ${{ env.VERSION }}
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
       - name: Re-validate and undraft
         run: |
           set -euo pipefail
-          # A separate validate job can go stale: draft uploads may still
-          # replace bytes before this job starts. Check the bytes that exist
-          # at promotion time, then undraft in the same step.
+          # Independent of the validate-release artifact: download the draft
+          # again (contents: write sees drafts), check inventory + attestations,
+          # then undraft in the same step so late draft replaces cannot slip in.
           mkdir -p assets
           gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
           bash scripts/release/validate-inventory.sh "$VERSION" assets
@@ -539,10 +618,12 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout code
+      - name: Checkout install scripts (default branch)
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.promote-release.outputs.version }}
+          # Pages must not ship an historical tag's installer after a rebuild;
+          # always publish the trusted current scripts from the default branch.
+          ref: ${{ env.RELEASE_TOOLS_REF }}
 
       - name: Prepare Pages content
         run: |

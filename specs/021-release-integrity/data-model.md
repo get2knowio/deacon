@@ -13,7 +13,7 @@
 | `perArchiveChecksums[]` | Matching `.sha256` files |
 | `aggregateChecksums` | `SHA256SUMS` |
 | `sboms[]` | `sbom-${version}-${target}.spdx.json` |
-| `toolchainProvenance` | `RUSTC_VERSION.txt` |
+| `toolchainProvenance` | Per-target `RUSTC_VERSION-<triple>.txt` from each builder (not the create-release runner) |
 | `attestations` | GitHub Artifact Attestation subjects covering archives + SHA256SUMS |
 
 **Invariant**: Promotion requires every field present and digests self-consistent (`SHA256SUMS` matches archive bytes).
@@ -26,7 +26,7 @@ Canonical list used by `validate-release` (measured against `v0.5.0` asset names
 - 8 per-archive `.sha256` companions (uploaded today alongside each archive)
 - 8 SPDX SBOMs (`sbom-${version}-${target}.spdx.json`)
 - `SHA256SUMS`
-- `RUSTC_VERSION.txt`
+- 8 `RUSTC_VERSION-<target>.txt` toolchain notes from the builders
 - Attestation records for each archive + `SHA256SUMS` (may be missing on historical tags — validate must require them for new promotions)
 
 ### PromotionGate

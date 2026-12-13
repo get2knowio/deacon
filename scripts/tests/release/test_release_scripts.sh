@@ -65,8 +65,8 @@ while read -r target ext; do
   fi
   printf '%s  %s\n' "$hash" "$archive" >>"$inv/SHA256SUMS"
   printf '{}\n' >"$inv/sbom-${ver}-${target}.spdx.json"
+  printf 'rustc 1.95.0 (%s)\n' "$target" >"$inv/RUSTC_VERSION-${target}.txt"
 done < <(release_matrix_rows)
-printf 'rustc 1.95.0\n' >"$inv/RUSTC_VERSION.txt"
 bash "$REL/validate-inventory.sh" "$ver" "$inv" >/dev/null
 ok "validate accepts a complete inventory"
 

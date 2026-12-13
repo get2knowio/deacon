@@ -222,6 +222,11 @@ jobs:
       # cross-platform failure set, not just the earliest).
       run: cargo nextest run --profile dev-fast --no-fail-fast
 
+    - name: PowerShell installer hermetic tests (Windows)
+      if: matrix.os == 'windows'
+      shell: pwsh
+      run: pwsh -NoProfile -File scripts/tests/install/run.ps1
+
     # `parity_hermetic` is selected by `dev-fast` on every leg of this matrix (#441 removed
     # its Linux gate), so this lane also owes its evidence on failure (#474).
     #

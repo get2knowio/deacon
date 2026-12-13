@@ -79,9 +79,9 @@ function Get-DeaconArchiveExt([string]$OS) {
 }
 
 function Get-DeaconText([string]$Url) {
-    if (Get-Command curl -ErrorAction SilentlyContinue) {
-        return (& curl -fsSL $Url | Out-String)
-    }
+    # Windows PowerShell 5.1 aliases `curl` to Invoke-WebRequest. Calling
+    # `curl -fsSL` therefore passes unsupported parameters to the cmdlet and
+    # breaks latest-version discovery. Always use IWR with -UseBasicParsing.
     return (Invoke-WebRequest -UseBasicParsing -Uri $Url).Content
 }
 

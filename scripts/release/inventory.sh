@@ -33,9 +33,10 @@ expected_asset_names() {
     printf 'deacon-%s-%s.%s\n' "$version" "$target" "$ext"
     printf 'deacon-%s-%s.%s.sha256\n' "$version" "$target" "$ext"
     printf 'sbom-%s-%s.spdx.json\n' "$version" "$target"
+    # Per-target build toolchain note (the create-release runner is not the builder).
+    printf 'RUSTC_VERSION-%s.txt\n' "$target"
   done < <(release_matrix_rows)
   printf '%s\n' SHA256SUMS
-  printf '%s\n' RUSTC_VERSION.txt
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
