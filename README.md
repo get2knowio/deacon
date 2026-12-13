@@ -279,7 +279,7 @@ unchanged.
 
 | Limitation | Notes |
 |---|---|
-| **Podman runtime** | **Supported.** A required CI lane runs the integration suite against rootless Podman, and `up`/`exec`/`down`/`run-user-commands`/`set-up` handle Podman's image-ref qualification, `ps`-JSON shape, SELinux `label=disable`, and rootless `--userns=keep-id`. Remaining gaps: **GPU passthrough is not wired for Podman** (`--gpu detect` cleanly reports no GPU; CDI/`--device` support is a follow-up); `build` refuses the BuildKit-only shapes Podman's Buildah builder cannot honour (`--output` other than `type=local`/`type=tar`, a multi-platform `--platform`, `--cache-to`/`--cache-from type=…`) before building, rather than reporting a success Podman did not deliver; and Compose configurations need a Podman API socket (see [Runtime Selection](#runtime-selection)). Windows + Podman is not yet verified in CI ([#239](https://github.com/get2knowio/deacon/issues/239)). See [#30](https://github.com/get2knowio/deacon/issues/30). |
+| **Podman runtime** | **Not a packaged support claim.** Linux rootless Podman is an intended primary runtime: a required CI lane runs the integration suite against it with a cargo-built binary, and `up`/`exec`/`down`/`run-user-commands`/`set-up` handle Podman's image-ref qualification, `ps`-JSON shape, SELinux `label=disable`, and rootless `--userns=keep-id`. That CI job does not qualify the release archive. Dated cells are in [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md); the tiers this tree may state are in [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md). Limitations that stay even after a future pass: **GPU passthrough is not wired for Podman** (`--gpu detect` reports no GPU; CDI/`--device` support is a follow-up); `build` refuses the BuildKit-only shapes Podman's Buildah builder cannot honour (`--output` other than `type=local`/`type=tar`, a multi-platform `--platform`, `--cache-to`/`--cache-from type=…`) before building, rather than reporting a success Podman did not deliver; and Compose configurations need a Podman API socket (see [Runtime Selection](#runtime-selection)). Windows + Podman is **preview** only: the non-required [windows-podman-smoke](.github/workflows/windows-podman-smoke.yml) workflow runs a cargo debug binary through an image `up`/`exec`/`down` ([#239](https://github.com/get2knowio/deacon/issues/239)). It is not full support. [#773](https://github.com/get2knowio/deacon/issues/773) (orphaned `podman events`) is closed by [#781](https://github.com/get2knowio/deacon/pull/781); [#774](https://github.com/get2knowio/deacon/issues/774) (cgroupfs) is closed by [#786](https://github.com/get2knowio/deacon/pull/786). See [#30](https://github.com/get2knowio/deacon/issues/30). |
 | **`build` on Compose configs** | Features install during `build` for every configuration shape — Dockerfile, image reference, and Compose. A Compose configuration does not accept `--push`, `--output`, `--cache-to` or `--platform`, and `build` fails fast when one is given. |
 
 For the full 1.0 roadmap, see [docs/ROADMAP_TO_1.0.md](docs/ROADMAP_TO_1.0.md). Post-1.0 hardening landed in May 2026 — redaction wiring into the tracing pipeline, a [workspace-trust gate](#workspace-trust) for host-side lifecycle hooks, async I/O conversion across `crates/core`, typed errors throughout `crates/core`, and the `json5`→`jsonc-parser` migration (see closed [#52](https://github.com/get2knowio/deacon/issues/52)).
@@ -332,13 +332,18 @@ See the full details and additional commands in `examples/README.md`.
 
 ## Runtime Selection
 
-Deacon supports **Docker** (default) and **Podman**. Podman is exercised by a
-required CI lane that runs the integration suite against rootless Podman, and
-the consumer commands handle Podman's specifics automatically: local image-ref
+Deacon runs on **Docker** (default) and **Podman**. Linux Docker Engine and
+Linux rootless Podman are the intended primary runtimes. A required CI lane
+runs the integration suite against rootless Podman with a cargo-built binary,
+and the consumer commands handle Podman's specifics automatically: local image-ref
 qualification (`localhost/…`), the `podman ps` JSON shape, SELinux relabeling
 (`--security-opt label=disable`), and rootless UID mapping (`--userns=keep-id`
-for non-root users). The main functional gap is GPU passthrough, which is not yet
-wired for Podman (tracked in [#30](https://github.com/get2knowio/deacon/issues/30)).
+for non-root users). That lane is not a packaged-binary qualification. Tiers
+and dated cells: [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md),
+[docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md).
+GPU passthrough is not wired for Podman (`--gpu detect` reports no GPU;
+[#30](https://github.com/get2knowio/deacon/issues/30)). Windows + Podman is
+preview, not full support (see the limitations table).
 
 `--docker-path podman` selects Podman too: with no explicit `--runtime`, deacon
 detects the flavor from the binary, which is also how it recognizes a
@@ -864,7 +869,7 @@ CI runs via GitHub Actions and uses the Makefile + cargo-nextest:
 - Test (Ubuntu): `make test-nextest-fast` with Docker available
 - Smoke (Ubuntu): `make test-smoke` (serial, Docker required)
 - Nextest CI (Ubuntu/macOS): `make test-nextest-ci` with timing artifact `artifacts/nextest/ci-timing.json`
-- Other OS (macOS/Windows): runs unit + non‑smoke integration tests and separate smoke tests; macOS uses Colima for Docker
+- Other OS (macOS/Windows): `Test (MVP fast)` runs `cargo nextest --profile dev-fast` on `macos-15` and `windows-latest`. That profile does not start Docker. macOS does not use Colima in this workflow. Windows container behavior is not covered there. Linux rootless Podman is the separate required `Test (Podman)` job. Windows + Podman is the non-required `windows-podman-smoke.yml` preview, not a support claim.
 
 Notes:
 - Networked integration tests run only in selected jobs (smoke and nextest-ci) via `DEACON_NETWORK_TESTS=1` to keep the fast test job hermetic.
