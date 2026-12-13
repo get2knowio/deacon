@@ -6,14 +6,18 @@ Define the fail-closed path from tag to public Latest so incomplete or RC releas
 
 ## Job graph (normative)
 
+Workflow-level `concurrency.group: release-<normalized-tag>` with `cancel-in-progress: false` serializes tag push and `workflow_dispatch` for the same version.
+
+Release helpers (`scripts/release/*`) are always checked out from the repository **default branch** (`RELEASE_TOOLS_REF`), not the tagged tree, so historical tag rebuilds cannot run missing helpers after a draft has already been created.
+
 1. **verify** — unchanged quality gate on tagged tree (deny, fmt, clippy, lib tests, pinned parity lanes).
-2. **create-release** — create release with `--draft`; apply `--prerelease` when version matches `*-*`; upload `RUSTC_VERSION.txt` only to the draft.
-3. **build** (matrix) — build eight targets from tag ref; upload archives, per-target checksums, SBOMs to the draft.
+2. **create-release** — require trusted helpers present; create release with `--draft`; apply `--prerelease` when version matches `*-*`. Per-target toolchain notes are **not** written here.
+3. **build** (matrix) — build eight targets from tag ref with `cargo`/`cross` **`--locked`**; upload archives, per-target checksums, SBOMs, and `RUSTC_VERSION-<target>.txt` to the draft.
 4. **checksums** — require expected number of per-target checksum inputs; assemble `SHA256SUMS`; fail if incomplete/empty; upload to draft.
-5. **provenance** — download subjects; run `actions/attest-build-provenance`; **fail** if download or attest fails (no warn-and-`exit 0`).
-6. **validate-release** — assert ExpectedAssetInventory; optionally re-hash archives vs `SHA256SUMS`.
-7. **promote-release** — re-download and re-run inventory plus attestation checks, then undraft in the same step. Draft uploads can still replace bytes after the validate job has finished.
-8. **deploy-pages** — `needs: [promote-release]`; same concurrency group `pages`.
+5. **provenance** — download the full draft inventory (`contents: write` so drafts are visible); validate inventory; attest; upload a `release-bundle` workflow artifact; **fail** if download/validate/attest fails (no warn-and-`exit 0`).
+6. **validate-release** — download `release-bundle` artifact only (`contents: read`); assert ExpectedAssetInventory + attestations (no draft `gh release download` dependency).
+7. **promote-release** — independently `gh release download` the draft (`contents: write`), re-validate inventory + attestations, then undraft in the same step.
+8. **deploy-pages** — `needs: [promote-release]`; publish install scripts from the default branch; concurrency group `pages`.
 
 ## Immutability
 
