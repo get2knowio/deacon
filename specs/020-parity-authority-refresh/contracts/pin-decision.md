@@ -27,7 +27,7 @@ compare_url: "https://github.com/devcontainers/cli/compare/v0.89.0...v0.92.0"
 spec_document_drift: none
 measured_npm_latest: "0.92.0"
 measured_at: "2026-12-13"
-deacon_commit: "b1918627eaf02e3c21a516bbed4d2624b9565d9e (base; decision is in the uncommitted working tree — parent owns the commit)"
+deacon_commit: "f9a728f5c58a5b3fdeac0836ffbc13be2252f7f7"
 ```
 
 ## Adjudication
