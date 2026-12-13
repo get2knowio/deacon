@@ -59,31 +59,34 @@ grep -q 'localWorkspaceFolder' "$ROOT/scripts/qualify/run-shapes.sh"
 grep -q '../:/workspace' "$ROOT/scripts/qualify/run-shapes.sh"
 ok "run-shapes fixtures declare workspace mounts"
 
-# --- optional Docker smoke (MVP integration / local Docker hosts) ---
+# --- optional Docker smoke (only when a cargo-built binary exists) ---
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  DEACON_BIN=""
   if [[ -x "$ROOT/target/debug/deacon" ]]; then
     DEACON_BIN="$ROOT/target/debug/deacon"
   elif [[ -x "$ROOT/target/release/deacon" ]]; then
     DEACON_BIN="$ROOT/target/release/deacon"
+  fi
+  if [[ -z "$DEACON_BIN" ]]; then
+    echo "NOT RUN: docker smoke (daemon ok but no target/debug or target/release deacon; see smoke_qualify_run_shapes in integration)"
   else
-    echo "NOT RUN: docker smoke (daemon ok but no target/debug or target/release deacon; cargo build -p deacon first)"
-  fi
-  json=$(mktemp)
-  set +e
-  "$ROOT/scripts/qualify/run-shapes.sh" --runtime docker --bin "$DEACON_BIN" >"$json"
-  ec=$?
-  set -e
-  if [[ "$ec" -ne 0 ]]; then
-    cat "$json" >&2
-    echo "FAIL: run-shapes docker smoke exited $ec" >&2
-    exit 1
-  fi
-  python3 -c 'import json,sys
+    json=$(mktemp)
+    set +e
+    "$ROOT/scripts/qualify/run-shapes.sh" --runtime docker --bin "$DEACON_BIN" >"$json"
+    ec=$?
+    set -e
+    if [[ "$ec" -ne 0 ]]; then
+      cat "$json" >&2
+      echo "FAIL: run-shapes docker smoke exited $ec" >&2
+      exit 1
+    fi
+    python3 -c 'import json,sys
 doc=json.load(open(sys.argv[1]))
 assert doc["result"]=="pass", doc
 assert all(s["result"]=="pass" for s in doc["shapes"]), doc["shapes"]
 assert "deacon" in (doc.get("binary_version") or "")' "$json"
-  ok "run-shapes docker smoke passed all shapes"
+    ok "run-shapes docker smoke passed all shapes"
+  fi
 else
   echo "NOT RUN: docker smoke (no usable docker daemon on this host)"
 fi
