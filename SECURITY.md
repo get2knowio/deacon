@@ -229,8 +229,21 @@ RUN --mount=type=bind,from=corp_ca,target=/tmp/corp \
     && update-ca-certificates
 ```
 
-The settings file is **read-only** in this release; a `deacon settings get/set`
-command to manage it is tracked in issue #198.
+`deacon settings get|set|list|reset` writes `{user_data_folder}/settings.json`
+only (advisory lock, temp file, `rename`). It does not read or write the
+workspace. Unknown keys and relative `hostCa` / `mergeConfig` paths are
+rejected. Nested `profiles.*` editing is not on this CLI; `list` shows
+profiles and unknown keys are preserved on read-modify-write. `settings reset
+--all` requires `--yes` and is the only path that replaces a corrupt file.
+
+`deacon clean` deletes only paths it has classified as deacon-owned: the
+user-data `cache/` directory, dead forwarder registry rows and
+`forward_daemon_*.pid` markers, and lifecycle markers for an explicit
+`--workspace-folder`. It does not remove containers, images, volumes,
+`settings.json`, or `trusted_workspaces.json`. A cache directory that is a
+symlink pointing outside the user-data folder is refused. A forwarder whose
+pid is still alive (including a pid reused by an unrelated process) is left
+in place.
 
 ## Release artifacts and platform trust
 

@@ -6,6 +6,7 @@
 pub mod browser;
 pub mod build;
 pub mod cache;
+pub mod cleanup;
 pub mod compose;
 pub mod config;
 pub mod container;

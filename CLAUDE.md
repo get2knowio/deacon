@@ -996,6 +996,7 @@ RUST_LOG=debug cargo run -- up --container-data-folder /tmp/cache
 
 ## Recent Changes
 
+- 023-cli-agent-polish: `deacon settings` and `deacon clean`; `down --output json`; doctor runtime/context/socket/BuildKit/Compose probes. Task 14 (1.0 stability promises) is not closed.
 - **Replaced the conformance machinery with a differential parity suite.** Deleted the
   `deacon-conformance` crate and the discovery / drift / canary / coverage / certification
   layers built on it (~90k LOC, 78% the size of the product), along with four workflows,

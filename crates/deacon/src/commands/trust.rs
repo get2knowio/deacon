@@ -4,7 +4,7 @@
 //! as `--trust-workspace-persist`. Never executes host hooks and never adds a
 //! trust entry.
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use deacon_core::trust::{
     TrustError, TrustStore, check_workspace_trust, decision_to_result, load_trust_store,
     resolve_policy, revoke_trusted_workspace, trust_store_path,
@@ -42,7 +42,10 @@ pub async fn run(args: TrustRunArgs) -> Result<()> {
 }
 
 async fn list(user_data_folder: Option<&std::path::Path>, output: OutputFormat) -> Result<()> {
-    let store = load_store(user_data_folder).await?;
+    let store = match load_store(user_data_folder).await {
+        Ok(store) => store,
+        Err(err) => return fail_json(output, err),
+    };
     match output {
         OutputFormat::Json => {
             let json = serde_json::to_string(&store).context("Failed to serialize trust store")?;
@@ -90,10 +93,14 @@ async fn revoke(
             }
             Ok(())
         }
-        Err(TrustError::NotFound { path }) => {
-            bail!("workspace `{}` is not in the trust store", path.display())
-        }
-        Err(e) => Err(e).context("Failed to revoke workspace trust"),
+        Err(TrustError::NotFound { path }) => fail_json(
+            output,
+            anyhow::anyhow!("workspace `{}` is not in the trust store", path.display()),
+        ),
+        Err(e) => fail_json(
+            output,
+            anyhow::Error::from(e).context("Failed to revoke workspace trust"),
+        ),
     }
 }
 
@@ -106,18 +113,34 @@ async fn check(
 ) -> Result<()> {
     let workspace = match path {
         Some(path) => path,
-        None => std::env::current_dir().context("Failed to resolve current directory")?,
+        None => match std::env::current_dir() {
+            Ok(path) => path,
+            Err(err) => {
+                return fail_json(
+                    output,
+                    anyhow::Error::from(err).context("Failed to resolve current directory"),
+                );
+            }
+        },
     };
-    let policy = resolve_policy(
+    let policy = match resolve_policy(
         trust_workspace,
         trust_workspace_persist,
         deacon_core::trust::deacon_no_prompt_from_env(),
         user_data_folder,
     )
-    .context("Failed to resolve workspace trust policy")?;
-    let decision = check_workspace_trust(&workspace, policy)
+    .context("Failed to resolve workspace trust policy")
+    {
+        Ok(policy) => policy,
+        Err(err) => return fail_json(output, err),
+    };
+    let decision = match check_workspace_trust(&workspace, policy)
         .await
-        .context("Workspace trust check failed")?;
+        .context("Workspace trust check failed")
+    {
+        Ok(decision) => decision,
+        Err(err) => return fail_json(output, err),
+    };
     let canon = deacon_core::trust::canonicalize_workspace(&workspace);
     let allowed = decision_to_result(decision.clone()).is_ok();
     let reason = match &decision {
@@ -149,6 +172,21 @@ async fn check(
     } else {
         decision_to_result(decision).map_err(anyhow::Error::from)
     }
+}
+
+fn fail_json(output: OutputFormat, err: anyhow::Error) -> Result<()> {
+    if matches!(output, OutputFormat::Json) {
+        let message = err.to_string();
+        let body = serde_json::json!({
+            "outcome": "error",
+            "message": message,
+            "description": message,
+        });
+        if let Ok(json) = serde_json::to_string(&body) {
+            println!("{json}");
+        }
+    }
+    Err(err)
 }
 
 async fn load_store(user_data_folder: Option<&std::path::Path>) -> Result<TrustStore> {

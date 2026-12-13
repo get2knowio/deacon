@@ -7,11 +7,11 @@
 //! select per run to layer devcontainer configuration fragments and override
 //! those scalars without touching the project.
 //!
-//! **Read-only**: deacon loads this file (tolerating a missing file and unknown
-//! keys for forward compatibility) but does not write it here. A
-//! `deacon settings get/set` write command — atomic temp-file + `fs::rename`
-//! per `cache/disk.rs::save_index`, user-data folder only — is deferred to
-//! issue #198.
+//! **Writes** go through [`Settings::save`] and [`Settings::update`]: an
+//! advisory `flock` on a sibling lock file, then a unique temp file and
+//! `fs::rename` (the same publish `cache/disk.rs::save_index` uses). The
+//! settings file stays under the user-data folder, never the workspace.
+//! `deacon settings get|set|list|reset` is the CLI (#198).
 //!
 //! **Source boundary**: read only from the user-data folder, never from the
 //! workspace. Nothing in `devcontainer.json` can populate it (machine-owner
@@ -19,13 +19,31 @@
 
 use crate::errors::{DeaconError, InternalError, Result};
 use crate::trust::user_data_root;
+use fs2::FileExt;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use thiserror::Error;
 use tracing::debug;
+
+/// Sibling lock guarding a settings read-modify-write.
+const SETTINGS_LOCK_FILE: &str = "settings.lock";
+
+/// How long [`lock_settings`] waits for a contended lock.
+///
+/// Bounded on purpose: a blocking `flock` from an async worker stalls the
+/// runtime. Callers that run on a tokio worker should use `spawn_blocking`.
+const SETTINGS_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Poll interval while the settings lock is contended.
+const SETTINGS_LOCK_POLL: Duration = Duration::from_millis(20);
+
+/// Top-level keys `set` / `reset` / `get` accept. Nested `profiles.*` is deferred.
+pub const WRITABLE_KEYS: &[&str] = &["hostCa", "browser", "mergeConfig", "defaultProfile"];
 
 /// User-level machine settings, persisted at `{user_data_folder}/settings.json`.
 ///
@@ -185,6 +203,53 @@ pub enum ProfileError {
     },
 }
 
+/// Fail-fast errors from the settings write surface.
+#[derive(Debug, Error)]
+pub enum SettingsWriteError {
+    /// `get`/`set`/`reset` named a key this CLI does not edit.
+    #[error(
+        "Unknown settings key '{key}'. Valid keys: {}",
+        WRITABLE_KEYS.join(", ")
+    )]
+    UnknownKey {
+        /// The rejected key.
+        key: String,
+    },
+
+    /// The value does not match the key's accepted shape.
+    #[error("Invalid value for {key}: {reason}")]
+    InvalidValue {
+        /// The key being written.
+        key: String,
+        /// Why the value was rejected.
+        reason: String,
+    },
+
+    /// `get` or a single-key `reset` of a key the file does not set.
+    #[error("Settings key '{key}' is not set")]
+    MissingKey {
+        /// The absent key.
+        key: String,
+    },
+
+    /// Nested profile mutation is not part of this CLI.
+    #[error(
+        "Nested profile editing (`{key}`) is not available. `settings list` shows profiles; edit `profiles` in the settings file directly"
+    )]
+    NestedProfilesDeferred {
+        /// The key the caller tried to write (`profiles` or `profiles.<name>…`).
+        key: String,
+    },
+}
+
+impl From<SettingsWriteError> for DeaconError {
+    fn from(err: SettingsWriteError) -> Self {
+        DeaconError::Config(crate::errors::ConfigError::Validation {
+            message: err.to_string(),
+        })
+    }
+}
+
 /// Render the available-profile list for [`ProfileError::UnknownProfile`].
 fn format_available(available: &[String]) -> String {
     if available.is_empty() {
@@ -299,6 +364,341 @@ impl Settings {
             browser,
         })
     }
+
+    /// Replace the settings file with this document.
+    ///
+    /// Holds the advisory lock across the publish. Does not read the existing
+    /// file, so [`Settings::reset_all`] can replace a corrupt document. Prefer
+    /// [`Settings::update`] for a read-modify-write that must not drop `extra`.
+    pub fn save(&self, user_data_folder: Option<&Path>) -> Result<()> {
+        let path = settings_path(user_data_folder)?;
+        let dir = parent_dir(&path)?;
+        fs::create_dir_all(&dir).map_err(|e| settings_io(&dir, e))?;
+        let _guard = lock_settings(&dir)?;
+        publish_settings(&path, self)
+    }
+
+    /// Read-modify-write the settings file under the advisory lock.
+    ///
+    /// A missing file starts from [`Settings::default`]. A corrupt file is an
+    /// error and is left untouched.
+    pub fn update<F>(user_data_folder: Option<&Path>, mutate: F) -> Result<Self>
+    where
+        F: FnOnce(&mut Self) -> std::result::Result<(), SettingsWriteError>,
+    {
+        let path = settings_path(user_data_folder)?;
+        let dir = parent_dir(&path)?;
+        fs::create_dir_all(&dir).map_err(|e| settings_io(&dir, e))?;
+        let _guard = lock_settings(&dir)?;
+        let mut settings = read_settings_file(&path)?;
+        mutate(&mut settings)?;
+        publish_settings(&path, &settings)?;
+        Ok(settings)
+    }
+
+    /// Replace the file with an empty settings document, even if it is corrupt.
+    pub fn reset_all(user_data_folder: Option<&Path>) -> Result<()> {
+        Self::default().save(user_data_folder)
+    }
+
+    /// Read one writable key. Missing and unknown keys are errors.
+    pub fn get_value(&self, key: &str) -> std::result::Result<Value, SettingsWriteError> {
+        match key {
+            "hostCa" => self.host_ca.clone().map(Value::String).ok_or_else(|| {
+                SettingsWriteError::MissingKey {
+                    key: key.to_string(),
+                }
+            }),
+            "browser" => self.browser.clone().map(Value::String).ok_or_else(|| {
+                SettingsWriteError::MissingKey {
+                    key: key.to_string(),
+                }
+            }),
+            "mergeConfig" => self
+                .merge_config
+                .as_ref()
+                .map(|paths| {
+                    serde_json::to_value(paths).map_err(|e| SettingsWriteError::InvalidValue {
+                        key: key.to_string(),
+                        reason: format!("could not serialize mergeConfig: {e}"),
+                    })
+                })
+                .transpose()?
+                .ok_or_else(|| SettingsWriteError::MissingKey {
+                    key: key.to_string(),
+                }),
+            "defaultProfile" => self
+                .default_profile
+                .clone()
+                .map(Value::String)
+                .ok_or_else(|| SettingsWriteError::MissingKey {
+                    key: key.to_string(),
+                }),
+            "profiles" => Err(SettingsWriteError::NestedProfilesDeferred {
+                key: key.to_string(),
+            }),
+            other if other.starts_with("profiles.") => {
+                Err(SettingsWriteError::NestedProfilesDeferred {
+                    key: other.to_string(),
+                })
+            }
+            other => Err(SettingsWriteError::UnknownKey {
+                key: other.to_string(),
+            }),
+        }
+    }
+
+    /// Validate and assign one writable key. Does not persist; call [`Self::save`]
+    /// or use [`Self::update`].
+    pub fn set_key(
+        &mut self,
+        key: &str,
+        value: &str,
+    ) -> std::result::Result<(), SettingsWriteError> {
+        match key {
+            "hostCa" => {
+                validate_host_ca(value)?;
+                self.host_ca = Some(value.trim().to_string());
+            }
+            "browser" => {
+                self.browser = Some(validate_browser(value)?);
+            }
+            "mergeConfig" => {
+                self.merge_config = Some(parse_merge_config(value)?);
+            }
+            "defaultProfile" => {
+                let name = value.trim();
+                if name.is_empty() {
+                    return Err(SettingsWriteError::InvalidValue {
+                        key: key.to_string(),
+                        reason: "profile name must not be empty".to_string(),
+                    });
+                }
+                if !self.profiles.contains_key(name) {
+                    return Err(SettingsWriteError::InvalidValue {
+                        key: key.to_string(),
+                        reason: format!(
+                            "profile '{name}' is not defined. Nested profile editing is deferred; add the profile to settings.json first"
+                        ),
+                    });
+                }
+                self.default_profile = Some(name.to_string());
+            }
+            "profiles" => {
+                return Err(SettingsWriteError::NestedProfilesDeferred {
+                    key: key.to_string(),
+                });
+            }
+            other if other.starts_with("profiles.") => {
+                return Err(SettingsWriteError::NestedProfilesDeferred {
+                    key: other.to_string(),
+                });
+            }
+            other => {
+                return Err(SettingsWriteError::UnknownKey {
+                    key: other.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear one writable key. An unset key is an error (the file is unchanged).
+    pub fn reset_key(&mut self, key: &str) -> std::result::Result<(), SettingsWriteError> {
+        match key {
+            "hostCa" => {
+                if self.host_ca.is_none() {
+                    return Err(SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    });
+                }
+                self.host_ca = None;
+            }
+            "browser" => {
+                if self.browser.is_none() {
+                    return Err(SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    });
+                }
+                self.browser = None;
+            }
+            "mergeConfig" => {
+                if self.merge_config.is_none() {
+                    return Err(SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    });
+                }
+                self.merge_config = None;
+            }
+            "defaultProfile" => {
+                if self.default_profile.is_none() {
+                    return Err(SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    });
+                }
+                self.default_profile = None;
+            }
+            "profiles" => {
+                return Err(SettingsWriteError::NestedProfilesDeferred {
+                    key: key.to_string(),
+                });
+            }
+            other if other.starts_with("profiles.") => {
+                return Err(SettingsWriteError::NestedProfilesDeferred {
+                    key: other.to_string(),
+                });
+            }
+            other => {
+                return Err(SettingsWriteError::UnknownKey {
+                    key: other.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+fn parent_dir(path: &Path) -> Result<PathBuf> {
+    path.parent().map(Path::to_path_buf).ok_or_else(|| {
+        DeaconError::Internal(InternalError::Generic {
+            message: format!("settings path has no parent: {}", path.display()),
+        })
+    })
+}
+
+fn settings_io(path: &Path, source: std::io::Error) -> DeaconError {
+    DeaconError::Internal(InternalError::Generic {
+        message: format!("settings IO error at {}: {source}", path.display()),
+    })
+}
+
+fn lock_settings(dir: &Path) -> Result<File> {
+    let lock_path = dir.join(SETTINGS_LOCK_FILE);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| settings_io(&lock_path, e))?;
+    let deadline = std::time::Instant::now() + SETTINGS_LOCK_TIMEOUT;
+    loop {
+        match FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(file),
+            Err(e)
+                if e.kind() == fs2::lock_contended_error().kind()
+                    || e.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    return Err(DeaconError::Internal(InternalError::Generic {
+                        message: format!(
+                            "Timed out after {SETTINGS_LOCK_TIMEOUT:?} waiting for the settings lock: {}",
+                            lock_path.display()
+                        ),
+                    }));
+                }
+                std::thread::sleep(SETTINGS_LOCK_POLL);
+            }
+            Err(e) => return Err(settings_io(&lock_path, e)),
+        }
+    }
+}
+
+fn read_settings_file(path: &Path) -> Result<Settings> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            DeaconError::Internal(InternalError::Generic {
+                message: format!(
+                    "Corrupt settings file at {}: {e}. Refusing to overwrite; fix the file or run `settings reset --all --yes`",
+                    path.display()
+                ),
+            })
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(e) => Err(settings_io(path, e)),
+    }
+}
+
+fn publish_settings(path: &Path, settings: &Settings) -> Result<()> {
+    let dir = parent_dir(path)?;
+    let content = serde_json::to_string_pretty(settings).map_err(|e| {
+        DeaconError::Internal(InternalError::Generic {
+            message: format!("Failed to serialize settings: {e}"),
+        })
+    })?;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("settings.json.tmp.{}.{}", std::process::id(), seq));
+    fs::write(&tmp, format!("{content}\n")).map_err(|e| settings_io(&tmp, e))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        settings_io(path, e)
+    })?;
+    Ok(())
+}
+
+fn validate_host_ca(value: &str) -> std::result::Result<(), SettingsWriteError> {
+    let value = value.trim();
+    if value == "auto" {
+        return Ok(());
+    }
+    if value.is_empty() || value.contains('\n') || value.contains('\0') {
+        return Err(SettingsWriteError::InvalidValue {
+            key: "hostCa".to_string(),
+            reason: "expected \"auto\" or an absolute PEM path".to_string(),
+        });
+    }
+    if !Path::new(value).is_absolute() {
+        return Err(SettingsWriteError::InvalidValue {
+            key: "hostCa".to_string(),
+            reason: "expected \"auto\" or an absolute PEM path".to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn validate_browser(value: &str) -> std::result::Result<String, SettingsWriteError> {
+    let value = value.trim();
+    if value.is_empty() || value.contains('\n') || value.contains('\0') {
+        return Err(SettingsWriteError::InvalidValue {
+            key: "browser".to_string(),
+            reason: "expected a program name or path, or \"none\" to disable auto-open".to_string(),
+        });
+    }
+    Ok(value.to_string())
+}
+
+fn parse_merge_config(value: &str) -> std::result::Result<MergeConfigPaths, SettingsWriteError> {
+    let trimmed = value.trim();
+    if trimmed.starts_with('[') {
+        let paths: Vec<String> =
+            serde_json::from_str(trimmed).map_err(|e| SettingsWriteError::InvalidValue {
+                key: "mergeConfig".to_string(),
+                reason: format!("expected an absolute path or a JSON array of absolute paths: {e}"),
+            })?;
+        if paths.is_empty() {
+            return Err(SettingsWriteError::InvalidValue {
+                key: "mergeConfig".to_string(),
+                reason: "mergeConfig array must not be empty".to_string(),
+            });
+        }
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            out.push(require_absolute_path(&path)?);
+        }
+        return Ok(MergeConfigPaths::Multiple(out));
+    }
+    Ok(MergeConfigPaths::Single(require_absolute_path(trimmed)?))
+}
+
+fn require_absolute_path(value: &str) -> std::result::Result<PathBuf, SettingsWriteError> {
+    let path = PathBuf::from(value.trim());
+    if path.as_os_str().is_empty() || !path.is_absolute() {
+        return Err(SettingsWriteError::InvalidValue {
+            key: "mergeConfig".to_string(),
+            reason: format!("path must be absolute: {value}"),
+        });
+    }
+    Ok(path)
 }
 
 /// Resolve a single fragment path against `settings_dir` (absolute paths pass
@@ -748,5 +1148,99 @@ mod tests {
         let resolved = settings.resolve(None, tmp.path()).unwrap();
         assert_eq!(resolved.browser.as_deref(), Some("firefox"));
         assert_eq!(resolved.host_ca.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn save_round_trips_and_preserves_extra() {
+        let tmp = TempDir::new().unwrap();
+        write_settings(
+            tmp.path(),
+            r#"{ "futureKey": 42, "profiles": { "dev": {} } }"#,
+        );
+        Settings::update(Some(tmp.path()), |settings| {
+            settings.set_key("hostCa", "auto")?;
+            settings.set_key("browser", "none")?;
+            settings.set_key("defaultProfile", "dev")?;
+            settings.set_key("mergeConfig", "/etc/deacon/merge.json")?;
+            Ok(())
+        })
+        .unwrap();
+        let loaded = Settings::load(Some(tmp.path())).unwrap();
+        assert_eq!(loaded.host_ca.as_deref(), Some("auto"));
+        assert_eq!(loaded.browser.as_deref(), Some("none"));
+        assert_eq!(loaded.default_profile.as_deref(), Some("dev"));
+        assert_eq!(loaded.extra.get("futureKey"), Some(&Value::from(42)));
+        assert!(loaded.profiles.contains_key("dev"));
+        let text = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed.is_object());
+    }
+
+    #[test]
+    fn set_rejects_unknown_relative_and_undefined_profile() {
+        let mut settings = Settings::default();
+        assert!(settings.set_key("nope", "x").is_err());
+        assert!(settings.set_key("hostCa", "relative.pem").is_err());
+        assert!(settings.set_key("mergeConfig", "rel.json").is_err());
+        assert!(settings.set_key("browser", "  ").is_err());
+        assert!(settings.set_key("defaultProfile", "missing").is_err());
+        assert!(
+            settings
+                .set_key("profiles.demo.browser", "firefox")
+                .is_err()
+        );
+        settings.set_key("hostCa", "auto").unwrap();
+        settings.set_key("browser", "none").unwrap();
+        settings
+            .set_key("mergeConfig", r#"["/a.json","/b.json"]"#)
+            .unwrap();
+        assert_eq!(
+            settings.merge_config.as_ref().unwrap().as_slice().as_ref(),
+            &[PathBuf::from("/a.json"), PathBuf::from("/b.json")]
+        );
+    }
+
+    #[test]
+    fn update_refuses_to_clobber_corrupt_file() {
+        let tmp = TempDir::new().unwrap();
+        write_settings(tmp.path(), "{ not json");
+        let err = Settings::update(Some(tmp.path()), |s| s.set_key("hostCa", "auto")).unwrap_err();
+        assert!(err.to_string().contains("Corrupt settings file"));
+        let text = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+        assert_eq!(text, "{ not json");
+    }
+
+    #[test]
+    fn reset_all_replaces_corrupt_file() {
+        let tmp = TempDir::new().unwrap();
+        write_settings(tmp.path(), "{ not json");
+        Settings::reset_all(Some(tmp.path())).unwrap();
+        let loaded = Settings::load(Some(tmp.path())).unwrap();
+        assert_eq!(loaded, Settings::default());
+    }
+
+    #[test]
+    fn parallel_updates_leave_valid_json_and_both_keys() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let a = dir.clone();
+        let b = dir.clone();
+        let t1 = std::thread::spawn(move || {
+            for _ in 0..20 {
+                Settings::update(Some(&a), |s| s.set_key("hostCa", "auto")).unwrap();
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for _ in 0..20 {
+                Settings::update(Some(&b), |s| s.set_key("browser", "firefox")).unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let loaded = Settings::load(Some(&dir)).unwrap();
+        assert_eq!(loaded.host_ca.as_deref(), Some("auto"));
+        assert_eq!(loaded.browser.as_deref(), Some("firefox"));
+        let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap();
     }
 }
