@@ -552,4 +552,6 @@ else
   echo "NOT RUN: pwsh is not installed; PowerShell installer execution was not run on this host"
 fi
 
+bash "$ROOT/scripts/tests/qualify/run.sh"
+
 echo "install harness complete"
