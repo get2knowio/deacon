@@ -779,6 +779,15 @@ pub enum Commands {
         timeout: Option<u32>,
     },
 
+    /// Inspect and revoke persisted workspace trust
+    ///
+    /// Reads and writes `{user_data_folder}/trusted_workspaces.json` (default
+    /// `~/.deacon/trusted_workspaces.json`). Does not run host hooks.
+    Trust {
+        #[command(subcommand)]
+        command: TrustCommands,
+    },
+
     /// Environment diagnostics and support bundle creation
     ///
     /// Collects system information for troubleshooting and support
@@ -858,6 +867,55 @@ pub enum Commands {
         /// Suppress browser auto-open (parent decided headless/CI/no-TTY).
         #[arg(long)]
         no_auto_open: bool,
+    },
+}
+
+/// `deacon trust` subcommands. Operate on the persisted allowlist only.
+#[derive(Debug, Clone, Subcommand)]
+pub enum TrustCommands {
+    /// List canonical workspace paths persisted as trusted.
+    List {
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Remove a workspace from the trust store.
+    ///
+    /// The path is canonicalized before matching. Exit 0 when an entry was
+    /// removed; non-zero when the path is absent or the store is corrupt.
+    Revoke {
+        /// Workspace path to forget. Spelling may differ; the canonical path is matched.
+        path: PathBuf,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Report whether host hooks would be allowed for a workspace. No mutation.
+    ///
+    /// Uses the same policy as `up`: explicit `--trust-workspace*` flags,
+    /// `DEACON_NO_PROMPT`, then the allowlist. Exit 0 when trusted, non-zero
+    /// when denied.
+    Check {
+        /// Workspace path (default: current directory).
+        path: Option<PathBuf>,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
     },
 }
 
@@ -1303,6 +1361,28 @@ impl Cli {
         }
     }
 
+    /// Copy `--secrets-file` values into the process redaction registry.
+    ///
+    /// `up` also registers after it loads config. `build`, `exec`, and
+    /// `run-user-commands` substitute the same files and can log or stream the
+    /// values. Registering here, before the command runs, covers those host
+    /// logs. A load failure is left for the command itself so `up`'s JSON
+    /// error envelope still owns the report. `--no-redact` skips registration:
+    /// the lifecycle stream redacts only what was registered, which is how the
+    /// debug escape hatch surfaces values. `read-configuration` does not call
+    /// this: it echoes substituted values on stdout by contract.
+    fn publish_secrets_for_redaction(&self, registry: &deacon_core::redaction::SecretRegistry) {
+        if self.no_redact || self.secrets_file.is_empty() {
+            return;
+        }
+        match deacon_core::secrets::SecretsCollection::load_from_files(&self.secrets_file) {
+            Ok(secrets) => secrets.register_into(registry),
+            Err(e) => {
+                tracing::debug!("secrets file not registered for redaction: {e}");
+            }
+        }
+    }
+
     /// Dispatches the CLI subcommand represented by this `Cli` instance.
     ///
     /// Initializes logging and progress tracking according to the CLI options, then
@@ -1411,6 +1491,15 @@ impl Cli {
 
         // Get global secret registry
         let secret_registry = deacon_core::redaction::global_registry();
+
+        // Before any subcommand logs substituted config. `read-configuration`
+        // and `config` echo those values on stdout by contract, so they opt out.
+        if !matches!(
+            &self.command,
+            Some(Commands::ReadConfiguration { .. } | Commands::Config { .. })
+        ) {
+            self.publish_secrets_for_redaction(secret_registry);
+        }
 
         // Initialize progress tracking
         let progress_format: deacon_core::progress::ProgressFormat = self.progress.clone().into();
@@ -1628,18 +1717,21 @@ impl Cli {
                         result =
                             result.with_injected_ca_subjects(container_info.injected_ca_subjects);
 
-                        // Emit JSON to stdout
-                        let json = serde_json::to_string_pretty(&result)?;
-                        println!("{}", json);
+                        // Emit JSON to stdout. Redact the value tree before
+                        // serialization so a secret containing quotes,
+                        // backslashes, or newlines is not hidden by JSON
+                        // escaping and then recovered by a parser.
+                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        println!("{json}");
                         Ok(())
                     }
                     Err(e) => {
                         // Map error to standardized JSON result
                         let result = crate::commands::UpResult::from_error(e);
 
-                        // Emit JSON to stdout
-                        let json = serde_json::to_string_pretty(&result)?;
-                        println!("{}", json);
+                        // Same value-tree redaction as the success path.
+                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        println!("{json}");
 
                         // Extract message and description for exit error
                         let error_text = if let crate::commands::UpResult::Error(ref err) = result {
@@ -1652,7 +1744,12 @@ impl Cli {
                             "Unknown error".to_string()
                         };
 
-                        // Return error to trigger exit code 1
+                        // Return error to trigger exit code 1. The process error
+                        // printer is not the tracing redactor, so scrub here too.
+                        let error_text = deacon_core::redaction::redact_if_enabled(
+                            &error_text,
+                            &redaction_config,
+                        );
                         Err(anyhow::anyhow!(error_text))
                     }
                 }
@@ -2080,6 +2177,15 @@ impl Cli {
                 run_outdated(args).await
             }
 
+            Some(Commands::Trust { command }) => {
+                crate::commands::trust::run(crate::commands::trust::TrustRunArgs {
+                    command,
+                    user_data_folder: self.user_data_folder.clone(),
+                    trust_workspace: self.trust_workspace,
+                    trust_workspace_persist: self.trust_workspace_persist,
+                })
+                .await
+            }
             Some(Commands::Doctor { json, bundle }) => {
                 // Create a DoctorContext for doctor command
                 let context = deacon_core::doctor::DoctorContext {
@@ -2089,6 +2195,7 @@ impl Cli {
                     // DEACON_CONTAINER_RUNTIME by clap) selects which runtime
                     // doctor probes — same threading as up/exec/down (#516).
                     runtime: self.runtime.map(|r| r.into()),
+                    user_data_folder: self.user_data_folder.clone(),
                 };
 
                 // Execute doctor command with redaction config

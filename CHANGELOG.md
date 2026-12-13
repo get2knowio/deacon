@@ -11,6 +11,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`deacon trust list`, `trust revoke`, and `trust check`.** Inspect and
+  revoke workspaces persisted by `--trust-workspace-persist` in
+  `{user_data_folder}/trusted_workspaces.json` (default
+  `~/.deacon/trusted_workspaces.json`). The store write takes an advisory
+  lock and publishes via a unique temp file plus rename. On Windows the
+  current file is moved to a unique `.bak` and restored if the publish
+  rename fails, so it is not deleted first. `doctor` reports
+  `DEACON_NO_PROMPT` and the trust-store path and entry count, and does not
+  grant trust.
+
 - **Podman promoted from experimental to supported.** A required CI lane runs the
   integration suite against rootless Podman. Beyond the parity fixes already
   landed (local image-ref qualification, `podman ps` JSON shape, runtime
@@ -33,6 +43,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
   flags winning. This is the CLI analogue of a profile `mergeConfig` and the new
   home for the *merge* behavior that `--override-config` used to provide. See
   [#285](https://github.com/get2knowio/deacon/issues/285).
+
+### Security
+
+- Workspace trust authorizes host `initializeCommand` only. It is not a
+  sandbox: privileged mounts, capabilities, and third-party Features remain
+  the developer's responsibility after consent. Dotfiles install runs inside
+  the container. OCI layer extraction refuses archive entries and symlink
+  targets that escape the staging directory. Explicit host-CA bundle paths
+  must be absolute. Registry passwords loaded from `~/.docker/config.json`
+  are registered for redaction, matching env-var credentials.
 
 ### Changed
 

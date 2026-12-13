@@ -774,6 +774,7 @@ fn test_doctor_output_redaction() {
         workspace_folder: Some(workspace_path),
         config: None,
         runtime: None,
+        user_data_folder: None,
     };
 
     // Add some secrets to test redaction

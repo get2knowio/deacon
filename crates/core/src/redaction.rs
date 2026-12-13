@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::sync::{Arc, RwLock};
 
+use serde_json::Value;
+
 /// Minimum length for a value to be considered for redaction
 const MIN_REDACTION_LENGTH: usize = 8;
 
@@ -323,6 +325,66 @@ pub fn redact_with_registry(
         redacted.replace(REDACTION_PLACEHOLDER, custom_placeholder)
     } else {
         redacted
+    }
+}
+
+/// Replace registered secrets in every string of `value`.
+///
+/// Object keys are included. A secret that contains a quote, a backslash, or a
+/// newline is still the original string here; after `serde_json` serializes it,
+/// those characters are escaped and a substring scan of the JSON text misses
+/// them. Redacting the tree first keeps the match on the unescaped value.
+pub fn redact_json_value(value: &mut Value, registry: &SecretRegistry) {
+    redact_json_value_with_placeholder(value, registry, None);
+}
+
+/// Like [`redact_if_enabled`], for a JSON value tree instead of a flat string.
+///
+/// A disabled config leaves `value` unchanged. A custom placeholder replaces
+/// the default `****` in each redacted string, same as [`redact_with_registry`].
+pub fn redact_json_if_enabled(value: &mut Value, config: &RedactionConfig) {
+    if !config.enabled {
+        return;
+    }
+    let placeholder = config.placeholder.as_deref();
+    if let Some(registry) = config.custom_registry.as_ref() {
+        redact_json_value_with_placeholder(value, registry, placeholder);
+    } else {
+        redact_json_value_with_placeholder(value, global_registry(), placeholder);
+    }
+}
+
+fn redact_json_value_with_placeholder(
+    value: &mut Value,
+    registry: &SecretRegistry,
+    placeholder: Option<&str>,
+) {
+    match value {
+        Value::String(text) => {
+            *text = redact_json_string(text, registry, placeholder);
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_value_with_placeholder(item, registry, placeholder);
+            }
+        }
+        Value::Object(map) => {
+            let taken = std::mem::take(map);
+            for (key, mut child) in taken {
+                redact_json_value_with_placeholder(&mut child, registry, placeholder);
+                let redacted_key = redact_json_string(&key, registry, placeholder);
+                map.insert(redacted_key, child);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn redact_json_string(text: &str, registry: &SecretRegistry, placeholder: Option<&str>) -> String {
+    let redacted = registry.redact_text(text);
+    match placeholder {
+        Some(custom) => redacted.replace(REDACTION_PLACEHOLDER, custom),
+        None => redacted,
     }
 }
 
@@ -1216,6 +1278,99 @@ mod tests {
              on all {ATTEMPTS} attempts: {}",
             attempts.join("; ")
         );
+    }
+
+    /// A secret containing `"`, `\`, and a newline survives a scan of the
+    /// serialized JSON (the escapes break the substring match) and is recovered
+    /// by parsing. Redacting string leaves first removes it from every leaf
+    /// and key of the parsed document.
+    #[test]
+    fn redact_json_value_hides_secret_that_json_escaping_hides_from_text_scan() {
+        let secret = "p@ss\"word\\with\nnewlineXX";
+        assert!(secret.contains('"') && secret.contains('\\') && secret.contains('\n'));
+        assert!(secret.len() >= MIN_REDACTION_LENGTH);
+
+        let registry = SecretRegistry::new();
+        registry.add_secret(secret);
+        let config = RedactionConfig::with_custom_registry(registry.clone());
+
+        let mut value = serde_json::json!({
+            "remoteEnv": {
+                "TOKEN": secret,
+                "NOTE": format!("prefix {secret} suffix"),
+            },
+            "containerEnv": {
+                "FLAGS": [secret, "plain-value"],
+            },
+            "count": 7,
+            "ok": true
+        });
+        value["remoteEnv"][secret] = Value::String("kept".to_string());
+
+        let raw = serde_json::to_string_pretty(&value).unwrap();
+        let scanned = redact_if_enabled(&raw, &config);
+        let scanned_parsed: Value = serde_json::from_str(&scanned).unwrap();
+        assert!(
+            json_strings(&scanned_parsed)
+                .iter()
+                .any(|s| s.contains(secret)),
+            "text scan of serialized JSON should still yield the secret after parse: {scanned}"
+        );
+
+        redact_json_if_enabled(&mut value, &config);
+        let emitted = serde_json::to_string_pretty(&value).unwrap();
+        let parsed: Value = serde_json::from_str(&emitted).unwrap();
+        let leaves = json_strings(&parsed);
+        assert!(
+            leaves.iter().all(|s| !s.contains(secret)),
+            "secret recovered from a JSON string: {leaves:?}"
+        );
+        assert!(
+            leaves.iter().any(|s| s.contains("****")),
+            "redaction placeholder missing: {leaves:?}"
+        );
+        assert!(leaves.iter().any(|s| s == "plain-value"), "{leaves:?}");
+        assert!(
+            leaves.iter().any(|s| s.contains("prefix **** suffix")),
+            "{leaves:?}"
+        );
+        assert_eq!(parsed["count"], 7);
+        assert_eq!(parsed["ok"], true);
+
+        let mut untouched = serde_json::json!({"TOKEN": secret});
+        redact_json_if_enabled(&mut untouched, &RedactionConfig::disabled());
+        assert_eq!(untouched["TOKEN"], secret);
+
+        let custom =
+            RedactionConfig::with_placeholder_and_registry("[REDACTED]".to_string(), registry);
+        let mut custom_value = serde_json::json!({"TOKEN": secret});
+        redact_json_if_enabled(&mut custom_value, &custom);
+        assert_eq!(custom_value["TOKEN"], "[REDACTED]");
+        assert!(!custom_value["TOKEN"].as_str().unwrap().contains(secret));
+    }
+
+    fn json_strings(value: &Value) -> Vec<String> {
+        let mut out = Vec::new();
+        collect_json_strings(value, &mut out);
+        out
+    }
+
+    fn collect_json_strings(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.push(text.clone()),
+            Value::Array(items) => {
+                for item in items {
+                    collect_json_strings(item, out);
+                }
+            }
+            Value::Object(map) => {
+                for (key, child) in map {
+                    out.push(key.clone());
+                    collect_json_strings(child, out);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
     }
 }
 

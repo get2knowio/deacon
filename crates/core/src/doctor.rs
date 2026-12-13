@@ -43,6 +43,9 @@ pub struct DoctorContext {
     /// `doctor` probes THIS runtime. Reporting one runtime while probing
     /// another is the defect this field exists to prevent (#516).
     pub runtime: Option<RuntimeKind>,
+    /// Host-side user data folder. `None` uses the default `~/.deacon` root.
+    /// Doctor only reads the trust store; it never adds or removes entries.
+    pub user_data_folder: Option<PathBuf>,
 }
 
 /// Doctor information collected from the system
@@ -72,6 +75,25 @@ pub struct DoctorInfo {
     pub runtime_config: RuntimeConfig,
     /// System resource usage
     pub resources: ResourceInfo,
+    /// Read-only summary of the persisted workspace-trust allowlist.
+    ///
+    /// Diagnostic only: doctor never writes the trust store.
+    #[serde(default)]
+    pub trust_store: TrustStoreSummary,
+}
+
+/// Read-only view of `{user_data_folder}/trusted_workspaces.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TrustStoreSummary {
+    /// Path of the trust store that was read.
+    pub path: String,
+    /// Number of persisted workspace entries. Zero when the file is missing
+    /// or unreadable.
+    pub entry_count: usize,
+    /// Set when the store could not be read (corrupt JSON or I/O). Absent
+    /// when the store is missing (treated as empty) or readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Host operating system information
@@ -493,6 +515,7 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
     let environment = collect_environment_info();
     let runtime_config = collect_runtime_config(runtime_kind);
     let resources = collect_resource_info();
+    let trust_store = collect_trust_store_summary(context.user_data_folder.as_deref()).await;
 
     Ok(DoctorInfo {
         cli_version,
@@ -507,6 +530,7 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
         environment,
         runtime_config,
         resources,
+        trust_store,
     })
 }
 
@@ -838,6 +862,34 @@ async fn collect_cache_stats() -> CacheStats {
     }
 }
 
+/// Read the trust store for the diagnostic summary. Never writes.
+async fn collect_trust_store_summary(
+    user_data_folder: Option<&std::path::Path>,
+) -> TrustStoreSummary {
+    let path = match crate::trust::trust_store_path(user_data_folder) {
+        Ok(path) => path,
+        Err(e) => {
+            return TrustStoreSummary {
+                path: String::new(),
+                entry_count: 0,
+                error: Some(e.to_string()),
+            };
+        }
+    };
+    match crate::trust::load_trust_store(&path).await {
+        Ok(store) => TrustStoreSummary {
+            path: path.display().to_string(),
+            entry_count: store.workspaces.len(),
+            error: None,
+        },
+        Err(e) => TrustStoreSummary {
+            path: path.display().to_string(),
+            entry_count: 0,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
 /// Collect environment information
 fn collect_environment_info() -> EnvironmentInfo {
     debug!("Collecting environment information");
@@ -858,6 +910,10 @@ fn collect_environment_info() -> EnvironmentInfo {
         "DEACON_LOG_FORMAT",
         "DEACON_CONTAINER_RUNTIME",
         "DEACON_NO_REDACT",
+        // Env-only (no clap flag). Fail-closed trust for CI. Reporting whether
+        // it is set is the only way a support bundle can explain a host-hook
+        // refusal that did not come from an empty allowlist.
+        "DEACON_NO_PROMPT",
         // A policy knob with no backing flag, so `--help` never mentions it and
         // its effect (a refused `up`/`build`) reads like a configuration error
         // to anyone who did not set it. Reporting whether it is set is the only
@@ -1131,6 +1187,18 @@ fn print_text_output_with_redaction(
         "  Key Variables: {} collected",
         info.environment.variables.len()
     );
+    println!();
+
+    println_redacted!(redaction_config, "Workspace Trust:");
+    println_redacted!(redaction_config, "  Store: {}", info.trust_store.path);
+    println_redacted!(
+        redaction_config,
+        "  Entries: {}",
+        info.trust_store.entry_count
+    );
+    if let Some(error) = &info.trust_store.error {
+        println_redacted!(redaction_config, "  Error: {}", error);
+    }
     println!();
 
     println_redacted!(redaction_config, "Runtime Configuration:");
@@ -1793,5 +1861,42 @@ mod tests {
         assert!(sanitized.contains(r#""token_expiry": "****""#));
         assert!(sanitized.contains(r#""secret_key": "****""#));
         assert!(sanitized.contains(r#""password_reset_url": "****""#));
+    }
+
+    #[test]
+    fn doctor_env_snapshot_includes_deacon_no_prompt_when_set() {
+        temp_env::with_var("DEACON_NO_PROMPT", Some("1"), || {
+            let info = collect_environment_info();
+            assert_eq!(
+                info.variables.get("DEACON_NO_PROMPT").map(String::as_str),
+                Some("1")
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn trust_store_summary_counts_entries_and_does_not_write() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let summary = collect_trust_store_summary(Some(tmp.path())).await;
+        assert!(summary.path.ends_with("trusted_workspaces.json"));
+        assert_eq!(summary.entry_count, 0);
+        assert!(summary.error.is_none());
+        assert!(!tmp.path().join("trusted_workspaces.json").exists());
+
+        let store_path = tmp.path().join("trusted_workspaces.json");
+        std::fs::write(
+            &store_path,
+            r#"{"workspaces":[{"path":"/a","lastTrustedAt":"2026-12-12T21:00:00Z"},{"path":"/b","lastTrustedAt":"2026-12-12T21:00:01Z"}]}"#,
+        )
+        .unwrap();
+        let summary = collect_trust_store_summary(Some(tmp.path())).await;
+        assert_eq!(summary.entry_count, 2);
+        assert!(summary.error.is_none());
+
+        std::fs::write(&store_path, b"{not-json").unwrap();
+        let summary = collect_trust_store_summary(Some(tmp.path())).await;
+        assert_eq!(summary.entry_count, 0);
+        assert!(summary.error.is_some());
+        assert_eq!(std::fs::read(&store_path).unwrap(), b"{not-json");
     }
 }

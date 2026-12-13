@@ -1599,6 +1599,52 @@ impl CliRuntime {
 
 /// Build the `exec` CLI argument vector from an [`ExecConfig`]. Shared by the
 /// plain `exec` path and the line-prefixed streaming path.
+/// Debug view of a runtime argv that does not include secret values.
+///
+/// `-e` / `--env` / `--build-arg` / `--secret` carry assignments or BuildKit
+/// secret specs. Logging those values writes secrets to the host log whenever
+/// the value was not registered with the redaction layer.
+fn sanitize_runtime_args(args: &[String]) -> Vec<String> {
+    let mut safe = Vec::with_capacity(args.len());
+    let mut hide_next = false;
+    for arg in args {
+        if hide_next {
+            safe.push(redact_assignment_value(arg));
+            hide_next = false;
+            continue;
+        }
+        if matches!(arg.as_str(), "-e" | "--env" | "--build-arg" | "--secret") {
+            safe.push(arg.clone());
+            hide_next = true;
+            continue;
+        }
+        if let Some((flag, _)) = arg.split_once('=') {
+            if matches!(flag, "--build-arg" | "--secret" | "--env") {
+                safe.push(format!("{flag}=<redacted>"));
+                continue;
+            }
+        }
+        safe.push(arg.clone());
+    }
+    safe
+}
+
+fn redact_assignment_value(arg: &str) -> String {
+    match arg.split_once('=') {
+        Some((key, _)) if !key.is_empty() => format!("{key}=<redacted>"),
+        _ => "<redacted>".to_string(),
+    }
+}
+
+/// Env key names only, for span fields. Values stay off the span: an
+/// unregistered secret in `ExecConfig::env` would otherwise be recorded at
+/// span creation and again at close.
+fn span_env_keys(env: &HashMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<String> = env.keys().cloned().collect();
+    keys.sort_unstable();
+    keys
+}
+
 fn build_exec_args(container_id: &str, command: &[String], config: &ExecConfig) -> Vec<String> {
     let mut args = vec!["exec".to_string()];
 
@@ -1633,6 +1679,40 @@ fn build_exec_args(container_id: &str, command: &[String], config: &ExecConfig) 
     args
 }
 
+/// Forward `reader` to deacon's stderr, redacting each line.
+///
+/// Lifecycle commands set `stdout_to_stderr` so their output stays off the
+/// result-JSON stdout. Both the child's stdout and stderr take this path;
+/// an inherited stderr would skip redaction.
+fn spawn_redacting_stderr_forwarder<R>(reader: R) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let cfg = crate::redaction::RedactionConfig::default();
+        let mut reader = BufReader::new(reader);
+        let mut stderr = tokio::io::stderr();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // read_until keeps the trailing '\n' (and emits a final
+            // unterminated line as-is on EOF).
+            match reader.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&line);
+                    let redacted = crate::redaction::redact_if_enabled(&text, &cfg);
+                    if stderr.write_all(redacted.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = stderr.flush().await;
+                }
+            }
+        }
+    })
+}
+
 /// Spawn a task that reads `reader` line-by-line and writes each line to
 /// deacon's stderr prefixed with `prefix` (e.g. `[build] `). One `write_all`
 /// per line keeps each prefixed line intact when multiple forwarders interleave.
@@ -1644,10 +1724,15 @@ where
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let mut lines = BufReader::new(reader).lines();
         let mut err = tokio::io::stderr();
+        let cfg = crate::redaction::RedactionConfig::default();
         while let Ok(Some(line)) = lines.next_line().await {
-            let mut buf = Vec::with_capacity(prefix.len() + line.len() + 1);
+            // Parallel lifecycle output bypasses the tracing writer. Redact
+            // here so a secrets-file value echoed by one branch does not land
+            // on the host stderr in the clear.
+            let redacted = crate::redaction::redact_if_enabled(&line, &cfg);
+            let mut buf = Vec::with_capacity(prefix.len() + redacted.len() + 1);
             buf.extend_from_slice(prefix.as_bytes());
-            buf.extend_from_slice(line.as_bytes());
+            buf.extend_from_slice(redacted.as_bytes());
             buf.push(b'\n');
             let _ = err.write_all(&buf).await;
         }
@@ -2085,7 +2170,14 @@ impl Docker for CliRuntime {
         self.inspect_image(image_ref).await
     }
 
-    #[instrument(skip(self))]
+    // `command` and `config` carry the argv and env values. Recording them
+    // on the span writes unregistered secrets into the tracing event at
+    // creation and close. Env key names are safe; values are redacted in the
+    // `sanitize_runtime_args` debug line below.
+    #[instrument(
+        skip(self, command, config),
+        fields(env_keys = ?span_env_keys(&config.env))
+    )]
     async fn exec(
         &self,
         container_id: &str,
@@ -2096,7 +2188,7 @@ impl Docker for CliRuntime {
 
         let args = build_exec_args(container_id, command, &config);
 
-        debug!("Runtime exec args: {:?}", args);
+        debug!("Runtime exec args: {:?}", sanitize_runtime_args(&args));
 
         let mut cmd = tokio::process::Command::new(&self.runtime_path);
         cmd.args(&args);
@@ -2165,6 +2257,10 @@ impl Docker for CliRuntime {
             // final result JSON stays the sole stdout content. #113.
             if config.stdout_to_stderr {
                 cmd.stdout(std::process::Stdio::piped());
+                // stderr is a separate stream when there is no PTY. Leaving it
+                // inherited prints secret-bearing command output straight to
+                // the host, past the stdout redactor below.
+                cmd.stderr(std::process::Stdio::piped());
             }
             let mut child = cmd.spawn().map_err(|e| {
                 // Detect PTY-specific errors when PTY was requested
@@ -2189,31 +2285,13 @@ impl Docker for CliRuntime {
             // `--secrets-file`) don't leak in command output — matching the
             // reference CLI's `********`. With no secrets registered (or
             // `--no-redact`) redaction is a no-op, leaving output unchanged.
+            let mut forwarders = Vec::new();
             if config.stdout_to_stderr {
                 if let Some(stdout) = child.stdout.take() {
-                    tokio::spawn(async move {
-                        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-                        let cfg = crate::redaction::RedactionConfig::default();
-                        let mut reader = BufReader::new(stdout);
-                        let mut stderr = tokio::io::stderr();
-                        let mut line = Vec::new();
-                        loop {
-                            line.clear();
-                            // read_until keeps the trailing '\n' (and emits a
-                            // final unterminated line as-is on EOF).
-                            match reader.read_until(b'\n', &mut line).await {
-                                Ok(0) | Err(_) => break,
-                                Ok(_) => {
-                                    let text = String::from_utf8_lossy(&line);
-                                    let redacted = crate::redaction::redact_if_enabled(&text, &cfg);
-                                    if stderr.write_all(redacted.as_bytes()).await.is_err() {
-                                        break;
-                                    }
-                                    let _ = stderr.flush().await;
-                                }
-                            }
-                        }
-                    });
+                    forwarders.push(spawn_redacting_stderr_forwarder(stdout));
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    forwarders.push(spawn_redacting_stderr_forwarder(stderr));
                 }
             }
 
@@ -2232,6 +2310,10 @@ impl Docker for CliRuntime {
                 }
                 DockerError::CLIError(format!("Failed to wait for runtime exec: {}", e))
             })?;
+
+            for forwarder in forwarders {
+                let _ = forwarder.await;
+            }
 
             let exit_code = resolve_exit_code(exit_status);
             let success = exit_status.success();
@@ -2261,7 +2343,10 @@ impl Docker for CliRuntime {
         let mut config = config.clone();
         config.interactive = true;
         let args = build_exec_args(container_id, command, &config);
-        debug!("Runtime exec_with_stdin args: {:?}", args);
+        debug!(
+            "Runtime exec_with_stdin args: {:?}",
+            sanitize_runtime_args(&args)
+        );
 
         let mut cmd = tokio::process::Command::new(&self.runtime_path);
         cmd.args(&args);
@@ -2313,7 +2398,10 @@ impl Docker for CliRuntime {
         })
     }
 
-    #[instrument(skip(self, line_prefix))]
+    #[instrument(
+        skip(self, command, config, line_prefix),
+        fields(env_keys = ?span_env_keys(&config.env))
+    )]
     async fn exec_with_line_prefix(
         &self,
         container_id: &str,
@@ -2328,7 +2416,10 @@ impl Docker for CliRuntime {
         }
 
         let args = build_exec_args(container_id, command, &config);
-        debug!("Runtime exec (line-prefixed) args: {:?}", args);
+        debug!(
+            "Runtime exec (line-prefixed) args: {:?}",
+            sanitize_runtime_args(&args)
+        );
 
         let mut cmd = tokio::process::Command::new(&self.runtime_path);
         cmd.args(&args);
@@ -2975,14 +3066,24 @@ impl CliRuntime {
     ///
     /// # Returns
     ///
-    /// Returns the image ID on success
-    #[instrument(skip(self, io))]
+    /// Returns the image ID on success.
+    ///
+    /// Raw `args` are skipped: `--build-arg` and `--secret` values are
+    /// secrets. The span records [`sanitize_runtime_args`] instead, which is
+    /// the same view the debug line below prints.
+    #[instrument(
+        skip(self, io, args),
+        fields(sanitized_args = ?sanitize_runtime_args(args))
+    )]
     pub async fn build_image(
         &self,
         args: &[String],
         io: crate::docker_retry::BuildIo<'_>,
     ) -> Result<String> {
-        debug!("Building image with BuildKit: {:?}", args);
+        debug!(
+            "Building image with BuildKit: {:?}",
+            sanitize_runtime_args(args)
+        );
 
         // Retrieve the built image ID via `--iidfile` rather than scraping
         // BuildKit's progress output (which varies by version and is destined
@@ -3385,7 +3486,7 @@ pub mod mock {
             }))
         }
 
-        #[instrument(skip(self, config))]
+        #[instrument(skip(self, command, config))]
         async fn exec(
             &self,
             container_id: &str,
@@ -3751,6 +3852,126 @@ pub mod mock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_runtime_args_hides_env_and_secret_values() {
+        let args = vec![
+            "exec".to_string(),
+            "-e".to_string(),
+            "MY_SECRET=topsecret_marker".to_string(),
+            "--build-arg=TOKEN=abcdefghij".to_string(),
+            "container".to_string(),
+            "echo".to_string(),
+            "hi".to_string(),
+        ];
+        let joined = sanitize_runtime_args(&args).join(" ");
+        assert!(!joined.contains("topsecret_marker"), "{joined}");
+        assert!(!joined.contains("abcdefghij"), "{joined}");
+        assert!(joined.contains("MY_SECRET=<redacted>"), "{joined}");
+        assert!(joined.contains("--build-arg=<redacted>"), "{joined}");
+        assert!(joined.contains("echo"), "{joined}");
+    }
+
+    /// Span creation and close must not record an unregistered secret that
+    /// lives in exec env or build args. The sanitized debug lines stay.
+    #[test]
+    fn exec_and_build_spans_omit_unregistered_secret_values() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        let secret = "UNREG_SPAN_SECRET_z9Q4mK2p";
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let writer_buffer = Arc::clone(&buffer);
+
+        struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for SharedWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("trace buffer poisoned")
+                    .extend_from_slice(data);
+                Ok(data.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_span_events(
+                tracing_subscriber::fmt::format::FmtSpan::NEW
+                    | tracing_subscriber::fmt::format::FmtSpan::CLOSE,
+            )
+            .with_writer(move || SharedWriter(Arc::clone(&writer_buffer)))
+            .finish();
+
+        let runtime = CliRuntime::with_runtime_path("/nonexistent/deacon-runtime-bin".to_string());
+        let mut env = HashMap::new();
+        env.insert("SPAN_PROBE_KEY".to_string(), secret.to_string());
+        let config = ExecConfig {
+            user: None,
+            working_dir: None,
+            env,
+            tty: false,
+            interactive: false,
+            detach: false,
+            silent: true,
+            stdout_to_stderr: false,
+            terminal_size: None,
+        };
+        let build_args = vec![
+            "build".to_string(),
+            "--build-arg".to_string(),
+            format!("TOKEN={secret}"),
+            "--secret".to_string(),
+            format!("id=tok,env={secret}"),
+        ];
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            rt.block_on(async {
+                let _ = runtime
+                    .exec("cid", &["true".to_string()], config.clone())
+                    .await;
+                let _ = runtime
+                    .exec_with_line_prefix("cid", &["true".to_string()], config, "prefix")
+                    .await;
+                let _ = runtime
+                    .build_image(&build_args, crate::docker_retry::BuildIo::Captured(None))
+                    .await;
+            });
+        });
+
+        let captured = String::from_utf8(buffer.lock().expect("trace buffer poisoned").clone())
+            .expect("span trace is utf-8");
+        assert!(
+            !captured.contains(secret),
+            "unregistered secret appeared in span fields or logs:\n{captured}"
+        );
+        assert!(
+            captured.contains("SPAN_PROBE_KEY=<redacted>"),
+            "sanitize_runtime_args debug line missing:\n{captured}"
+        );
+        assert!(
+            captured.contains("TOKEN=<redacted>"),
+            "sanitized build args missing:\n{captured}"
+        );
+        assert!(
+            captured.contains("env_keys"),
+            "exec span did not record env key names:\n{captured}"
+        );
+        assert!(
+            captured.contains("sanitized_args"),
+            "build span did not record sanitized args:\n{captured}"
+        );
+    }
 
     #[test]
     fn test_cli_docker_new() {

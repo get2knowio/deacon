@@ -434,14 +434,14 @@ pub(crate) struct HostTrustArgs<'a> {
 
 /// Read `DEACON_NO_PROMPT` from the environment. `1`, `true`, `yes`
 /// (case-insensitive) are truthy; anything else (including unset) is falsey.
+///
+/// Env-only (no clap flag). [`deacon_core::trust::resolve_policy`] applies
+/// `--trust-workspace` / `--trust-workspace-persist` first, so those flags
+/// override this deny. An owner-authored profile `initializeCommand` (FR-020a)
+/// never reaches [`enforce_host_trust`], so `DEACON_NO_PROMPT` does not deny
+/// that bypass — the machine owner wrote the hook.
 fn deacon_no_prompt_env() -> bool {
-    std::env::var("DEACON_NO_PROMPT")
-        .ok()
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            v == "1" || v == "true" || v == "yes"
-        })
-        .unwrap_or(false)
+    deacon_core::trust::deacon_no_prompt_from_env()
 }
 
 /// Enforce the workspace-trust gate before a host-side lifecycle hook runs.

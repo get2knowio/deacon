@@ -25,8 +25,9 @@ fn is_docker_available() -> bool {
 const SECRET: &str = "topsecret_marker_9f3a2b";
 
 /// Run `up` with a `.env` secrets file whose `MY_SECRET` is echoed by
-/// `postCreateCommand`. Returns (stderr, container_id). Caller removes the id.
-fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String) {
+/// `postCreateCommand` and written to a file inside the container.
+/// Returns (stdout, stderr, container_id). Caller removes the id.
+fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String, String) {
     let dc = temp.path().join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();
     fs::write(
@@ -39,7 +40,7 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String) {
         serde_json::to_string_pretty(&serde_json::json!({
             "name": "secrets-redaction",
             "image": "debian:bookworm-slim",
-            "postCreateCommand": "echo \"the-secret-is=$MY_SECRET\""
+            "postCreateCommand": "sh -c 'echo the-secret-is=$MY_SECRET; printf %s \"$MY_SECRET\" > /tmp/deacon-secret-marker'"
         }))
         .unwrap(),
     )
@@ -64,7 +65,7 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String) {
         .args(&args)
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     let cid = serde_json::from_str::<serde_json::Value>(stdout.trim())
         .ok()
@@ -75,7 +76,15 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String) {
         })
         .and_then(|v| v.get("containerId")?.as_str().map(str::to_string))
         .unwrap_or_default();
-    (stderr, cid)
+    (stdout, stderr, cid)
+}
+
+fn in_container_secret(cid: &str) -> String {
+    let out = StdCommand::new("docker")
+        .args(["exec", cid, "cat", "/tmp/deacon-secret-marker"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).to_string()
 }
 
 fn rm(cid: &str) {
@@ -91,7 +100,12 @@ fn secret_value_is_redacted_in_lifecycle_output() {
         return;
     }
     let temp = TempDir::new().unwrap();
-    let (stderr, cid) = run_up(&temp, &[]);
+    let (stdout, stderr, cid) = run_up(&temp, &[]);
+    let delivered = if cid.is_empty() {
+        String::new()
+    } else {
+        in_container_secret(&cid)
+    };
     rm(&cid);
 
     // The postCreate ran (its line prefix reaches the stream)...
@@ -99,10 +113,19 @@ fn secret_value_is_redacted_in_lifecycle_output() {
         stderr.contains("the-secret-is="),
         "postCreate output should be streamed to stderr:\n{stderr}"
     );
-    // ...but the secret VALUE must not appear in plaintext anywhere.
+    // ...but the secret VALUE must not appear on host disclosure surfaces.
     assert!(
         !stderr.contains(SECRET),
-        "secret value leaked in lifecycle output (should be redacted):\n{stderr}"
+        "secret value leaked in lifecycle stderr (should be redacted):\n{stderr}"
+    );
+    assert!(
+        !stdout.contains(SECRET),
+        "secret value leaked in stdout JSON:\n{stdout}"
+    );
+    // Intentional in-container delivery still works.
+    assert_eq!(
+        delivered, SECRET,
+        "lifecycle inside the container should still see the secret"
     );
 }
 
@@ -113,7 +136,7 @@ fn no_redact_surfaces_secret_value() {
         return;
     }
     let temp = TempDir::new().unwrap();
-    let (stderr, cid) = run_up(&temp, &["--no-redact"]);
+    let (_stdout, stderr, cid) = run_up(&temp, &["--no-redact"]);
     rm(&cid);
 
     // The debugging escape hatch leaves the value un-redacted.
