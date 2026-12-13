@@ -1,15 +1,20 @@
 name: Deploy Pages
 
-# Publishes the install script and landing page to GitHub Pages whenever they
-# change on main, decoupling install.sh delivery from binary releases. The
-# release workflow also deploys these on tag pushes; both share the `pages`
-# concurrency group so they never race.
+# Publishes the install scripts and landing page to GitHub Pages whenever they
+# change on main, decoupling installer delivery from binary releases. The
+# release workflow also deploys these after promote-release; both share the
+# `pages` concurrency group so they never race.
+#
+# This main-branch path may publish installer script edits before a new tag
+# exists. The page must not advertise a version whose release assets are not
+# already public. Release-tied deploys in release.yml wait for promote-release.
 
 on:
   push:
     branches: [main]
     paths:
       - 'scripts/install.sh'
+      - 'scripts/install.ps1'
       - 'scripts/pages/index.html'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
@@ -38,6 +43,7 @@ jobs:
         run: |
           mkdir -p _site
           cp scripts/install.sh _site/install.sh
+          cp scripts/install.ps1 _site/install.ps1
           cp scripts/pages/index.html _site/index.html
 
       - name: Setup Pages

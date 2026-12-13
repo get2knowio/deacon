@@ -22,6 +22,15 @@ target
 
 # Additional Rust patterns
 release/
+# `release/` matches every directory of that name, including the release-engineering
+# scripts. Those are source, not Cargo output.
+!scripts/release/
+!scripts/release/**
+!scripts/tests/release/
+!scripts/tests/release/**
+# The release test un-ignore above would otherwise track bytecode caches.
+scripts/tests/release/__pycache__/
+**/__pycache__/
 *.rlib
 *.prof*
 .idea/
