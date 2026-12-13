@@ -1,25 +1,27 @@
 //! What OCI auth hardening WOULD do, observed while not enforcing it.
 //!
 //! The reference CLI emits an `ociAuthDiagnostics` object from
-//! `read-configuration` (added at oracle 0.89.0), and it is easy to mistake for the
-//! output of a feature deacon does not have. It is not. Upstream's
-//! `recordOCIAuthDiagnostic` never consults `params.ociAuthHardening` — the flag
-//! gates ENFORCEMENT at five separate sites, while these three booleans are recorded
-//! unconditionally on the ordinary path. They answer a migration question: *if you
-//! turned hardening on, what would have broken?*
+//! `read-configuration` (added at oracle 0.89.0; kinds/reasons at 0.91.0), and it
+//! is easy to mistake for the output of a feature deacon does not have. It is not.
+//! Upstream's `recordOCIAuthDiagnostic` never consults `params.ociAuthHardening` —
+//! the flag gates ENFORCEMENT at five separate sites, while these fields are
+//! recorded unconditionally on the ordinary path. They answer a migration question:
+//! *if you turned hardening on, what would have broken?*
 //!
 //! So this is an observation, not a capability. Every input is something deacon
 //! already handles — it performs the token request, it parses the `realm` out of the
 //! `WWW-Authenticate` challenge, and it knows which registry the reference named.
 //! What was missing was the small policy predicate, which is ported here.
 //!
-//! All three default to `false`, and `false` here means "not observed", which is the
-//! truth when no registry was contacted at all. That matters for parity: the
-//! reference emits the object on every `read-configuration`, including one that
-//! resolves no Features, so the absence of traffic is reported as three falses rather
-//! than as a missing field.
+//! Booleans default to `false`, and the kind/reason arrays default to empty. Empty
+//! here means "not observed", which is the truth when no registry was contacted at
+//! all. That matters for parity: the reference emits the object on every
+//! `read-configuration`, including one that resolves no Features, so the absence of
+//! traffic is reported as three falses and two empty arrays rather than as missing
+//! fields (oracle 0.92.0).
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -39,13 +41,42 @@ const DOCKER_HUB_REGISTRY_HOSTS: &[&str] = &[
     "registry.hub.docker.com",
 ];
 
-/// The three observations, as the reference serializes them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What kind of OCI lookup was in flight when a token realm would be blocked.
+///
+/// Upstream's `OCIAuthLookupKind`. Deacon's consumer surface records `feature` and
+/// `template` today; `image` is reserved for symmetry with the reference.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OciAuthLookupKind {
+    Image,
+    #[default]
+    Feature,
+    Template,
+}
+
+/// Why hardening would refuse a token-service realm.
+///
+/// Upstream's `OCIAuthLookupBlockedReason`, checked in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OciAuthLookupBlockedReason {
+    HttpRealm,
+    DifferentPort,
+    ParentDomain,
+    DifferentHost,
+}
+
+/// The observations, as the reference serializes them (oracle 0.92.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OciAuthDiagnosticsSnapshot {
     /// A token-service realm that hardening would refuse to contact: not
     /// same-authority with the registry, and not a configured cross-origin host.
     pub auth_lookup_would_be_blocked: bool,
+    /// Lookup kinds that recorded a blocked realm (empty when none observed).
+    pub auth_lookup_blocked_kinds: Vec<OciAuthLookupKind>,
+    /// Reasons those realms would be blocked (empty when none observed).
+    pub auth_lookup_blocked_reasons: Vec<OciAuthLookupBlockedReason>,
     /// A request or challenge origin that hardening would refuse to forward the
     /// registry's credentials to.
     pub registry_redirect_would_prevent_credential_forwarding: bool,
@@ -55,22 +86,33 @@ pub struct OciAuthDiagnosticsSnapshot {
 
 /// Accumulator shared with whatever is making registry requests.
 ///
-/// Atomics rather than a mutex: three independent set-once flags need no
-/// transactional view, and `HttpClient` implementations are `Send + Sync` and used
-/// concurrently. `Relaxed` is sufficient because nothing orders on these — the
-/// snapshot is read after the work completes, and each flag's only transition is
-/// `false -> true`.
+/// Atomics for the independent set-once flags; a mutex for the ordered unique
+/// kind/reason arrays (upstream pushes then sorts). `Relaxed` is sufficient for the
+/// flags because nothing orders on them — the snapshot is read after the work
+/// completes, and each flag's only transition is `false -> true`.
 #[derive(Debug, Default)]
 pub struct OciAuthDiagnostics {
     auth_lookup_would_be_blocked: AtomicBool,
     registry_redirect_would_prevent_credential_forwarding: AtomicBool,
     auth_server_redirect: AtomicBool,
+    blocked_kinds: Mutex<Vec<OciAuthLookupKind>>,
+    blocked_reasons: Mutex<Vec<OciAuthLookupBlockedReason>>,
+    /// Kind of the in-flight lookup. Defaults to Feature — the surface deacon's
+    /// OCI client serves for Features. Callers that fetch templates set Template.
+    lookup_kind: Mutex<OciAuthLookupKind>,
 }
 
 impl OciAuthDiagnostics {
     /// A fresh accumulator, shareable by clone.
     pub fn new_shared() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// Set the kind recorded on the next blocked-realm observation.
+    pub fn set_lookup_kind(&self, kind: OciAuthLookupKind) {
+        if let Ok(mut guard) = self.lookup_kind.lock() {
+            *guard = kind;
+        }
     }
 
     /// Record once, and log the reason the first time — mirroring upstream, which
@@ -80,6 +122,19 @@ impl OciAuthDiagnostics {
         if !flag.swap(true, Ordering::Relaxed) {
             info!("OCI auth diagnostics: {}", message);
         }
+    }
+
+    /// Insert `value` into a sorted unique list. Returns whether it was new.
+    fn push_unique<T: Ord + Copy>(list: &Mutex<Vec<T>>, value: T) -> bool {
+        let Ok(mut guard) = list.lock() else {
+            return false;
+        };
+        if guard.contains(&value) {
+            return false;
+        }
+        guard.push(value);
+        guard.sort_unstable();
+        true
     }
 
     /// The token request for `requested_url` ended at `final_url`.
@@ -134,23 +189,56 @@ impl OciAuthDiagnostics {
         if is_allowed_token_service_realm(realm, registry) {
             return;
         }
-        let realm_origin = origin_of(realm).unwrap_or_else(|| realm.to_string());
-        let registry_host = host_of(registry)
-            .or_else(|| Some(registry.to_string()))
-            .unwrap_or_default();
-        Self::record(
-            &self.auth_lookup_would_be_blocked,
-            &format!(
-                "Authentication lookup from registry '{registry_host}' to realm origin \
-                 '{realm_origin}' would be blocked by OCI auth hardening."
-            ),
-        );
+        let Some(reason) = blocked_realm_reason(registry, realm) else {
+            return;
+        };
+        let kind = self
+            .lookup_kind
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(OciAuthLookupKind::Feature);
+        let kind_new = Self::push_unique(&self.blocked_kinds, kind);
+        let reason_new = Self::push_unique(&self.blocked_reasons, reason);
+        self.auth_lookup_would_be_blocked
+            .store(true, Ordering::Relaxed);
+        if kind_new || reason_new {
+            let realm_origin = origin_of(realm).unwrap_or_else(|| realm.to_string());
+            let registry_host = host_of(registry)
+                .or_else(|| Some(registry.to_string()))
+                .unwrap_or_default();
+            let reason_label = match reason {
+                OciAuthLookupBlockedReason::HttpRealm => "httpRealm",
+                OciAuthLookupBlockedReason::DifferentPort => "differentPort",
+                OciAuthLookupBlockedReason::ParentDomain => "parentDomain",
+                OciAuthLookupBlockedReason::DifferentHost => "differentHost",
+            };
+            let kind_label = match kind {
+                OciAuthLookupKind::Image => "image",
+                OciAuthLookupKind::Feature => "feature",
+                OciAuthLookupKind::Template => "template",
+            };
+            info!(
+                "OCI auth diagnostics: Authentication lookup for {kind_label} from registry \
+                 '{registry_host}' to realm origin '{realm_origin}' would be blocked by OCI \
+                 auth hardening ({reason_label})."
+            );
+        }
     }
 
     /// Read the accumulated observations.
     pub fn snapshot(&self) -> OciAuthDiagnosticsSnapshot {
         OciAuthDiagnosticsSnapshot {
             auth_lookup_would_be_blocked: self.auth_lookup_would_be_blocked.load(Ordering::Relaxed),
+            auth_lookup_blocked_kinds: self
+                .blocked_kinds
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
+            auth_lookup_blocked_reasons: self
+                .blocked_reasons
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
             registry_redirect_would_prevent_credential_forwarding: self
                 .registry_redirect_would_prevent_credential_forwarding
                 .load(Ordering::Relaxed),
@@ -177,6 +265,12 @@ fn host_of(url: &str) -> Option<String> {
         Some(port) => format!("{host}:{port}"),
         None => host,
     })
+}
+
+/// Hostname only (no port), lowercased.
+fn hostname_of(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    Some(parsed.host_str()?.to_ascii_lowercase())
 }
 
 /// Scheme a registry authority is reached over: `http` only for `localhost`.
@@ -219,19 +313,49 @@ fn is_oci_registry_origin(url: &str, registry: &str) -> bool {
 
 /// Would hardening permit contacting `realm` as `registry`'s token service?
 ///
-/// Upstream's `isAllowedTokenServiceRealmForPolicy`: same authority, or HTTPS and a
-/// CONFIGURED cross-origin host. deacon has no `--allow-cross-origin-auth-host`, so
-/// its configured set is empty and the second arm can never hold. That is a correct
-/// input rather than a stand-in: "with no configured exceptions, would this realm be
-/// blocked?" has a true answer, and it is the answer deacon reports.
+/// Upstream's `isAllowedTokenServiceRealmForPolicy` / `isSameAuthorityHttpOrHttps`:
+/// same host AND (HTTPS, or HTTP to localhost), or HTTPS to a CONFIGURED
+/// cross-origin host. deacon has no `--allow-cross-origin-auth-host`, so the
+/// second arm can never hold. An HTTP realm on a non-localhost same host is
+/// therefore blocked (`httpRealm`) — matching the reference, not a lenient
+/// same-host-only check.
 fn is_allowed_token_service_realm(realm: &str, registry: &str) -> bool {
+    let Ok(realm_url) = reqwest::Url::parse(realm) else {
+        return false;
+    };
     let registry_url = format!("{}://{}", registry_scheme(registry), registry);
-    match (host_of(realm), host_of(&registry_url)) {
-        (Some(realm_host), Some(registry_host)) => realm_host == registry_host,
-        // An unparseable realm is not same-authority with anything, and with no
-        // configured exceptions it would be blocked.
-        _ => false,
+    let Some(registry_host) = host_of(&registry_url) else {
+        return false;
+    };
+    let Some(realm_host) = host_of(realm) else {
+        return false;
+    };
+    if realm_host == registry_host {
+        return realm_url.scheme() == "https"
+            || (realm_url.scheme() == "http"
+                && realm_url
+                    .host_str()
+                    .is_some_and(|h| h.eq_ignore_ascii_case("localhost")));
     }
+    false
+}
+
+/// Classify why `realm` would be blocked for `registry` — upstream's reason order.
+fn blocked_realm_reason(registry: &str, realm: &str) -> Option<OciAuthLookupBlockedReason> {
+    let realm_url = reqwest::Url::parse(realm).ok()?;
+    if realm_url.scheme() != "https" {
+        return Some(OciAuthLookupBlockedReason::HttpRealm);
+    }
+    let registry_url = format!("{}://{}", registry_scheme(registry), registry);
+    let registry_host = hostname_of(&registry_url)?;
+    let realm_host = realm_url.host_str()?.to_ascii_lowercase();
+    if realm_host == registry_host {
+        return Some(OciAuthLookupBlockedReason::DifferentPort);
+    }
+    if registry_host.ends_with(&format!(".{realm_host}")) {
+        return Some(OciAuthLookupBlockedReason::ParentDomain);
+    }
+    Some(OciAuthLookupBlockedReason::DifferentHost)
 }
 
 #[cfg(test)]
@@ -241,11 +365,27 @@ mod tests {
     #[test]
     fn a_fresh_accumulator_reports_nothing_observed() {
         // The reference emits the object on every `read-configuration`, including one
-        // that contacts no registry, so "no traffic" must read as three falses rather
-        // than as a missing field.
+        // that contacts no registry, so "no traffic" must read as three falses and two
+        // empty arrays rather than as missing fields.
         let d = OciAuthDiagnostics::default();
-        assert_eq!(d.snapshot(), OciAuthDiagnosticsSnapshot::default());
-        assert!(!d.snapshot().auth_server_redirect);
+        let snap = d.snapshot();
+        assert_eq!(snap, OciAuthDiagnosticsSnapshot::default());
+        assert!(!snap.auth_server_redirect);
+        assert!(snap.auth_lookup_blocked_kinds.is_empty());
+        assert!(snap.auth_lookup_blocked_reasons.is_empty());
+    }
+
+    #[test]
+    fn empty_diagnostics_serialize_with_empty_kind_and_reason_arrays() {
+        let json = serde_json::to_value(OciAuthDiagnosticsSnapshot::default()).unwrap();
+        assert_eq!(json["authLookupWouldBeBlocked"], false);
+        assert_eq!(json["authLookupBlockedKinds"], serde_json::json!([]));
+        assert_eq!(json["authLookupBlockedReasons"], serde_json::json!([]));
+        assert_eq!(
+            json["registryRedirectWouldPreventCredentialForwarding"],
+            false
+        );
+        assert_eq!(json["authServerRedirect"], false);
     }
 
     #[test]
@@ -356,5 +496,79 @@ mod tests {
         d.observe_token_request("https://a.test/t", "https://b.test/t");
         d.observe_token_request("https://a.test/t", "https://b.test/t");
         assert!(d.snapshot().auth_server_redirect);
+    }
+
+    #[test]
+    fn a_blocked_realm_populates_kinds_and_reasons() {
+        let d = OciAuthDiagnostics::default();
+        d.set_lookup_kind(OciAuthLookupKind::Feature);
+        d.observe_token_service_realm("ghcr.io", "https://auth.ghcr.io/token");
+        let snap = d.snapshot();
+        assert!(snap.auth_lookup_would_be_blocked);
+        assert_eq!(
+            snap.auth_lookup_blocked_kinds,
+            vec![OciAuthLookupKind::Feature]
+        );
+        assert_eq!(
+            snap.auth_lookup_blocked_reasons,
+            vec![OciAuthLookupBlockedReason::DifferentHost]
+        );
+
+        // A second observation of the same kind/reason stays unique.
+        d.observe_token_service_realm("ghcr.io", "https://other.example/token");
+        let snap = d.snapshot();
+        assert_eq!(
+            snap.auth_lookup_blocked_kinds,
+            vec![OciAuthLookupKind::Feature]
+        );
+        assert_eq!(
+            snap.auth_lookup_blocked_reasons,
+            vec![OciAuthLookupBlockedReason::DifferentHost]
+        );
+
+        d.set_lookup_kind(OciAuthLookupKind::Template);
+        d.observe_token_service_realm("registry.example.com", "http://registry.example.com/token");
+        let snap = d.snapshot();
+        assert_eq!(
+            snap.auth_lookup_blocked_kinds,
+            vec![OciAuthLookupKind::Feature, OciAuthLookupKind::Template]
+        );
+        assert!(
+            snap.auth_lookup_blocked_reasons
+                .contains(&OciAuthLookupBlockedReason::HttpRealm)
+        );
+
+        let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(
+            json["authLookupBlockedKinds"],
+            serde_json::json!(["feature", "template"])
+        );
+        assert!(
+            json["authLookupBlockedReasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "httpRealm")
+        );
+    }
+
+    #[test]
+    fn blocked_realm_reason_order_matches_upstream() {
+        assert_eq!(
+            blocked_realm_reason("ghcr.io", "http://ghcr.io/token"),
+            Some(OciAuthLookupBlockedReason::HttpRealm)
+        );
+        assert_eq!(
+            blocked_realm_reason("ghcr.io", "https://ghcr.io:8443/token"),
+            Some(OciAuthLookupBlockedReason::DifferentPort)
+        );
+        assert_eq!(
+            blocked_realm_reason("registry.example.com", "https://example.com/token"),
+            Some(OciAuthLookupBlockedReason::ParentDomain)
+        );
+        assert_eq!(
+            blocked_realm_reason("ghcr.io", "https://auth.ghcr.io/token"),
+            Some(OciAuthLookupBlockedReason::DifferentHost)
+        );
     }
 }

@@ -1,7 +1,11 @@
 # Does deacon behave like the DevContainers CLI?
 
-Compared against **`@devcontainers/cli` 0.87.0** and the [containers.dev spec]
+Compared against **`@devcontainers/cli` 0.92.0** and the [containers.dev spec]
 (https://github.com/devcontainers/spec) at commit `c95ffeed`.
+
+The header names the **active** pin (`parity/oracle.json`). Rows below keep the
+oracle version they were measured against; a citation of `0.87.0` or `0.89.0` in
+a row is that measurement, not a second pin.
 
 This is the durable record of what we know about deacon's behavior relative to the
 reference. It is **hand-maintained**: when a scenario in `parity/cases/` teaches us

@@ -29,6 +29,7 @@ use deacon_core::compose::{
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
 use deacon_core::docker::Docker;
+use deacon_core::dockerfile_generator::push_inline_cache_build_arg;
 use deacon_core::errors::{DeaconError, DockerError};
 use deacon_core::host_ca::{CA_ENV_VARS, CorporateCaSet, HOST_CA_BUNDLE_PATH, inject_runtime};
 use deacon_core::runtime::ContainerRuntimeImpl;
@@ -1562,7 +1563,18 @@ async fn build_compose_service_with_features(
     }
 
     // What has no place in the document: flags `docker compose build` takes itself.
+    //
+    // `BUILDKIT_INLINE_CACHE` rides the invocation, not an `args:` key in the
+    // override. The reference writes that build-arg into its override when
+    // BuildKit is on (`dockerCompose.ts`). Putting `args:` in this override
+    // would also be a merge of the service's own build args, which this
+    // document is deliberately not (#629). The classic builder (podman,
+    // `--buildkit never`) does not get the arg, and neither does a
+    // `type=inline` cache export.
     let mut extra_args = Vec::new();
+    if buildkit_off.is_none() && !cli.is_podman() {
+        push_inline_cache_build_arg(&mut extra_args, options.cache_to.as_deref());
+    }
     if options.no_cache {
         extra_args.push("--no-cache".to_string());
     }

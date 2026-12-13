@@ -399,9 +399,12 @@ fn compose_build_service_installs_features_without_buildx() {
             !said.contains(FEATURE_REFUSAL),
             "{what}: refused instead of built:\n{said}\nrecorded:\n{recorded}"
         );
+        // Service name is last; BuildKit feature builds may insert
+        // `--build-arg BUILDKIT_INLINE_CACHE=1` before it (reference
+        // `dockerCompose.ts` when BuildKit is on).
         let builds: Vec<&str> = argv_lines(&recorded, "compose ")
             .into_iter()
-            .filter(|l| l.ends_with(" build app"))
+            .filter(|l| l.contains(" build ") && l.ends_with(" app"))
             .collect();
         assert_eq!(
             builds.len(),
@@ -411,6 +414,11 @@ fn compose_build_service_installs_features_without_buildx() {
         assert!(
             builds[0].starts_with("BK=unset "),
             "{what}: Compose must keep its own BuildKit here:\n{}",
+            builds[0]
+        );
+        assert!(
+            builds[0].contains("--build-arg BUILDKIT_INLINE_CACHE=1"),
+            "{what}: BuildKit Compose feature builds request inline cache:\n{}",
             builds[0]
         );
         assert!(

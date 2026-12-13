@@ -938,6 +938,12 @@ pub enum TemplateCommands {
         /// Dry run mode - preview operations without making changes
         #[arg(long)]
         dry_run: bool,
+        /// Paths inside the template to skip, as a JSON array.
+        ///
+        /// Same shape as the reference CLI: `[".github/*", "file.ts"]`. A
+        /// trailing `/*` omits a directory; any other entry is an exact path.
+        #[arg(long, value_name = "JSON")]
+        omit_paths: Option<String>,
     },
     /// Pull templates from registry
     Pull {

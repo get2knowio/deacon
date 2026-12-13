@@ -70,10 +70,12 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: Set up Node 20
+      - name: Set up Node 22
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          # @devcontainers/cli@0.92.0 declares engines.node >=22.12.0; Node 20
+          # installs with EBADENGINE and is not a supported runtime for the pin.
+          node-version: 22
 
       - name: Provision the pinned oracle
         # Install EXACTLY the version in the pin file — the harness re-verifies it,

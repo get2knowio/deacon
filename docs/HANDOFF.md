@@ -87,8 +87,8 @@ changes, update this file in the same PR.
   the check is whether the diverging set is exactly those cases and nothing else,
   and the fix is to the product, never to the case. **`parity.yml` is not a required
   check** (see the check-watching rules); it surfaces on PRs as `live-certification`.
-- **The pinned oracle** is `@devcontainers/cli@0.87.0`
-  (`npm install -g @devcontainers/cli@0.89.0`). Docker and the oracle both work in
+- **The pinned oracle** is `@devcontainers/cli@0.92.0`
+  (`npm install -g @devcontainers/cli@0.92.0`). Docker and the oracle both work in
   this dev container — verify parity changes for real, never by reasoning alone.
 - **⚠️ This dev container's Docker daemon was modified (2026-08-06, decision
   pending).** Docker 29's default containerd-snapshotter + BuildKit could not

@@ -221,11 +221,15 @@ fn test_down_all_sweeps_stale_by_local_folder() {
     // local_folder label (simulating a container from an older deacon run
     // whose state file / config no longer matches).
     let local_folder_label = format!("devcontainer.local_folder={}", workspace.display());
+    // No `--rm`. This test's subject is the label sweep, not auto-removal.
+    // `docker run --rm` makes the daemon start its own removal when `down`
+    // stops the container, and that removal can still be in progress after
+    // `run_removal`'s 7 attempts (#785). Concurrent removal is covered by
+    // `down_wins_a_race_with_a_concurrent_removal`.
     let stale = std::process::Command::new(runtime_bin())
         .args([
             "run",
             "-d",
-            "--rm",
             "--label",
             &local_folder_label,
             "alpine:3.19",
