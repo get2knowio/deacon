@@ -15,6 +15,7 @@ use crate::features::parse_feature_metadata;
 use crate::progress::{ProgressEvent, ProgressTracker};
 use crate::retry::{RetryConfig, retry_async};
 
+use super::auth_diagnostics::OciAuthLookupKind;
 use super::client::{HttpClient, ReqwestClient};
 use super::types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, Manifest, TagList, TemplateRef,
@@ -383,6 +384,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
         feature_ref: &FeatureRef,
         pin: Option<&str>,
     ) -> Result<DownloadedFeature> {
+        self.client.set_auth_lookup_kind(OciAuthLookupKind::Feature);
         let start_time = Instant::now();
         let event_id =
             crate::progress::EVENT_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -697,6 +699,8 @@ impl<C: HttpClient> FeatureFetcher<C> {
     /// Fetch a template from an OCI registry  
     #[instrument(level = "info", skip(self))]
     pub async fn fetch_template(&self, template_ref: &TemplateRef) -> Result<DownloadedTemplate> {
+        self.client
+            .set_auth_lookup_kind(OciAuthLookupKind::Template);
         info!("Fetching template: {}", template_ref.reference());
 
         // Get the manifest

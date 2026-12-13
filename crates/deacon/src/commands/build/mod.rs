@@ -15,7 +15,7 @@ use crate::commands::shared::{ConfigLoadArgs, TerminalDimensions, load_config};
 use crate::commands::up::features_build::buildkit_disabled;
 use anyhow::{Context, Result, anyhow};
 use deacon_core::config::DevContainerConfig;
-use deacon_core::dockerfile_generator::push_inline_cache_build_arg;
+use deacon_core::dockerfile_generator::{cache_to_values_from_argv, push_inline_cache_build_arg};
 use deacon_core::errors::{DeaconError, DockerError};
 use deacon_core::features::{FeatureMergeConfig, FeatureMerger, ResolvedFeature};
 use deacon_core::host_ca::{CorporateCaSet, discover_corporate_set};
@@ -2468,6 +2468,10 @@ async fn execute_single_container_build(
             // user's `--label`s ride the build invocation, and the metadata label
             // is computed below from the entries this base image already carries.
             tokio::fs::write(&dockerfile_path, format!("FROM {}\n", image)).await?;
+            // Keep the feature-aware `config_hash` for the deterministic tag and
+            // `org.deacon.configHash` label. Replacing it with `image-ref-<image>`
+            // made two Feature sets of the same base share one tag while the
+            // cache metadata recorded different hashes.
             (
                 BuildConfig {
                     dockerfile: "Dockerfile".to_string(),
@@ -2478,7 +2482,7 @@ async fn execute_single_container_build(
                     build_args: HashMap::new(),
                     options: Vec::new(),
                 },
-                format!("image-ref-{}", image.replace([':', '/'], "-")),
+                config_hash.to_string(),
             )
         }
         None => {
@@ -2999,9 +3003,16 @@ async fn execute_docker_build(
         // authored `BUILDKIT_INLINE_CACHE` overrides this default. Only the
         // `buildx build` invocation: the reference's classic `build` branch
         // does not set it, and a `type=inline` `--cache-to` cannot be combined
-        // with it.
+        // with it — including one that arrives via `build.options`.
         if use_buildx {
-            push_inline_cache_build_arg(&mut build_args, args.cache_to.iter().map(String::as_str));
+            let option_cache_tos = cache_to_values_from_argv(&build_config.options);
+            let cache_tos: Vec<&str> = args
+                .cache_to
+                .iter()
+                .map(String::as_str)
+                .chain(option_cache_tos)
+                .collect();
+            push_inline_cache_build_arg(&mut build_args, cache_tos);
         }
 
         // Add build args from config
@@ -4092,6 +4103,89 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    /// Image-reference builds must keep the feature-aware config hash for `-t`
+    /// and `org.deacon.configHash`. Varying only Feature options must change
+    /// both, and they must agree — never the old `image-ref-<image>` stand-in.
+    #[test]
+    fn image_reference_tags_and_labels_track_feature_options() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let dockerfile_path = temp_dir.path().join("Dockerfile");
+        std::fs::write(&dockerfile_path, "FROM alpine:3.19\n").unwrap();
+        let build_config = BuildConfig {
+            dockerfile: "Dockerfile".to_string(),
+            dockerfile_path,
+            context: ".".to_string(),
+            context_folder: temp_dir.path().to_path_buf(),
+            target: None,
+            build_args: HashMap::new(),
+            options: Vec::new(),
+        };
+
+        let digest_a = feature_set_digest_value(&serde_json::json!({
+            "ghcr.io/devcontainers/features/node": { "version": "18" }
+        }))
+        .unwrap();
+        let digest_b = feature_set_digest_value(&serde_json::json!({
+            "ghcr.io/devcontainers/features/node": { "version": "20" }
+        }))
+        .unwrap();
+        let hash_a = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some(&digest_a),
+        )
+        .unwrap();
+        let hash_b = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some(&digest_b),
+        )
+        .unwrap();
+        assert_ne!(hash_a, hash_b);
+
+        // What `execute_single_container_build` now passes through for an image
+        // config: the computed hash itself (not `image-ref-…`).
+        let tag_and_label = |hash: &str| {
+            (
+                format!("deacon-build:{}", &hash[..12.min(hash.len())]),
+                format!("org.deacon.configHash={}", hash),
+            )
+        };
+        let (tag_a, label_a) = tag_and_label(&hash_a);
+        let (tag_b, label_b) = tag_and_label(&hash_b);
+        assert_ne!(tag_a, tag_b);
+        assert_ne!(label_a, label_b);
+        assert!(label_a.ends_with(&hash_a));
+        assert!(label_b.ends_with(&hash_b));
+        assert!(!tag_a.contains("image-ref"));
+        assert!(!tag_b.contains("image-ref"));
+    }
+
+    #[test]
+    fn build_options_inline_cache_suppresses_default_build_arg() {
+        use deacon_core::dockerfile_generator::{
+            cache_to_values_from_argv, push_inline_cache_build_arg,
+        };
+
+        for options in [
+            vec![
+                "--cache-to".to_string(),
+                "type=inline".to_string(),
+                "--label".to_string(),
+                "x=y".to_string(),
+            ],
+            vec!["--cache-to=type=inline".to_string()],
+        ] {
+            let mut argv = Vec::new();
+            let cache_tos = cache_to_values_from_argv(&options);
+            push_inline_cache_build_arg(&mut argv, cache_tos);
+            assert!(
+                argv.is_empty(),
+                "build.options {options:?} must suppress BUILDKIT_INLINE_CACHE: {argv:?}"
+            );
+        }
     }
 
     #[test]

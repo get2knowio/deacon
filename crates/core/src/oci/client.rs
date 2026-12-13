@@ -2,7 +2,7 @@
 
 use bytes::Bytes;
 
-use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot};
+use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupKind};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -103,6 +103,12 @@ pub trait HttpClient: Send + Sync {
     fn auth_diagnostics(&self) -> OciAuthDiagnosticsSnapshot {
         OciAuthDiagnosticsSnapshot::default()
     }
+
+    /// Set the lookup kind recorded on the next blocked-realm observation.
+    ///
+    /// Defaulted to a no-op so mocks need no change. [`ReqwestClient`] records
+    /// into its shared accumulator.
+    fn set_auth_lookup_kind(&self, _kind: OciAuthLookupKind) {}
 }
 
 /// Default HTTP client implementation using reqwest
@@ -352,6 +358,10 @@ impl ReqwestClient {
 impl HttpClient for ReqwestClient {
     fn auth_diagnostics(&self) -> OciAuthDiagnosticsSnapshot {
         self.auth_diagnostics.snapshot()
+    }
+
+    fn set_auth_lookup_kind(&self, kind: OciAuthLookupKind) {
+        self.auth_diagnostics.set_lookup_kind(kind);
     }
 
     async fn get(
@@ -785,6 +795,14 @@ mod auth_diagnostics_wiring_tests {
         assert!(
             snapshot.auth_lookup_would_be_blocked,
             "a realm on another authority must be recorded as blocked-under-hardening"
+        );
+        assert_eq!(
+            snapshot.auth_lookup_blocked_kinds,
+            vec![crate::oci::OciAuthLookupKind::Feature]
+        );
+        assert!(
+            !snapshot.auth_lookup_blocked_reasons.is_empty(),
+            "a blocked realm must record at least one reason: {snapshot:?}"
         );
         assert!(
             !snapshot.registry_redirect_would_prevent_credential_forwarding,

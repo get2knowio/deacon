@@ -45,7 +45,9 @@ mod utils;
 
 // Re-export public types
 pub use auth::{RegistryAuth, RegistryCredentials};
-pub use auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot};
+pub use auth_diagnostics::{
+    OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupBlockedReason, OciAuthLookupKind,
+};
 pub use client::{HttpClient, MockHttpClient, ReqwestClient};
 pub use fetcher::{
     FEATURE_FETCH_TIMEOUT, FeatureFetcher, default_fetcher, default_fetcher_with_config,

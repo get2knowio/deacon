@@ -830,6 +830,32 @@ pub(crate) fn cache_to_is_inline(cache_to: Option<&str>) -> bool {
     })
 }
 
+/// Pull `--cache-to` values out of a docker argv fragment such as `build.options`.
+///
+/// Accepts both the split form (`--cache-to`, `type=inline`) and the joined
+/// form (`--cache-to=type=inline`). Other flags are ignored.
+pub fn cache_to_values_from_argv(argv: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if let Some(rest) = arg.strip_prefix("--cache-to=") {
+            out.push(rest);
+            i += 1;
+        } else if arg == "--cache-to" {
+            if let Some(value) = argv.get(i + 1) {
+                out.push(value.as_str());
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Append `--build-arg BUILDKIT_INLINE_CACHE=1` unless any `--cache-to` is
 /// `type=inline`.
 ///
@@ -840,6 +866,9 @@ pub(crate) fn cache_to_is_inline(cache_to: Option<&str>) -> bool {
 /// rejects the combination. Callers on the classic `docker build` branch must
 /// not call this. Callers that also forward the user's `--build-arg`s must
 /// call this first: Docker keeps the last value for a repeated build-arg.
+/// Callers that forward authored `build.options` must include those
+/// `--cache-to` values in `cache_to` as well — BuildKit v0.24+ rejects a
+/// duplicate inline export.
 pub fn push_inline_cache_build_arg<'a>(
     args: &mut Vec<String>,
     cache_to: impl IntoIterator<Item = &'a str>,
@@ -1631,6 +1660,26 @@ mod tests {
         assert!(!cache_to_is_inline(Some("type=registry,ref=example")));
         assert!(!cache_to_is_inline(Some("inline")));
         assert!(!cache_to_is_inline(None));
+
+        // `build.options` may carry `--cache-to` in either argv shape.
+        let split = vec![
+            "--label".to_string(),
+            "x=y".to_string(),
+            "--cache-to".to_string(),
+            "type=inline".to_string(),
+        ];
+        assert_eq!(cache_to_values_from_argv(&split), vec!["type=inline"]);
+        let joined = vec!["--cache-to=type=inline".to_string()];
+        assert_eq!(cache_to_values_from_argv(&joined), vec!["type=inline"]);
+        let mut from_options = Vec::new();
+        push_inline_cache_build_arg(&mut from_options, cache_to_values_from_argv(&split));
+        assert!(
+            from_options.is_empty(),
+            "an inline export in build.options must suppress the default: {from_options:?}"
+        );
+        let mut from_joined = Vec::new();
+        push_inline_cache_build_arg(&mut from_joined, cache_to_values_from_argv(&joined));
+        assert!(from_joined.is_empty());
 
         // Any one inline export suppresses the arg, including a later
         // `--cache-to`. A registry export does not.

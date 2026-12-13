@@ -260,31 +260,69 @@ pub fn apply_template(
     })
 }
 
-/// Whether `relative` is covered by a reference-shaped `--omit-paths` entry.
+/// Separator-normalized relative path as `getBlob` compares it.
+fn cleaned_relative(relative: &Path) -> String {
+    let cleaned = relative.to_string_lossy().replace('\\', "/");
+    cleaned.trim_start_matches("./").to_string()
+}
+
+/// Directory prefixes from `--omit-paths` entries ending in `/*`.
 ///
-/// `foo/*` omits `foo/…`. The reference drops only the trailing `*`
-/// (`slice(0, -1)`, so the slash stays) and uses `startsWith`. Any other
-/// entry is an exact file path. The walked path is separator-normalized and
-/// loses one leading `./`; the omit entry is not, which is `getBlob`'s
-/// comparison.
+/// The reference drops only the trailing `*` (`slice(0, -1)`, so the slash
+/// stays) and uses `startsWith` — `assets/*` becomes the prefix `assets/`.
+fn directory_omit_prefixes(omit_paths: &[String]) -> Vec<String> {
+    omit_paths
+        .iter()
+        .filter_map(|entry| {
+            let entry = entry.replace('\\', "/");
+            entry.strip_suffix("/*").map(|dir| format!("{dir}/"))
+        })
+        .collect()
+}
+
+/// Exact file paths from `--omit-paths` (entries that do not end in `/*`).
+fn exact_omit_files(omit_paths: &[String]) -> Vec<String> {
+    omit_paths
+        .iter()
+        .filter(|entry| !entry.replace('\\', "/").ends_with("/*"))
+        .map(|entry| entry.replace('\\', "/"))
+        .collect()
+}
+
+/// Whether a FILE path is covered by a reference-shaped `--omit-paths` entry.
+///
+/// Exact entries match only that file. `foo/*` omits every path under `foo/`.
+/// The walked path is separator-normalized and loses one leading `./`; the omit
+/// entry is not, which is `getBlob`'s comparison.
 fn path_is_omitted(relative: &Path, omit_paths: &[String]) -> bool {
     if omit_paths.is_empty() {
         return false;
     }
-    let cleaned = relative.to_string_lossy().replace('\\', "/");
-    let cleaned = cleaned.trim_start_matches("./");
-    for entry in omit_paths {
-        let entry = entry.replace('\\', "/");
-        if let Some(dir) = entry.strip_suffix("/*") {
-            let prefix = format!("{dir}/");
-            if cleaned.starts_with(&prefix) {
-                return true;
-            }
-        } else if entry == cleaned {
-            return true;
-        }
+    let cleaned = cleaned_relative(relative);
+    if exact_omit_files(omit_paths)
+        .iter()
+        .any(|entry| entry == &cleaned)
+    {
+        return true;
     }
-    false
+    directory_omit_prefixes(omit_paths)
+        .iter()
+        .any(|prefix| cleaned.starts_with(prefix))
+}
+
+/// Whether a DIRECTORY's entire tree is covered by a `dir/*` omit entry.
+///
+/// Exact omit entries never prune a directory tree — upstream checks each
+/// archive member independently, so `--omit-paths '["assets"]'` still extracts
+/// `assets/hello.md`. A `dir/*` entry, however, covers every child; skipping
+/// recursion avoids creating an empty destination directory for that tree.
+fn directory_tree_is_omitted(relative: &Path, omit_paths: &[String]) -> bool {
+    let cleaned = cleaned_relative(relative);
+    directory_omit_prefixes(omit_paths).iter().any(|prefix| {
+        // `assets/*` → prefix `assets/`. The directory itself (`assets`) and
+        // any nested path under it are fully covered.
+        cleaned == prefix.trim_end_matches('/') || cleaned.starts_with(prefix)
+    })
 }
 
 /// Recursively plan template application actions
@@ -321,19 +359,19 @@ fn plan_template_application(
             continue;
         }
 
-        if path_is_omitted(relative_path, &apply_options.omit_paths) {
-            debug!("Omitting template path: {}", relative_path.display());
-            *files_skipped += 1;
-            continue;
-        }
-
         let dest_path = dest_workspace.join(relative_path);
 
         if src_path.is_dir() {
-            // Recursively process subdirectory
-            if !dest_path.exists() && !apply_options.dry_run {
-                fs::create_dir_all(&dest_path).map_err(TemplateError::Io)?;
-                debug!("Created directory: {}", dest_path.display());
+            // `dir/*` covers the whole tree — skip recursion and do not create
+            // an empty destination directory. An exact omit of the directory
+            // name alone does NOT prune children (upstream per-member filter).
+            if directory_tree_is_omitted(relative_path, &apply_options.omit_paths) {
+                debug!(
+                    "Omitting template directory tree: {}",
+                    relative_path.display()
+                );
+                *files_skipped += 1;
+                continue;
             }
 
             plan_template_application(
@@ -346,6 +384,20 @@ fn plan_template_application(
                 files_skipped,
             )?;
         } else {
+            if path_is_omitted(relative_path, &apply_options.omit_paths) {
+                debug!("Omitting template path: {}", relative_path.display());
+                *files_skipped += 1;
+                continue;
+            }
+
+            // Create parents when a kept file needs them — never eagerly for a
+            // directory whose children may all be omitted.
+            if let Some(parent) = dest_path.parent() {
+                if !parent.exists() && !apply_options.dry_run {
+                    fs::create_dir_all(parent).map_err(TemplateError::Io)?;
+                }
+            }
+
             // Plan file copy action
             let action = if dest_path.exists() {
                 if apply_options.overwrite {
@@ -936,6 +988,42 @@ mod tests {
         apply_template(&src_dir, &dest_literal, &literal)?;
         assert!(dest_literal.join("drop.txt").is_file());
         assert!(dest_literal.join(".github/workflows/ci.yml").is_file());
+
+        // Exact directory name is NOT a tree prune: `assets` leaves
+        // `assets/hello.md`. `assets/*` omits the children and must not leave
+        // an empty `assets/` directory behind.
+        fs::create_dir_all(src_dir.join("assets"))?;
+        fs::write(src_dir.join("assets/hello.md"), "hello")?;
+        let dest_exact_dir = temp_dir.path().join("exact-dir");
+        fs::create_dir_all(&dest_exact_dir)?;
+        apply_template(
+            &src_dir,
+            &dest_exact_dir,
+            &ApplyOptions {
+                omit_paths: vec!["assets".to_string()],
+                ..Default::default()
+            },
+        )?;
+        assert!(
+            dest_exact_dir.join("assets/hello.md").is_file(),
+            "exact omit of a directory name must not drop its children"
+        );
+
+        let dest_star = temp_dir.path().join("star-dir");
+        fs::create_dir_all(&dest_star)?;
+        apply_template(
+            &src_dir,
+            &dest_star,
+            &ApplyOptions {
+                omit_paths: vec!["assets/*".to_string()],
+                ..Default::default()
+            },
+        )?;
+        assert!(!dest_star.join("assets/hello.md").exists());
+        assert!(
+            !dest_star.join("assets").exists(),
+            "assets/* must not create an empty destination directory"
+        );
         Ok(())
     }
 }

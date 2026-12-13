@@ -20,7 +20,7 @@ use deacon_core::control_manifest::ControlManifestSource;
 use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::{
     DockerfileConfig, DockerfileGenerator, FeatureInstallEnv, HOST_CA_BUILD_CONTEXT,
-    HOST_CA_MOUNT_TARGET, push_inline_cache_build_arg,
+    HOST_CA_MOUNT_TARGET, cache_to_values_from_argv, push_inline_cache_build_arg,
 };
 use deacon_core::errors::DeaconError;
 use deacon_core::feature_ref::canonicalize_user_feature_id;
@@ -1008,14 +1008,19 @@ async fn run_dockerfile_feature_build(
                     args.extend(opts.to_docker_args());
                 }
             }
-            // Before `extra_build_args` (the configuration's own `--build-arg`s),
-            // so an authored `BUILDKIT_INLINE_CACHE` overrides this default.
-            // The classic arm below does not: the reference adds the arg only
-            // on its `buildx build` branch.
-            push_inline_cache_build_arg(
-                &mut args,
-                build_options.and_then(|opts| opts.cache_to.as_deref()),
-            );
+            // Before `extra_build_args` (the configuration's own `--build-arg`s
+            // and `build.options`), so an authored `BUILDKIT_INLINE_CACHE`
+            // overrides this default. Scan `build.options` for `--cache-to`
+            // too: BuildKit rejects combining an inline exporter with the
+            // default build-arg. The classic arm below does not: the reference
+            // adds the arg only on its `buildx build` branch.
+            let option_cache_tos = cache_to_values_from_argv(extra_build_args);
+            let cache_tos: Vec<&str> = build_options
+                .and_then(|opts| opts.cache_to.as_deref())
+                .into_iter()
+                .chain(option_cache_tos)
+                .collect();
+            push_inline_cache_build_arg(&mut args, cache_tos);
             args
         }
         Some(option_args) => {
