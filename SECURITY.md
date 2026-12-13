@@ -232,6 +232,40 @@ RUN --mount=type=bind,from=corp_ca,target=/tmp/corp \
 The settings file is **read-only** in this release; a `deacon settings get/set`
 command to manage it is tracked in issue #198.
 
+## Release artifacts and platform trust
+
+Published Deacon binaries are **not** Apple-notarized and **not** Windows
+Authenticode-signed. The project does not remove the macOS quarantine
+attribute, and the PowerShell installer does not clear Mark-of-the-Web.
+Gatekeeper and SmartScreen may warn. That warning is the platform behaving
+as designed.
+
+Verify a download before you run it:
+
+1. Check the archive against `SHA256SUMS` from the same GitHub release
+   (`sha256sum -c SHA256SUMS`, or `Get-FileHash` on Windows). The installers
+   do this themselves and exit non-zero if `sha256sum` / `shasum` /
+   `Get-FileHash` is missing or the digest does not match. They will not
+   install an unverified binary.
+2. Optionally confirm GitHub's build attestation for this repository:
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml
+   ```
+
+   The installers run that check when `gh` is on `PATH`. Set
+   `DEACON_REQUIRE_ATTESTATION=true` to make a failed or skipped check fatal.
+   `DEACON_SKIP_ATTESTATION=true` skips only the optional check; it never
+   skips the checksum. `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
+
+The macOS release job may run `codesign --sign -` after stripping. That is an
+ad-hoc signature so arm64 macOS will execute the file. It is not a Developer
+ID and it is not notarization.
+
+Developer ID notarization and Windows Authenticode need owner-held
+certificates and CI secrets. They are not configured. See
+`specs/021-release-integrity/contracts/signing-decision.md`.
+
 ## Security-relevant CI gates
 
 - `cargo-deny` (advisories + bans + licenses + sources) runs on every PR

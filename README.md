@@ -42,10 +42,25 @@ curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerele
 <details>
 <summary>Other installation methods</summary>
 
-### macOS (Homebrew) - Coming Soon
-```bash
-brew install get2knowio/tap/deacon
+### macOS and Linux (Homebrew)
+
+A formula for the published `v0.5.0` archives is in
+`specs/021-release-integrity/contracts/homebrew-deacon.rb`, ready to copy to
+`Formula/deacon.rb` in `get2knowio/homebrew-tap`. It is unpublished until that
+tap pull request is merged with owner approval. `brew install` from the tap
+will not succeed before then.
+
+### Windows (PowerShell)
+
+`scripts/install.ps1` uses the same checksum, path, and attestation rules as
+`install.sh`. GitHub Pages publishes it next to `install.sh` when this tree
+is deployed:
+
+```powershell
+irm https://get2knowio.github.io/deacon/install.ps1 | iex
 ```
+
+WinGet and Scoop packages were evaluated and were not submitted.
 
 ### Manual Download
 Download from [releases](https://github.com/get2knowio/deacon/releases/latest):
@@ -73,7 +88,11 @@ The install script supports a `--prerelease` flag and these environment variable
 - `--prerelease` (or `DEACON_PRERELEASE=true`) — Install the latest release including pre-releases
 - `DEACON_VERSION` — Specific version (default: latest stable)
 - `DEACON_INSTALL_DIR` — Install directory (default: `~/.local/bin`)
-- `DEACON_FORCE=true` — Overwrite existing binary without prompt
+- `DEACON_FORCE=true` — Overwrite an existing binary without a prompt. With no terminal and without this variable, the installer exits instead of waiting.
+- `DEACON_REQUIRE_ATTESTATION=true` — Fail unless `gh attestation verify` succeeds for the archive against `get2knowio/deacon` and `.github/workflows/release.yml`
+- `DEACON_SKIP_ATTESTATION=true` — Skip the optional attestation check. Ignored when require is set. Checksum verification still runs.
+
+Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing (or `Get-FileHash` in PowerShell), the installer exits non-zero and does not write a binary. A digest mismatch does the same and leaves a previous binary in place. The installer does not clear the macOS quarantine attribute. Current releases are not Apple-notarized and not Authenticode-signed; see `SECURITY.md`.
 
 ```bash
 # Install a specific version

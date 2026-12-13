@@ -11,6 +11,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`scripts/install.ps1`.** Native PowerShell installer with the same
+  verification rules as `install.sh`. `DEACON_REQUIRE_ATTESTATION=true` makes
+  `gh attestation verify` mandatory; `DEACON_SKIP_ATTESTATION=true` skips only
+  that optional check.
+
 - **`deacon trust list`, `trust revoke`, and `trust check`.** Inspect and
   revoke workspaces persisted by `--trust-workspace-persist` in
   `{user_data_folder}/trusted_workspaces.json` (default
@@ -46,6 +51,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **Installers fail closed on checksums.** `scripts/install.sh` and
+  `scripts/install.ps1` exit non-zero when no checksum tool is available or
+  the archive digest does not match an exact `SHA256SUMS` basename. They do
+  not replace an existing binary in that case. Replacement writes a temporary
+  file in the install directory and renames it; a failure after a backup
+  restores the previous binary.
+- **No Gatekeeper quarantine bypass.** The shell installer no longer runs
+  `xattr -d com.apple.quarantine`. The PowerShell installer does not call
+  `Unblock-File`. Releases are not Apple-notarized and not Authenticode-signed;
+  verify with `SHA256SUMS` and optionally `gh attestation verify --repo get2knowio/deacon`.
+- **Release provenance is fail-closed.** A failed artifact download or
+  attestation fails the release job. Published asset bytes are not replaced
+  when the digest differs; cut a patch release instead. New releases are
+  created as drafts and become public only after the expected asset set
+  validates. GitHub Pages on the release path waits for that promotion.
 - Workspace trust authorizes host `initializeCommand` only. It is not a
   sandbox: privileged mounts, capabilities, and third-party Features remain
   the developer's responsibility after consent. Dotfiles install runs inside

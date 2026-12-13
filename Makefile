@@ -107,6 +107,10 @@ test-nextest-fast: install-nextest ## Run fast tests with cargo-nextest (exclude
 		exit $$exit_code; \
 	fi
 
+.PHONY: test-install-scripts
+test-install-scripts: ## Hermetic installer, checksum, and release-workflow tests
+	bash scripts/tests/install/run.sh
+
 test-nextest-unit: install-nextest ## Run only unit tests with nextest (super fast)
 	cargo nextest run --profile unit
 
