@@ -287,7 +287,7 @@ mod tests {
         // fault tests, where the version is incidental and IS read from the pin.)
         let pin = OraclePin::load().expect("embedded pin must parse");
         assert_eq!(pin.package, ORACLE_PACKAGE);
-        assert_eq!(pin.version, "0.89.0");
+        assert_eq!(pin.version, "0.92.0");
     }
 
     #[test]

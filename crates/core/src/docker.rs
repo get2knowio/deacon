@@ -3001,11 +3001,24 @@ impl CliRuntime {
     /// an error string nobody has seen is how you get a matcher that silently
     /// matches nothing. Measure it, then widen this.
     async fn run_removal(&self, args: &[&str], container_id: &str) -> Result<()> {
-        // Matches the reference's attempt count.
+        // Matches the reference's attempt count and its 1s delay.
         const ATTEMPTS: usize = 7;
         const INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+        self.run_removal_with_interval(args, container_id, ATTEMPTS, INTERVAL)
+            .await
+    }
 
-        for attempt in 1..=ATTEMPTS {
+    /// `interval` is the wait between attempts. Production uses 1s, matching
+    /// the reference's `delay(1000)`. Tests pass a shorter interval; the
+    /// attempt count stays 7 either way.
+    async fn run_removal_with_interval(
+        &self,
+        args: &[&str],
+        container_id: &str,
+        attempts: usize,
+        interval: std::time::Duration,
+    ) -> Result<()> {
+        for attempt in 1..=attempts {
             let output = Command::new(&self.runtime_path)
                 .args(args)
                 .output()
@@ -3026,11 +3039,24 @@ impl CliRuntime {
                 );
             }
 
-            if attempt == ATTEMPTS {
+            if attempt == attempts {
+                // The reference throws on the last `already in progress`. deacon
+                // does too when the container is still there. A removal that
+                // finished in the gap — `rm` reported the race, then the
+                // container was gone — is the absence the teardown asked for
+                // (#785). Confirming absence is an inspect, not another retry
+                // and not a longer wait.
+                if self.container_confirmed_absent(container_id).await {
+                    debug!(
+                        container_id = %container_id,
+                        "Concurrent removal finished; container is absent"
+                    );
+                    return Ok(());
+                }
                 return Err(DockerError::CLIError(format!(
                     "Remove command failed after {} attempts waiting for a concurrent removal \
                      of container {} to finish: {}",
-                    ATTEMPTS, container_id, stderr
+                    attempts, container_id, stderr
                 ))
                 .into());
             }
@@ -3040,11 +3066,33 @@ impl CliRuntime {
                 attempt,
                 "Another removal is in progress; waiting for it to finish"
             );
-            tokio::time::sleep(INTERVAL).await;
+            tokio::time::sleep(interval).await;
         }
 
-        // The loop either returns or sleeps; `ATTEMPTS` is a non-zero constant.
+        // The loop either returns or sleeps; `attempts` is non-zero at the call.
         unreachable!("removal loop always returns on its final attempt")
+    }
+
+    /// True only when the daemon says this container does not exist.
+    ///
+    /// Any other inspect failure (daemon down, a different error) is NOT
+    /// absence: treating it as success would hide a teardown that did not happen.
+    async fn container_confirmed_absent(&self, container_id: &str) -> bool {
+        let output = match Command::new(&self.runtime_path)
+            .args(["inspect", "--type", "container", container_id])
+            .output()
+            .await
+        {
+            Ok(output) => output,
+            Err(_) => return false,
+        };
+        if output.status.success() {
+            return false;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        let msg = format!("{stderr}{stdout}");
+        msg.contains("no such container") || msg.contains("no such object")
     }
 
     /// Build an image using docker buildx (BuildKit)
@@ -5391,5 +5439,110 @@ mod tests {
         // And the PATH prefix that keeps `sleep`/`tail` resolvable after a feature
         // rewrites PATH (exit 127 → container dies before any lifecycle command).
         assert!(keepalive.starts_with("export PATH="));
+    }
+
+    /// #785: after the reference's 7 `already in progress` answers, absence is
+    /// success and a container that is still present is still an error.
+    ///
+    /// The fake runtime never sleeps out a real second — the interval is the
+    /// production constant's stand-in, not a second retry budget.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removal_of_a_gone_container_succeeds_and_a_present_one_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("fake-runtime");
+        let mode = dir.path().join("mode");
+        std::fs::write(&mode, "absent").unwrap();
+        let script_body = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> {log}
+mode=$(cat {mode})
+case "$1" in
+  rm)
+    echo "Error response from daemon: removal of container $4 is already in progress" >&2
+    exit 1
+    ;;
+  inspect)
+    if [ "$mode" = "absent" ]; then
+      echo "Error: No such container: $4" >&2
+      exit 1
+    fi
+    if [ "$mode" = "object" ]; then
+      echo "Error: No such object: $4" >&2
+      exit 1
+    fi
+    if [ "$mode" = "down" ]; then
+      echo "Cannot connect to the Docker daemon" >&2
+      exit 1
+    fi
+    printf '%s\n' '[{{"Id":"abc123"}}]'
+    exit 0
+    ;;
+  *)
+    echo "unexpected: $*" >&2
+    exit 2
+    ;;
+esac
+"#,
+            log = log.display(),
+            mode = mode.display(),
+        );
+        std::fs::write(&script, script_body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let runtime = CliRuntime::with_runtime_path(script.display().to_string());
+        let interval = std::time::Duration::from_millis(1);
+
+        runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect("confirmed absence after the race is success");
+
+        // Docker's newer wording is "No such object", not "No such container".
+        std::fs::write(&mode, "object").unwrap();
+        runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect("no such object is absence too");
+
+        // A failed inspect that does not say the container is gone is not success.
+        // Treating every inspect error as absence would hide a teardown that did
+        // not happen (daemon down, a permission error, an unexpected message).
+        std::fs::write(&mode, "down").unwrap();
+        let down = runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect_err("an inspect failure other than absence must still fail");
+        assert!(
+            down.to_string().contains("after 7 attempts"),
+            "expected the exhausted-wait error, got {down}"
+        );
+
+        std::fs::write(&mode, "present").unwrap();
+        let err = runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect_err("a container that is still present must still fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("after 7 attempts"),
+            "expected the exhausted-wait error, got {msg}"
+        );
+        assert!(
+            msg.contains("already in progress"),
+            "expected the daemon phrase, got {msg}"
+        );
+
+        let logged = std::fs::read_to_string(&log).unwrap();
+        let rm_lines = logged.lines().filter(|l| l.starts_with("rm ")).count();
+        assert_eq!(
+            rm_lines, 28,
+            "seven attempts, four times, not a longer retry: {logged}"
+        );
     }
 }

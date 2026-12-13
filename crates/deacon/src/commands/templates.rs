@@ -33,7 +33,18 @@ pub async fn execute_templates(args: TemplatesArgs) -> Result<()> {
             output,
             force,
             dry_run,
-        } => execute_templates_apply(&template, &option, output.as_deref(), force, dry_run).await,
+            omit_paths,
+        } => {
+            execute_templates_apply(
+                &template,
+                &option,
+                output.as_deref(),
+                force,
+                dry_run,
+                omit_paths.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -95,6 +106,7 @@ async fn execute_templates_apply(
     output: Option<&str>,
     force: bool,
     dry_run: bool,
+    omit_paths: Option<&str>,
 ) -> Result<()> {
     use deacon_core::features::OptionValue;
     use deacon_core::templates::{ApplyOptions, apply_template, parse_template_metadata};
@@ -256,6 +268,7 @@ async fn execute_templates_apply(
         options: option_values,
         overwrite: force,
         dry_run,
+        omit_paths: parse_omit_paths(omit_paths)?,
     };
 
     // Apply the template
@@ -373,4 +386,55 @@ async fn execute_templates_apply(
     );
 
     Ok(())
+}
+
+/// Parse `--omit-paths`. Absent means omit nothing. Present must be a JSON
+/// array of strings, which is the reference CLI's shape
+/// (`templatesCLI/apply.ts`).
+fn parse_omit_paths(raw: Option<&str>) -> Result<Vec<String>> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
+        anyhow::anyhow!(
+            "Invalid --omit-paths argument ({e}). Provide a JSON array, e.g. [\".github/*\"]"
+        )
+    })?;
+    let Some(items) = value.as_array() else {
+        return Err(anyhow::anyhow!(
+            "Invalid --omit-paths argument. Provide a JSON array, e.g. [\".github/*\", \"file.ts\"]"
+        ));
+    };
+    let mut paths = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(path) = item.as_str() else {
+            return Err(anyhow::anyhow!(
+                "Invalid --omit-paths entry {item}. Each entry must be a string."
+            ));
+        };
+        paths.push(path.to_string());
+    }
+    Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_omit_paths;
+
+    #[test]
+    fn omit_paths_absent_is_empty() {
+        assert!(parse_omit_paths(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn omit_paths_parses_a_json_array() {
+        let paths = parse_omit_paths(Some(r#"[".github/*","file.ts"]"#)).unwrap();
+        assert_eq!(paths, vec![".github/*", "file.ts"]);
+    }
+
+    #[test]
+    fn omit_paths_rejects_a_non_array() {
+        let err = parse_omit_paths(Some(r#""file.ts""#)).unwrap_err();
+        assert!(err.to_string().contains("JSON array"));
+    }
 }

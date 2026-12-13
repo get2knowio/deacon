@@ -105,6 +105,15 @@ pub struct ApplyOptions {
     pub overwrite: bool,
     /// Dry run mode - plan actions without executing (default: false)
     pub dry_run: bool,
+    /// Paths inside the template to skip, in the reference `--omit-paths` shape.
+    ///
+    /// A directory is named with a trailing `/*` (`".github/*"`). Anything else is
+    /// an exact file path. Matching is the reference's (`containerCollectionsOCI.ts`
+    /// `getBlob`): the walked path uses `/` and drops one leading `./`, the omit
+    /// entry is compared as given, and a directory prefix keeps the slash the
+    /// `*` replaced (`".github/*"` omits `".github/…"`, not a `.github` component
+    /// anywhere in the tree).
+    pub omit_paths: Vec<String>,
 }
 
 /// Planned action for template application
@@ -251,6 +260,33 @@ pub fn apply_template(
     })
 }
 
+/// Whether `relative` is covered by a reference-shaped `--omit-paths` entry.
+///
+/// `foo/*` omits `foo/…`. The reference drops only the trailing `*`
+/// (`slice(0, -1)`, so the slash stays) and uses `startsWith`. Any other
+/// entry is an exact file path. The walked path is separator-normalized and
+/// loses one leading `./`; the omit entry is not, which is `getBlob`'s
+/// comparison.
+fn path_is_omitted(relative: &Path, omit_paths: &[String]) -> bool {
+    if omit_paths.is_empty() {
+        return false;
+    }
+    let cleaned = relative.to_string_lossy().replace('\\', "/");
+    let cleaned = cleaned.trim_start_matches("./");
+    for entry in omit_paths {
+        let entry = entry.replace('\\', "/");
+        if let Some(dir) = entry.strip_suffix("/*") {
+            let prefix = format!("{dir}/");
+            if cleaned.starts_with(&prefix) {
+                return true;
+            }
+        } else if entry == cleaned {
+            return true;
+        }
+    }
+    false
+}
+
 /// Recursively plan template application actions
 #[instrument(level = "debug", skip_all)]
 fn plan_template_application(
@@ -282,6 +318,12 @@ fn plan_template_application(
         // Skip template metadata file
         if src_path.file_name() == Some(std::ffi::OsStr::new("devcontainer-template.json")) {
             debug!("Skipping template metadata file: {}", src_path.display());
+            continue;
+        }
+
+        if path_is_omitted(relative_path, &apply_options.omit_paths) {
+            debug!("Omitting template path: {}", relative_path.display());
+            *files_skipped += 1;
             continue;
         }
 
@@ -822,5 +864,78 @@ mod tests {
         } else {
             panic!("Expected NotFound error");
         }
+    }
+
+    /// `--omit-paths` uses the reference's two shapes: an exact file, and a
+    /// directory written with a trailing `/*`.
+    #[test]
+    fn test_apply_template_omit_paths() -> anyhow::Result<()> {
+        let temp_dir = TempDir::new()?;
+        let src_dir = temp_dir.path().join("template");
+        let dest_dir = temp_dir.path().join("workspace");
+        fs::create_dir_all(src_dir.join(".github/workflows"))?;
+        fs::create_dir_all(src_dir.join("src"))?;
+        fs::create_dir_all(src_dir.join("example-projects/exampleA/.github"))?;
+        fs::create_dir_all(src_dir.join("example-projects/exampleB/.github"))?;
+        fs::create_dir_all(&dest_dir)?;
+        fs::write(src_dir.join("devcontainer-template.json"), r#"{"id":"t"}"#)?;
+        fs::write(src_dir.join("keep.txt"), "keep")?;
+        fs::write(src_dir.join("drop.txt"), "drop")?;
+        fs::write(src_dir.join(".github/workflows/ci.yml"), "name: ci")?;
+        fs::write(src_dir.join("src/main.rs"), "fn main() {}")?;
+        fs::write(src_dir.join("example-projects/exampleA/a1.ts"), "a")?;
+        fs::write(
+            src_dir.join("example-projects/exampleA/.github/dependabot.yml"),
+            "a",
+        )?;
+        fs::write(src_dir.join("example-projects/exampleB/b1.ts"), "b")?;
+        fs::write(
+            src_dir.join("example-projects/exampleB/.github/dependabot.yml"),
+            "b",
+        )?;
+
+        let options = ApplyOptions {
+            omit_paths: vec![
+                "drop.txt".to_string(),
+                ".github/*".to_string(),
+                "example-projects/exampleA/*".to_string(),
+            ],
+            ..Default::default()
+        };
+        let result = apply_template(&src_dir, &dest_dir, &options)?;
+
+        assert!(dest_dir.join("keep.txt").is_file());
+        assert!(dest_dir.join("src/main.rs").is_file());
+        assert!(!dest_dir.join("drop.txt").exists());
+        assert!(!dest_dir.join(".github/workflows/ci.yml").exists());
+        // `exampleA/*` omits that tree, including a nested `.github`. The root
+        // `.github/*` does not: `exampleB/.github` is a different prefix.
+        assert!(!dest_dir.join("example-projects/exampleA/a1.ts").exists());
+        assert!(
+            !dest_dir
+                .join("example-projects/exampleA/.github/dependabot.yml")
+                .exists()
+        );
+        assert!(dest_dir.join("example-projects/exampleB/b1.ts").is_file());
+        assert!(
+            dest_dir
+                .join("example-projects/exampleB/.github/dependabot.yml")
+                .is_file()
+        );
+        assert!(result.files_processed >= 2);
+        assert!(result.files_skipped >= 2);
+
+        // The reference compares the omit entry as written. A leading `./` on
+        // the entry does not match the walked path `drop.txt`.
+        let dest_literal = temp_dir.path().join("literal");
+        fs::create_dir_all(&dest_literal)?;
+        let literal = ApplyOptions {
+            omit_paths: vec!["./drop.txt".to_string(), "./.github/*".to_string()],
+            ..Default::default()
+        };
+        apply_template(&src_dir, &dest_literal, &literal)?;
+        assert!(dest_literal.join("drop.txt").is_file());
+        assert!(dest_literal.join(".github/workflows/ci.yml").is_file());
+        Ok(())
     }
 }

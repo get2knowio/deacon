@@ -15,6 +15,7 @@ use crate::commands::shared::{ConfigLoadArgs, TerminalDimensions, load_config};
 use crate::commands::up::features_build::buildkit_disabled;
 use anyhow::{Context, Result, anyhow};
 use deacon_core::config::DevContainerConfig;
+use deacon_core::dockerfile_generator::push_inline_cache_build_arg;
 use deacon_core::errors::{DeaconError, DockerError};
 use deacon_core::features::{FeatureMergeConfig, FeatureMerger, ResolvedFeature};
 use deacon_core::host_ca::{CorporateCaSet, discover_corporate_set};
@@ -1041,8 +1042,16 @@ async fn execute_build_inner(
     let build_config = extract_build_config(&config, &config_path)?;
     debug!("Build config: {:?}", build_config);
 
-    // Calculate configuration hash for caching
-    let config_hash = calculate_config_hash(&build_config, &workspace_folder)?;
+    // Calculate configuration hash for caching. The feature-set digest is part
+    // of the identity so two feature sets do not share a tag. The cache lookup
+    // below still skips feature builds: the digest covers the authored JSON,
+    // not local `install.sh` bytes or OCI blobs.
+    let feature_digest = feature_set_digest_value(config.features());
+    let config_hash = calculate_config_hash_with_feature_digest(
+        &build_config,
+        &workspace_folder,
+        feature_digest.as_deref(),
+    )?;
     debug!("Configuration hash: {}", config_hash);
 
     // Feature installation during build.
@@ -1075,11 +1084,11 @@ async fn execute_build_inner(
     ensure_lockfile_usable(lockfile_policy, &config_path, config.features()).await?;
 
     // Check cache if not forced (skip cache if pushing or exporting).
-    // When features are present we deliberately skip the cache check: the
-    // current `config_hash` does not include feature digests, so a cached
-    // hit would point at a base image without the feature layers.
-    // Re-running keeps correctness; a future refinement can fold the
-    // feature digests into the hash for proper caching.
+    // Feature builds stay uncached. `config_hash` now includes
+    // [`feature_set_digest_value`], which is enough to keep tags apart, but
+    // that digest is the authored features JSON — a local feature's
+    // `install.sh` or a replaced OCI blob would still hit. Re-running is the
+    // correct answer until the digest covers those bytes.
     if !args.force && !args.push && args.output.is_none() && !features_present {
         if let Some(cached) = check_build_cache(
             &cli,
@@ -1282,6 +1291,7 @@ async fn execute_build_inner(
         &args.image_names,
         args.user_data_folder.as_deref(),
         &workspace_hash,
+        feature_digest.clone(),
     )
     .await?;
 
@@ -1384,7 +1394,18 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
 }
 
 /// Calculate configuration hash for caching
-fn calculate_config_hash(build_config: &BuildConfig, _workspace_folder: &Path) -> Result<String> {
+/// Test helper: hash a build with no feature set. Production passes the digest
+/// through [`calculate_config_hash_with_feature_digest`].
+#[cfg(test)]
+fn calculate_config_hash(build_config: &BuildConfig, workspace_folder: &Path) -> Result<String> {
+    calculate_config_hash_with_feature_digest(build_config, workspace_folder, None)
+}
+
+fn calculate_config_hash_with_feature_digest(
+    build_config: &BuildConfig,
+    _workspace_folder: &Path,
+    feature_set_digest: Option<&str>,
+) -> Result<String> {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
@@ -1408,6 +1429,13 @@ fn calculate_config_hash(build_config: &BuildConfig, _workspace_folder: &Path) -
     // elements, so reordering them is a different build.
     for option in &build_config.options {
         hasher.update(option.as_bytes());
+    }
+
+    // Authored feature set. Absent and `{}` both hash as nothing, matching
+    // [`feature_set_digest_value`].
+    if let Some(digest) = feature_set_digest {
+        hasher.update(b"\0feature_set_digest\0");
+        hasher.update(digest.as_bytes());
     }
 
     // Hash dockerfile content
@@ -1684,6 +1712,7 @@ async fn cache_build_result(
     requested_image_names: &[String],
     user_data_folder: Option<&Path>,
     workspace_hash: &str,
+    feature_set_digest: Option<String>,
 ) -> Result<()> {
     let cache_dir = match get_build_cache_dir(user_data_folder, workspace_hash) {
         Ok(d) => d,
@@ -1700,7 +1729,7 @@ async fn cache_build_result(
     }
 
     // Create build inputs for metadata
-    let inputs = create_build_inputs(result)?;
+    let inputs = create_build_inputs(result, feature_set_digest)?;
 
     let metadata = BuildMetadata {
         config_hash: result.config_hash.clone(),
@@ -1757,8 +1786,32 @@ fn get_build_cache_path(
     )
 }
 
+/// SHA-256 of the authored `features` object.
+///
+/// The reference CLI's build JSON has no `featureSetDigest` field (source
+/// search of `devcontainers/cli` at v0.92.0). This value is deacon's cache
+/// metadata, not a result-document field. `None` when the object is absent or
+/// empty. The encoding is the compact JSON `serde_json` emits for the value
+/// deacon holds after feature merging, so two parses of the same object agree.
+fn feature_set_digest_value(features: &serde_json::Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let object = features.as_object()?;
+    if object.is_empty() {
+        return None;
+    }
+    let canonical = serde_json::to_string(features).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    let hash = hasher.finalize();
+    Some(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Create build inputs for cache metadata
-fn create_build_inputs(result: &BuildResult) -> Result<BuildInputs> {
+fn create_build_inputs(
+    result: &BuildResult,
+    feature_set_digest: Option<String>,
+) -> Result<BuildInputs> {
     // For now, create a simplified version - full implementation would track more details
     let dockerfile_hash = result.config_hash.clone(); // Simplified
     let context_files = Vec::new(); // Would be populated from actual context scanning
@@ -1766,7 +1819,7 @@ fn create_build_inputs(result: &BuildResult) -> Result<BuildInputs> {
     Ok(BuildInputs {
         dockerfile_hash,
         context_files,
-        feature_set_digest: None, // TODO: Implement when features are integrated
+        feature_set_digest,
         build_config: BuildConfig {
             dockerfile: "Dockerfile".to_string(), // Would be extracted from actual config
             dockerfile_path: PathBuf::from("Dockerfile"),
@@ -2942,6 +2995,15 @@ async fn execute_docker_build(
             build_args.push(target.clone());
         }
 
+        // Before the configuration's and the CLI's `--build-arg`s, so an
+        // authored `BUILDKIT_INLINE_CACHE` overrides this default. Only the
+        // `buildx build` invocation: the reference's classic `build` branch
+        // does not set it, and a `type=inline` `--cache-to` cannot be combined
+        // with it.
+        if use_buildx {
+            push_inline_cache_build_arg(&mut build_args, args.cache_to.iter().map(String::as_str));
+        }
+
         // Add build args from config
         for (key, value) in &build_config.build_args {
             let build_arg_str = format!("{}={}", key, value);
@@ -3990,6 +4052,46 @@ mod tests {
 
         let hash3 = calculate_config_hash(&build_config2, temp_dir.path()).unwrap();
         assert_ne!(hash1, hash3);
+
+        // A feature-set digest is part of the identity. Absent and empty stay
+        // on the no-digest hash; a real digest must move it.
+        let hashed = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some("abc123"),
+        )
+        .unwrap();
+        assert_ne!(hash1, hashed);
+        let again = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some("abc123"),
+        )
+        .unwrap();
+        assert_eq!(hashed, again);
+    }
+
+    #[test]
+    fn feature_set_digest_is_none_for_an_empty_object_and_tracks_contents() {
+        assert!(feature_set_digest_value(&serde_json::Value::Null).is_none());
+        assert!(feature_set_digest_value(&serde_json::json!({})).is_none());
+        let a = feature_set_digest_value(
+            &serde_json::json!({"ghcr.io/devcontainers/features/git": "1"}),
+        )
+        .unwrap();
+        let b = feature_set_digest_value(
+            &serde_json::json!({"ghcr.io/devcontainers/features/git": "2"}),
+        )
+        .unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64);
+        assert_eq!(
+            a,
+            feature_set_digest_value(
+                &serde_json::json!({"ghcr.io/devcontainers/features/git": "1"})
+            )
+            .unwrap()
+        );
     }
 
     #[test]

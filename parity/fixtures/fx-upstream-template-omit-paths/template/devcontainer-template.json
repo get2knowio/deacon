@@ -1,0 +1,5 @@
+{
+  "id": "upstream-omit-paths",
+  "name": "Omit-paths transcription",
+  "description": "File list transcribed from devcontainers/cli v0.92.0 containerTemplatesOCI.test.ts omit-path cases. Not the OCI blob."
+}
