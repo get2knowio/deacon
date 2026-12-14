@@ -1,6 +1,6 @@
 {
   "name": "Example DevContainer with Lockfile",
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "image": "mcr.microsoft.com/devcontainers/base:3.0.14-ubuntu26.04",
   "features": {
     "ghcr.io/devcontainers/features/node:1": {
       "version": "lts"

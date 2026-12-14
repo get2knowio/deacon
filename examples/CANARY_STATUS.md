@@ -65,8 +65,9 @@ its fix and the row shows that re-run).
   `mcr.microsoft.com/devcontainers/base` tags (now pinned to the versioned tag
   with the same digest: `2.2.7-debian13`, `3.0.14-ubuntu26.04`,
   `4.0.11-alpine3.23`). `features/lockfile-demo` and
-  `features/dependencies-and-ordering` still use floating tags; those two
-  directories were outside this change.
+  `features/dependencies-and-ordering` were outside this change and were
+  pinned the same way afterwards (2026-12-14; same digests as `base:ubuntu`
+  and `base:alpine` at the time).
 - `⚠️ env` means the host, not deacon and not the fixture: 7 need Feature blobs
   from `pkg-containers.githubusercontent.com`, 2 need `dl-cdn.alpinelinux.org`,
   1 needs a non-root host user. They stay unverified for this binary until run
@@ -129,13 +130,13 @@ for workspace`). `down --all --remove` does remove it. Same on packaged
 | `exec/user-env-probe-modes` | ✅ pass | 0 |  |
 | `exec/workspace-folder-discovery` | ✅ pass | 0 |  |
 | `features/contributed-options` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
-| `features/dependencies-and-ordering` | ✅ pass | 0 |  |
+| `features/dependencies-and-ordering` | ✅ pass | 0 | Re-run 2026-12-14 after pinning `base:4.0.11-alpine3.23`. |
 | `features/dependency-ordering` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
 | `features/feature-contributed-lifecycle` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
 | `features/feature-env-injection` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
 | `features/local-feature` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
 | `features/lockfile` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`git` Feature.) |
-| `features/lockfile-demo` | ✅ pass | 0 |  |
+| `features/lockfile-demo` | ✅ pass | 0 | Re-run 2026-12-14 after pinning `base:3.0.14-ubuntu26.04`. |
 | `features/oci-digest-pin` | ✅ pass | 0 | Cleanup hardened: also removes the `deacon-devcontainer-features:` image the container ran. Re-run after the change. |
 | `features/option-sanitization` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
 | `features/override-install-order` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
