@@ -97,6 +97,9 @@ pub struct ComposeService {
 pub struct ComposeCommand {
     /// Docker binary path
     docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before `compose`;
+    /// see [`crate::runtime_cli`].
+    docker_args: Vec<String>,
     /// Compose files
     compose_files: Vec<PathBuf>,
     /// Project name
@@ -124,6 +127,7 @@ impl ComposeCommand {
     pub fn new(base_path: PathBuf, compose_files: Vec<PathBuf>) -> Self {
         Self {
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             compose_files,
             project_name: None,
             base_path,
@@ -136,6 +140,15 @@ impl ComposeCommand {
     /// Set custom docker binary path
     pub fn with_docker_path(mut self, docker_path: String) -> Self {
         self.docker_path = docker_path;
+        self
+    }
+
+    /// Global Docker CLI arguments (`--docker-arg`) for every invocation. They go
+    /// BEFORE `compose` — `docker <args> compose …` — because they are the Docker
+    /// CLI's own options, which the Compose plugin inherits; that is where the
+    /// reference puts them (measured at 0.92.0: `docker -H <host> compose …`).
+    pub fn with_docker_args(mut self, docker_args: Vec<String>) -> Self {
+        self.docker_args = docker_args;
         self
     }
 
@@ -188,7 +201,7 @@ impl ComposeCommand {
         args: &[&str],
         with_stdin: bool,
     ) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(&self.docker_path);
+        let mut command = crate::runtime_cli::command(&self.docker_path, &self.docker_args);
         command.arg("compose");
 
         // `--buildkit never` reaching Compose. `DOCKER_BUILDKIT=0` is the switch
@@ -1205,6 +1218,8 @@ fn parse_service_build_plan(
 pub struct ComposeManager {
     /// Docker binary path
     docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`) for every invocation.
+    docker_args: Vec<String>,
     /// Whether Compose builds on the classic builder (`DOCKER_BUILDKIT=0`).
     classic_builder: bool,
 }
@@ -1214,6 +1229,7 @@ impl ComposeManager {
     pub fn new() -> Self {
         Self {
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             classic_builder: false,
         }
     }
@@ -1222,8 +1238,24 @@ impl ComposeManager {
     pub fn with_docker_path(docker_path: String) -> Self {
         Self {
             docker_path,
+            docker_args: Vec::new(),
             classic_builder: false,
         }
+    }
+
+    /// A manager that drives `cli`'s binary with `cli`'s global arguments — the
+    /// way to build one from a resolved runtime, so neither half can be dropped.
+    pub fn for_runtime(cli: &crate::docker::CliRuntime) -> Self {
+        Self::with_docker_path(cli.runtime_path().to_string())
+            .with_docker_args(cli.global_args().to_vec())
+    }
+
+    /// Global Docker CLI arguments (`--docker-arg`) for every invocation this
+    /// manager issues, `compose` and otherwise; see [`ComposeCommand::with_docker_args`].
+    #[must_use]
+    pub fn with_docker_args(mut self, docker_args: Vec<String>) -> Self {
+        self.docker_args = docker_args;
+        self
     }
 
     /// Make every Compose invocation this manager issues build on the classic
@@ -1323,6 +1355,7 @@ impl ComposeManager {
 
         let project_name = derive_project_name(
             &self.docker_path,
+            &self.docker_args,
             base_path,
             config,
             &resolved_files,
@@ -1429,6 +1462,7 @@ impl ComposeManager {
     pub fn get_command(&self, project: &ComposeProject) -> ComposeCommand {
         ComposeCommand::new(project.base_path.clone(), project.compose_files.clone())
             .with_docker_path(self.docker_path.clone())
+            .with_docker_args(self.docker_args.clone())
             .with_project_name(project.name.clone())
             .with_env_files(project.env_files.clone())
             .with_profiles(project.profiles.clone())
@@ -1461,7 +1495,7 @@ impl ComposeManager {
             return Vec::new();
         };
 
-        let output = tokio::process::Command::new(&self.docker_path)
+        let output = crate::runtime_cli::command(&self.docker_path, &self.docker_args)
             .args([
                 "volume",
                 "ls",
@@ -2537,6 +2571,7 @@ fn explicit_compose_project_name(
 
 async fn derive_project_name(
     docker_path: &str,
+    docker_args: &[String],
     base_path: &Path,
     config: &DevContainerConfig,
     compose_files: &[PathBuf],
@@ -2569,6 +2604,7 @@ async fn derive_project_name(
     {
         let command = ComposeCommand::new(base_path.to_path_buf(), compose_files.to_vec())
             .with_docker_path(docker_path.to_string())
+            .with_docker_args(docker_args.to_vec())
             .with_env_files(env_files.to_vec());
 
         // No fallback to the raw line on failure. A `name:` we cannot evaluate has no
@@ -2858,6 +2894,72 @@ mod tests {
         assert!(args.contains(&"-d".to_string()));
     }
 
+    /// `--docker-arg` values are the Docker CLI's own global options, so they go
+    /// before `compose` — `docker <args> compose -f … up` — exactly where the
+    /// reference puts them, and not after it, where the plugin would reject them.
+    #[test]
+    fn docker_args_precede_the_compose_plugin() {
+        let temp_dir = TempDir::new().unwrap();
+        let base_path = temp_dir.path().to_path_buf();
+        let compose_file = base_path.join("docker-compose.yml");
+
+        let cmd = ComposeCommand::new(base_path.clone(), vec![compose_file.clone()])
+            .with_docker_args(vec!["-H".to_string(), "unix:///tmp/other.sock".to_string()])
+            .with_project_name("proj".to_string());
+        let args: Vec<String> = cmd
+            .build_command(&["up", "-d"])
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+
+        assert_eq!(
+            args,
+            [
+                "-H".to_string(),
+                "unix:///tmp/other.sock".to_string(),
+                "compose".to_string(),
+                "-f".to_string(),
+                compose_file.to_string_lossy().to_string(),
+                "-p".to_string(),
+                "proj".to_string(),
+                "up".to_string(),
+                "-d".to_string(),
+            ]
+        );
+    }
+
+    /// A manager hands its `--docker-arg` values to every command it builds.
+    #[test]
+    fn compose_manager_threads_docker_args_into_its_commands() {
+        let temp_dir = TempDir::new().unwrap();
+        let project = ComposeProject {
+            name: "proj".to_string(),
+            base_path: temp_dir.path().to_path_buf(),
+            compose_files: vec![temp_dir.path().join("docker-compose.yml")],
+            service: "app".to_string(),
+            run_services: Vec::new(),
+            env_files: Vec::new(),
+            additional_mounts: Vec::new(),
+            profiles: Vec::new(),
+            additional_env: IndexMap::new(),
+            external_volumes: Vec::new(),
+            override_command: None,
+            service_image_override: None,
+            deacon_labels: IndexMap::new(),
+        };
+        let manager = ComposeManager::with_docker_path("/opt/docker".to_string())
+            .with_docker_args(vec!["--context=other".to_string()]);
+        let command = manager.get_command(&project).build_command(&["ps"]);
+        assert_eq!(command.as_std().get_program(), "/opt/docker");
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args[..2], ["--context=other", "compose"]);
+    }
+
     #[tokio::test]
     async fn test_create_project_resolves_compose_files_against_config_dir() {
         // Compose files must resolve relative to the directory containing
@@ -3117,7 +3219,7 @@ mod tests {
         config: &DevContainerConfig,
         compose_files: &[PathBuf],
     ) -> String {
-        derive_project_name("docker", base_path, config, compose_files, &[], None)
+        derive_project_name("docker", &[], base_path, config, compose_files, &[], None)
             .await
             .expect("hermetic derivation must not fail")
     }
@@ -3589,6 +3691,7 @@ mod tests {
 
         let name = derive_project_name(
             "deacon-no-such-docker-binary",
+            &[],
             temp_dir.path(),
             &config,
             &[compose_file],
@@ -3626,6 +3729,7 @@ mod tests {
 
         let err = derive_project_name(
             "deacon-no-such-docker-binary",
+            &[],
             temp_dir.path(),
             &config,
             &[compose_file],
@@ -3662,6 +3766,7 @@ mod tests {
 
         let name = derive_project_name(
             "deacon-no-such-docker-binary",
+            &[],
             temp_dir.path(),
             &config,
             &[compose_file],

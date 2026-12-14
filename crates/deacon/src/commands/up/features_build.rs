@@ -644,7 +644,8 @@ pub(crate) async fn drop_feature_content_image(
     tag: Option<&str>,
 ) {
     let Some(tag) = tag else { return };
-    match tokio::process::Command::new(cli.runtime_path())
+    match cli
+        .command()
         .args(["image", "rm", "-f", tag])
         .output()
         .await

@@ -50,6 +50,7 @@ pub mod redaction;
 pub mod registry_parser;
 pub mod retry;
 pub mod runtime;
+pub mod runtime_cli;
 pub mod secrets;
 pub mod security;
 pub mod semver_utils;

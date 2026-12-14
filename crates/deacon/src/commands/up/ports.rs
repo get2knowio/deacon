@@ -57,24 +57,25 @@ fn open_browsers_for_events(
 }
 
 /// Handle port events for compose projects
-#[instrument(skip(config, project, redaction_config, secret_registry, docker_path))]
+#[instrument(skip(config, project, redaction_config, secret_registry, runtime_cli))]
 pub(crate) async fn handle_port_events(
     config: &DevContainerConfig,
     project: &ComposeProject,
     redaction_config: &deacon_core::redaction::RedactionConfig,
     secret_registry: &deacon_core::redaction::SecretRegistry,
-    docker_path: &str,
+    runtime_cli: &deacon_core::docker::CliRuntime,
     auto_forward: bool,
     browser_setting: Option<&str>,
 ) -> Result<()> {
     debug!("Processing port events for compose project");
 
-    let compose_manager = ComposeManager::with_docker_path(docker_path.to_string());
+    let compose_manager = ComposeManager::for_runtime(runtime_cli);
     // `CliDocker::new()` here talked to `docker` no matter which runtime created the
     // project, so under podman it inspected an empty daemon and every port event was
-    // silently lost (#710). `docker_path` is the resolved runtime binary — the same
+    // silently lost (#710). `runtime_cli` is the resolved runtime binary — the same
     // one `compose_manager` above is built with — so both agree on the daemon.
-    let docker = deacon_core::docker::CliDocker::with_path(docker_path.to_string());
+    let docker = deacon_core::docker::CliDocker::with_path(runtime_cli.runtime_path().to_string())
+        .with_global_args(runtime_cli.global_args().to_vec());
 
     // Get all services in the project
     let command = compose_manager.get_command(project);

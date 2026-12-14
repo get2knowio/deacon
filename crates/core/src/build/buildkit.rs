@@ -8,7 +8,6 @@
 //! [`BuildKitOptions`] tracks which CLI options depend on BuildKit.
 
 use crate::docker::CliRuntime;
-use tokio::process::Command;
 use tracing::{debug, instrument};
 
 /// The answer to "will this runtime's build run on BuildKit?"
@@ -38,21 +37,19 @@ pub async fn probe_buildkit(cli: &CliRuntime) -> BuildKitProbe {
         debug!("Podman builds with Buildah; not probing BuildKit");
         return BuildKitProbe::Buildah;
     }
-    if buildx_answers(cli.runtime_path()).await {
+    if buildx_answers(cli).await {
         BuildKitProbe::Available
     } else {
         BuildKitProbe::Unavailable
     }
 }
 
-/// Whether `<runtime_path> buildx version` runs and exits 0. A binary that
-/// cannot be spawned counts as "no", and is logged rather than guessed past.
-async fn buildx_answers(runtime_path: &str) -> bool {
-    match Command::new(runtime_path)
-        .args(["buildx", "version"])
-        .output()
-        .await
-    {
+/// Whether `<runtime_path> <global args> buildx version` runs and exits 0. A
+/// binary that cannot be spawned counts as "no", and is logged rather than
+/// guessed past.
+async fn buildx_answers(cli: &CliRuntime) -> bool {
+    let runtime_path = cli.runtime_path();
+    match cli.command().args(["buildx", "version"]).output().await {
         Ok(output) => {
             let available = output.status.success();
             debug!(runtime_path, available, "Probed `buildx version`");
@@ -201,6 +198,24 @@ mod tests {
             let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
             assert_eq!(argv, "buildx version\n", "rc={rc}");
         }
+    }
+
+    /// `--docker-arg` reaches the probe too: it asks the daemon the user named,
+    /// with the global arguments ahead of `buildx`, as the reference does.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn probe_carries_the_global_docker_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = recording_shim(dir.path(), "docker-selected", 0);
+        let cli = CliRuntime::with_runtime_path(shim)
+            .with_global_args(vec!["--context=other".to_string()]);
+        assert_eq!(probe_buildkit(&cli).await, BuildKitProbe::Available);
+        let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+        assert_eq!(
+            argv,
+            "--context=other buildx version
+"
+        );
     }
 
     /// Podman is never asked: `podman buildx version` would answer with

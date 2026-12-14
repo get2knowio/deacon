@@ -162,6 +162,7 @@ fn runtime_path_is_podman(runtime_path: &str) -> bool {
 ///
 /// # Arguments
 /// * `runtime_path` - Path to the container runtime binary (e.g., "docker" or "podman")
+/// * `global_args` - Global CLI arguments (`--docker-arg`) placed before `info`
 ///
 /// # Returns
 /// * `HostGpuCapability` indicating whether GPU support is available, unavailable,
@@ -172,8 +173,11 @@ fn runtime_path_is_podman(runtime_path: &str) -> bool {
 /// - If the runtime command fails, returns `HostGpuCapability::probe_failed()`
 /// - If no GPU runtime is found, returns `HostGpuCapability::unavailable()`
 /// - If a GPU runtime is found, returns `HostGpuCapability::available(runtime_name)`
-#[instrument(skip(runtime_path))]
-pub async fn detect_gpu_capability(runtime_path: &str) -> HostGpuCapability {
+#[instrument(skip(runtime_path, global_args))]
+pub async fn detect_gpu_capability(
+    runtime_path: &str,
+    global_args: &[String],
+) -> HostGpuCapability {
     debug!("Detecting GPU capability using runtime: {}", runtime_path);
 
     // Podman has no `.Runtimes` field in `podman info`, so the docker-shaped
@@ -191,7 +195,7 @@ pub async fn detect_gpu_capability(runtime_path: &str) -> HostGpuCapability {
     }
 
     // Execute 'docker info --format {{json .Runtimes}}' to get runtime information
-    let output = tokio::process::Command::new(runtime_path)
+    let output = crate::runtime_cli::command(runtime_path, global_args)
         .arg("info")
         .arg("--format")
         .arg("{{json .Runtimes}}")
@@ -342,7 +346,7 @@ mod tests {
     #[tokio::test]
     async fn test_detect_gpu_capability_with_invalid_runtime() {
         // Test with a non-existent runtime binary
-        let result = detect_gpu_capability("nonexistent-docker-binary-xyz").await;
+        let result = detect_gpu_capability("nonexistent-docker-binary-xyz", &[]).await;
         assert!(!result.available);
         assert!(result.probe_error.is_some());
         assert!(
@@ -367,7 +371,7 @@ mod tests {
         // Podman short-circuits to a clean "unavailable" result without shelling
         // out (the binary name need not exist) and without surfacing a probe
         // error — so `--gpu detect` proceeds quietly without acceleration.
-        let result = detect_gpu_capability("/nonexistent/path/podman").await;
+        let result = detect_gpu_capability("/nonexistent/path/podman", &[]).await;
         assert!(!result.available);
         assert!(
             result.probe_error.is_none(),

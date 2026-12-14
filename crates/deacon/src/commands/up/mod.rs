@@ -130,7 +130,12 @@ pub async fn execute_up(args: UpArgs) -> Result<UpContainerInfo> {
     // Create runtime based on args. Goes through the shared resolver so BOTH
     // knobs reach it: `RuntimeFactory::create_runtime` takes no path, so `up`
     // used to honor `--runtime` and silently drop `--docker-path` (#692).
-    let runtime = crate::commands::shared::resolve_runtime(args.runtime, &args.docker_path).await;
+    let runtime = crate::commands::shared::resolve_runtime(
+        args.runtime,
+        &args.docker_path,
+        &args.docker_args,
+    )
+    .await;
     debug!("Using container runtime: {}", runtime.runtime_name());
 
     // Step 2: Resolve effective GPU mode if detect mode is requested

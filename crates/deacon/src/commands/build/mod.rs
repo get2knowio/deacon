@@ -69,6 +69,9 @@ pub struct BuildArgs {
     pub env_file: Vec<PathBuf>,
     #[allow(dead_code)] // Future: Will be used for custom docker executable path
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Optional terminal dimension hint for output formatting
     #[allow(dead_code)] // Future: Will be used for terminal output formatting
     pub terminal_dimensions: Option<TerminalDimensions>,
@@ -147,6 +150,7 @@ impl Default for BuildArgs {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             env_file: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             terminal_dimensions: None,
             image_names: Vec::new(),
             label: Vec::new(),
@@ -899,9 +903,10 @@ async fn execute_build_inner(
     //
     // Resolved before the flag validation below, because what a flag needs
     // depends on which builder will run it (#775).
-    let cli = crate::commands::shared::resolve_runtime(runtime, &args.docker_path)
-        .await
-        .cli_docker();
+    let cli =
+        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+            .await
+            .cli_docker();
 
     // WHICH BUILDER runs the primary invocation, decided once: the flag
     // validation below and the build itself must agree on it. A docker without
@@ -1836,7 +1841,8 @@ fn create_build_inputs(
 async fn is_image_available(cli: &deacon_core::docker::CliDocker, image_id: &str) -> Result<bool> {
     // The RESOLVED runtime, never a literal (#708): a cache hit is only a hit if
     // the image is in the store the build will actually run against.
-    let output = tokio::process::Command::new(cli.runtime_path())
+    let output = cli
+        .command()
         .args(["inspect", "--type=image", image_id])
         .output()
         .await;
@@ -1944,7 +1950,7 @@ async fn execute_compose_build(
     //
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0` on the invocation
     // (`with_classic_builder`); it used to be parsed and then ignored here.
-    let compose_manager = ComposeManager::with_docker_path(cli.runtime_path().to_string())
+    let compose_manager = ComposeManager::for_runtime(cli)
         .with_classic_builder(buildkit_disabled(args.buildkit.as_ref()).is_some());
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
     let project = compose_manager
@@ -2233,8 +2239,8 @@ async fn execute_compose_build_with_features(
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0`, and the Feature
     // layer is then staged for the classic builder (`resolve_compose_feature_image`).
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager = ComposeManager::with_docker_path(cli.runtime_path().to_string())
-        .with_classic_builder(buildkit_off.is_some());
+    let compose_manager =
+        ComposeManager::for_runtime(cli).with_classic_builder(buildkit_off.is_some());
     // Compose files resolve relative to the config dir (spec parity). `--env-file` is
     // threaded for the same reason as `execute_compose_build` above: it participates in
     // resolving an authored `name: ${VAR}`, so ignoring it here would put `build` on a
@@ -2758,10 +2764,7 @@ fn run_private_tag() -> String {
 /// already produced (and possibly exported or pushed) its image because an
 /// untag failed would be a worse outcome than leaving one dangling tag behind.
 async fn drop_run_private_tag(cli: &deacon_core::docker::CliDocker, tag: &str) {
-    let removed = tokio::process::Command::new(cli.runtime_path())
-        .args(["image", "rm", tag])
-        .output()
-        .await;
+    let removed = cli.command().args(["image", "rm", tag]).output().await;
     match removed {
         Ok(out) if out.status.success() => debug!(tag = %tag, "Dropped the run-private build tag"),
         Ok(out) => debug!(
@@ -2785,7 +2788,8 @@ async fn retag_image(
     source: &str,
     target: &str,
 ) -> Result<()> {
-    let output = tokio::process::Command::new(cli.runtime_path())
+    let output = cli
+        .command()
         .args(["tag", source, target])
         .output()
         .await
@@ -2860,7 +2864,8 @@ async fn push_built_image(cli: &deacon_core::docker::CliDocker, targets: &[Strin
 
     for target in targets {
         info!("Pushing '{}'", target);
-        let mut child = tokio::process::Command::new(cli.runtime_path())
+        let mut child = cli
+            .command()
             .args(["push", target])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit())
@@ -3205,7 +3210,7 @@ async fn execute_docker_build(
         }
 
         // Set DOCKER_BUILDKIT environment variable if needed
-        let mut cmd = tokio::process::Command::new(docker.runtime_path());
+        let mut cmd = docker.command();
         if use_buildkit {
             cmd.env("DOCKER_BUILDKIT", "1");
         } else if args.buildkit == Some(BuildKitOption::Never) {
@@ -3433,7 +3438,8 @@ async fn extract_image_metadata(
 ) -> Result<HashMap<String, String>> {
     debug!("Extracting metadata for image: {}", image_id);
 
-    let output = tokio::process::Command::new(cli.runtime_path())
+    let output = cli
+        .command()
         .args(["inspect", "--format={{json .Config.Labels}}", image_id])
         .output()
         .await

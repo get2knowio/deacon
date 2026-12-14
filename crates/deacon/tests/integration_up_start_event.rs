@@ -95,6 +95,7 @@ async fn the_gate_sees_a_real_container_start() {
     let project = unique("deacon-start-event");
     let watch = StartEventWatch::open(
         &runtime_bin(),
+        &[],
         is_podman(),
         StartEventFilter::for_labels(vec![("deacon.test.project".to_string(), project.clone())]),
         "test",
@@ -127,6 +128,7 @@ async fn another_containers_start_leaves_the_gate_waiting() {
     let waited_for = unique("deacon-start-event-wanted");
     let watch = StartEventWatch::open(
         &runtime_bin(),
+        &[],
         is_podman(),
         StartEventFilter::for_labels(vec![(
             "deacon.test.project".to_string(),
@@ -173,6 +175,7 @@ async fn a_start_just_before_the_subscription_is_still_seen() {
     // Opened after the start it is waiting for — the shape the lookback exists to cover.
     let watch = StartEventWatch::open(
         &runtime_bin(),
+        &[],
         is_podman(),
         StartEventFilter::for_labels(vec![("deacon.test.project".to_string(), project.clone())]),
         "test",
@@ -205,6 +208,7 @@ async fn the_gate_blocks_until_the_start_actually_happens() {
     let project = unique("deacon-start-event-delayed");
     let watch = StartEventWatch::open(
         &runtime_bin(),
+        &[],
         is_podman(),
         StartEventFilter::for_labels(vec![("deacon.test.project".to_string(), project.clone())]),
         "test",

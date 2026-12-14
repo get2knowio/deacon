@@ -56,6 +56,9 @@ pub struct ReadConfigurationArgs {
     /// Docker tooling path. Forwarded to the container runtime so `docker inspect` invocations
     /// honor the spec-defined `--docker-path` flag.
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Docker Compose tooling path. Accepted per spec (§3) for CLI parity; read-configuration
     /// performs no compose operations, so the value is retained only to keep the CLI surface stable.
     #[allow(dead_code)]
@@ -1696,16 +1699,18 @@ pub async fn execute_read_configuration(
     runtime: Option<deacon_core::runtime::RuntimeKind>,
 ) -> Result<()> {
     // Every container-touching path below builds its client from `args.docker_path`
-    // — three `CliDocker::with_path` sites and the compose `ComposeManager`. The raw
+    // — three `CliDocker::with_path` sites and the compose `ComposeManager` — and
+    // gives it `args.docker_args` (`--docker-arg`) alongside. The raw
     // flag is the wrong input for that: `binary_for` maps an untouched default to the
     // flavor's own name, so under `--runtime podman` it still reads "docker" and the
     // command inspected the wrong daemon (#710, same class as #708). Resolve once,
     // here, so every consumer below agrees on the binary.
-    args.docker_path = crate::commands::shared::resolve_runtime(runtime, &args.docker_path)
-        .await
-        .cli_docker()
-        .runtime_path()
-        .to_string();
+    args.docker_path =
+        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+            .await
+            .cli_docker()
+            .runtime_path()
+            .to_string();
 
     // Keep startup message at debug to avoid noisy INFO output for simple queries
     debug!("Starting read-configuration command execution");
@@ -1880,7 +1885,8 @@ pub async fn execute_read_configuration(
     {
         // Discover container using provided selectors
         debug!("Container discovery requested");
-        let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone());
+        let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone())
+            .with_global_args(args.docker_args.clone());
 
         // Build container selector
         let selector = ContainerSelector::new(
@@ -2201,7 +2207,8 @@ pub async fn execute_read_configuration(
         let image_metadata_entries: Vec<deacon_core::config::DevContainerConfig> =
             if container_info.is_none() {
                 use deacon_core::docker::Docker;
-                let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone());
+                let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone())
+                    .with_global_args(args.docker_args.clone());
 
                 // The config file backing this read (CLI `--config` or the
                 // auto-discovered path); its parent anchors compose files and the
@@ -2256,7 +2263,8 @@ pub async fn execute_read_configuration(
                         Some(image.to_string())
                     } else if config.uses_compose() {
                         use deacon_core::compose::{ComposeManager, ServiceShape};
-                        let manager = ComposeManager::with_docker_path(args.docker_path.clone());
+                        let manager = ComposeManager::with_docker_path(args.docker_path.clone())
+                            .with_docker_args(args.docker_args.clone());
                         // Resolve to absolute paths so the compose files (anchored to
                         // `config_dir`) are opened correctly regardless of the child
                         // process CWD — a relative `config_dir` otherwise gets joined
@@ -2442,7 +2450,8 @@ async fn adopt_running_container_for_substitution(
         return config;
     }
 
-    let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone());
+    let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone())
+        .with_global_args(args.docker_args.clone());
 
     // Compose files resolve against the directory holding devcontainer.json, not the
     // workspace folder — the same rule `exec` and `run-user-commands` follow into this
@@ -2468,6 +2477,7 @@ async fn adopt_running_container_for_substitution(
         &config_dir,
         None,
         &args.docker_path,
+        &args.docker_args,
         &[],
     )
     .await
@@ -2645,6 +2655,7 @@ mod tests {
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -2820,6 +2831,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -2868,6 +2880,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -2909,6 +2922,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -2961,6 +2975,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -2989,6 +3004,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3030,6 +3046,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3082,6 +3099,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3124,6 +3142,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3166,6 +3185,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3224,6 +3244,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3272,6 +3293,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -3330,6 +3352,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4220,6 +4243,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4303,6 +4327,7 @@ API_KEY=another-secret
             ),
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4344,6 +4369,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4385,6 +4411,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: true,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4430,6 +4457,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4473,6 +4501,7 @@ API_KEY=another-secret
             additional_features: Some("{}".to_string()),
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4514,6 +4543,7 @@ API_KEY=another-secret
             additional_features: Some("not valid json".to_string()),
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4561,6 +4591,7 @@ API_KEY=another-secret
             additional_features: Some(r#"["not", "an", "object"]"#.to_string()),
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4680,6 +4711,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: Some(80),
@@ -4725,6 +4757,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: Some(80),
@@ -4774,6 +4807,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4823,6 +4857,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4860,6 +4895,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4894,6 +4930,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "/usr/local/bin/docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "/usr/local/bin/docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4928,6 +4965,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -4961,6 +4999,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: Some(data_folder.clone()),
             terminal_columns: None,
@@ -5005,6 +5044,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -5052,6 +5092,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,
@@ -5097,6 +5138,7 @@ API_KEY=another-secret
             additional_features: None,
             ignore_additional_features: false,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             user_data_folder: None,
             terminal_columns: None,

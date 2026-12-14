@@ -169,6 +169,7 @@ pub(crate) async fn build_image_from_config(
     );
     let build_result = deacon_core::docker_retry::run_build_with_retry(
         std::path::Path::new(runtime_path),
+        cli.global_args(),
         &build_args,
         crate::ui::build_render::io_for(&renderer),
     )
@@ -200,7 +201,7 @@ pub(crate) async fn build_image_from_config(
     // image — mirroring `deacon build`'s `deacon-build:<hash>` base tag. The
     // digest is content-addressed, so the derived tag is stable across rebuilds.
     let tag = derive_local_build_tag(&image_id);
-    tag_built_image(runtime_path, &image_id, &tag).await?;
+    tag_built_image(cli, &image_id, &tag).await?;
     debug!("Tagged built image {} as {}", image_id, tag);
 
     Ok(tag)
@@ -217,8 +218,14 @@ fn derive_local_build_tag(image_id: &str) -> String {
 }
 
 /// Apply `tag` to the locally-built image `image_id` (`<runtime> tag`).
-async fn tag_built_image(runtime_path: &str, image_id: &str, tag: &str) -> Result<()> {
-    let output = tokio::process::Command::new(runtime_path)
+async fn tag_built_image(
+    cli: &deacon_core::docker::CliRuntime,
+    image_id: &str,
+    tag: &str,
+) -> Result<()> {
+    let runtime_path = cli.runtime_path();
+    let output = cli
+        .command()
         .args(["tag", image_id, tag])
         .output()
         .await
