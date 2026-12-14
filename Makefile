@@ -55,7 +55,7 @@ help: ## Show this help
 	@grep -E '^(fmt|clippy|coverage):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
 	@echo ""
 	@echo "Docs:"
-	@grep -E '^(docs-cli-reference):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
+	@grep -E '^(docs-cli-reference|docs-check):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
 	@echo ""
 	@echo "Release Management:"
 	@grep -E '^(release-check|release-run|release-assets|macos-artifact):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
@@ -110,9 +110,12 @@ test-nextest-fast: install-nextest ## Run fast tests with cargo-nextest (exclude
 		exit $$exit_code; \
 	fi
 
-.PHONY: docs-cli-reference
+.PHONY: docs-cli-reference docs-check
 docs-cli-reference: ## Regenerate docs/CLI_REFERENCE.md from clap
 	bash scripts/docs/generate-cli-reference.sh
+
+docs-check: ## Fail if docs/CLI_REFERENCE.md drifted from clap
+	bash scripts/docs/generate-cli-reference.sh --check
 
 .PHONY: test-install-scripts
 test-install-scripts: ## Hermetic installer, checksum, and release-workflow tests

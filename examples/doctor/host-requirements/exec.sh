@@ -24,8 +24,8 @@ trap cleanup EXIT
 
 cd "$SCRIPT_DIR"
 
-# Root-level devcontainer.json is not a discovery path. Pass it explicitly.
-CONFIG=(--workspace-folder "$SCRIPT_DIR" --config "$SCRIPT_DIR/devcontainer.json")
+# Config is at .devcontainer/devcontainer.json (discovery path).
+CONFIG=(--workspace-folder "$SCRIPT_DIR")
 
 echo "== Scenario 1: text diagnostics ==" >&2
 text_out="$(run "$DEACON_BIN" doctor "${CONFIG[@]}" 2>&1)"
