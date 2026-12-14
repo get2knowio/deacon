@@ -96,3 +96,9 @@ crates/core/tests/fixtures/dockerfile_utils_oracle.json -text
 # The Feature-Dockerfile `# syntax=` oracle table (#732) holds measured expectations
 # under the same "regenerate, never hand-edit" rule; same pin.
 crates/core/tests/fixtures/feature_syntax_directive_oracle.json -text
+
+# `docs/CLI_REFERENCE.md` is regenerated from clap and byte-compared by
+# `docs_hygiene::cli_reference_is_fresh` / `make docs-check`. A Windows
+# autocrlf checkout rewrites LF to CRLF and the freshness assert fails on
+# bytes git introduced (#818). Same pin as every other regenerated artifact.
+docs/CLI_REFERENCE.md -text

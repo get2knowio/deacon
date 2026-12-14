@@ -12,7 +12,10 @@ fn repo_root() -> PathBuf {
 
 fn read(rel: &str) -> String {
     let path = repo_root().join(rel);
-    fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    let raw = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    // Content asserts are line-ending agnostic: a Windows checkout without a
+    // `-text` pin would otherwise fail `cli_reference_is_fresh` on CRLF alone.
+    raw.replace("\r\n", "\n")
 }
 
 /// The pinned reference-CLI version, from `parity/oracle.json` (never a literal here).

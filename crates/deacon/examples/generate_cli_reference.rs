@@ -35,7 +35,7 @@ fn main() -> ExitCode {
     let rendered = deacon::cli_reference::render();
     if check {
         match fs::read_to_string(&out_path) {
-            Ok(on_disk) if on_disk == rendered => {
+            Ok(on_disk) if on_disk.replace("\r\n", "\n") == rendered => {
                 println!("{out_path} is up to date");
                 ExitCode::SUCCESS
             }
