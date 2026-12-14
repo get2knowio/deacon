@@ -40,6 +40,7 @@ Before running these examples:
 1. The Deacon CLI tool is installed and available in your PATH
 2. The `template-with-options` template exists in the repository (we'll reference it)
 3. No Docker or internet connection required - this is purely local file operations
+4. `exec.sh` next to the template is the canary, not template content. Every apply below passes `--omit-paths '["exec.sh"]'` so that script is not copied into the project. Without it, apply copies every file except `devcontainer-template.json`.
 
 ## Example 1: Basic Template Application
 
@@ -52,7 +53,7 @@ cd examples/template-management/templates-apply
 mkdir -p /tmp/test-project-1
 
 # Apply the template with default options
-deacon templates apply ../template-with-options --output /tmp/test-project-1
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' --output /tmp/test-project-1
 
 # Verify the generated files
 ls -la /tmp/test-project-1/
@@ -86,7 +87,7 @@ cd examples/template-management/templates-apply
 mkdir -p /tmp/test-project-2
 
 # Apply template with custom options
-deacon templates apply ../template-with-options \
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
   --output /tmp/test-project-2 \
   --option customName=my-awesome-app \
   --option debugMode=true \
@@ -113,7 +114,7 @@ Try to apply the template again to the same directory:
 cd examples/template-management/templates-apply
 
 # Apply template to existing directory (from Example 1)
-deacon templates apply ../template-with-options --output /tmp/test-project-1
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' --output /tmp/test-project-1
 ```
 
 ### Expected Behavior
@@ -139,7 +140,7 @@ Force overwrite existing files with `--force`:
 cd examples/template-management/templates-apply
 
 # Force overwrite with different options
-deacon templates apply ../template-with-options \
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
   --output /tmp/test-project-1 \
   --option customName=updated-project \
   --force
@@ -169,23 +170,24 @@ Preview template application without making changes:
 ```sh
 cd examples/template-management/templates-apply
 
-# Dry run to see what would happen
-deacon templates apply ../template-with-options \
+# The output directory must already exist. A missing path is an error,
+# including with --dry-run.
+mkdir -p /tmp/test-project-3
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
   --output /tmp/test-project-3 \
   --option customName=preview-only \
   --dry-run
 
-# Verify directory was NOT created
-ls /tmp/test-project-3 2>&1
+# The directory stays empty.
+find /tmp/test-project-3 -type f
 ```
 
 ### Expected Behavior
 
 In dry-run mode:
-1. No files are created or modified
-2. Shows what operations would be performed
-3. Reports with "DRY RUN: Would process X files"
-4. Output directory is not created
+1. No files are created or modified inside the output directory
+2. A missing output directory is an error (`Invalid workspace path`), not an implicit mkdir
+3. The canary (`exec.sh`) asserts the directory stays empty. It does not assert log wording
 
 Example output:
 ```
@@ -229,12 +231,12 @@ grep -E "version.*(latest|stable|beta)" /tmp/test-project-1/README.md
 cd examples/template-management/templates-apply
 
 # Try invalid enum value (should fail)
-deacon templates apply ../template-with-options \
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
   --output /tmp/test-invalid \
   --option version=invalid-version 2>&1
 
 # Try invalid boolean value (should fail)
-deacon templates apply ../template-with-options \
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
   --output /tmp/test-invalid \
   --option debugMode=maybe 2>&1
 ```
@@ -246,7 +248,7 @@ cd examples/template-management/templates-apply
 # Create projects with different configurations
 for name in app-dev app-staging app-prod; do
   mkdir -p /tmp/$name
-  deacon templates apply ../template-with-options \
+  deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
     --output /tmp/$name \
     --option customName=$name \
     --option version=$([ "$name" = "app-prod" ] && echo "stable" || echo "latest")
@@ -271,7 +273,7 @@ diff /tmp/app-dev/README.md /tmp/app-prod/README.md
 ```sh
 # Use a loop to create multiple projects with variations
 for env in dev staging production; do
-  deacon templates apply ../template-with-options \
+  deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
     --output /tmp/myapp-$env \
     --option customName=myapp-$env \
     --option version=$([ "$env" = "production" ] && echo "stable" || echo "latest")
@@ -281,7 +283,7 @@ done
 ### Conditional Overwrite Based on Changes
 ```sh
 # Apply template, check if files changed, then decide to keep or revert
-deacon templates apply ../template-with-options \
+deacon templates apply ../template-with-options --omit-paths '["exec.sh"]' \
   --output /tmp/existing-project \
   --force
 

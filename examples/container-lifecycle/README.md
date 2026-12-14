@@ -1,10 +1,10 @@
 # Container Lifecycle Examples
 
-This directory contains comprehensive examples demonstrating DevContainer lifecycle command execution, timing, and best practices.
+> **Unadvertised fixtures.** None of these directories has an `exec.sh`. They are not canaries. Lifecycle canaries are under [`examples/up/`](../up/README.md), including `lifecycle-hooks`. Rationales are in [docs/readiness/EXAMPLE_INVENTORY.md](../../docs/readiness/EXAMPLE_INVENTORY.md).
 
 ## Overview
 
-Container lifecycle commands run at specific points during container creation and startup, allowing you to automate development environment setup. These examples show the proper usage, execution order, and advanced patterns for lifecycle commands.
+The JSON in this directory illustrates when lifecycle commands run. It is fixture material, not a scripted demo.
 
 ## Examples
 
@@ -147,34 +147,9 @@ Make configurations reusable across projects:
 }
 ```
 
-## Testing Your Lifecycle Commands
+## Where to run this
 
-### Configuration Validation
-```bash
-# Test configuration parsing
-deacon read-configuration --config devcontainer.json
-
-# Check lifecycle commands structure
-deacon read-configuration --config devcontainer.json | jq '{
-  onCreate: .onCreateCommand,
-  postCreate: .postCreateCommand,
-  postStart: .postStartCommand, 
-  postAttach: .postAttachCommand
-}'
-```
-
-### CLI Options for Development
-When using DevContainer CLI, control lifecycle execution:
-```bash
-# Defer every lifecycle command (faster iteration)
-devcontainer up --skip-post-create
-
-# Skip non-blocking commands
-devcontainer up --skip-non-blocking-commands  
-
-# Force container recreation
-devcontainer up --remove-existing-container
-```
+Use `examples/up/lifecycle-hooks/exec.sh` and `examples/up/skip-lifecycle/exec.sh`. Those directories are the canaries. The JSON in this file is not one.
 
 ## Common Patterns
 

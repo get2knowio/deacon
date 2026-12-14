@@ -22,6 +22,23 @@ pass, so they don't have to be re-evaluated from scratch every session.
 - `🚫 deferred` — exercises a deacon capability that isn't implemented yet.
 - `❓ unverified` — not evaluated this cycle.
 
+Targeted sweep: **2026-12-14** on `cursor/024-examples-docs-governance-9556` @ `b43f3f3` plus the spec 024 working tree. Candidate binary `target/release/deacon` (`deacon 0.5.0`), not a release archive. `docker info` failed (no daemon), so every Docker-backed canary is **❓ not-run**. Hermetic scripts that were executed:
+
+| Example | Status | Notes |
+|---|---|---|
+| `doctor/host-requirements` | ✅ pass | Text, JSON, and zip bundle. Docker reported not installed; doctor still exited 0. |
+| `template-management/minimal-template` | ✅ pass | Manifest id/name/description. |
+| `template-management/template-with-options` | ✅ pass | Option schema plus `templates apply` into a temp dir. |
+| `template-management/templates-apply` | ✅ pass | Apply, options, second apply, `--force`, `--dry-run` leaves an existing empty directory empty. A missing output path is an error even with `--dry-run` (README aligned). |
+| `features/lockfile-demo` | ✅ pass | Lockfile shape plus `read-configuration`. No registry. |
+| `features/dependencies-and-ordering` | ✅ pass | `read-configuration` names feature-a/b/c. `features plan` is not a deacon command. |
+| `features/cache-reuse-hint` | ✅ pass | Two `read-configuration` runs. Cache log lines in the README are not asserted. |
+| `read-configuration/basic` | ✅ pass | Representative existing hermetic canary. |
+| `cli/custom-container-name`, `cli/port-forwarding`, `compose/multiservice-basic`, `compose/port-events` | ❓ not-run | `exec.sh` exits 2 when Docker is absent. Not a product result. |
+| Remaining advertised Docker canaries | ❓ not-run | Not re-run. Older ✅ rows below are for their recorded commits, not for this binary. |
+
+Packaged `v0.5.0` archive canaries: **❓ not-run**.
+
 Targeted sweep: **2026-08-20** against `main` @ `f716920`, verifying the #179
 self-cleaning change (every `up`/`build` `exec.sh` now removes its own workspace
 artifacts from an `EXIT` trap). Nine canaries run end to end with the release

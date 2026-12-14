@@ -1,3 +1,5 @@
+> **Unadvertised fixture.** This guide is not a self-contained canary: it documents credentials and authoring-style pull commands. There is no `exec.sh`. See `docs/readiness/EXAMPLE_INVENTORY.md`.
+
 # OCI Registry Authentication
 
 This guide explains how to authenticate with OCI registries for push/pull operations.

@@ -1,3 +1,5 @@
+> **Unadvertised fixture.** This directory is kept for developers and is not a marketed canary (`exec.sh` intentionally absent). See `docs/readiness/EXAMPLE_INVENTORY.md`.
+
 # Variable Substitution Configuration Example
 
 ## What This Demonstrates

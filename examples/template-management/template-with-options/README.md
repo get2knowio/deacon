@@ -33,6 +33,8 @@ This template includes auxiliary files that demonstrate project scaffolding:
 - **`src/main.py`**: Sample source code showing project structure
 - **`config/app.conf`**: Configuration files for the application
 
+`exec.sh` is the canary, not one of those files. `templates apply` copies every file except `devcontainer-template.json`, so pass `--omit-paths '["exec.sh"]'` or the canary script is copied into the project. The canary does that and checks the script is absent.
+
 ## DevContainer Specification References
 
 This example demonstrates advanced patterns from the [DevContainer Specification](https://containers.dev/implementors/spec/):

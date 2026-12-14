@@ -54,6 +54,9 @@ help: ## Show this help
 	@echo "Code Quality:"
 	@grep -E '^(fmt|clippy|coverage):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
 	@echo ""
+	@echo "Docs:"
+	@grep -E '^(docs-cli-reference):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
+	@echo ""
 	@echo "Release Management:"
 	@grep -E '^(release-check|release-run|release-assets|macos-artifact):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
 	@echo ""
@@ -106,6 +109,10 @@ test-nextest-fast: install-nextest ## Run fast tests with cargo-nextest (exclude
 		echo "✗ Tests failed after $${duration}s. Timing data: artifacts/nextest/dev-fast-timing.json"; \
 		exit $$exit_code; \
 	fi
+
+.PHONY: docs-cli-reference
+docs-cli-reference: ## Regenerate docs/CLI_REFERENCE.md from clap
+	bash scripts/docs/generate-cli-reference.sh
 
 .PHONY: test-install-scripts
 test-install-scripts: ## Hermetic installer, checksum, and release-workflow tests

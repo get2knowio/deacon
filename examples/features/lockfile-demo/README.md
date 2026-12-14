@@ -21,16 +21,13 @@ Each feature in the lockfile contains:
 
 ## Usage
 
-The lockfile is automatically read by the `deacon` CLI when building containers to ensure consistent feature versions across builds and environments.
+The lockfile is read by `deacon` when building containers so feature versions stay pinned.
 
-To generate or update a lockfile, use the `upgrade` command (when implemented):
-```bash
-deacon upgrade
-```
+`deacon upgrade` regenerates it from the registry (`--dry-run` prints JSON instead of writing). `deacon outdated` reports drift. Both need a registry. The canary in `exec.sh` does not call them: it checks the committed lockfile shape and that `read-configuration` accepts the config.
 
-To check for outdated features, use the `outdated` command (when implemented):
 ```bash
-deacon outdated
+deacon read-configuration --workspace-folder . --config devcontainer.json
+deacon upgrade --dry-run --workspace-folder . --config devcontainer.json
 ```
 
 ## Path Derivation

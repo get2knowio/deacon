@@ -26,55 +26,24 @@ This example aligns with:
 
 ## Usage
 
-### Start the service and capture port events
+`exec.sh` brings the compose project up and then removes it (`down --remove`). `shutdownAction` is `stopCompose`, so a plain `down` only stops containers. Inside this repository, pass `--mount-workspace-git-root false`.
 
 ```sh
 cd examples/compose/port-events
-deacon up --ports-events
+deacon up --workspace-folder . --mount-workspace-git-root false
+deacon down --workspace-folder . --remove
 ```
 
-When `--ports-events` is specified, deacon will emit PORT_EVENT messages to stdout in this format:
+`--ports-events` streams until the process is interrupted. The canary does not hold that flag open, and a `grep` on its stdout will not return on its own. The message shape, when the flag is used manually, is:
+
 ```
 PORT_EVENT: {"port":8080,"protocol":"tcp","hostPort":8080,"label":"Web Server","onAutoForward":"notify"}
 ```
 
-### Capture and parse port events
-
-Capture port events to a file for processing:
-```sh
-deacon up --ports-events 2>&1 | tee output.log
-grep "PORT_EVENT:" output.log | sed 's/PORT_EVENT: //' | jq .
-```
-
-This will extract and pretty-print the JSON port event data.
-
-### Verify the port is accessible
-
-Once the service is running, test the exposed port:
-```sh
-curl http://localhost:8080
-```
-
-You should see: `Hello from port 8080`
-
-### View port configuration
-
-Check the resolved port configuration:
-```sh
-deacon read-configuration --config devcontainer.json | jq '.forwardPorts, .portsAttributes'
-```
-
-### Execute commands in the service
-
-Run commands in the web service:
-```sh
-deacon exec sh -c 'echo "Server running on port $PORT"'
-```
-
-### Stop the service
+Resolved port fields, without a daemon:
 
 ```sh
-deacon down
+deacon read-configuration --workspace-folder . --config devcontainer.json
 ```
 
 ## Port Event Format

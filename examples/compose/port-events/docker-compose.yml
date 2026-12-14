@@ -1,6 +1,6 @@
 services:
   web:
-    image: alpine:latest
+    image: alpine:3.18
     command: sh -c "while true; do echo 'HTTP/1.1 200 OK\n\nHello from port 8080' | nc -l -p 8080; done"
     working_dir: /workspace
     volumes:

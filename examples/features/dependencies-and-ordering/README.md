@@ -61,17 +61,13 @@ Both orders are correct because:
 
 ## Commands
 
-View the configuration with resolved features:
+View the configuration (this is the canary; root `devcontainer.json` is not a discovery path, so pass `--config`):
+
 ```sh
-deacon read-configuration --config devcontainer.json
+deacon read-configuration --workspace-folder . --config devcontainer.json
 ```
 
-Plan feature installation order (without executing):
-```sh
-deacon features plan --config devcontainer.json --json
-```
-
-The plan output will show the dependency graph and installation order respecting all constraints.
+`deacon features plan` is feature-authoring and is not part of this CLI. Install order is covered by the sibling canary `examples/features/dependency-ordering`, which runs `up` under Docker.
 
 ## Cycle Detection
 

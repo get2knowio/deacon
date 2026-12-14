@@ -1,6 +1,6 @@
 services:
   app:
-    image: alpine:latest
+    image: alpine:3.18
     command: sleep infinity
     working_dir: /workspace
     volumes:

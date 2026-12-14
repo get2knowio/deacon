@@ -35,6 +35,7 @@ This example implements the foundation concepts from the [DevContainer Specifica
 
 ## Commands
 ```sh
-# Validate (future command placeholder)
 cat devcontainer-template.json
 ```
+
+`exec.sh` is the canary for that check. It is not template content. `templates apply` on this directory copies every file except `devcontainer-template.json`, including `exec.sh`, unless you pass `--omit-paths '["exec.sh"]'`. This canary does not apply the template.

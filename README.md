@@ -18,7 +18,7 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
   <a href="https://coveralls.io/github/get2knowio/deacon?branch=main">
     <img alt="Coverage" src="https://img.shields.io/coverallsCoverage/github/get2knowio/deacon?branch=main" />
   </a>
-  <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.82-blue.svg" />
+  <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.95-blue.svg" />
   <a href="https://github.com/get2knowio/deacon/security/policy">
     <img alt="Security Policy" src="https://img.shields.io/badge/security-policy-blue.svg" />
   </a>
@@ -33,11 +33,7 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
 ```
 
-While only pre-release builds are published, install the latest pre-release with:
-
-```bash
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
-```
+The default install is the latest stable release. `--prerelease` is optional and installs the newest release including pre-releases.
 
 <details>
 <summary>Other installation methods</summary>
@@ -67,13 +63,13 @@ Download from [releases](https://github.com/get2knowio/deacon/releases/latest):
 
 | Platform | Architecture | Download |
 |----------|--------------|----------|
-| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-aarch64-unknown-linux-gnu.tar.gz) |
-| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-unknown-linux-musl.tar.gz) |
-| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-apple-darwin.tar.gz) |
-| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-aarch64-apple-darwin.tar.gz) |
-| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-pc-windows-msvc.zip) |
-| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-aarch64-pc-windows-msvc.zip) |
+| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-aarch64-unknown-linux-gnu.tar.gz) |
+| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-unknown-linux-musl.tar.gz) |
+| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-apple-darwin.tar.gz) |
+| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-aarch64-apple-darwin.tar.gz) |
+| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-pc-windows-msvc.zip) |
+| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-aarch64-pc-windows-msvc.zip) |
 
 ### From Source
 ```bash
@@ -96,7 +92,7 @@ Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing
 
 ```bash
 # Install a specific version
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.2.0 bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.5.0 bash
 
 # Install the latest pre-release
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
@@ -116,6 +112,12 @@ deacon exec -- npm install
 # Stop and remove the container
 deacon down
 ```
+
+Coming from `@devcontainers/cli`: [docs/MIGRATION.md](docs/MIGRATION.md).
+Command and flag reference (generated from clap): [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md).
+What this tree may call supported: [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md)
+and [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md).
+The readiness record is [docs/readiness/LEDGER.md](docs/readiness/LEDGER.md). Historical Notion notes are not that record.
 
 Verify installation:
 ```bash
@@ -323,9 +325,7 @@ reference CLI, and a `.gitignore` snippet), see
 
 Self-contained categorized examples live under [`examples/`](examples/README.md):
 
-- Configuration: variable substitution, lifecycle commands basics (`examples/configuration/`)
-- Container Lifecycle: lifecycle command execution, ordering, and variables (`examples/container-lifecycle/`)
-- Feature System: dependencies, parallelism, caching, and lockfile support (`examples/features/`)
+- Feature System: dependencies, caching, and lockfile support (`examples/features/`)
 - Template Management: template application with options (`examples/template-management/`)
 
 See the full details and additional commands in `examples/README.md`.
@@ -333,7 +333,9 @@ See the full details and additional commands in `examples/README.md`.
 ## Runtime Selection
 
 Deacon runs on **Docker** (default) and **Podman**. Linux Docker Engine and
-Linux rootless Podman are the intended primary runtimes. A required CI lane
+Linux rootless Podman are the intended primary runtimes. "Intended" is not a
+current support claim: every combination's allowed-now tier is Unverified or
+stricter until a packaged binary passes on that OS and runtime. A required CI lane
 runs the integration suite against rootless Podman with a cargo-built binary,
 and the consumer commands handle Podman's specifics automatically: local image-ref
 qualification (`localhost/…`), the `podman ps` JSON shape, SELinux relabeling

@@ -1,3 +1,5 @@
+> **Unadvertised fixture.** Feature-authoring plan output is not a deacon command. There is no `exec.sh`. See `docs/readiness/EXAMPLE_INVENTORY.md`.
+
 # Parallel Installation Demo
 
 ## What This Demonstrates
@@ -52,23 +54,7 @@ If there were dependencies, they would be in different levels:
 
 ## Commands
 
-View the installation plan showing parallel levels:
-```sh
-deacon features plan --config devcontainer.json --json
-```
-
-The output will show:
-```json
-{
-  "order": ["independent-1", "independent-2"],
-  "graph": {...},
-  "levels": [
-    ["independent-1", "independent-2"]
-  ]
-}
-```
-
-The `levels` array indicates both features are in the same level (Level 0) and can run in parallel.
+This fixture used to show a plan command. That subcommand is not shipped, so there is nothing to run here. Install order for a consumer config is the canary `examples/features/dependency-ordering`.
 
 ## Timing Comparison (Informational)
 

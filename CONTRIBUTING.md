@@ -3,7 +3,7 @@
 Welcome! This guide covers the development workflow for the Rust DevContainer CLI implementation.
 
 ## Prerequisites
-- Rust toolchain (stable) - install via https://rustup.rs
+- Rust toolchain (stable; MSRV **1.95**, edition 2024, from the workspace `Cargo.toml`) - install via https://rustup.rs
 - Git
 - Docker (for eventual container integration testing)
 
@@ -78,6 +78,7 @@ docs/
 | Update dependencies | `cargo update` |
 | Clean build | `cargo clean` |
 | Coverage report | `make coverage` |
+| Regenerate CLI reference | `make docs-cli-reference` |
 
 Test groups live in `.config/nextest.toml` (`docker-exclusive`,
 `docker-shared`, `docker-slow-shared`, `env-probe`, `fs-heavy`,
