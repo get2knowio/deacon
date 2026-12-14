@@ -38,4 +38,4 @@ This example implements the foundation concepts from the [DevContainer Specifica
 cat devcontainer-template.json
 ```
 
-`exec.sh` is the canary for that check. It is not template content. `templates apply` on this directory copies every file except `devcontainer-template.json`, including `exec.sh`, unless you pass `--omit-paths '["exec.sh"]'`. This canary does not apply the template.
+The canary is [`../templates-apply/exec.sh`](../templates-apply/exec.sh): it checks this manifest and applies the template. This directory holds no `exec.sh`, so applying it copies only template content.
