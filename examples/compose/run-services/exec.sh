@@ -15,7 +15,14 @@ svc_running() {
 }
 
 cleanup() {
+	# Compose also created the project network; read the project name off the
+	# containers before removing them, then remove that project's networks.
+	local projects project
+	projects="$(docker ps -a --filter "label=canary.group=runsvc" --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | sort -u)"
 	docker ps -a --filter "label=canary.group=runsvc" -q | xargs -r docker rm -f >/dev/null 2>&1 || true
+	for project in $projects; do
+		docker network ls -q --filter "label=com.docker.compose.project=${project}" | xargs -r docker network rm >/dev/null 2>&1 || true
+	done
 }
 
 # Runtime artifacts `deacon up` / `deacon build` may write into this example's

@@ -49,6 +49,22 @@ deacon up --workspace-folder /path/to/project --container-name project-main
 
 If you specify an invalid container name (e.g., containing invalid characters), the container runtime will reject it with a validation error.
 
+## Run
+
+```bash
+./exec.sh
+```
+
+Requires Docker (exits 2 with `NOT-RUN` when the daemon is absent). The script
+runs every scenario above against this directory and removes what it created:
+
+1. Default `up` creates a container with a generated `deacon-<8 hex>` name.
+2. `--container-name deacon-canary-custom-name` creates a container with that name.
+3. A second `up` with the same name and no `--remove-existing-container` reuses it (same container ID).
+4. `--remove-existing-container --skip-post-create` with the same name recreates it (new ID, same name).
+5. `down --remove` removes it.
+6. An invalid name (`invalid name!`) exits non-zero with an `error` outcome carrying the runtime's `invalid container name` message, and creates nothing.
+
 ## See Also
 
 - `deacon up --help` for all available flags

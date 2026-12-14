@@ -1,6 +1,6 @@
 {
   "name": "Exec UserEnvProbe Example",
-  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
   "remoteUser": "vscode",
   "userEnvProbe": "loginInteractiveShell",
   "workspaceFolder": "/workspace",

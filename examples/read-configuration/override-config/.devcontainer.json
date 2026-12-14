@@ -1,6 +1,6 @@
 {
   "name": "rc-override-base",
-  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
   "remoteEnv": {
     "BASE": "from-base",
     "COMMON": "base"

@@ -1,6 +1,6 @@
 {
 	"name": "Feature ref pinned by @sha256 digest",
-	"image": "mcr.microsoft.com/devcontainers/base:alpine",
+	"image": "mcr.microsoft.com/devcontainers/base:4.0.11-alpine3.23",
 	"workspaceFolder": "/workspace",
 	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
 	"remoteUser": "root",

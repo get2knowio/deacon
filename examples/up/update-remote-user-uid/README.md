@@ -52,6 +52,9 @@ docker exec <cid> id -u   # 5000 (unchanged from the image)
   already.
 - The `--update-remote-user-uid-default` CLI flag sets the default when
   the config doesn't specify; explicit config wins.
+- Run as a non-root host user. deacon, like the reference CLI, does not map
+  the container user to UID 0, so as root `exec.sh` prints `NOT-RUN` and
+  exits 2 instead of reporting a result.
 
 ## Spec references
 

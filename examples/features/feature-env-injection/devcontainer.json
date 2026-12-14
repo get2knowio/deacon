@@ -1,6 +1,6 @@
 {
 	"name": "Feature env-var injection (_REMOTE_USER et al)",
-	"image": "mcr.microsoft.com/devcontainers/base:debian",
+	"image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
 	"remoteUser": "vscode",
 	"containerUser": "vscode",
 	"workspaceFolder": "/workspace",

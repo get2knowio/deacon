@@ -38,14 +38,17 @@ When you know the exact container ID, `--container-id` provides the most direct 
    deacon exec --container-id $CONTAINER_ID bash /workspace/test-script.sh
    ```
 
-5. Check environment variables — you get the **container's own** environment,
-   with none of the config's `remoteEnv` applied:
+5. Check environment variables — the config's `remoteEnv` and `remoteUser`
+   are recovered from the container's `devcontainer.metadata` label:
    ```bash
-   deacon exec --container-id $CONTAINER_ID env
+   deacon exec --container-id $CONTAINER_ID env | grep CONTAINER_ENV_VAR
+   # CONTAINER_ENV_VAR=set-by-config
+   deacon exec --container-id $CONTAINER_ID whoami
+   # vscode
    ```
 
-6. Contrast: naming the workspace gives deacon a config to resolve, so
-   `remoteEnv` **is** applied:
+6. Naming the workspace resolves the `devcontainer.json` itself, and
+   `remoteEnv` applies the same way:
    ```bash
    deacon exec --workspace-folder . --mount-workspace-git-root false env | grep CONTAINER_ENV_VAR
    # CONTAINER_ENV_VAR=set-by-config
@@ -61,23 +64,16 @@ When you know the exact container ID, `--container-id` provides the most direct 
 ## Notes
 
 - Container ID can be abbreviated (first 12 characters typically sufficient)
-- This method bypasses workspace/config discovery entirely
+- This method bypasses workspace/config discovery: no `devcontainer.json` is read
 - The container must be running; stopped containers will error
 
-### Targeting mode determines config fidelity
+### Where `--container-id` gets its configuration
 
-`--container-id` names a *container*, not a *workspace*. deacon loads no
-`devcontainer.json` on this path, so nothing from the config applies — notably
-`remoteUser` and `remoteEnv`. That is what "bypasses workspace/config discovery
-entirely" means above, and step 5 asserts it positively so the two targeting
-modes stay legible.
+`--container-id` names a *container*, not a *workspace*. deacon reads no
+`devcontainer.json` on this path. It reads the merged configuration that `up`
+recorded in the container's `devcontainer.metadata` label
+([#322](https://github.com/get2knowio/deacon/issues/322)), so `remoteUser` and
+`remoteEnv` still apply. Step 5 asserts both. A container that carries no such
+label (one not created by a devcontainer tool) gets only its own environment
+and user.
 
-If you want config semantics, name the config: `--workspace-folder` (step 6),
-`--config`, or `--id-label`.
-
-A fuller `--container-id` — one that recovers the merged config from the
-container's `devcontainer.metadata` label, the way `set-up` and
-`read-configuration` already do — would need deacon to *write* that label in the
-first place; today it inherits the base image's label verbatim and emits none of
-its own. Tracked separately; until then, this example documents the behavior
-that actually exists rather than the one we might prefer.

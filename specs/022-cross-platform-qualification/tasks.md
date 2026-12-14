@@ -128,6 +128,31 @@ description: "Task list for 022-cross-platform-qualification"
   - **Rationale**: the lane is cargo-built, image-only and non-required; remaining gaps live on #30
   - **Acceptance**: required lane + remaining product gaps on #30, or an explicit owner deferral. #773 is closed (PR #781, in `v0.5.0`); that closure is not full support. The smoke workflow stays non-required.
 
+- [ ] T033 [Deferral] Linux x86_64 rootless Podman packaged-binary cells (`linux-x64-podman-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no `podman` on either measurement host; the required `test-podman` CI lane is cargo-built and cannot fill a cell
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T034 [Deferral] macOS ARM64 Docker Desktop packaged-binary cells (`macos-arm64-docker-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no macOS ARM64 host; `macos-15` CI runs dev-fast only and starts no Docker
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T035 [Deferral] macOS ARM64 OrbStack packaged-binary cells (`macos-arm64-orbstack-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no OrbStack host; the non-default-context run on 2026-12-14 (#799) used the local engine, not OrbStack
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T036 [Deferral] Windows x86_64 native Docker packaged-binary cells (`windows-x64-docker-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no Windows host with Docker; `run-shapes.sh` is bash, so a native run also needs a PowerShell or Git-Bash driver for `deacon.exe`
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T037 [Deferral] WSL2 Linux-binary cells (`wsl2-linux-binary-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no WSL2 distro; the Windows Podman nightly runs a Windows cargo binary, not the Linux binary inside WSL2
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
 ## Dependencies (story order)
 
 - Setup → Foundational → US1 → US2 → US3 (tiers need US2 evidence) → US4 ∥ US5 → Ledger/quality

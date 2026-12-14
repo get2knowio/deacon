@@ -11,8 +11,23 @@ run() {
 	"$@"
 }
 
+# `deacon build` also tags its result with a helper name (`deacon-build:<hash>`,
+# and for Compose `deacon_compose_<...>-<service>`). Remove those tags too, but
+# only where they point at an image this script tagged, so images this script
+# did not create are never touched.
+remove_image_and_helper_tags() {
+	local ref id
+	for ref in "$@"; do
+		id="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null)" || continue
+		docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' |
+			awk -v id="$id" '$2 == id && ($1 ~ /^deacon-build:/ || $1 ~ /^deacon_compose/) {print $1}' |
+			xargs -r docker rmi >/dev/null 2>&1 || true
+		docker rmi -f "$ref" >/dev/null 2>&1 || true
+	done
+}
+
 cleanup() {
-	docker rmi -f "$IMAGE_TAG1" "$IMAGE_TAG2" >/dev/null 2>&1 || true
+	remove_image_and_helper_tags "$IMAGE_TAG1" "$IMAGE_TAG2"
 }
 
 # Runtime artifacts `deacon up` / `deacon build` may write into this example's

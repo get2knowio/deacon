@@ -47,7 +47,23 @@ clean_workspace_artifacts() {
 		"${SCRIPT_DIR}/.devcontainer/devcontainer-lock.json" \
 		"${SCRIPT_DIR}/.devcontainer/.devcontainer-lock.json"
 }
-trap clean_workspace_artifacts EXIT
+# On any exit, remove every container labelled with this folder and the
+# helper-named images (`deacon-build:*`, `deacon-devcontainer-features:*`)
+# they ran, so a scenario that fails part-way leaves nothing behind.
+sweep_folder() {
+	local cid image images=""
+	for cid in $(docker ps -aq --filter "label=devcontainer.local_folder=${SCRIPT_DIR}" 2>/dev/null); do
+		image="$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)"
+		case "$image" in
+		deacon-build:* | deacon-devcontainer-features:*) images="$images $image" ;;
+		esac
+		docker rm -f "$cid" >/dev/null 2>&1 || true
+	done
+	for image in $images; do
+		docker rmi "$image" >/dev/null 2>&1 || true
+	done
+}
+trap 'sweep_folder; clean_workspace_artifacts' EXIT
 
 cd "$SCRIPT_DIR"
 

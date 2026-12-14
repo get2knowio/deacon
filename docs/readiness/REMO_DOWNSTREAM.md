@@ -36,6 +36,13 @@ and the published `SHA256SUMS`. Inner binary SHA-256 is
 `deacon --version` printed `deacon 0.5.0`. The aarch64 archive was not
 re-downloaded; its pin matches `SHA256SUMS`.
 
+2026-12-14: this same pinned x86_64 musl binary (`19a41cd7…`) passed the
+three qualification shapes (image, Dockerfile+Features, Compose+Features) on
+Linux x86_64 Docker Engine 29.9.3 outside Remo
+([matrix](./PLATFORM_MATRIX.md#linux-x86_64-docker-engine-run-2026-12-14)).
+That is runtime evidence for the binary Remo installs. It is not a Remo
+surface pass: none of the rows below were run.
+
 ## Flags
 
 The role comment says Remo invokes
@@ -80,7 +87,8 @@ not change Remo to add or remove it.
 | Workspace trust | NOT-RUN | Source inspection only (table above). The host gate was not executed. |
 
 Blocker for every live surface: this environment cannot provision a Remo host
-and has no Docker or Podman. A green reading of the pin is not a pass of
+(and, on 2026-12-13, had no Docker or Podman; the 2026-12-14 host has Docker
+but still no Remo host). A green reading of the pin is not a pass of
 those surfaces.
 
 ## Separate PR policy

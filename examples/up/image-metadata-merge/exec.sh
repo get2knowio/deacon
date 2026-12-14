@@ -18,11 +18,21 @@ container_id() {
 }
 
 cleanup() {
-	local cid
-	cid="$(container_id || true)"
-	if [ -n "${cid:-}" ]; then
+	# A scenario that changes the configuration gets its own container, so
+	# remove every container labelled with this folder, not only the first,
+	# plus the helper-named images (`deacon-build:*`,
+	# `deacon-devcontainer-features:*`) those containers ran.
+	local cid image images=""
+	for cid in $(docker ps -aq --filter "label=devcontainer.local_folder=${SCRIPT_DIR}" 2>/dev/null); do
+		image="$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)"
+		case "$image" in
+		deacon-build:* | deacon-devcontainer-features:*) images="$images $image" ;;
+		esac
 		docker rm -f "$cid" >/dev/null 2>&1 || true
-	fi
+	done
+	for image in $images; do
+		docker rmi "$image" >/dev/null 2>&1 || true
+	done
 }
 
 # Runtime artifacts `deacon up` / `deacon build` may write into this example's
