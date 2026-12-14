@@ -12,9 +12,25 @@ cargo run --quiet -- settings reset hostCa --user-data-folder "$UD"
 
 ## Headless JSON failure
 
+`read-configuration` prints **nothing** on stdout when it fails; the diagnostic is on stderr
+and the exit status is non-zero. This matches the reference CLI and the live differential
+(`contracts/automation-output.md`; guarded by
+`integration_automation::read_configuration_invalid_config_keeps_empty_stdout`).
+`run-user-commands`, `build --output-format json`, `up` and `down --output json` print exactly
+one `{"outcome":"error",...}` document on stdout instead.
+
+
 ```bash
-# invalid config (expect JSON on stdout, exit != 0)
-CI=1 DEACON_NO_PROMPT=1 cargo run --quiet -- read-configuration --workspace-folder /tmp/does-not-exist-xyz 2>/tmp/err | jq .
+WS=$(mktemp -d); mkdir -p "$WS/.devcontainer"
+printf '{ not json' > "$WS/.devcontainer/devcontainer.json"
+
+# read-configuration: exit != 0, empty stdout, diagnostic on stderr
+CI=1 DEACON_NO_PROMPT=1 cargo run --quiet -- --workspace-folder "$WS" read-configuration \
+  >/tmp/out 2>/tmp/err; echo "exit=$?"; test ! -s /tmp/out && echo "stdout empty"
+
+# run-user-commands: exit != 0, one error document on stdout
+CI=1 DEACON_NO_PROMPT=1 cargo run --quiet -- --workspace-folder "$WS" \
+  --docker-path /nonexistent/docker run-user-commands 2>/dev/null | jq .outcome
 ```
 
 ## Clean dry-run

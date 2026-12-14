@@ -185,7 +185,7 @@ Per-canary run status is in `examples/CANARY_STATUS.md`.
 ### Missing release artifacts
 All four have been addressed since May 2026:
 - ~~**No `CHANGELOG.md`**~~ — `CHANGELOG.md` exists (keepachangelog layout, `[Unreleased]` section).
-- ~~**No release notes**~~ — tagged GitHub releases exist (`v0.2.0` through `v0.4.0`), published by `release.yml`.
+- ~~**No release notes**~~ — tagged GitHub releases exist (stable `v0.2.0` through `v0.5.0`, the Latest; `v0.5.0` published 2026-11-28), published by `release.yml`.
 - ~~**No `SECURITY.md`**~~ — `SECURITY.md` exists at the repository root.
 - ~~**No `CONTRIBUTING.md`** at top level~~ — `CONTRIBUTING.md` exists at the repository root.
 

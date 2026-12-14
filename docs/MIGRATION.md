@@ -43,24 +43,33 @@ A file named `devcontainer.json` sitting directly in the workspace root is **not
 
 ## Command map
 
+Checked against the commands `@devcontainers/cli@0.92.0` registers and the cases in
+[`parity/cases/`](../parity/cases/).
+
 | Reference | Deacon |
 |---|---|
 | `devcontainer up` | `deacon up` |
+| `devcontainer set-up` | `deacon set-up` |
 | `devcontainer build` | `deacon build` |
 | `devcontainer exec` | `deacon exec` |
 | `devcontainer read-configuration` | `deacon read-configuration` |
 | `devcontainer run-user-commands` | `deacon run-user-commands` |
+| `devcontainer outdated` | `deacon outdated` |
+| `devcontainer upgrade` | `deacon upgrade` |
 | `devcontainer templates apply` | `deacon templates apply` |
+| `devcontainer features test` / `package` / `publish` / `info` / `resolve-dependencies` / `generate-docs` | not implemented (feature authoring is out of scope) |
+| `devcontainer templates publish` / `metadata` / `generate-docs` | not implemented |
+| — | `deacon templates pull` |
+| — | `deacon config substitute` |
 | — | `deacon down` |
 | — | `deacon doctor` |
-| — | `deacon set-up` |
-| — | `deacon upgrade` / `deacon outdated` |
-| — | `deacon config substitute` |
 | — | `deacon trust` |
 | — | `deacon settings` |
 | — | `deacon clean` |
 
-Feature authoring commands (`features test`, `info`, `plan`, `package`, `publish`) are not implemented. Template publishing is not implemented. `templates pull` is the consumer fetch.
+`set-up`, `outdated` and `upgrade` exist on both sides and have live-differential cases in
+`parity/cases/set-up.json`, `outdated.json` and `upgrade.json`. The rows marked `—` have no
+reference counterpart, so there is nothing to compare them against.
 
 The generated flag list is [CLI_REFERENCE.md](CLI_REFERENCE.md).
 
