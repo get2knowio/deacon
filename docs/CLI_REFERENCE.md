@@ -234,12 +234,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -507,12 +509,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -860,12 +864,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -1121,12 +1127,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -1364,12 +1372,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -1573,12 +1583,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -1810,12 +1822,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -2026,12 +2040,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -2258,12 +2274,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -2476,12 +2494,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -2690,12 +2710,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -2926,12 +2948,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -3157,12 +3181,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -3393,12 +3419,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -3612,12 +3640,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -3833,12 +3863,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -4060,12 +4092,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -4287,12 +4321,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -4507,12 +4543,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -4728,12 +4766,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -4953,12 +4993,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -5171,12 +5213,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -5392,12 +5436,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -5445,6 +5491,8 @@ Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state
 
 With no delete selector this is a dry run. It does not remove containers, images, volumes, `settings.json`, or `trusted_workspaces.json`.
 
+The cache is the directory deacon writes it to: `DEACON_CACHE_DIR` if set, else `~/.deacon/cache`. `--user-data-folder` does not move the cache; it scopes forwarder state and lifecycle markers only.
+
 Usage: deacon clean [OPTIONS]
 
 Options:
@@ -5461,7 +5509,7 @@ Options:
           [env: DEACON_LOG_FORMAT=]
 
       --cache
-          Delete the OCI/feature disk cache under the user-data folder
+          Delete the OCI/feature disk cache: `DEACON_CACHE_DIR`, else `~/.deacon/cache`. Not affected by `--user-data-folder`
 
       --log-level <LOG_LEVEL>
           Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
@@ -5630,12 +5678,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -5849,12 +5899,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 
@@ -6073,12 +6125,14 @@ Options:
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates host-side lifecycle hooks (`initializeCommand`, dotfiles installs) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise the host-side hook is refused with a clear error.
+          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
           Conflicts with --trust-workspace.
 

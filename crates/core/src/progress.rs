@@ -1263,6 +1263,34 @@ mod tests {
     }
 
     #[test]
+    fn cache_dir_path_resolves_like_get_cache_dir_without_creating() {
+        // `clean --cache` plans with `cache_dir_path`; it must name the same
+        // directory `get_cache_dir` writes to, and must not create it.
+        let dir = TempDir::new().unwrap();
+        let override_path = dir.path().join("custom-cache");
+        temp_env::with_var("DEACON_CACHE_DIR", Some(override_path.as_os_str()), || {
+            assert_eq!(cache_dir_path().unwrap(), override_path);
+            assert!(!override_path.exists());
+            assert_eq!(get_cache_dir().unwrap(), override_path);
+        });
+
+        let fake_home = TempDir::new().unwrap();
+        temp_env::with_vars(
+            [
+                ("DEACON_CACHE_DIR", None::<&str>),
+                ("HOME", Some(fake_home.path().to_str().unwrap())),
+            ],
+            || {
+                let planned = cache_dir_path().unwrap();
+                assert!(planned.ends_with(Path::new(".deacon").join("cache")));
+                #[cfg(unix)]
+                assert!(!planned.exists());
+                assert_eq!(get_cache_dir().unwrap(), planned);
+            },
+        );
+    }
+
+    #[test]
     fn test_event_serialization() {
         let event = ProgressEvent::BuildBegin {
             id: 1,
@@ -1500,11 +1528,43 @@ mod tests {
     }
 }
 
-/// Returns the default cache directory for Deacon, creating it if necessary.
+/// Resolves the cache directory deacon reads and writes, WITHOUT creating it.
 ///
 /// Resolution order (first match wins):
-/// - Environment override `DEACON_CACHE_DIR`
-/// - `{user_data_folder}/cache` (defaults to `~/.deacon/cache`)
+/// - Environment override `DEACON_CACHE_DIR` (used as given)
+/// - `~/.deacon/cache`
+///
+/// `--user-data-folder` does not move the cache: it is always resolved from
+/// the default user-data root. [`get_cache_dir`] is this plus `create_dir_all`;
+/// `deacon clean --cache` uses this one so that inspecting the cache never
+/// creates it.
+///
+/// # Errors
+///
+/// Returns an `Err` if the home directory cannot be determined.
+pub fn cache_dir_path() -> Result<PathBuf> {
+    Ok(resolve_cache_dir()?.0)
+}
+
+/// The cache path and whether it came from `DEACON_CACHE_DIR`.
+fn resolve_cache_dir() -> Result<(PathBuf, bool)> {
+    // Environment override to support hermetic/test-friendly operation
+    if let Ok(dir) = std::env::var("DEACON_CACHE_DIR") {
+        return Ok((PathBuf::from(dir), true));
+    }
+
+    // Default to the host user-data folder so we never write into the user's
+    // project tree. `user_data_root(None)` resolves to `~/.deacon`; map its
+    // domain error into an `io::Error` to fit this module's `ProgressError`.
+    let cache_dir = crate::trust::user_data_root(None)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?
+        .join("cache");
+    Ok((cache_dir, false))
+}
+
+/// Returns the default cache directory for Deacon, creating it if necessary.
+///
+/// Resolution is [`cache_dir_path`]: `DEACON_CACHE_DIR`, else `~/.deacon/cache`.
 ///
 /// The cache holds content-addressed OCI blobs, features, and manifests, which
 /// are workspace-agnostic and shareable across projects. It therefore lives in
@@ -1525,23 +1585,12 @@ mod tests {
 /// assert!(!dir.as_os_str().is_empty());
 /// ```
 pub fn get_cache_dir() -> Result<PathBuf> {
-    // Environment override to support hermetic/test-friendly operation
-    if let Ok(dir) = std::env::var("DEACON_CACHE_DIR") {
-        let path = PathBuf::from(dir);
-        if !path.exists() {
-            std::fs::create_dir_all(&path)?;
-        }
-        return Ok(path);
-    }
-
-    // Default to the host user-data folder so we never write into the user's
-    // project tree. `user_data_root(None)` resolves to `~/.deacon`; map its
-    // domain error into an `io::Error` to fit this module's `ProgressError`.
-    let cache_dir = crate::trust::user_data_root(None)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?
-        .join("cache");
+    let (cache_dir, from_env) = resolve_cache_dir()?;
     if !cache_dir.exists() {
         std::fs::create_dir_all(&cache_dir)?;
+    }
+    if from_env {
+        return Ok(cache_dir);
     }
 
     // Warn about caches left by earlier versions so users can reclaim the space.

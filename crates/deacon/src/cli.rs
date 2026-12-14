@@ -811,11 +811,16 @@ pub enum Commands {
     ///
     /// With no delete selector this is a dry run. It does not remove containers,
     /// images, volumes, `settings.json`, or `trusted_workspaces.json`.
+    ///
+    /// The cache is the directory deacon writes it to: `DEACON_CACHE_DIR` if set,
+    /// else `~/.deacon/cache`. `--user-data-folder` does not move the cache; it
+    /// scopes forwarder state and lifecycle markers only.
     Clean {
         /// Report only, even when a delete selector is set.
         #[arg(long)]
         dry_run: bool,
-        /// Delete the OCI/feature disk cache under the user-data folder.
+        /// Delete the OCI/feature disk cache: `DEACON_CACHE_DIR`, else
+        /// `~/.deacon/cache`. Not affected by `--user-data-folder`.
         #[arg(long)]
         cache: bool,
         /// Drop dead forwarder registry rows and stale pid markers.
@@ -1290,11 +1295,12 @@ pub struct Cli {
 
     /// Trust the current workspace for this invocation only.
     ///
-    /// Gates host-side lifecycle hooks (`initializeCommand`, dotfiles
-    /// installs) behind explicit user opt-in. Without this flag (or
-    /// --trust-workspace-persist) the workspace must have been previously
-    /// persisted to the trust store; otherwise the host-side hook is
-    /// refused with a clear error.
+    /// Gates the host-side `initializeCommand` (it runs on this machine,
+    /// outside any container) behind explicit user opt-in. Without this flag
+    /// (or --trust-workspace-persist) the workspace must have been previously
+    /// persisted to the trust store; otherwise `initializeCommand` is refused
+    /// with a clear error. Dotfiles (`--dotfiles-*`) install inside the
+    /// container and are not gated.
     ///
     /// Conflicts with --trust-workspace-persist.
     #[arg(long, global = true, conflicts_with = "trust_workspace_persist")]
@@ -1304,6 +1310,9 @@ pub struct Cli {
     /// `{user_data_folder}/trusted_workspaces.json`. Future invocations
     /// against the same canonicalized workspace path will pass the gate
     /// automatically.
+    ///
+    /// The gate covers the host-side `initializeCommand` only; dotfiles
+    /// install inside the container and are not gated.
     ///
     /// Conflicts with --trust-workspace.
     #[arg(long, global = true, conflicts_with = "trust_workspace")]
@@ -1633,7 +1642,7 @@ impl Cli {
         // Initialize progress tracking.
         //
         // `clean` never emits progress events, and creating a tracker always
-        // materializes `{user-data}/cache/audit.jsonl` via `get_cache_dir`.
+        // materializes `<cache>/audit.jsonl` via `get_cache_dir`.
         // Skip init entirely so `clean --dry-run` cannot create the state it
         // is supposed to only report.
         let progress_format: deacon_core::progress::ProgressFormat = self.progress.clone().into();
