@@ -32,8 +32,10 @@ This example aligns with:
 
 ```sh
 cd examples/compose/multiservice-basic
-deacon up
+deacon up --mount-workspace-git-root false
 ```
+
+(`--mount-workspace-git-root false` is only needed inside this repository, where the git root would otherwise be mounted.)
 
 This will:
 1. Start both the `app` service (primary) and `redis` service
@@ -75,22 +77,22 @@ deacon exec sh -c 'echo "Redis available at $REDIS_HOST:$REDIS_PORT"'
 
 View the resolved configuration:
 ```sh
-deacon read-configuration --config devcontainer.json
+deacon read-configuration --workspace-folder .
 ```
 
 ### Stop all services
 
 Stop and clean up the compose project:
 ```sh
-deacon down
+deacon down --remove --volumes
 ```
 
-Because `shutdownAction` is set to `stopCompose`, this will stop both the app and redis services.
+Because `shutdownAction` is set to `stopCompose`, a plain `deacon down` only stops the app and redis services. `--remove --volumes` also deletes the containers and the `redis-data` volume.
 
 ## Files
 
-- **docker-compose.yml**: Defines two services (app + redis) with networking and volumes
-- **devcontainer.json**: DevContainer configuration specifying compose file, primary service, and run services
+- **.devcontainer/docker-compose.yml**: Defines two services (app + redis) with networking and volumes
+- **.devcontainer/devcontainer.json**: DevContainer configuration specifying compose file, primary service, and run services
 - **README.md**: This file
 
 ## Notes

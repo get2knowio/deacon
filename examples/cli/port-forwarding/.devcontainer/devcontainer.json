@@ -1,6 +1,7 @@
 {
   "name": "CLI Port Forwarding Example",
   "image": "nginx:1.27-alpine",
+  "overrideCommand": false,
   "workspaceFolder": "/workspace",
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
   "portsAttributes": {
