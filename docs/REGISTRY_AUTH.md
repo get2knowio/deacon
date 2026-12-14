@@ -59,7 +59,9 @@ Fix or remove the file, or point `HOME` at a directory without one.
 ## What happens on a request
 
 1. If credentials resolve for the registry host, the first request carries them (`Basic` or `Bearer`).
-2. On `401` with a `WWW-Authenticate: Bearer realm=...,service=...,scope=...` challenge, Deacon asks the realm for a token and retries once with `Authorization: Bearer <token>`. **The token request carries no credentials** (it is anonymous). Only the first request carries your credential.
+2. On `401` with a `WWW-Authenticate: Bearer realm=...,service=...,scope=...` challenge, Deacon asks the realm for a token and retries once with `Authorization: Bearer <token>`. The token request carries the registry's username/password credentials as `Authorization: Basic ...`, which is how ghcr.io, Docker Hub and most registries grant access to a private repository. If the token service answers `401` or `403` to them, Deacon logs a warning that they may be expired and asks once more anonymously, so stale credentials do not break a public pull. This is the reference CLI's flow.
+   - The realm can be on another host (Docker Hub's is `auth.docker.io`). Like the reference without its auth hardening, Deacon sends the credentials there. `ociAuthDiagnostics` (below) records when hardening would have refused that realm.
+   - A `DEACON_REGISTRY_TOKEN` is a token *for the registry* and is never sent to the token service: with one, or with no credentials, the token request is anonymous.
 3. If there is no Bearer challenge, the token request fails, or the retry is not successful, the command fails.
 
 All credential values, including the raw base64 `auth` string, are registered for redaction, so they do not appear in logs or error text.
