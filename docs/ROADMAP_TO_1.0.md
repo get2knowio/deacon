@@ -178,9 +178,9 @@ Constitution principle 9 mandates "Executable & Self-Verifying Examples" (every 
 
 Per-canary run status is in `examples/CANARY_STATUS.md`.
 
-**Progress (2026-12-14, spec 024):** the same 24 directories were dispositioned in `docs/readiness/EXAMPLE_INVENTORY.md`. Consumer demos gained `exec.sh` (some hermetic, some Docker and not run in that session). Configuration and container-lifecycle fixtures, `features/parallel-install-demo`, and `registry/authentication` stay on disk as **unadvertised** (removed from the marketed index). This roadmap is not the gate; `docs/readiness/LEDGER.md` task 27 is.
+**Progress (2026-12-14, spec 024):** the same 24 directories were dispositioned in `docs/readiness/EXAMPLE_INVENTORY.md`. Consumer demos gained `exec.sh`. The configuration, container-lifecycle, `features/parallel-install-demo`, `features/cache-reuse-hint` and `registry/authentication` fixtures were deleted. The two template directories carry no `exec.sh` of their own (it would be copied into users' projects); `template-management/templates-apply` covers them. This roadmap is not the gate; `docs/readiness/LEDGER.md` task 27 is.
 
-**Action:** Either complete each example or stop advertising it. Half-finished example dirs must not be marketed without `exec.sh`.
+**Action:** Complete each example or delete the directory. Half-finished example dirs must not be kept without `exec.sh`.
 
 ### Missing release artifacts
 All four have been addressed since May 2026:

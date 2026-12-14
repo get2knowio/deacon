@@ -26,15 +26,17 @@ Targeted sweep: **2026-12-14** on `cursor/024-examples-docs-governance-9556` @ `
 
 | Example | Status | Notes |
 |---|---|---|
-| `doctor/host-requirements` | ✅ pass | Text, JSON, and zip bundle. Docker reported not installed; doctor still exited 0. |
-| `template-management/minimal-template` | ✅ pass | Manifest id/name/description. |
-| `template-management/template-with-options` | ✅ pass | Option schema plus `templates apply` into a temp dir. |
-| `template-management/templates-apply` | ✅ pass | Apply, options, second apply, `--force`, `--dry-run` leaves an existing empty directory empty. A missing output path is an error even with `--dry-run` (README aligned). |
+| `doctor/host-requirements` | ✅ pass | 2026-12-14 `123771d`+review fixes, release binary, run twice. Text headings, JSON fields (`cli_version`, `host_os`, `docker_info`, `disk_space`, `resources`, `config_discovery`) and zip bundle. |
+| `template-management/minimal-template` | ✅ pass | Covered by `templates-apply/exec.sh` (manifest check plus apply). The directory holds no `exec.sh` so apply copies only template content. |
+| `template-management/template-with-options` | ✅ pass | Covered by `templates-apply/exec.sh` (option schema, substitution, apply). No `exec.sh` of its own. |
+| `template-management/templates-apply` | ✅ pass | 2026-12-14 `123771d`+review fixes, run twice. Asserts substituted values (defaults, `my-awesome-app`, `updated-project`), no overwrite without `--force`, `--dry-run` writes nothing, invalid enum/boolean exit non-zero, minimal-template apply. |
 | `features/lockfile-demo` | ✅ pass | Lockfile shape plus `read-configuration`. No registry. |
 | `features/dependencies-and-ordering` | ✅ pass | `read-configuration` names feature-a/b/c. `features plan` is not a deacon command. |
-| `features/cache-reuse-hint` | ✅ pass | Two `read-configuration` runs. Cache log lines in the README are not asserted. |
 | `read-configuration/basic` | ✅ pass | Representative existing hermetic canary. |
-| `cli/custom-container-name`, `cli/port-forwarding`, `compose/multiservice-basic`, `compose/port-events` | ❓ not-run | `exec.sh` exits 2 when Docker is absent. Not a product result. |
+| `cli/custom-container-name` | ❓ not-run | `exec.sh` exits 2 when Docker is absent. Not a product result. |
+| `cli/port-forwarding` | ✅ pass | 2026-12-14 `123771d`+review fixes, Docker 29.9.3, run twice. Merged `forwardPorts` for `--forward-port`; `--auto-forward` forwarder answers HTTP 200 on a host port and is gone after `down`. |
+| `compose/multiservice-basic` | ✅ pass | 2026-12-14 same run, twice. Compose-project-scoped cleanup; `down --remove --volumes` leaves no app/redis container or volume; `exec` ping and env check to redis. |
+| `compose/port-events` | ✅ pass | 2026-12-14 same run, twice. `up --ports-events` returns and prints `PORT_EVENT:` for 8080; port published; `down` leaves nothing. |
 | Remaining advertised Docker canaries | ❓ not-run | Not re-run. Older ✅ rows below are for their recorded commits, not for this binary. |
 
 Packaged `v0.5.0` archive canaries: **❓ not-run**.
@@ -83,10 +85,7 @@ release binary under test is plain `a496609`. Measured on both CLIs:
   `dependsOn` / `installsAfter` targets by bare metadata `id`. deacon resolves that
   spelling, but the reference rejects it (`Legacy feature 'base' not supported`), so
   both now use the config-relative path form that satisfies both CLIs.
-- The three migrated examples with no `exec.sh`
-  (`features/dependencies-and-ordering`, `features/parallel-install-demo`,
-  `features/cache-reuse-hint`) have no rows here; they were verified by
-  `read-configuration` on both CLIs only.
+- `features/parallel-install-demo` and `features/cache-reuse-hint` were deleted; `features/dependencies-and-ordering` has its own row above.
 
 Last broad sweep: **2026-07-22** against `main` @ `3db4306` (post-#338/#339/#340/#341,
 the merged-config base-image + lifecycle-`containerEnv` parity work) — all 91 canaries

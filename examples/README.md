@@ -58,7 +58,6 @@ That issue lists each blocked example, the specific deacon bug it surfaces, and 
 
 - Feature System (`features/`)
   - `features/dependencies-and-ordering/` — `dependsOn` / `installsAfter` resolution (`read-configuration`; no `features plan`)
-  - `features/cache-reuse-hint/` — Local feature id via `read-configuration`
   - `features/lockfile-demo/` — `devcontainer-lock.json` shape (hermetic; does not contact a registry)
   - `features/override-install-order/` — `overrideFeatureInstallOrder` forces non-default order
   - `features/feature-contributed-lifecycle/` — Feature-declared `postCreate`/`postStart` merge with the user's
@@ -113,17 +112,6 @@ That issue lists each blocked example, the specific deacon bug it surfaces, and 
   - `up/update-remote-user-uid/` — UID/GID sync to host user (Linux)
   - `up/ports-config/` — `forwardPorts` string form, `portsAttributes` sub-fields, `otherPortsAttributes`, `appPort`
   - `up/image-metadata-merge/` — Image `devcontainer.metadata` LABEL merged with user config
-
-### Unadvertised fixtures (not canaries)
-
-These directories stay in the tree for developers. They have **no** `exec.sh` on purpose and are not marketed as runnable canaries. Rationales are in [docs/readiness/EXAMPLE_INVENTORY.md](../docs/readiness/EXAMPLE_INVENTORY.md).
-
-- `configuration/basic`, `configuration/extends-chain`, `configuration/nested-variables`, `configuration/with-variables` — overlap `read-configuration/` and the parity cases.
-- `container-lifecycle/*` (`advanced`, `basic`, `execution-order`, `non-blocking-and-skip`, `progress-events`, `redaction`, `with-variables`) — overlap `up/lifecycle-hooks` and the parity cases.
-- `features/parallel-install-demo` — feature-authoring plan output. That command is not shipped.
-- `registry/authentication` — documents registry credentials and `features pull`, not a self-contained consumer canary.
-
-The walkthroughs below only `cd` into directories that have an `exec.sh`. Lifecycle and configuration fixtures without one are listed above; use `up/` and `read-configuration/` for those canaries.
 
 ### Quick Start
 Build a basic Dockerfile with build args:
@@ -266,14 +254,12 @@ Specific build capability example directories (under `examples/build/`):
 - `unwritable-output/` – Failing fast on unwritable `--output` destination
 
 
-`examples/container-lifecycle/` is an unadvertised fixture set (no `exec.sh`). Lifecycle canaries live under `examples/up/`, including `up/lifecycle-hooks`.
+Lifecycle canaries live under `examples/up/`, including `up/lifecycle-hooks`.
 
 Doctor examples demonstrate environment diagnostics including host requirements validation (CPU, memory, storage) and real disk space checking using platform-specific APIs as specified in the containers.dev spec Host Requirements section.
 
 Exec examples demonstrate command execution semantics including working directory, user context, TTY allocation, and environment variable handling as specified in the containers.dev spec Exec Command section.
 
-Feature system canaries demonstrate dependency fields via `read-configuration`, lockfile shape, and Docker-backed install order under `features/dependency-ordering`. `features/parallel-install-demo` is an unadvertised fixture.
+Feature system canaries demonstrate dependency fields via `read-configuration`, lockfile shape, and Docker-backed install order under `features/dependency-ordering`.
 
 Observability examples demonstrate JSON logging, standardized tracing spans, and structured fields as specified in the containers.dev spec Monitoring and Observability section.
-
-`examples/registry/authentication` is an unadvertised credential guide, not a canary.
