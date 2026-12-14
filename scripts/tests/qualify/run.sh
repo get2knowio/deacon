@@ -59,18 +59,35 @@ grep -q 'localWorkspaceFolder' "$ROOT/scripts/qualify/run-shapes.sh"
 grep -q '../:/workspace' "$ROOT/scripts/qualify/run-shapes.sh"
 ok "run-shapes fixtures declare workspace mounts"
 
+# --- Compose-built images are scoped by this run's project label ---
+# The Compose shape's service image (`<project>-app`) used to leak on every run.
+grep -q 'com.docker.compose.project' "$ROOT/scripts/qualify/run-shapes.sh"
+grep -q 'list_compose_project_image_refs' "$ROOT/scripts/qualify/run-shapes.sh"
+ok "run-shapes removes Compose-built images by project label"
+
+# Image refs a run-shapes run may create: helper tags and Compose-built images.
+qualify_owned_images() {
+  {
+    docker image ls -a --format '{{.Repository}}:{{.Tag}} {{.ID}}' \
+      | awk '$1 ~ /^(deacon-build|deacon-devcontainer-features):/ { print $2 }'
+    docker image ls -a --filter label=com.docker.compose.project --format '{{.ID}}'
+  } | sort -u
+}
+
 # --- optional Docker smoke (only when a cargo-built binary exists) ---
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   DEACON_BIN=""
-  if [[ -x "$ROOT/target/debug/deacon" ]]; then
-    DEACON_BIN="$ROOT/target/debug/deacon"
-  elif [[ -x "$ROOT/target/release/deacon" ]]; then
-    DEACON_BIN="$ROOT/target/release/deacon"
+  TARGET_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}"
+  if [[ -x "$TARGET_ROOT/debug/deacon" ]]; then
+    DEACON_BIN="$TARGET_ROOT/debug/deacon"
+  elif [[ -x "$TARGET_ROOT/release/deacon" ]]; then
+    DEACON_BIN="$TARGET_ROOT/release/deacon"
   fi
   if [[ -z "$DEACON_BIN" ]]; then
-    echo "NOT RUN: docker smoke (daemon ok but no target/debug or target/release deacon; see smoke_qualify_run_shapes in integration)"
+    echo "NOT RUN: docker smoke (daemon ok but no $TARGET_ROOT/debug or release deacon; see smoke_qualify_run_shapes in integration)"
   else
     json=$(mktemp)
+    owned_before=$(qualify_owned_images)
     set +e
     "$ROOT/scripts/qualify/run-shapes.sh" --runtime docker --bin "$DEACON_BIN" >"$json"
     ec=$?
@@ -86,6 +103,15 @@ assert doc["result"]=="pass", doc
 assert all(s["result"]=="pass" for s in doc["shapes"]), doc["shapes"]
 assert "deacon" in (doc.get("binary_version") or "")' "$json"
     ok "run-shapes docker smoke passed all shapes"
+    # A concurrent Compose build by something else on this daemon would show
+    # here too; this smoke assumes the daemon is otherwise quiet.
+    leaked=$(comm -13 <(printf '%s\n' "$owned_before") <(qualify_owned_images))
+    if [[ -n "$leaked" ]]; then
+      echo "FAIL: run-shapes left images behind:" >&2
+      printf '%s\n' "$leaked" | xargs -r docker image inspect --format '{{.Id}} {{.RepoTags}}' >&2 || true
+      exit 1
+    fi
+    ok "run-shapes docker smoke leaves no helper or Compose-built image"
   fi
 else
   echo "NOT RUN: docker smoke (no usable docker daemon on this host)"
