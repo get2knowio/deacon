@@ -16,6 +16,9 @@
 # for Compose, the project network) would stay behind. `--remove` does not
 # delete named volumes. Helper-owned intermediate images (`deacon-build:`,
 # `deacon-devcontainer-features:`) are removed explicitly — there is no prune.
+# So is every image Compose built for the Compose shape: those are found by the
+# `com.docker.compose.project` label of THIS run's container (the project name
+# deacon derived from this run's temp workspace), never by a name pattern.
 #
 # Usage:
 #   scripts/qualify/run-shapes.sh --runtime docker --bin /path/to/deacon
@@ -32,7 +35,8 @@ Usage: scripts/qualify/run-shapes.sh --runtime docker|podman --bin PATH
 
 Runs image, Dockerfile+Features, and Compose+Features. Removes each
 workspace's containers with `down --remove` (plain `down` only stops),
-removes helper-owned feature/build image tags, and deletes the temp dir.
+removes helper-owned feature/build image tags and the images Compose built
+for this run's project, and deletes the temp dir.
 
 Exit 2, JSON result NOT-RUN: the runtime or binary cannot be used, or the
 only gap is a missing prerequisite (Podman API socket) and no shape command
@@ -214,6 +218,34 @@ remove_image_refs() {
   done
 }
 
+# Compose project names carried by this workspace's containers. Read from the
+# container (its id, else the `devcontainer.local_folder` label deacon stamps
+# with the workspace path), so only a project this run created is named.
+compose_projects_for() {
+  local ws="$1" cid="${2:-}" id project
+  local -a ids=()
+  if [[ -n "$cid" ]]; then
+    ids=("$cid")
+  else
+    mapfile -t ids < <("$RUNTIME" ps -aq --filter "label=devcontainer.local_folder=$ws" 2>/dev/null || true)
+  fi
+  for id in "${ids[@]}"; do
+    [[ -z "$id" ]] && continue
+    project=$("$RUNTIME" inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null || true)
+    [[ -z "$project" || "$project" == "<no value>" ]] && continue
+    printf '%s\n' "$project"
+  done | sort -u
+}
+
+# Every image (tag, or id when untagged) Compose built for one project.
+list_compose_project_image_refs() {
+  local project="$1"
+  "$RUNTIME" image ls -a --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null \
+    | awk '{ if ($1 == "<none>:<none>") print $2; else print $1 }' \
+    | sort -u || true
+}
+
 # Called from the EXIT trap. Shellcheck cannot see that invocation.
 # shellcheck disable=SC2317
 down_workspace() {
@@ -224,6 +256,7 @@ down_workspace() {
 }
 
 declare -a TRAP_OWNED_REFS=()
+declare -a TRAP_COMPOSE_PROJECTS=()
 
 remove_image_refs_quiet() {
   local ref
@@ -239,10 +272,18 @@ cleanup() {
   local status=$?
   trap - EXIT INT TERM
   if [[ -n "$ROOT" && -d "$ROOT" ]]; then
+    local project
+    while IFS= read -r project; do
+      [[ -n "$project" ]] && TRAP_COMPOSE_PROJECTS+=("$project")
+    done < <(compose_projects_for "$ROOT/compose")
     down_workspace "$ROOT/image"
     down_workspace "$ROOT/dockerfile"
     down_workspace "$ROOT/compose"
     remove_image_refs_quiet "${TRAP_OWNED_REFS[@]}"
+    for project in "${TRAP_COMPOSE_PROJECTS[@]}"; do
+      # shellcheck disable=SC2046
+      remove_image_refs_quiet $(list_compose_project_image_refs "$project")
+    done
     rm -rf "$ROOT" || true
   fi
   exit "$status"
@@ -336,6 +377,7 @@ run_shape() {
   local tags_before tags_after ref cid img marker
 
   collect_owned_refs_after_up() {
+    local project
     cid=$(extract_container_id_from_log "$log" 2>/dev/null || true)
     if [[ -n "${cid:-}" ]]; then
       img=$("$RUNTIME" inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)
@@ -343,6 +385,16 @@ run_shape() {
         owned_refs+=("$img")
       fi
     fi
+    # Compose-built service images (`<project>-<service>`), by this run's
+    # project label. Recorded for the EXIT trap too, before `down` removes the
+    # container that names the project.
+    while IFS= read -r project; do
+      [[ -z "$project" ]] && continue
+      TRAP_COMPOSE_PROJECTS+=("$project")
+      while IFS= read -r ref; do
+        [[ -n "$ref" ]] && owned_refs+=("$ref")
+      done < <(list_compose_project_image_refs "$project")
+    done < <(compose_projects_for "$ws" "${cid:-}")
     tags_after=$(list_helper_image_refs)
     while IFS= read -r ref; do
       [[ -z "$ref" ]] && continue
@@ -352,6 +404,11 @@ run_shape() {
 
   shape_abort() {
     collect_owned_refs_after_up
+    if [[ "$name" == "compose" && ${#TRAP_COMPOSE_PROJECTS[@]} -eq 0 ]]; then
+      # No container ever named the project, so there is no label to scope a
+      # removal by. Say so rather than guess with a name pattern.
+      CLEANUP_ERRORS+=("compose shape failed before a container named its project; any image Compose built for it was not removed")
+    fi
     "$BIN" --runtime "$RUNTIME" down --workspace-folder "$ws" --remove >>"$log" 2>&1 || true
     if ((${#owned_refs[@]} > 0)); then
       mapfile -t owned_refs < <(printf '%s\n' "${owned_refs[@]}" | sort -u)
@@ -364,7 +421,7 @@ run_shape() {
 
   if ! "$BIN" --runtime "$RUNTIME" up --workspace-folder "$ws" --trust-workspace --remove-existing-container >"$log" 2>&1; then
     echo "qualify: up exited non-zero" >>"$log"
-    "$BIN" --runtime "$RUNTIME" down --workspace-folder "$ws" --remove >>"$log" 2>&1 || true
+    shape_abort
     return 1
   fi
 

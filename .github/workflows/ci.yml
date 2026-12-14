@@ -148,6 +148,7 @@ jobs:
     # Pin to the declared MSRV (rust-version in [workspace.package]). If this
     # job fails, either fix the offending code or bump rust-version in lockstep.
     - name: Install MSRV toolchain (1.95)
+      id: msrv
       uses: dtolnay/rust-toolchain@1.95
 
     - name: Cache cargo registry and target
@@ -162,8 +163,12 @@ jobs:
           ${{ runner.os }}-cargo-msrv-
           ${{ runner.os }}-cargo-
 
+    # `+<toolchain>` names the MSRV explicitly. rust-toolchain.toml selects
+    # `stable`, and a toolchain file outranks the `rustup default` the action
+    # sets, so a plain `cargo check` here silently ran on stable (the job log
+    # said "overridden by rust-toolchain.toml").
     - name: Check on MSRV
-      run: cargo check --workspace --all-targets --all-features --locked
+      run: cargo +${{ steps.msrv.outputs.name }} check --workspace --all-targets --all-features --locked
 
   test-fast:
     name: Test (MVP fast) (${{ matrix.os }})

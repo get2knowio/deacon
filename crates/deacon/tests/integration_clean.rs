@@ -1,7 +1,9 @@
 //! Hermetic CLI tests for `deacon clean`.
 //!
 //! No container runtime is required. Targets are planted under a temp
-//! user-data folder and a temp workspace.
+//! user-data folder, a temp `DEACON_CACHE_DIR` (or a temp `HOME`), and a temp
+//! workspace. Every `--cache` test pins the cache location: an unpinned one
+//! would plan the developer's real `~/.deacon/cache`.
 
 use assert_cmd::Command;
 use serde_json::Value;
@@ -19,11 +21,13 @@ fn deacon() -> Command {
 fn dry_run_reports_cache_without_deleting() {
     let tmp = TempDir::new().unwrap();
     let user_data = tmp.path().join("user-data");
-    let cache = user_data.join("cache").join("features");
+    let cache_root = tmp.path().join("cache-root");
+    let cache = cache_root.join("features");
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("blob"), b"cached").unwrap();
 
     let output = deacon()
+        .env("DEACON_CACHE_DIR", &cache_root)
         .args([
             "--user-data-folder",
             user_data.to_str().unwrap(),
@@ -85,8 +89,9 @@ fn dry_run_with_empty_home_creates_no_cache_or_audit() {
 fn deletes_owned_cache_and_refuses_to_touch_foreign_files() {
     let tmp = TempDir::new().unwrap();
     let user_data = tmp.path().join("user-data");
-    let cache = user_data.join("cache");
+    let cache = tmp.path().join("cache-root");
     fs::create_dir_all(&cache).unwrap();
+    fs::create_dir_all(&user_data).unwrap();
     fs::write(cache.join("blob"), b"cached").unwrap();
     fs::write(user_data.join("settings.json"), b"{}\n").unwrap();
     fs::write(user_data.join("trusted_workspaces.json"), b"{}\n").unwrap();
@@ -95,6 +100,7 @@ fn deletes_owned_cache_and_refuses_to_touch_foreign_files() {
     fs::write(&outside, b"leave-me").unwrap();
 
     deacon()
+        .env("DEACON_CACHE_DIR", &cache)
         .args([
             "--user-data-folder",
             user_data.to_str().unwrap(),
@@ -112,6 +118,138 @@ fn deletes_owned_cache_and_refuses_to_touch_foreign_files() {
     );
     assert_eq!(fs::read(user_data.join("keep.txt")).unwrap(), b"foreign");
     assert_eq!(fs::read(&outside).unwrap(), b"leave-me");
+}
+
+fn clean_cache_json(cmd: &mut Command, user_data: &std::path::Path, extra: &[&str]) -> Value {
+    let mut args = vec![
+        "--user-data-folder",
+        user_data.to_str().unwrap(),
+        "clean",
+        "--cache",
+        "--output",
+        "json",
+    ];
+    args.extend_from_slice(extra);
+    let output = cmd
+        .args(&args)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    serde_json::from_slice(&output).unwrap()
+}
+
+/// `--cache` cleans the directory deacon writes its cache to (`DEACON_CACHE_DIR`),
+/// not `{--user-data-folder}/cache`, which nothing writes.
+#[test]
+fn cache_follows_deacon_cache_dir_not_the_user_data_folder() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    let decoy = user_data.join("cache");
+    fs::create_dir_all(&decoy).unwrap();
+    fs::write(decoy.join("keep"), b"not deacon's cache").unwrap();
+    let cache = tmp.path().join("real-cache");
+    fs::create_dir_all(cache.join("features")).unwrap();
+    fs::write(cache.join("features").join("blob"), b"cached").unwrap();
+
+    let planned = clean_cache_json(
+        deacon().env("DEACON_CACHE_DIR", &cache),
+        &user_data,
+        &["--dry-run"],
+    );
+    let targets = planned["targets"].as_array().unwrap();
+    assert_eq!(targets.len(), 1, "{planned}");
+    assert_eq!(targets[0]["path"], cache.display().to_string());
+
+    let report = clean_cache_json(deacon().env("DEACON_CACHE_DIR", &cache), &user_data, &[]);
+    assert_eq!(
+        report["deleted"][0],
+        cache.display().to_string(),
+        "{report}"
+    );
+    assert!(!cache.exists());
+    assert_eq!(fs::read(decoy.join("keep")).unwrap(), b"not deacon's cache");
+}
+
+/// Without `DEACON_CACHE_DIR`, `--cache` cleans `~/.deacon/cache` even when
+/// `--user-data-folder` points elsewhere. HOME anchors the path only on Unix.
+#[cfg(unix)]
+#[test]
+fn cache_defaults_to_home_deacon_cache_whatever_the_user_data_folder() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    let cache = home.join(".deacon").join("cache");
+    fs::create_dir_all(cache.join("features")).unwrap();
+    fs::write(cache.join("features").join("blob"), b"cached").unwrap();
+    fs::write(home.join(".deacon").join("settings.json"), b"{}\n").unwrap();
+    let user_data = tmp.path().join("user-data");
+
+    let report = clean_cache_json(
+        deacon().env("HOME", &home).env_remove("XDG_DATA_HOME"),
+        &user_data,
+        &[],
+    );
+    assert_eq!(
+        report["deleted"][0],
+        cache.display().to_string(),
+        "{report}"
+    );
+    assert!(!cache.exists());
+    assert_eq!(
+        fs::read(home.join(".deacon").join("settings.json")).unwrap(),
+        b"{}\n"
+    );
+}
+
+/// `DEACON_CACHE_DIR` is free-form and `--cache` removes the whole tree, so a
+/// value that is, or contains, the home or user-data folder is refused.
+#[cfg(unix)]
+#[test]
+fn deacon_cache_dir_naming_home_is_refused_and_nothing_is_deleted() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("home");
+    fs::create_dir_all(home.join(".deacon")).unwrap();
+    fs::write(home.join(".deacon").join("settings.json"), b"{}\n").unwrap();
+    fs::write(home.join("notes.txt"), b"mine").unwrap();
+
+    for cache in [home.clone(), home.join(".deacon"), tmp.path().to_path_buf()] {
+        let output = deacon()
+            .env("HOME", &home)
+            .env("DEACON_CACHE_DIR", &cache)
+            .args(["clean", "--cache", "--output", "json"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{}", cache.display());
+        let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(parsed["outcome"], "error");
+        assert!(
+            parsed["message"].as_str().unwrap().contains("broad delete"),
+            "{parsed}"
+        );
+        assert_eq!(fs::read(home.join("notes.txt")).unwrap(), b"mine");
+        assert_eq!(
+            fs::read(home.join(".deacon").join("settings.json")).unwrap(),
+            b"{}\n"
+        );
+    }
+
+    // `--dry-run` so that a regression in the guard reports instead of deleting.
+    // The refusal is a hard error in a dry run too.
+    let output = deacon()
+        .env("DEACON_CACHE_DIR", "/")
+        .args(["clean", "--cache", "--dry-run", "--output", "json"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let parsed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        parsed["message"]
+            .as_str()
+            .unwrap()
+            .contains("filesystem root"),
+        "{parsed}"
+    );
 }
 
 #[test]

@@ -19,7 +19,8 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupKind {
-    /// `{user_data}/cache` (OCI / feature disk cache).
+    /// The disk cache deacon writes to: `DEACON_CACHE_DIR`, else
+    /// `~/.deacon/cache` (`progress::cache_dir_path`).
     Cache,
     /// A row in `forwarded_ports.json` whose owner pid is dead.
     ForwarderRegistry,
@@ -74,8 +75,13 @@ pub struct CleanupReport {
 /// Which scopes a `clean` invocation asked about.
 #[derive(Debug, Clone)]
 pub struct CleanupRequest {
-    /// Host user-data directory (`--user-data-folder`).
+    /// Host user-data directory (`--user-data-folder`). Holds forwarder state
+    /// and lifecycle markers; it does NOT locate the cache (see `cache_dir`).
     pub user_data_folder: PathBuf,
+    /// The cache directory deacon writes to, as `progress::cache_dir_path`
+    /// resolves it (`DEACON_CACHE_DIR`, else `~/.deacon/cache`). Required when
+    /// `cache` is set.
+    pub cache_dir: Option<PathBuf>,
     /// Workspace, required when lifecycle markers are in scope.
     pub workspace_folder: Option<PathBuf>,
     /// Include the disk cache.
@@ -102,8 +108,13 @@ pub fn execute(request: &CleanupRequest) -> Result<CleanupReport> {
     let mut targets = Vec::new();
     let mut skipped = Vec::new();
 
+    let protected = protected_roots(request);
     if request.cache {
-        plan_cache(&request.user_data_folder, &mut targets, &mut skipped)?;
+        let cache_dir = request
+            .cache_dir
+            .as_deref()
+            .ok_or_else(|| clean_error("the cache directory was not resolved"))?;
+        plan_cache(cache_dir, &protected, &mut targets, &mut skipped)?;
     }
     if request.forwarder_state {
         plan_forwarder(&request.user_data_folder, &mut targets, &mut skipped)?;
@@ -125,7 +136,7 @@ pub fn execute(request: &CleanupRequest) -> Result<CleanupReport> {
         let foreign: Vec<_> = targets
             .iter()
             .filter(|t| !t.owned)
-            .map(|t| t.path.clone())
+            .map(|t| format!("{} ({})", t.path, t.detail))
             .collect();
         return Err(clean_error(format!(
             "refusing to delete paths outside deacon-owned roots: {}",
@@ -138,6 +149,10 @@ pub fn execute(request: &CleanupRequest) -> Result<CleanupReport> {
         deleted = apply(
             &request.user_data_folder,
             request.workspace_folder.as_deref(),
+            request
+                .cache_dir
+                .as_deref()
+                .map(|dir| (dir, protected.as_slice())),
             &targets,
         )?;
     }
@@ -151,28 +166,102 @@ pub fn execute(request: &CleanupRequest) -> Result<CleanupReport> {
 }
 
 fn plan_cache(
-    user_data: &Path,
+    cache: &Path,
+    protected: &[PathBuf],
     targets: &mut Vec<CleanupTarget>,
     skipped: &mut Vec<CleanupSkip>,
 ) -> Result<()> {
-    let cache = user_data.join("cache");
-    if !cache.exists() {
-        skipped.push(CleanupSkip {
-            path: cache.display().to_string(),
-            reason: "cache directory is absent".to_string(),
-        });
-        return Ok(());
+    match fs::symlink_metadata(cache) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            skipped.push(CleanupSkip {
+                path: cache.display().to_string(),
+                reason: "cache directory is absent".to_string(),
+            });
+            return Ok(());
+        }
+        Err(e) => return Err(clean_error(format!("stat {}: {e}", cache.display()))),
+        Ok(_) => {}
     }
-    let owned = path_within(user_data, &cache);
+    let refusal = cache_root_refusal(cache, protected);
     targets.push(CleanupTarget {
         kind: CleanupKind::Cache,
         path: cache.display().to_string(),
-        owned,
+        owned: refusal.is_none(),
         workspace: None,
         container_id: None,
-        detail: "OCI and feature disk cache".to_string(),
+        detail: refusal.unwrap_or_else(|| "OCI and feature disk cache".to_string()),
     });
     Ok(())
+}
+
+/// Directories a cache root must never be, or contain: the home directory,
+/// both user-data roots (settings and the trust store live there), the
+/// workspace, and the current directory. `DEACON_CACHE_DIR` is a free-form
+/// path, and `--cache` removes the whole tree, so a mistaken value such as
+/// `$HOME` must be refused rather than deleted.
+fn protected_roots(request: &CleanupRequest) -> Vec<PathBuf> {
+    let mut roots = vec![request.user_data_folder.clone()];
+    if let Ok(default_root) = crate::trust::user_data_root(None) {
+        roots.push(default_root);
+    }
+    if let Some(base) = directories_next::BaseDirs::new() {
+        roots.push(base.home_dir().to_path_buf());
+    }
+    if let Some(workspace) = &request.workspace_folder {
+        roots.push(workspace.clone());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    roots
+}
+
+/// Why `cache` must not be removed wholesale, or `None` when it may be.
+///
+/// Checked on the path as given AND on its canonical form, so neither a
+/// `..` spelling nor a symlinked parent can turn it into a broad delete.
+fn cache_root_refusal(cache: &Path, protected: &[PathBuf]) -> Option<String> {
+    if !cache.is_absolute() {
+        return Some(
+            "cache path is not absolute; set DEACON_CACHE_DIR to an absolute path".to_string(),
+        );
+    }
+    match fs::symlink_metadata(cache) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Some("cache path is a symlink; not followed".to_string());
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Some("cache path is not a directory".to_string());
+        }
+        _ => {}
+    }
+    let canonical = fs::canonicalize(cache).ok();
+    for candidate in std::iter::once(cache).chain(canonical.as_deref()) {
+        let components = lexical_components(candidate);
+        let named = components
+            .iter()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
+        if named < 2 {
+            return Some(format!(
+                "{} is a filesystem root or top-level directory",
+                candidate.display()
+            ));
+        }
+        for root in protected {
+            let root_forms = std::iter::once(root.clone()).chain(fs::canonicalize(root).ok());
+            for root in root_forms {
+                let root_components = lexical_components(&root);
+                if root_components.starts_with(&components) {
+                    return Some(format!(
+                        "cache path is, or contains, {}; refusing a broad delete",
+                        root.display()
+                    ));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn plan_forwarder(
@@ -444,6 +533,7 @@ fn collect_legacy_markers(
 fn apply(
     user_data: &Path,
     workspace: Option<&Path>,
+    cache: Option<(&Path, &[PathBuf])>,
     targets: &[CleanupTarget],
 ) -> Result<Vec<String>> {
     for target in targets {
@@ -451,6 +541,22 @@ fn apply(
             continue;
         }
         let path = Path::new(&target.path);
+        if target.kind == CleanupKind::Cache {
+            // The cache is not under the user-data folder when DEACON_CACHE_DIR
+            // moves it. It is deletable only as the resolved cache root, and
+            // only if that root still passes the broad-delete guard.
+            let allowed = cache.is_some_and(|(dir, protected)| {
+                lexical_components(dir) == lexical_components(path)
+                    && cache_root_refusal(path, protected).is_none()
+            });
+            if !allowed {
+                return Err(clean_error(format!(
+                    "refusing to delete cache {}: not the resolved cache directory, or it failed the broad-delete guard",
+                    path.display()
+                )));
+            }
+            continue;
+        }
         if !deletion_path_allowed(user_data, workspace, path) {
             return Err(clean_error(format!(
                 "refusing to delete {}: path is outside deacon-owned roots",
@@ -659,6 +765,7 @@ mod tests {
     fn request(dir: &Path, dry_run: bool) -> CleanupRequest {
         CleanupRequest {
             user_data_folder: dir.to_path_buf(),
+            cache_dir: Some(dir.join("cache")),
             workspace_folder: None,
             cache: true,
             forwarder_state: false,
@@ -700,6 +807,7 @@ mod tests {
     fn lifecycle_request(user_data: &Path, workspace: &Path) -> CleanupRequest {
         CleanupRequest {
             user_data_folder: user_data.to_path_buf(),
+            cache_dir: Some(user_data.join("cache")),
             workspace_folder: Some(workspace.to_path_buf()),
             cache: false,
             forwarder_state: false,
@@ -808,7 +916,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let deleted = apply(tmp.path(), None, &targets).unwrap();
+        let deleted = apply(tmp.path(), None, None, &targets).unwrap();
         assert!(
             deleted.is_empty(),
             "live replacement must not be deleted: {deleted:?}"
@@ -847,6 +955,133 @@ mod tests {
         let entries = registry["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["container_id"], "livecid");
+    }
+
+    /// A cache root outside the user-data folder, as `DEACON_CACHE_DIR` makes it.
+    fn moved_cache_request(user_data: &Path, cache: &Path) -> CleanupRequest {
+        CleanupRequest {
+            user_data_folder: user_data.to_path_buf(),
+            cache_dir: Some(cache.to_path_buf()),
+            workspace_folder: None,
+            cache: true,
+            forwarder_state: false,
+            lifecycle_markers: false,
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn moved_cache_outside_user_data_is_the_one_deleted() {
+        let tmp = TempDir::new().unwrap();
+        let user_data = tmp.path().join("user-data");
+        let stale = user_data.join("cache");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("keep"), b"not the cache deacon writes").unwrap();
+        let cache = tmp.path().join("elsewhere").join("cache");
+        fs::create_dir_all(cache.join("features")).unwrap();
+        fs::write(cache.join("features").join("blob"), b"cached").unwrap();
+
+        let report = execute(&moved_cache_request(&user_data, &cache)).unwrap();
+        assert_eq!(report.deleted, vec![cache.display().to_string()]);
+        assert!(!cache.exists());
+        assert!(stale.join("keep").exists());
+    }
+
+    #[test]
+    fn absent_moved_cache_is_reported_at_its_real_path_and_not_created() {
+        let tmp = TempDir::new().unwrap();
+        let cache = tmp.path().join("elsewhere").join("cache");
+        let mut req = moved_cache_request(tmp.path(), &cache);
+        req.dry_run = true;
+        let report = execute(&req).unwrap();
+        assert!(report.targets.is_empty());
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].path, cache.display().to_string());
+        assert!(!cache.exists());
+    }
+
+    #[test]
+    fn cache_root_that_contains_a_protected_root_is_refused() {
+        // `DEACON_CACHE_DIR=$HOME` (or `~/.deacon`, or a parent of the
+        // workspace) would take settings, the trust store or the project with it.
+        let tmp = TempDir::new().unwrap();
+        let home_like = tmp.path().join("home");
+        let user_data = home_like.join(".deacon");
+        fs::create_dir_all(&user_data).unwrap();
+        fs::write(user_data.join("settings.json"), b"{}").unwrap();
+        for cache in [
+            home_like.clone(),
+            user_data.clone(),
+            tmp.path().to_path_buf(),
+        ] {
+            let err = execute(&moved_cache_request(&user_data, &cache)).unwrap_err();
+            assert!(err.to_string().contains("refusing"), "{err}");
+            assert!(err.to_string().contains("broad delete"), "{err}");
+            assert_eq!(fs::read(user_data.join("settings.json")).unwrap(), b"{}");
+        }
+
+        let workspace = tmp.path().join("projects").join("app");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut req = moved_cache_request(&user_data, &tmp.path().join("projects"));
+        req.workspace_folder = Some(workspace.clone());
+        assert!(execute(&req).is_err());
+        assert!(workspace.exists());
+    }
+
+    #[test]
+    fn cache_root_that_is_a_filesystem_root_or_top_level_is_refused() {
+        let root = if cfg!(windows) {
+            PathBuf::from("C:\\")
+        } else {
+            PathBuf::from("/")
+        };
+        assert!(cache_root_refusal(&root, &[]).is_some());
+        let top = std::env::temp_dir()
+            .ancestors()
+            .filter(|p| p.parent().is_some())
+            .last()
+            .map(Path::to_path_buf)
+            .unwrap();
+        assert!(
+            cache_root_refusal(&top, &[]).is_some(),
+            "top-level {} must be refused",
+            top.display()
+        );
+        // Lexical `..` cannot smuggle a top-level directory past the guard.
+        let tmp = TempDir::new().unwrap();
+        let mut sneaky = tmp.path().to_path_buf();
+        for _ in tmp.path().components().skip(1) {
+            sneaky.push("..");
+        }
+        assert!(cache_root_refusal(&sneaky, &[]).is_some());
+    }
+
+    #[test]
+    fn relative_cache_root_is_refused() {
+        let reason = cache_root_refusal(Path::new("cache"), &[]).unwrap();
+        assert!(reason.contains("not absolute"), "{reason}");
+    }
+
+    #[test]
+    fn cache_root_guard_is_rechecked_at_delete_time() {
+        // A target planned for one path cannot be used to delete another.
+        let tmp = TempDir::new().unwrap();
+        let cache = tmp.path().join("cache");
+        let other = tmp.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        let targets = vec![CleanupTarget {
+            kind: CleanupKind::Cache,
+            path: other.display().to_string(),
+            owned: true,
+            workspace: None,
+            container_id: None,
+            detail: "planted".into(),
+        }];
+        let err = apply(tmp.path(), None, Some((&cache, &[])), &targets).unwrap_err();
+        assert!(err.to_string().contains("refusing"), "{err}");
+        assert!(other.exists());
+        let err = apply(tmp.path(), None, None, &targets).unwrap_err();
+        assert!(err.to_string().contains("refusing"), "{err}");
     }
 
     #[test]

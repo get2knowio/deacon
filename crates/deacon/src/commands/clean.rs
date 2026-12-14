@@ -1,7 +1,10 @@
 //! `deacon clean` — inspect and delete deacon-owned state.
 //!
 //! Default (no delete selector) is a dry run. Selectors are `--cache`,
-//! `--forwarder-state`, `--lifecycle-markers`, and `--all-machine`. The
+//! `--forwarder-state`, `--lifecycle-markers`, and `--all-machine`. `--cache`
+//! targets the cache deacon actually writes (`DEACON_CACHE_DIR`, else
+//! `~/.deacon/cache`); `--user-data-folder` scopes only forwarder state and
+//! lifecycle markers. The
 //! command never removes containers, images, volumes, `settings.json`, or
 //! `trusted_workspaces.json`.
 
@@ -49,10 +52,23 @@ async fn run_inner(args: CleanArgs) -> Result<CleanupReport> {
     let dry_run = args.dry_run || !selected;
     let user_data = user_data_root(args.user_data_folder.as_deref())
         .context("Failed to resolve user-data folder")?;
+    let cache = args.cache || args.all_machine || !selected;
+    // The cache is wherever deacon writes it (`DEACON_CACHE_DIR`, else
+    // `~/.deacon/cache`), not `{--user-data-folder}/cache`: nothing writes
+    // there. Resolved without creating it, so a dry run leaves no trace.
+    let cache_dir = if cache {
+        Some(
+            deacon_core::progress::cache_dir_path()
+                .context("Failed to resolve the cache directory")?,
+        )
+    } else {
+        None
+    };
     let request = CleanupRequest {
         user_data_folder: user_data,
+        cache_dir,
         workspace_folder: args.workspace_folder.clone(),
-        cache: args.cache || args.all_machine || !selected,
+        cache,
         forwarder_state: args.forwarder_state || args.all_machine || !selected,
         lifecycle_markers: args.lifecycle_markers || (!selected && args.workspace_folder.is_some()),
         dry_run,
