@@ -90,11 +90,14 @@ A canary that should leave the tree clean deletes the lockfile it generated. A l
 
 ## Trust and CI
 
-`initializeCommand` runs on the host, before the container exists. Deacon asks for workspace trust the first time, unless one of these is set:
+`initializeCommand` runs on the host, before the container exists. Deacon never prompts. If your config has an `initializeCommand`, `up` refuses to run it (`WorkspaceUntrusted`) until the workspace is trusted. The reference CLI just runs it, so this is the difference a migrating CI job hits first.
 
-- `--trust-workspace` allows this run
-- `--trust-workspace-persist` allows this run and records the workspace
-- `DEACON_NO_PROMPT=1` denies the prompt and fails the command (use this in CI)
+- `--trust-workspace` trusts this run only. Use it in CI.
+- `--trust-workspace-persist` trusts this run and records the workspace. Run it once locally.
+- With neither flag, only a workspace already recorded in the trust store passes.
+- `DEACON_NO_PROMPT=1` makes the refusal unconditional: the store is ignored and an untrusted `initializeCommand` is denied. It does not grant trust. Do not set it in CI unless you want that refusal (a `--trust-workspace` flag still wins).
+
+Dotfiles install runs inside the container, not on the host, so it does not go through this gate.
 
 Trust is stored in `{user data}/trusted_workspaces.json` (default `~/.deacon/`). Inspect or revoke it with `deacon trust list` and `deacon trust revoke`. The gate is Deacon-specific. The containers.dev spec does not require it.
 
