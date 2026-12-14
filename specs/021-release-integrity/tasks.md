@@ -138,7 +138,22 @@ MVP = US1+US2+US3+US4 (G07/G08 core). US5 completes distribution channels withou
 
 ## Deferred Work
 
-- [ ] [Deferral] Apple notarization / Windows Authenticode CI wiring — blocked on owner credentials (signing-decision.md)
-- [ ] [Deferral] WinGet/Scoop submission — owner approval
-- [ ] [Deferral] Actual production tag/promote of a new version — owner approval (`publish_authorized=false`)
-- [ ] [Deferral] Full native macOS `brew test` / Windows SmartScreen UX capture — NOT RUN without hardware; batch 05 may deepen
+- [ ] T037 [Deferral] Apple notarization / Windows Authenticode CI wiring — blocked on owner credentials (research.md Decision 7)
+  - **Decision**: Decision 7 — document, do not fake: no Developer ID or Authenticode secrets in this batch; unsigned policy with checksums + attestations
+  - **Rationale**: no credentials were available; purchasing or storing them needs owner approval (spec.md clarification)
+  - **Acceptance**: the owner answers the decisions in `contracts/signing-decision.md`; `release.yml` signs on the macOS / Windows legs **before** packaging, checksums, SBOM and attestation; notarization / Authenticode verified on a native machine and recorded on ledger task 05; SECURITY.md and README updated in the same change
+
+- [ ] T038 [Deferral] WinGet/Scoop submission — owner approval (research.md Decision 9)
+  - **Decision**: Decision 9 — evaluate only; `scripts/install.ps1` is the native Windows route
+  - **Rationale**: no submission without owner approval (spec.md clarification); evaluation is in `contracts/distribution-channels.md`
+  - **Acceptance**: owner approval recorded, then a manifest PR naming a promoted release's URL and SHA256, linked from ledger task 24
+
+- [ ] T039 [Deferral] Actual production tag/promote of a new version — owner approval (`publish_authorized=false`) (research.md Decision 2)
+  - **Decision**: Decision 2 — draft → validate → promote; this batch hardened the pipeline and did not run it on a new tag
+  - **Rationale**: no tag, release or user contact without explicit owner approval (ledger Rules)
+  - **Acceptance**: an owner-approved tag runs `create-release` (draft) → `validate-release` → `promote-release` with all eight archives, checksums, SBOMs and attestations; the run is cited on ledger task 12 and gate G07
+
+- [ ] T040 [Deferral] Full native macOS `brew test` / Windows SmartScreen UX capture — NOT RUN without hardware (research.md Decisions 8 and 10)
+  - **Decision**: Decision 8 (formula prepared, tap PR not merged without approval) and Decision 10 (hermetic tests; native runs only where the hardware exists)
+  - **Rationale**: not run in that environment: Linux x86_64 only, no Homebrew, no macOS or Windows desktop (ledger tasks 05, 23)
+  - **Acceptance**: `brew install` / `brew test` / upgrade / rollback on macOS recorded on ledger task 23; Gatekeeper and SmartScreen first-run behavior captured on ledger task 05. The PowerShell installer's hermetic tests already run on `windows-latest` under pwsh 7 (CI job 151112887454 on #815); Windows PowerShell 5.1 and a real install are still NOT RUN

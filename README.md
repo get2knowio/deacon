@@ -208,8 +208,10 @@ see SECURITY.md for the manual `ARG`/`COPY` convention.
 
 Profiles are named, mutually-exclusive startup configurations kept in the
 **machine-owner's** `~/.deacon/settings.json` — never in a project. A repo cannot
-define or select a profile. The file is **read-only** here (hand-edit it; a
-`deacon settings` write command is tracked as [#198](https://github.com/get2knowio/deacon/issues/198)).
+define or select a profile. `deacon settings set|get|list|reset` edits the
+top-level keys (`hostCa`, `browser`, `mergeConfig`, `defaultProfile`) with
+validated, locked, atomic writes; the `profiles` map itself is edited by hand
+(`deacon settings list` shows it). See [CLI_REFERENCE.md](docs/CLI_REFERENCE.md#settings).
 
 Select one with the global `--profile <NAME>` flag (or `DEACON_PROFILE` env var),
 honored by `up`, `read-configuration`, `build`, and `outdated` (not `set-up`).
@@ -836,28 +838,46 @@ See the [containers.dev specification](https://containers.dev) and the [referenc
 
 ### Binary Authenticity & Code Signing
 
-Current release artifacts (tar.gz / zip) are **not yet code signed**. Integrity is provided via `SHA256SUMS` published with every release. You should always:
+Release archives (tar.gz / zip) are **not** Apple-notarized and **not** Windows
+Authenticode-signed (macOS binaries carry only an ad-hoc `codesign -s -` signature so arm64
+will execute them). Every release publishes a per-archive `.sha256`, an aggregate
+`SHA256SUMS`, SPDX SBOMs (`sbom-<version>-<target>.spdx.json`), and a GitHub build
+provenance attestation (SLSA) covering every archive and `SHA256SUMS`. Verify before you run:
 
 ```bash
-# Download archive and checksum listing
-curl -LO https://github.com/get2knowio/deacon/releases/download/<version>/SHA256SUMS
-grep '<archive-filename>' SHA256SUMS | sha256sum -c -
+VERSION=v0.5.0
+ARCHIVE="deacon-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+BASE="https://github.com/get2knowio/deacon/releases/download/${VERSION}"
+curl -fLO "${BASE}/${ARCHIVE}"
+curl -fLO "${BASE}/SHA256SUMS"
+
+# Match the exact basename, not a substring. No match fails the check.
+grep "  ${ARCHIVE}\$" SHA256SUMS | sha256sum -c -
+# Equivalent: sha256sum -c --ignore-missing SHA256SUMS
+
+# Provenance: archive digest, this repository, and the release workflow.
+gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
+  --signer-workflow get2knowio/deacon/.github/workflows/release.yml
 ```
 
-Planned enhancements (no tracking issue yet — file one if you need any of these prioritized):
-- GPG detached signature for `SHA256SUMS` (`SHA256SUMS.asc`)
-- macOS codesign + notarization
-- Windows Authenticode signature
-- Supply chain provenance (SLSA build attestation)
+The installers always verify the checksum, and run the attestation check when `gh` is on `PATH` (see the installer options above). Not yet in place,
+and not tracked by an issue (open one if you need them prioritized): a GPG signature for
+`SHA256SUMS`, macOS Developer ID + notarization, and Windows Authenticode. The decision record
+is [`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).
 
-Until signatures are in place, rely on checksum verification and the GitHub release provenance. If you need reproducible build parity, the workflow captures the exact `rustc -Vv` used in each release (`RUSTC_VERSION.txt` asset). Deterministic builds for comparison can be performed via:
+For a comparison build, each release records the `rustc -Vv` it used. `v0.5.0` ships one
+`RUSTC_VERSION.txt`; releases after it ship one note per target,
+`RUSTC_VERSION-<target>.txt`. Both contain the `release:` line:
 
 ```bash
-rustup toolchain install $(grep '^release:' RUSTC_VERSION.txt | cut -d':' -f2 | xargs)
-cargo build --release --locked --all-features
+TARGET=x86_64-unknown-linux-gnu
+NOTE="RUSTC_VERSION-${TARGET}.txt"
+curl -fLO "${BASE}/${NOTE}" || { NOTE=RUSTC_VERSION.txt; curl -fLO "${BASE}/${NOTE}"; }
+rustup toolchain install "$(awk '/^release:/ {print $2}' "${NOTE}")"
+# in a clone of this repository:
+git checkout "${VERSION}"
+cargo build --release --locked --target "${TARGET}"
 ```
-
-If you have requirements around signed binaries and would like to help accelerate this, comment on the tracking issue once it is opened.
 
 ## Contributing
 

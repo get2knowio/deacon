@@ -1,25 +1,101 @@
 # Contract: Signing and Notarization Decision Record
 
-**Status**: Template for implementer to complete with measured facts  
-**Date opened**: 2026-12-13  
+**Status**: Decided for now: releases ship **unsigned** (checksums plus GitHub build
+attestations). Developer ID notarization and Windows Authenticode are **not configured**
+and stay that way until the owner makes the decisions in [Owner decisions](#owner-decisions).
+Vendor costs were **not measured** (see [Costs](#costs)).
+**Date opened**: 2026-12-13. **Last reviewed**: 2026-12-14 (readiness audit,
+[#829](https://github.com/get2knowio/deacon/issues/829)).
 **Owner approval required** before purchasing certificates or storing secrets in CI.
 
-## Decisions (batch 04)
+## Current decision (batch 04)
 
-| Platform | Mechanism | In this batch | Rationale |
-|----------|-----------|---------------|-----------|
-| macOS | Developer ID Application + notarization | **Not performed** | No Apple Developer credentials in agent/CI secrets for this run |
-| macOS | Ad-hoc `codesign -s -` in release matrix | **May remain** | Non-identity; must not be described as notarization |
-| macOS | Installer quarantine strip | **Removed** | Spec FR-013; honest Gatekeeper behavior |
-| Windows | Authenticode / trusted publisher | **Not performed** | No code-signing cert available |
-| All | Checksums + GitHub attestations | **Required path** | Distribution integrity without Apple/Microsoft identity |
+| Platform | Mechanism | State | Rationale |
+|----------|-----------|-------|-----------|
+| macOS | Developer ID Application + notarization | **Not configured** | No Apple Developer credentials exist in repository or CI secrets. Owner decision pending. |
+| macOS | Ad-hoc `codesign --sign -` in the release matrix | **Kept** (`release.yml`, step "Ad-hoc codesign (macOS)") | Non-identity. It keeps the stripped arm64 binary executable under AMFI. It is not notarization and must not be described as such. |
+| macOS | Installer quarantine strip | **Removed** | Spec FR-013. Gatekeeper behaves as designed. |
+| Windows | Authenticode | **Not configured** | No code-signing certificate or signing service. Owner decision pending. |
+| All | `SHA256SUMS` signature (GPG) | **Not configured** | `release.yml` job `checksums` hard-codes `SIGNING_ENABLED=false`; no key exists. |
+| All | Per-archive `.sha256`, aggregate `SHA256SUMS`, SPDX SBOMs, GitHub build attestations | **Shipped** | The verification path users have today. See Evidence. |
 
-## Credential / cost checklist (for owner)
+## Options and what each needs
 
-- [ ] Apple Developer Program membership (cost/year) and notarization-capable certificate
-- [ ] Secure CI secret storage for Apple API key / certificate (not in git)
-- [ ] Windows code signing certificate (OV/EV) and CI integration (e.g. Azure Trusted Signing / hardware token policy)
-- [ ] Estimate ongoing renewal + notarization latency impact on release SLA
+Facts below come from the release workflow and the platform vendors' published
+requirements as understood at writing. Anything priced or time-bound is in [Costs](#costs),
+not here.
+
+### macOS: Developer ID signing and notarization
+
+- **Credentials**: Apple Developer Program membership (the account holder chooses individual
+  or organization enrollment); a *Developer ID Application* certificate exported with its
+  private key (`.p12` plus password); notarization credentials, either an App Store Connect API
+  key (key ID, issuer ID, `.p8`) or an Apple ID with an app-specific password and the team ID.
+- **Storage**: GitHub Actions secrets scoped to the release environment. Nothing in git.
+- **Workflow change**: on the two `macos-latest` matrix legs, import the certificate into a
+  temporary keychain, replace `codesign --sign - --force` with an identity signature that uses
+  the hardened runtime and a secure timestamp, submit the signed binary to `notarytool` and wait
+  for acceptance, then package. Signing must happen **before** the archive, its `.sha256`, the
+  SBOM and the attestation are produced (today's ad-hoc step is already in that position), or
+  the published digests describe a different binary.
+- **Limit to confirm**: Deacon ships a bare Mach-O inside a `.tar.gz`. A notarization ticket
+  cannot be stapled to that file, so Gatekeeper must look the ticket up online. Owner to
+  confirm whether that is acceptable or whether a `.pkg`/`.dmg` channel is wanted.
+
+### Windows: Authenticode
+
+- **Credentials**: a code-signing certificate from a public CA (OV or EV) whose private key
+  lives on a hardware token or HSM, **or** a managed cloud signing service (for example
+  Microsoft's Azure-hosted signing service). Eligibility and identity validation for either
+  route are the owner's to confirm.
+- **Storage**: a hardware token cannot sit on a GitHub-hosted runner; the practical routes are
+  a cloud HSM / signing service reached with CI secrets, or a self-hosted runner. Owner to
+  choose.
+- **Workflow change**: on the two `windows-latest` legs (`x86_64-pc-windows-msvc` and the
+  cross-built `aarch64-pc-windows-msvc`), sign `deacon.exe` with a timestamp **before** the
+  `7z a` packaging step, so the `.zip`, `.sha256`, SBOM and attestation describe the signed
+  file.
+- **Effect to expect**: a signature does not by itself suppress SmartScreen; reputation builds
+  per certificate. WinGet does not require Authenticode for a community manifest
+  ([distribution-channels.md](distribution-channels.md)).
+
+### `SHA256SUMS` GPG signature
+
+- **Credentials**: a release GPG key (private key plus passphrase as CI secrets) and a
+  published public key.
+- **Workflow change**: set `SIGNING_ENABLED` from the presence of the secret in the `checksums`
+  job and produce `SHA256SUMS.asc`; the upload step already uploads it when present.
+- **Overlap**: GitHub build attestations already bind `SHA256SUMS` and every archive to this
+  repository and `release.yml`. The owner decides whether a second, key-based root adds value.
+
+### Unsigned distribution (current)
+
+- **Credentials**: none.
+- **Workflow change**: none.
+- **User cost**: Gatekeeper and SmartScreen warnings; users verify with `SHA256SUMS` and
+  optionally `gh attestation verify`. `SECURITY.md` "Release artifacts and platform trust" and
+  the README say so.
+
+## Costs
+
+**Owner to confirm — not measured.** This environment has no network access to vendor
+pricing, and no price is recorded here. Items to price before deciding:
+
+- Apple Developer Program annual membership.
+- Windows code-signing certificate (OV vs EV) and its token/HSM, or the managed signing
+  service's subscription.
+- Maintainer time: renewals, secret rotation, and notarization latency added to each release.
+
+## Owner decisions
+
+1. **macOS**: enroll in the Apple Developer Program and sign + notarize, yes or no. If yes,
+   under which account (individual or organization) and who holds the certificate.
+2. **Windows**: buy a certificate (and choose its key-storage route) or use a managed signing
+   service, yes or no.
+3. **`SHA256SUMS`**: add a GPG signature in addition to attestations, yes or no.
+
+Until each answer is yes **and** the credentials exist in CI, the unsigned policy below stays
+in force and no document may describe a release as notarized or Authenticode-signed.
 
 ## User-facing honesty requirements
 
