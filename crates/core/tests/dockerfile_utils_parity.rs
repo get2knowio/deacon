@@ -49,6 +49,14 @@ struct Case {
     expected: Expected,
 }
 
+/// The `globalBuildxArgs` every case was measured with: none. The oracle invoked
+/// `findBaseImage` / `findUserStatement` with that parameter at its default
+/// (`{}`), so passing anything else here would compare deacon against an answer
+/// the reference was never asked for. The platform args are covered by
+/// `dockerfile_utils`'s own unit tests and by `deacon_core::build_platform` (#812).
+static MEASURED_BUILDX_ARGS: std::sync::LazyLock<HashMap<String, String>> =
+    std::sync::LazyLock::new(HashMap::new);
+
 fn cases() -> Vec<Case> {
     serde_json::from_str(include_str!("fixtures/dockerfile_utils_oracle.json"))
         .expect("oracle fixture must parse")
@@ -79,7 +87,10 @@ fn dockerfile_utils_matches_the_reference_on_every_measured_case() {
             case,
             "baseImage",
             format!("{:?}", case.expected.base_image),
-            format!("{:?}", parsed.base_image(&case.build_args, target)),
+            format!(
+                "{:?}",
+                parsed.base_image(&case.build_args, target, &MEASURED_BUILDX_ARGS)
+            ),
         );
         record(
             case,
@@ -87,7 +98,12 @@ fn dockerfile_utils_matches_the_reference_on_every_measured_case() {
             format!("{:?}", case.expected.user),
             format!(
                 "{:?}",
-                parsed.user_statement(&case.build_args, &case.base_image_env, target)
+                parsed.user_statement(
+                    &case.build_args,
+                    &case.base_image_env,
+                    &MEASURED_BUILDX_ARGS,
+                    target
+                )
             ),
         );
 
@@ -145,19 +161,32 @@ fn dockerfile_utils_matches_the_reference_on_every_measured_case() {
 fn resolve_base_image_applies_deacons_inspectable_guard_on_top() {
     let no_args = HashMap::new();
     for case in cases() {
-        let faithful = extract_dockerfile(&case.dockerfile)
-            .base_image(&case.build_args, case.target.as_deref());
-        let guarded =
-            resolve_base_image(&case.dockerfile, &case.build_args, case.target.as_deref());
+        let faithful = extract_dockerfile(&case.dockerfile).base_image(
+            &case.build_args,
+            case.target.as_deref(),
+            &MEASURED_BUILDX_ARGS,
+        );
+        let guarded = resolve_base_image(
+            &case.dockerfile,
+            &case.build_args,
+            case.target.as_deref(),
+            &MEASURED_BUILDX_ARGS,
+        );
         let expected =
             faithful.filter(|image| !image.is_empty() && !image.eq_ignore_ascii_case("scratch"));
         assert_eq!(guarded, expected, "guard mismatch for {}", case.id);
     }
 
-    assert_eq!(resolve_base_image("FROM scratch\n", &no_args, None), None);
-    assert_eq!(resolve_base_image("FROM $UNSET\n", &no_args, None), None);
     assert_eq!(
-        resolve_base_image("FROM alpine:3.19\n", &no_args, None).as_deref(),
+        resolve_base_image("FROM scratch\n", &no_args, None, &no_args),
+        None
+    );
+    assert_eq!(
+        resolve_base_image("FROM $UNSET\n", &no_args, None, &no_args),
+        None
+    );
+    assert_eq!(
+        resolve_base_image("FROM alpine:3.19\n", &no_args, None, &no_args).as_deref(),
         Some("alpine:3.19")
     );
 }
@@ -170,12 +199,14 @@ fn find_user_statement_free_function_agrees_with_the_parsed_form() {
         let via_parse = extract_dockerfile(&case.dockerfile).user_statement(
             &case.build_args,
             &case.base_image_env,
+            &MEASURED_BUILDX_ARGS,
             case.target.as_deref(),
         );
         let via_free = find_user_statement(
             &case.dockerfile,
             &case.build_args,
             &case.base_image_env,
+            &MEASURED_BUILDX_ARGS,
             case.target.as_deref(),
         );
         assert_eq!(via_free, via_parse, "mismatch for {}", case.id);

@@ -3131,6 +3131,78 @@
         "tempdir": true
       },
       "notes": "Consumes `bhv-build-classic-builder-export-flags-refused` on the exit code, the one path where the difference is both real and addressable. Goes stale if either side changes: the reference starting to refuse, or deacon starting to drop the flag."
+    },
+    {
+      "id": "case-build-dockerfile-targetarch-stage-differential",
+      "behaviors": [
+        "bhv-build-dockerfile-from-buildkit-platform-args",
+        "bhv-build-image-bookkeeping-label",
+        "bhv-container-metadata-label-serialization"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}"
+          ],
+          "fixtures": [
+            "fx-build-dockerfile-targetarch-stage"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-image",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "source": "image",
+              "user": "nobody",
+              "labels": {
+                "devcontainer.metadata": "[{\"id\":\"./features/marker\"}]"
+              }
+            }
+          }
+        }
+      ],
+      "allowedDifferences": [
+        {
+          "behavior": "bhv-build-image-bookkeeping-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.configHash",
+          "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label. The same single named key `case-build-image-labels-differential` tolerates, for the same reason, and nothing else: the image's `user` and `devcontainer.metadata` are what this case compares.",
+          "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-container-metadata-label-serialization",
+          "context": [],
+          "observablePath": "chan-image.labels.devcontainer.metadata",
+          "rationale": "JSON WHITESPACE only, measured at oracle 0.92.0 on this fixture: the reference labels the Feature-extended image `[ {\"id\":\"./features/marker\"} ]` and deacon `[{\"id\":\"./features/marker\"}]`. Tolerating the path is safe HERE because the label is not this case's subject (the image's `user` is) and deacon's side of it is pinned BY VALUE in the `chan-image` assertion, so a content regression still fails the case.",
+          "waiverId": "wvr-container-metadata-label-serialization"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes #812. The Dockerfile's final stage is `FROM base-${TARGETARCH}`, and every `base-<arch>` stage ends `USER nobody`. The Feature-install stage runs as root and hands the image back to the user the DOCKERFILE resolves to (#685), which deacon reads statically through `findUserStatement` before the build — so the produced image's `Config.User` is what that static resolution answered. MEASURED at oracle 0.92.0 on docker 29.9.3 (linux/amd64), BEFORE the fix: the reference produced `User: nobody` and handed the marker Feature `_CONTAINER_USER=nobody`; deacon resolved `base-${TARGETARCH}` to `base-` with no platform args, found no such stage, tried to inspect an image called `base-` (`invalid reference format`), and produced `User: root` with an EMPTY `_CONTAINER_USER`. After the fix both sides produce `nobody`. The two arch stages agree on purpose so the case means the same thing on an arm64 host; which stage a given arch picks is the unit tests' job (`from_target_arch_resolves_to_the_stage_named_by_that_arch`). The `user` assertion is what makes the input matter: with the platform args withheld, deacon's side fails it. Image pinned to alpine:3.19."
     }
   ]
 }
