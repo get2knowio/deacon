@@ -60,6 +60,19 @@ Build-secret / metadata / lockfile surfaces: audit and add assertions where deac
 
 **Rationale**: CLAUDE.md requires doctor sync with env-only knobs; audit §6.
 
+## Decision 8 — Deferred from this batch (T027, T029)
+
+Added 2026-12-14 so the `tasks.md` deferrals cite a decision; it records what the batch
+already decided, not a new choice.
+
+**Decision**: (a) No interactive trust prompt: the `Prompt` policy stays deny-equivalent
+(T027). (b) No second trust check inside `execute_host_lifecycle_phase`; the gate stays at the
+`execute_initialize_command` call site (T029).
+
+**Rationale**: (a) spec.md Assumptions and FR-005; "Verified non-goals" below. (b) The T012
+audit below found one workspace-sourced host-shell site, gated at its call site on both `up`
+paths; an inner check would be defense in depth only.
+
 ## T012 audit (2026-12-12) — host-shell call sites
 
 Re-checked production call sites against `internal/workspace-trust-audit.md`.

@@ -113,9 +113,45 @@ description: "Task list for 022-cross-platform-qualification"
 
 ## Deferred Work
 
-- [ ] T030 [Deferral] Native macOS Intel / Windows ARM64 / SELinux host packaged-binary passes when hardware available — Acceptance: matrix cells flip from NOT-RUN to pass/fail with digests
-- [ ] T031 [Deferral] Full Remo provision/attach/resume e2e on a real host — Acceptance: REMO_DOWNSTREAM surfaces marked pass with host evidence; separate Remo PR if pin bump needed
-- [ ] T032 [Deferral] Windows Podman full support — Acceptance: required lane + remaining product gaps on #30, or an explicit owner deferral. #773 is closed (PR #781, in `v0.5.0`); that closure is not full support. The smoke workflow stays non-required.
+- [ ] T030 [Deferral] Native macOS Intel / Windows ARM64 / SELinux host packaged-binary passes when hardware available (research.md R2, R3)
+  - **Decision**: R3 — only a packaged release binary qualifies a cell; R2 places these platforms in the secondary / limited tiers
+  - **Rationale**: not run in that environment: Ubuntu 24.04.5 x86_64 with no macOS Intel, Windows ARM64 or SELinux host (ledger tasks 10, 26)
+  - **Acceptance**: matrix cells flip from NOT-RUN to pass/fail with digests
+
+- [ ] T031 [Deferral] Full Remo provision/attach/resume e2e on a real host (research.md R4)
+  - **Decision**: R4 — Remo spec `026-deacon-default-runtime` is the authority; Deacon records a downstream note and verifies flags against the pin
+  - **Rationale**: not run in that environment: no Remo host, no docker, no podman (ledger task 33)
+  - **Acceptance**: REMO_DOWNSTREAM surfaces marked pass with host evidence; separate Remo PR if pin bump needed
+
+- [ ] T032 [Deferral] Windows Podman full support (research.md R5)
+  - **Decision**: R5 — `windows-podman-smoke.yml` is non-required preview evidence; the #773/#774 closures do not make Windows Podman supported
+  - **Rationale**: the lane is cargo-built, image-only and non-required; remaining gaps live on #30
+  - **Acceptance**: required lane + remaining product gaps on #30, or an explicit owner deferral. #773 is closed (PR #781, in `v0.5.0`); that closure is not full support. The smoke workflow stays non-required.
+
+- [ ] T033 [Deferral] Linux x86_64 rootless Podman packaged-binary cells (`linux-x64-podman-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no `podman` on either measurement host; the required `test-podman` CI lane is cargo-built and cannot fill a cell
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T034 [Deferral] macOS ARM64 Docker Desktop packaged-binary cells (`macos-arm64-docker-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no macOS ARM64 host; `macos-15` CI runs dev-fast only and starts no Docker
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T035 [Deferral] macOS ARM64 OrbStack packaged-binary cells (`macos-arm64-orbstack-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no OrbStack host; the non-default-context run on 2026-12-14 (#799) used the local engine, not OrbStack
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T036 [Deferral] Windows x86_64 native Docker packaged-binary cells (`windows-x64-docker-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no Windows host with Docker; `run-shapes.sh` is bash, so a native run also needs a PowerShell or Git-Bash driver for `deacon.exe`
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
+
+- [ ] T037 [Deferral] WSL2 Linux-binary cells (`wsl2-linux-binary-*`) (research.md R3)
+  - **Decision**: R3 — only a packaged release binary run through `scripts/qualify/run-shapes.sh` qualifies a cell
+  - **Rationale**: not run in that environment: no WSL2 distro; the Windows Podman nightly runs a Windows cargo binary, not the Linux binary inside WSL2
+  - **Acceptance**: the cell's row in `docs/readiness/PLATFORM_MATRIX.md` "Deferred primary cells" is met (packaged binary, `SHA256SUMS` match by basename, exit 0 with all three shapes `pass`, versions and cleanup recorded) and the cells flip from NOT-RUN with digests
 
 ## Dependencies (story order)
 

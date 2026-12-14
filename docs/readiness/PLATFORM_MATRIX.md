@@ -128,13 +128,13 @@ row above.
 |-------|--------------|-----------------------------------|
 | `linux-x64-podman-*` (3) | Neither measurement host has `podman`. The required `test-podman` CI lane is cargo-built, so it cannot fill the cell. | On Linux x86_64 with rootless Podman and `podman system service` listening on `$XDG_RUNTIME_DIR/podman/podman.sock`: download the candidate musl and gnu archives, match `SHA256SUMS` by basename, run `scripts/qualify/run-shapes.sh --runtime podman --bin <binary>` for each, exit 0 with all three `shapes[]` `pass`, and no container, network or volume left. Record Podman, conmon and kernel versions. |
 | `macos-arm64-docker-*` (3) | No macOS ARM64 host. `macos-15` CI runs dev-fast only and starts no Docker. | On Apple Silicon with Docker Desktop: run the packaged `aarch64-apple-darwin` binary through `run-shapes.sh --runtime docker`, exit 0, all three shapes `pass`. Record Docker Desktop, engine and buildx versions. |
-| `macos-arm64-orbstack-*` (3) | No OrbStack. [#799](https://github.com/get2knowio/deacon/issues/799) (non-default context) is still open. | Same as above with OrbStack as the active Docker context, plus a recorded `docker context ls` showing the non-default context. #799 closes only on this evidence. |
+| `macos-arm64-orbstack-*` (3) | No OrbStack. [#799](https://github.com/get2knowio/deacon/issues/799) (v0.4.0 failing under a non-default Docker context) was closed on 2026-12-14: the packaged v0.5.0 Linux binary passed `up` under a non-default context pointing at the local engine. That is not OrbStack. | Same as above with OrbStack as the active Docker context, plus a recorded `docker context ls` showing the non-default context. |
 | `windows-x64-docker-*` (3) | No Windows host. `windows-latest` CI is dev-fast without Docker. `run-shapes.sh` is bash; a Windows-native run needs a PowerShell or Git-Bash driver for `deacon.exe`. | On Windows x86_64 with Docker Desktop (Linux containers): run the packaged `x86_64-pc-windows-msvc` `deacon.exe` through the three shapes, exit 0, all `pass`, cleanup recorded. |
 | `wsl2-linux-binary-*` (3) | No WSL2 distro. The Windows Podman nightly runs a Windows cargo binary, not the Linux binary inside WSL2. | Inside a WSL2 distro with Docker (or Podman with its socket): run the packaged Linux gnu or musl binary through `run-shapes.sh`, exit 0, all `pass`. Record the distro, the WSL kernel and which engine. |
 
-The coordinator owns the matching spec deferral entries
-(`specs/022-cross-platform-qualification/tasks.md`); this table is the
-evidence-side statement.
+The matching spec deferral entries are T033–T037 in
+[`specs/022-cross-platform-qualification/tasks.md`](../../specs/022-cross-platform-qualification/tasks.md);
+this table is the evidence-side statement.
 
 ## Runtime × config — secondary
 
@@ -157,7 +157,7 @@ leftover image per run). None of these are passes.
 |---------|--------|-------|
 | Private registry auth | NOT-RUN | No registry credentials in this environment. |
 | Custom Buildx builder | NOT-RUN | No Docker daemon and no builder. |
-| Non-default Docker context / OrbStack (#799) | NOT-RUN | No Docker context and no OrbStack. `DOCKER_HOST` and `DOCKER_CONTEXT` unset. The packaged gnu binary was not asked to build. Source note, not a pass: `v0.5.0` and current `main` no longer pass a hardcoded `--builder default` (the old pin is comments only, #595). Issue [#799](https://github.com/get2knowio/deacon/issues/799) is still **open**. Its title still says the fix is unreleased relative to 0.4.0. This batch does not claim `v0.5.0` passes or fails the OrbStack case. |
+| Non-default Docker context / OrbStack (#799) | NOT-RUN | No Docker context and no OrbStack. `DOCKER_HOST` and `DOCKER_CONTEXT` unset. The packaged gnu binary was not asked to build. Source note, not a pass: `v0.5.0` and current `main` no longer pass a hardcoded `--builder default` (the old pin is comments only, #595). Issue [#799](https://github.com/get2knowio/deacon/issues/799) was closed on 2026-12-14 after the packaged `v0.5.0` gnu binary passed `up` with a Feature under a non-default context pointing at the local engine (ledger row 08). That is not OrbStack: the OrbStack case stays NOT-RUN. |
 | Remote daemon | NOT-RUN | No remote daemon. |
 | Build export / `--push` restrictions | NOT-RUN | No daemon. Product refusals for Podman BuildKit exporters are covered by the hermetic test in limitations, which is not a live export. |
 | Lifecycle / cleanup (unrelated resources left alone) | fail (2026-12-14, Linux Docker, `v0.5.0`) | `run-shapes.sh` against both `v0.5.0` binaries: `down --remove` left no container, network or volume, and `cleanup_errors` was `[]`. A before/after `docker ps -a` / `image ls -a` / `volume ls` / `network ls` diff showed exactly one leftover per run, the Compose service image `deacon_compose_<hash>-app:latest`, which the script does not yet remove (fix in progress in a separate change). Removed by hand. Resources that existed before the run were untouched. `fail` because the run left a resource it created; it becomes `pass` when the script removes that image itself and a re-run leaves an empty diff. |

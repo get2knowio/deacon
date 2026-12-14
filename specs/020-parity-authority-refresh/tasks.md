@@ -123,28 +123,25 @@ Ship US1 (T007–T012) + ledger 06/G02: without an adjudicated pin, later storie
 
 ## Deferred Work
 
-- Environments absent here (OrbStack, remote daemon, Windows Podman) → NOT-RUN ledger cells, not silent pass
-- Non-critical gap deferrals from T017–T020 → tracked issues, never inline TODOs in production code
-- Full #480 exhaustion beyond bounded batch → remains on #480
-- Release cut for #799 package lag → owner approval (out of batch)
+- [ ] T042 [Deferral] Packaged-binary cells for environments absent here (OrbStack, non-default context, explicit builder, remote daemon, buildx-less, Windows Podman) (research.md Decision 5)
+  - **Decision**: Decision 5 — evidence matrix on the `v0.5.0` asset; NOT-RUN when the environment is missing
+  - **Rationale**: not run in that environment: no Docker, no OrbStack, no remote daemon, no buildx in the batch VM (ledger task 08)
+  - **Acceptance**: each #799 cell recorded pass/fail against a packaged release binary with its digest on ledger task 08 / `docs/readiness/PLATFORM_MATRIX.md`
 
-## Task count
+- [ ] T043 [Deferral] buildx platform env vars when resolving the base image and user (research.md Decision 4 amendment, `platform-env`)
+  - **Decision**: Decision 4 amendment — `platform-env` deferred; the other four named gaps were fixed or narrowed
+  - **Rationale**: the reference fills `globalBuildxPlatformArgs` from daemon `buildPlatformInfo`/`targetPlatformInfo`; filling it from `std::env::consts` would be wrong on Docker Desktop, and no daemon was available to measure a wiring
+  - **Acceptance**: [#812](https://github.com/get2knowio/deacon/issues/812) closed by a change that passes daemon-reported platform args into `Dockerfile::base_image`, with a test that a `FROM --platform=$BUILDPLATFORM`-style Dockerfile resolves the right base
 
-- Setup/Foundational: T001–T006 (6)
-- US1: T007–T012 (6)
-- US2: T013–T016 (4)
-- US3: T017–T021 (5)
-- US4: T022–T026 (5)
-- US5: T027–T030 (4)
-- US6: T031–T036 (6)
-- Polish: T037–T041 (5)
-- **Total: 41 tasks**
+- [ ] T044 [Deferral] Full #480 mining beyond the bounded batch (research.md Decision 3)
+  - **Decision**: Decision 3 — one bounded consumer-facing batch; omissions listed in `contracts/mining-report.md`
+  - **Rationale**: the batch harvested the 23 unmined files at oracle tag v0.92.0 and included 1 file / 2 cases; the rest are authoring, platform, duplicate, needs-capability or reference-internal (ledger task 07)
+  - **Acceptance**: every remaining reference e2e file dispositioned (case added or omission reason) in the mining report, and [#480](https://github.com/get2knowio/deacon/issues/480) closed or its remaining list updated
 
-## Analyze remediations (2026-12-12, auto-applied)
+- [X] T045 [Deferral] Release cut so the #799 fix reaches a packaged binary (research.md Decision 8)
+  - **Decision**: Decision 8 — tagging/publishing is out of scope for this batch
+  - **Rationale**: owner approval is required for any tag or release (`publish_authorized=false`)
+  - **Acceptance**: an owner-approved release that contains the fix, the #799 matrix re-run on that package (T042), then [#799](https://github.com/get2knowio/deacon/issues/799) closed
+  - **Resolved 2026-12-14** (audit [#829](https://github.com/get2knowio/deacon/issues/829)): no new release was needed. `v0.5.0` (published 2026-11-28) already contains #606 (`489e0a9`), #787 (`30e634c`) and #789 (`81e731d`) — GitHub compare shows the tag ahead of each. The packaged `v0.5.0` gnu binary passed `up` with a local Feature under `DOCKER_CONTEXT` set to a non-default context (ledger task 08). The other #799 cells stay with T042
 
-- **FR coverage**: FR-001–005 → T007–T012; FR-006–007 → T013–T016; FR-008 → T017–T021; FR-009 → T022–T026; FR-010–011 → T027–T030; FR-012–013 → T031–T036; FR-014 → T011/T015/T026/T029/T036; FR-015 → T041.
-- **SC coverage**: SC-001–002 → US1; SC-003 → US2; SC-004 → US3; SC-005 → US4; SC-006 → US5; SC-007 → US6; SC-008 → T041.
-- **data-model citations**: `PinDecision` → T007; `BehaviorAdjudication` → T009; `MiningReport` → T015; `GapDisposition` → T021; `PackagedMatrixCell` → T026; `FlakeDossier` → T027–T028; `EvidenceRow` → ledger tasks.
-- **Duplication**: Stale-pin fix appears in T006 and task 28 historically — T006 only updates claims of the *active* pin; historical canary rows stay.
-- **Constitution**: No broad waivers / no unsafe / consumer-only mining / scenario-before-fix encoded in T009–T010, T014, T028–T030.
-- **Ambiguity cleared**: T004 fills the existing `contracts/pin-decision.md` template fields (file already present); does not create a second contract path.
+Non-critical gap deferrals go to tracked issues (T043 → #812), never inline TODOs in production code.
