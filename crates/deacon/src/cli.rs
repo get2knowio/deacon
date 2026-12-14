@@ -777,6 +777,15 @@ pub enum Commands {
         /// Timeout in seconds for stopping containers (default: 30)
         #[arg(long)]
         timeout: Option<u32>,
+        /// Output format. `json` writes one `{"outcome":...}` document to stdout
+        /// on both success and failure. Logs stay on stderr.
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
     },
 
     /// Inspect and revoke persisted workspace trust
@@ -786,6 +795,46 @@ pub enum Commands {
     Trust {
         #[command(subcommand)]
         command: TrustCommands,
+    },
+
+    /// Read and write machine-owner settings (`{user_data_folder}/settings.json`).
+    ///
+    /// Never writes into the workspace. Valid keys: `hostCa`, `browser`,
+    /// `mergeConfig`, `defaultProfile`. Nested `profiles.*` editing is deferred;
+    /// `list` still shows profiles.
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommands,
+    },
+
+    /// Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state.
+    ///
+    /// With no delete selector this is a dry run. It does not remove containers,
+    /// images, volumes, `settings.json`, or `trusted_workspaces.json`.
+    Clean {
+        /// Report only, even when a delete selector is set.
+        #[arg(long)]
+        dry_run: bool,
+        /// Delete the OCI/feature disk cache under the user-data folder.
+        #[arg(long)]
+        cache: bool,
+        /// Drop dead forwarder registry rows and stale pid markers.
+        #[arg(long)]
+        forwarder_state: bool,
+        /// Delete lifecycle markers for `--workspace-folder`.
+        #[arg(long)]
+        lifecycle_markers: bool,
+        /// Delete cache and forwarder state. Does not include lifecycle markers.
+        #[arg(long)]
+        all_machine: bool,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
     },
 
     /// Environment diagnostics and support bundle creation
@@ -916,6 +965,53 @@ pub enum TrustCommands {
             default_value = "text"
         )]
         output: OutputFormat,
+    },
+}
+
+/// `deacon settings` subcommands.
+#[derive(Subcommand, Debug)]
+pub enum SettingsCommands {
+    /// List authored settings, profiles, and unknown preserved keys.
+    List {
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Print one settings key. Exit 1 when it is unset or unknown.
+    Get {
+        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        key: String,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Validate and store one settings key.
+    Set {
+        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        key: String,
+        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them.
+        value: String,
+    },
+    /// Remove one key, or replace the file with `--all --yes`.
+    Reset {
+        /// Key to remove. Omit when passing `--all`.
+        key: Option<String>,
+        /// Replace the settings file with an empty document.
+        #[arg(long)]
+        all: bool,
+        /// Required with `--all`.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -1297,6 +1393,33 @@ fn resolve_host_ca_activation_cli(
     resolve_host_ca_activation(flag.as_deref(), env.as_deref(), &settings)
 }
 
+/// One JSON failure document on stdout. Logs stay on stderr via the returned error.
+fn print_automation_json_error(err: &anyhow::Error) {
+    let causes: Vec<String> = err.chain().skip(1).map(|cause| cause.to_string()).collect();
+    let message = err.to_string();
+    let description = if causes.is_empty() {
+        message.clone()
+    } else {
+        causes.join(": ")
+    };
+    let body = serde_json::json!({
+        "outcome": "error",
+        "message": message,
+        "description": description,
+    });
+    if let Ok(json) = serde_json::to_string(&body) {
+        println!("{json}");
+    }
+}
+
+/// Emit one failure document when `json` is set, then return `err`.
+fn fail_if_json(json: bool, err: anyhow::Error) -> Result<()> {
+    if json {
+        print_automation_json_error(&err);
+    }
+    Err(err)
+}
+
 impl Cli {
     fn normalized_terminal_dimensions(&self) -> Result<Option<TerminalDimensions>> {
         TerminalDimensions::new(self.terminal_columns, self.terminal_rows)
@@ -1507,11 +1630,19 @@ impl Cli {
             self.publish_secrets_for_redaction(secret_registry);
         }
 
-        // Initialize progress tracking
+        // Initialize progress tracking.
+        //
+        // `clean` never emits progress events, and creating a tracker always
+        // materializes `{user-data}/cache/audit.jsonl` via `get_cache_dir`.
+        // Skip init entirely so `clean --dry-run` cannot create the state it
+        // is supposed to only report.
         let progress_format: deacon_core::progress::ProgressFormat = self.progress.clone().into();
+        let skip_progress = matches!(self.command, Some(Commands::Clean { .. }));
 
         // Prefer spinner emitter in eligible sessions; otherwise fall back to core helper
-        let progress_tracker = if spinner_eligible {
+        let progress_tracker = if skip_progress {
+            None
+        } else if spinner_eligible {
             // Build a tracker with SpinnerEmitter
             use deacon_core::progress::ProgressTracker;
             use deacon_core::progress::get_cache_dir;
@@ -1586,15 +1717,25 @@ impl Cli {
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
                 if no_lockfile && frozen_lockfile {
-                    anyhow::bail!("--no-lockfile and --frozen-lockfile are mutually exclusive.");
+                    return fail_if_json(
+                        true,
+                        anyhow::anyhow!(
+                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
+                        ),
+                    );
                 }
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
-                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
-                    self.user_data_folder.as_deref(),
-                    self.profile.as_deref(),
-                )?;
+                // `up` is always JSON, including this preflight.
+                let resolved_profile =
+                    match crate::commands::shared::profile::resolve_active_profile(
+                        self.user_data_folder.as_deref(),
+                        self.profile.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return fail_if_json(true, err),
+                    };
 
                 // Machine-owner-only activation: flag > env > (profile-else-root)
                 // settings (FR-015, FR-013).
@@ -1795,16 +1936,26 @@ impl Cli {
                 warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
+                let json_output = matches!(output_format, OutputFormat::Json);
                 if no_lockfile && frozen_lockfile {
-                    anyhow::bail!("--no-lockfile and --frozen-lockfile are mutually exclusive.");
+                    return fail_if_json(
+                        json_output,
+                        anyhow::anyhow!(
+                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
+                        ),
+                    );
                 }
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
-                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
-                    self.user_data_folder.as_deref(),
-                    self.profile.as_deref(),
-                )?;
+                let resolved_profile =
+                    match crate::commands::shared::profile::resolve_active_profile(
+                        self.user_data_folder.as_deref(),
+                        self.profile.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return fail_if_json(json_output, err),
+                    };
 
                 // Machine-owner-only activation: flag > env > (profile-else-root)
                 // settings (FR-015, FR-013).
@@ -1938,6 +2089,11 @@ impl Cli {
                 // to layer beneath any `--override-config`. The subcommand-local
                 // `--user-data-folder` (a compat shim) is honored, else the
                 // global one. Fails fast on an unknown/dangling profile.
+                // Failures keep empty stdout (stderr diagnostics only): the
+                // reference CLI's `read-configuration` error path does not emit
+                // a synthetic `{"outcome":"error"}` document, and live
+                // differential cases compare structured output. Success remains
+                // one JSON configuration document.
                 let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
                     user_data_folder
                         .as_deref()
@@ -1969,8 +2125,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                 };
 
-                execute_read_configuration(args, self.runtime.map(|r| r.into())).await?;
-                Ok(())
+                execute_read_configuration(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::Config { command }) => {
                 use crate::commands::config::{ConfigArgs, execute_config};
@@ -2108,6 +2263,7 @@ impl Cli {
                 volumes,
                 force,
                 timeout,
+                output,
             }) => {
                 use crate::commands::down::{DownArgs, execute_down};
 
@@ -2124,27 +2280,37 @@ impl Cli {
                     docker_compose_path: self.docker_compose_path.clone(),
                 };
                 let down_runtime = self.runtime.map(|r| r.into());
+                let json = matches!(output, OutputFormat::Json);
 
                 // If spinner is eligible, wrap the down execution with a plain spinner
-                if spinner_eligible {
+                let result = if spinner_eligible {
                     if stderr_is_tty {
                         let sp = PlainSpinner::start("Stopping environment…");
                         let res = execute_down(args, down_runtime).await;
-                        match res {
-                            Ok(()) => {
-                                sp.finish_with_message("Shutdown completed");
-                                Ok(())
-                            }
-                            Err(e) => {
-                                sp.fail_with_message("Shutdown failed");
-                                Err(e)
-                            }
+                        match &res {
+                            Ok(()) => sp.finish_with_message("Shutdown completed"),
+                            Err(_) => sp.fail_with_message("Shutdown failed"),
                         }
+                        res
                     } else {
                         execute_down(args, down_runtime).await
                     }
                 } else {
                     execute_down(args, down_runtime).await
+                };
+                match result {
+                    Ok(()) => {
+                        if json {
+                            println!(r#"{{"outcome":"success"}}"#);
+                        }
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if json {
+                            print_automation_json_error(&err);
+                        }
+                        Err(err)
+                    }
                 }
             }
             Some(Commands::Outdated {
@@ -2154,12 +2320,17 @@ impl Cli {
             }) => {
                 use crate::commands::outdated::{OutdatedArgs, run as run_outdated};
 
+                let json = matches!(output, OutputFormat::Json);
                 // Resolve the selected profile (017): ordered override fragments
                 // to layer beneath any `--override-config`.
-                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
-                    self.user_data_folder.as_deref(),
-                    self.profile.as_deref(),
-                )?;
+                let resolved_profile =
+                    match crate::commands::shared::profile::resolve_active_profile(
+                        self.user_data_folder.as_deref(),
+                        self.profile.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return fail_if_json(json, err),
+                    };
 
                 // Determine workspace folder precedence: explicit flag -> global flag -> current_dir
                 let wf = if let Some(wf) = workspace_folder {
@@ -2167,7 +2338,10 @@ impl Cli {
                 } else if let Some(global_wf) = self.workspace_folder.clone() {
                     global_wf
                 } else {
-                    std::env::current_dir()?
+                    match std::env::current_dir() {
+                        Ok(dir) => dir,
+                        Err(err) => return fail_if_json(json, err.into()),
+                    }
                 };
 
                 let args = OutdatedArgs {
@@ -2180,7 +2354,10 @@ impl Cli {
                     fail_on_outdated,
                 };
 
-                run_outdated(args).await
+                match run_outdated(args).await {
+                    Ok(()) => Ok(()),
+                    Err(err) => fail_if_json(json, err),
+                }
             }
 
             Some(Commands::Trust { command }) => {
@@ -2189,6 +2366,33 @@ impl Cli {
                     user_data_folder: self.user_data_folder.clone(),
                     trust_workspace: self.trust_workspace,
                     trust_workspace_persist: self.trust_workspace_persist,
+                })
+                .await
+            }
+            Some(Commands::Settings { command }) => {
+                crate::commands::settings::run(crate::commands::settings::SettingsRunArgs {
+                    command,
+                    user_data_folder: self.user_data_folder.clone(),
+                })
+                .await
+            }
+            Some(Commands::Clean {
+                dry_run,
+                cache,
+                forwarder_state,
+                lifecycle_markers,
+                all_machine,
+                output,
+            }) => {
+                crate::commands::clean::run(crate::commands::clean::CleanArgs {
+                    user_data_folder: self.user_data_folder.clone(),
+                    workspace_folder: self.workspace_folder.clone(),
+                    dry_run,
+                    cache,
+                    forwarder_state,
+                    lifecycle_markers,
+                    all_machine,
+                    output,
                 })
                 .await
             }

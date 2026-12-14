@@ -21,6 +21,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// IPv4 address every host-side forwarder listener binds.
+///
+/// Loopback only. Binding `0.0.0.0` / a LAN address is deferred (#191).
+pub const HOST_BIND_IP: &str = "127.0.0.1";
+
 use crate::config::OnAutoForward;
 
 pub mod daemon;

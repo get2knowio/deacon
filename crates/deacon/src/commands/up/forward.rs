@@ -131,13 +131,10 @@ pub(crate) fn resolve_browser_choice(browser_setting: Option<&str>) -> ResolvedB
 /// UNLESS a browser is explicitly configured — an explicit machine-owner choice
 /// signals intent (and is the lever hermetic tests use to force-enable).
 pub(crate) fn auto_open_enabled(browser_configured: bool) -> bool {
-    if browser_configured {
-        return true;
-    }
     let ci = std::env::var("CI").is_ok()
         || std::env::var("GITHUB_ACTIONS").is_ok()
         || std::env::var("CONTINUOUS_INTEGRATION").is_ok();
-    !ci && std::io::stderr().is_terminal()
+    deacon_core::browser::should_auto_open(browser_configured, ci, std::io::stderr().is_terminal())
 }
 
 /// Read a live forwarder pid from the marker, if present and alive.

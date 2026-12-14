@@ -392,7 +392,8 @@ fn test_config_non_object_root() {
 
 #[test]
 fn test_no_stdout_on_validation_error() {
-    // Validation errors should not print JSON to stdout
+    // Validation errors must not print JSON to stdout (reference parity on
+    // chan-structured-output for live-differential error cases).
     let temp_dir = TempDir::new().unwrap();
     let config_path = temp_dir.path().join("devcontainer.json");
     fs::write(&config_path, r#"{"name": "test", "image": "ubuntu:22.04"}"#).unwrap();
@@ -406,12 +407,12 @@ fn test_no_stdout_on_validation_error() {
         .arg("--id-label")
         .arg("invalid"); // Invalid format
 
-    cmd.assert().failure().stdout(predicate::str::is_empty()); // No stdout
+    cmd.assert().failure().stdout(predicate::str::is_empty());
 }
 
 #[test]
 fn test_no_stdout_on_config_parse_error() {
-    // Config parse errors should not print JSON to stdout
+    // Config parse errors must not print JSON to stdout.
     let temp_dir = TempDir::new().unwrap();
     let config_path = temp_dir.path().join("devcontainer.json");
     fs::write(&config_path, "not valid json").unwrap();
@@ -423,5 +424,5 @@ fn test_no_stdout_on_config_parse_error() {
         .arg("--workspace-folder")
         .arg(temp_dir.path());
 
-    cmd.assert().failure().stdout(predicate::str::is_empty()); // No stdout
+    cmd.assert().failure().stdout(predicate::str::is_empty());
 }

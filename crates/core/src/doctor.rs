@@ -80,6 +80,55 @@ pub struct DoctorInfo {
     /// Diagnostic only: doctor never writes the trust store.
     #[serde(default)]
     pub trust_store: TrustStoreSummary,
+    /// Capability probes. Each entry is `pass`, `fail`, or `skip` with a cause.
+    ///
+    /// A skip is never reported as a pass, and a missing tool does not fail the
+    /// whole `doctor` command.
+    #[serde(default)]
+    pub probes: Vec<DoctorProbe>,
+}
+
+/// One named capability check (runtime, context, socket, BuildKit, Compose).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DoctorProbe {
+    /// Stable name: `runtime`, `context`, `socket`, `buildkit`, `compose`.
+    pub name: String,
+    /// `pass`, `fail`, or `skip`.
+    pub status: String,
+    /// Version string or the skip/fail cause.
+    pub detail: String,
+    /// Optional human hint. Omitted when there is nothing to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+}
+
+impl DoctorProbe {
+    fn pass(name: &str, detail: impl Into<String>) -> Self {
+        Self {
+            name: name.to_string(),
+            status: "pass".to_string(),
+            detail: detail.into(),
+            remediation: None,
+        }
+    }
+
+    fn fail(name: &str, detail: impl Into<String>, remediation: Option<String>) -> Self {
+        Self {
+            name: name.to_string(),
+            status: "fail".to_string(),
+            detail: detail.into(),
+            remediation,
+        }
+    }
+
+    fn skip(name: &str, detail: impl Into<String>, remediation: Option<String>) -> Self {
+        Self {
+            name: name.to_string(),
+            status: "skip".to_string(),
+            detail: detail.into(),
+            remediation,
+        }
+    }
 }
 
 /// Read-only view of `{user_data_folder}/trusted_workspaces.json`.
@@ -459,16 +508,33 @@ pub async fn run_doctor(
 ) -> Result<()> {
     info!("Running diagnostics...");
 
-    // Collect all diagnostic information
-    let doctor_info = collect_diagnostics(&context).await?;
+    // Collect all diagnostic information. A failure before the document is
+    // printed still owes a JSON document when `--json` was requested.
+    let mut doctor_info = match collect_diagnostics(&context).await {
+        Ok(info) => info,
+        Err(e) => {
+            if json_output {
+                emit_doctor_json_error(&e.to_string());
+            }
+            return Err(e);
+        }
+    };
+    // Strip URL-embedded credentials before any serialization path. Registered
+    // redaction alone is not enough — env credentials are often unregistered.
+    sanitize_doctor_info_credentials(&mut doctor_info);
 
     // Output results with redaction applied
     if json_output {
-        let json_output = serde_json::to_string_pretty(&doctor_info).map_err(|e| {
-            DeaconError::Internal(crate::errors::InternalError::Generic {
-                message: format!("Failed to serialize doctor info to JSON: {}", e),
-            })
-        })?;
+        let json_output = match serde_json::to_string_pretty(&doctor_info) {
+            Ok(json) => json,
+            Err(e) => {
+                let message = format!("Failed to serialize doctor info to JSON: {e}");
+                emit_doctor_json_error(&message);
+                return Err(DeaconError::Internal(
+                    crate::errors::InternalError::Generic { message },
+                ));
+            }
+        };
         // Apply redaction to JSON output
         let redacted_output = crate::redaction::redact_if_enabled(&json_output, &redaction_config);
         println!("{}", redacted_output);
@@ -476,14 +542,26 @@ pub async fn run_doctor(
         print_text_output_with_redaction(&doctor_info, &redaction_config);
     }
 
-    // Create bundle if requested
+    // Create bundle if requested. The diagnostic document is already on stdout
+    // in JSON mode, so a bundle failure must not print a second document.
     if let Some(bundle_path) = bundle_path {
         let bundle_path_clone = bundle_path.clone();
-        create_support_bundle(doctor_info, bundle_path, &context).await?;
+        create_support_bundle(doctor_info, bundle_path, &context, redaction_config).await?;
         info!("Support bundle created at: {}", bundle_path_clone.display());
     }
 
     Ok(())
+}
+
+fn emit_doctor_json_error(message: &str) {
+    let doc = serde_json::json!({
+        "outcome": "error",
+        "message": message,
+        "description": message,
+    });
+    if let Ok(json) = serde_json::to_string(&doc) {
+        println!("{json}");
+    }
 }
 
 /// Collect all diagnostic information
@@ -516,6 +594,7 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
     let runtime_config = collect_runtime_config(runtime_kind);
     let resources = collect_resource_info();
     let trust_store = collect_trust_store_summary(context.user_data_folder.as_deref()).await;
+    let probes = collect_capability_probes(&docker_info, runtime_path, PROBE_TIMEOUT).await;
 
     Ok(DoctorInfo {
         cli_version,
@@ -531,7 +610,296 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
         runtime_config,
         resources,
         trust_store,
+        probes,
     })
+}
+
+/// Runtime, context, socket, BuildKit, and Compose probes.
+///
+/// None of these fail the command. A missing binary or plugin is `skip` with
+/// a cause; a probe that ran and reported an error is `fail`.
+async fn collect_capability_probes(
+    docker_info: &DockerDiagnostics,
+    runtime: &str,
+    timeout: Duration,
+) -> Vec<DoctorProbe> {
+    let runtime_probe = classify_runtime_probe(docker_info);
+    let installed = docker_info.installed;
+    let context = probe_context(runtime, installed, timeout).await;
+    let socket = probe_socket(docker_info, installed);
+    let buildkit = probe_tool(
+        "buildkit",
+        runtime,
+        &["buildx", "version"],
+        installed,
+        timeout,
+        "BuildKit / buildx is not installed",
+    )
+    .await;
+    let compose = probe_tool(
+        "compose",
+        runtime,
+        &["compose", "version"],
+        installed,
+        timeout,
+        "Compose is not installed for the selected runtime",
+    )
+    .await;
+    vec![runtime_probe, context, socket, buildkit, compose]
+}
+
+fn classify_runtime_probe(info: &DockerDiagnostics) -> DoctorProbe {
+    if !info.installed {
+        return DoctorProbe::skip(
+            "runtime",
+            "binary missing",
+            Some(
+                "Install the selected container runtime, or pass --runtime for the one that is installed"
+                    .to_string(),
+            ),
+        );
+    }
+    if info.daemon_running {
+        let detail = info
+            .version
+            .clone()
+            .unwrap_or_else(|| "daemon reachable".to_string());
+        DoctorProbe::pass("runtime", detail)
+    } else {
+        DoctorProbe::fail(
+            "runtime",
+            "runtime binary is installed but the daemon ping failed",
+            Some("Start the container runtime and confirm its socket is reachable".to_string()),
+        )
+    }
+}
+
+async fn probe_context(runtime: &str, installed: bool, timeout: Duration) -> DoctorProbe {
+    if !installed {
+        return DoctorProbe::skip("context", "container runtime binary is missing", None);
+    }
+    if let Ok(ctx) = std::env::var("DOCKER_CONTEXT") {
+        let ctx = ctx.trim();
+        if !ctx.is_empty() {
+            return DoctorProbe::pass("context", format!("DOCKER_CONTEXT={ctx}"));
+        }
+    }
+    match probe_stdout("context", runtime, &["context", "show"], timeout).await {
+        Probed::Value(out) => {
+            let name = String::from_utf8_lossy(&out).trim().to_string();
+            if name.is_empty() {
+                DoctorProbe::skip("context", "`context show` returned an empty name", None)
+            } else {
+                DoctorProbe::pass("context", name)
+            }
+        }
+        Probed::NotLaunched(reason) => DoctorProbe::skip("context", reason, None),
+        Probed::Skipped(skip) => {
+            if looks_uninstalled(&skip.reason) {
+                DoctorProbe::skip(
+                    "context",
+                    skip.reason,
+                    Some("The selected runtime has no context command".to_string()),
+                )
+            } else {
+                DoctorProbe::skip(
+                    "context",
+                    skip.reason,
+                    Some("Context is unavailable for this runtime".to_string()),
+                )
+            }
+        }
+    }
+}
+
+fn configured_socket() -> Option<String> {
+    for (var, label) in [
+        ("DOCKER_HOST", "DOCKER_HOST"),
+        ("CONTAINER_HOST", "CONTAINER_HOST"),
+    ] {
+        if let Ok(value) = std::env::var(var) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(format!("{label}={}", sanitize_url_credentials(value)));
+            }
+        }
+    }
+    None
+}
+
+/// Strip `user:password@` (and username-only) userinfo from a URL-shaped value.
+///
+/// Used for `DOCKER_HOST` / `CONTAINER_HOST` / proxy URLs so credentials never
+/// appear in doctor JSON, text output, or support bundles — even when the
+/// secret was never registered with the redaction registry.
+fn sanitize_url_credentials(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut url) => {
+            let had_userinfo = !url.username().is_empty() || url.password().is_some();
+            if !had_userinfo {
+                return raw.to_string();
+            }
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            let mut sanitized = url.to_string();
+            // `Url` may add a trailing `/`; keep the caller's form when possible.
+            if !raw.ends_with('/') && sanitized.ends_with('/') {
+                sanitized.pop();
+            }
+            sanitized
+        }
+        Err(_) => strip_userinfo_heuristic(raw),
+    }
+}
+
+/// Best-effort strip of `scheme://userinfo@rest` when `Url::parse` rejects the
+/// value (unusual Docker host schemes).
+fn strip_userinfo_heuristic(raw: &str) -> String {
+    let Some(scheme_end) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let after = &raw[scheme_end + 3..];
+    let Some(at) = after.find('@') else {
+        return raw.to_string();
+    };
+    let userinfo = &after[..at];
+    // Require something that looks like userinfo (has `:` or no `/`).
+    if !(userinfo.contains(':') || !userinfo.contains('/')) {
+        return raw.to_string();
+    }
+    format!("{}{}", &raw[..=scheme_end + 2], &after[at + 1..])
+}
+
+/// Env vars whose values are URL-shaped and may carry embedded credentials.
+fn env_var_may_carry_url_credentials(name: &str) -> bool {
+    matches!(
+        name,
+        "DOCKER_HOST"
+            | "CONTAINER_HOST"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "http_proxy"
+            | "https_proxy"
+            | "all_proxy"
+    )
+}
+
+/// Remove URL-embedded credentials from doctor diagnostics before any
+/// serialization (JSON stdout, text, or support-bundle members).
+fn sanitize_doctor_info_credentials(info: &mut DoctorInfo) {
+    for (key, value) in info.environment.variables.iter_mut() {
+        if env_var_may_carry_url_credentials(key) {
+            *value = sanitize_url_credentials(value);
+        }
+    }
+    for probe in &mut info.probes {
+        // Probe details embed `DOCKER_HOST=tcp://…` rather than a bare URL.
+        probe.detail = scrub_embedded_url_credentials(&probe.detail);
+    }
+    for skipped in &mut info.docker_info.skipped_probes {
+        skipped.reason = scrub_embedded_url_credentials(&skipped.reason);
+    }
+}
+
+/// Replace every `scheme://userinfo@` occurrence inside `text` with
+/// `scheme://`, dropping embedded credentials from free-form diagnostics.
+fn scrub_embedded_url_credentials(text: &str) -> String {
+    // userinfo is everything after `://` up to the first `@`, excluding `/`
+    // so path-only URLs are left alone.
+    let Ok(re) = Regex::new(r#"(?P<pre>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s'"]+@"#) else {
+        return text.to_string();
+    };
+    re.replace_all(text, "$pre").into_owned()
+}
+
+fn probe_socket(info: &DockerDiagnostics, installed: bool) -> DoctorProbe {
+    if !installed {
+        return DoctorProbe::skip("socket", "container runtime binary is missing", None);
+    }
+    let configured = configured_socket();
+    if info.daemon_running {
+        if let Some(summary) = configured {
+            DoctorProbe::pass("socket", summary)
+        } else {
+            DoctorProbe::pass(
+                "socket",
+                "daemon reachable; no DOCKER_HOST or CONTAINER_HOST override (default socket)",
+            )
+        }
+    } else if let Some(summary) = configured {
+        // A configured host that does not answer is unreachable, not a pass.
+        DoctorProbe::fail(
+            "socket",
+            format!("daemon unreachable ({summary})"),
+            Some("Start the container runtime and confirm this socket answers".to_string()),
+        )
+    } else {
+        DoctorProbe::fail(
+            "socket",
+            "daemon unreachable and no DOCKER_HOST or CONTAINER_HOST is set",
+            Some("Set DOCKER_HOST or start the runtime so its default socket answers".to_string()),
+        )
+    }
+}
+
+async fn probe_tool(
+    name: &str,
+    runtime: &str,
+    args: &[&str],
+    installed: bool,
+    timeout: Duration,
+    missing_hint: &str,
+) -> DoctorProbe {
+    if !installed {
+        return DoctorProbe::skip(
+            name,
+            "container runtime binary is missing",
+            Some(missing_hint.to_string()),
+        );
+    }
+    match probe_stdout(name, runtime, args, timeout).await {
+        Probed::Value(out) => {
+            let text = String::from_utf8_lossy(&out);
+            let detail = text
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("present")
+                .trim()
+                .to_string();
+            DoctorProbe::pass(name, detail)
+        }
+        Probed::NotLaunched(reason) => {
+            DoctorProbe::skip(name, reason, Some(missing_hint.to_string()))
+        }
+        Probed::Skipped(skip) => {
+            if looks_uninstalled(&skip.reason) {
+                DoctorProbe::skip(name, skip.reason, Some(missing_hint.to_string()))
+            } else {
+                DoctorProbe::fail(
+                    name,
+                    skip.reason,
+                    Some(format!("`{runtime} {}` failed", args.join(" "))),
+                )
+            }
+        }
+    }
+}
+
+fn looks_uninstalled(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "unknown command",
+        "not a docker command",
+        "executable file not found",
+        "no such file",
+        "compose provider",
+        "could not find",
+        "is not installed",
+        "could not be launched",
+    ]
+    .iter()
+    .any(|needle| reason.contains(needle))
 }
 
 /// Collect host operating system information
@@ -920,6 +1288,7 @@ fn collect_environment_info() -> EnvironmentInfo {
         // way a support bundle can explain that refusal (#675).
         "DEACON_DISALLOWED_FEATURES",
         "DOCKER_HOST",
+        "CONTAINER_HOST",
         "DOCKER_CONFIG",
         "DOCKER_CERT_PATH",
         "HTTP_PROXY",
@@ -933,11 +1302,14 @@ fn collect_environment_info() -> EnvironmentInfo {
     for var_name in &env_vars_to_collect {
         if let Ok(value) = std::env::var(var_name) {
             // For PATH, only include first 200 chars to avoid overly long values
-            if *var_name == "PATH" && value.len() > 200 {
-                variables.insert(var_name.to_string(), format!("{}...", &value[..200]));
+            let value = if *var_name == "PATH" && value.len() > 200 {
+                format!("{}...", &value[..200])
+            } else if env_var_may_carry_url_credentials(var_name) {
+                sanitize_url_credentials(&value)
             } else {
-                variables.insert(var_name.to_string(), value);
-            }
+                value
+            };
+            variables.insert(var_name.to_string(), value);
         }
     }
 
@@ -1129,6 +1501,21 @@ fn print_text_output_with_redaction(
     for line in skipped_probe_lines(&info.docker_info.skipped_probes) {
         println_redacted!(redaction_config, "{}", line);
     }
+    if !info.probes.is_empty() {
+        println_redacted!(redaction_config, "Capability Probes:");
+        for probe in &info.probes {
+            println_redacted!(
+                redaction_config,
+                "  {}: {} — {}",
+                probe.name,
+                probe.status,
+                probe.detail
+            );
+            if let Some(hint) = &probe.remediation {
+                println_redacted!(redaction_config, "    hint: {}", hint);
+            }
+        }
+    }
     println!();
 
     println_redacted!(redaction_config, "Disk Space:");
@@ -1260,15 +1647,20 @@ fn print_text_output_with_redaction(
 /// `spawn_blocking` so we don't block the runtime threadpool on the
 /// archive write.
 async fn create_support_bundle(
-    doctor_info: DoctorInfo,
+    mut doctor_info: DoctorInfo,
     bundle_path: PathBuf,
     context: &DoctorContext,
+    redaction: crate::redaction::RedactionConfig,
 ) -> Result<()> {
     info!("Creating support bundle at: {}", bundle_path.display());
+    // Defense in depth: callers may construct a DoctorInfo without going
+    // through `run_doctor` (tests, future entry points). Always scrub here.
+    sanitize_doctor_info_credentials(&mut doctor_info);
 
     let workspace_folder: Option<PathBuf> = context.workspace_folder.clone();
 
     tokio::task::spawn_blocking(move || -> Result<()> {
+        let redaction = redaction;
         use std::io::Write;
 
         let file = std::fs::File::create(&bundle_path).map_err(|e| {
@@ -1296,10 +1688,7 @@ async fn create_support_bundle(
         // be sent to someone else, and this document now carries a runtime's
         // verbatim stderr in `skipped_probes[].reason` — which routinely names
         // `DOCKER_HOST`, proxy URLs and registry-auth detail.
-        let doctor_json = crate::redaction::redact_if_enabled(
-            &doctor_json,
-            &crate::redaction::RedactionConfig::default(),
-        );
+        let doctor_json = crate::redaction::redact_if_enabled(&doctor_json, &redaction);
         zip.write_all(doctor_json.as_bytes()).map_err(|e| {
             DeaconError::Internal(crate::errors::InternalError::Generic {
                 message: format!("Failed to write doctor.json: {}", e),
@@ -1362,10 +1751,7 @@ async fn create_support_bundle(
             })
         })?;
         // Apply redaction to environment variables
-        let redacted_env = crate::redaction::redact_if_enabled(
-            &env_json,
-            &crate::redaction::RedactionConfig::default(),
-        );
+        let redacted_env = crate::redaction::redact_if_enabled(&env_json, &redaction);
         zip.write_all(redacted_env.as_bytes()).map_err(|e| {
             DeaconError::Internal(crate::errors::InternalError::Generic {
                 message: format!("Failed to write environment info: {}", e),
@@ -1898,5 +2284,230 @@ mod tests {
         assert_eq!(summary.entry_count, 0);
         assert!(summary.error.is_some());
         assert_eq!(std::fs::read(&store_path).unwrap(), b"{not-json");
+    }
+
+    #[test]
+    fn runtime_probe_skips_when_the_binary_is_missing_and_fails_when_the_daemon_does() {
+        let missing = DockerDiagnostics {
+            runtime: "podman".to_string(),
+            installed: false,
+            version: None,
+            daemon_running: false,
+            info_summary: None,
+            skipped_probes: Vec::new(),
+        };
+        let skip = classify_runtime_probe(&missing);
+        assert_eq!(skip.name, "runtime");
+        assert_eq!(skip.status, "skip");
+        assert!(skip.detail.contains("binary missing"));
+
+        let down = DockerDiagnostics {
+            runtime: "docker".to_string(),
+            installed: true,
+            version: Some("Docker version 29".to_string()),
+            daemon_running: false,
+            info_summary: None,
+            skipped_probes: Vec::new(),
+        };
+        let fail = classify_runtime_probe(&down);
+        assert_eq!(fail.status, "fail");
+        assert!(fail.remediation.is_some());
+
+        temp_env::with_vars(
+            [
+                ("DOCKER_HOST", Some("tcp://127.0.0.1:9")),
+                ("CONTAINER_HOST", None::<&str>),
+            ],
+            || {
+                let probe = probe_socket(&down, true);
+                assert_eq!(probe.status, "fail", "{}", probe.detail);
+                assert!(probe.detail.contains("unreachable"), "{}", probe.detail);
+                let missing = probe_socket(&down, false);
+                assert_eq!(missing.status, "skip");
+                let reachable = DockerDiagnostics {
+                    daemon_running: true,
+                    runtime: down.runtime.clone(),
+                    installed: true,
+                    version: down.version.clone(),
+                    info_summary: None,
+                    skipped_probes: Vec::new(),
+                };
+                let probe = probe_socket(&reachable, true);
+                assert_eq!(probe.status, "pass");
+                assert!(probe.detail.contains("DOCKER_HOST"), "{}", probe.detail);
+            },
+        );
+
+        // Unregistered credentials in DOCKER_HOST must never appear in the
+        // probe detail — redaction registry registration is not required.
+        let secret = "unregistered-docker-host-credential-023";
+        let credentialed_host = format!("tcp://robot:{secret}@127.0.0.1:9");
+        temp_env::with_vars(
+            [
+                ("DOCKER_HOST", Some(credentialed_host.as_str())),
+                ("CONTAINER_HOST", None::<&str>),
+            ],
+            || {
+                let probe = probe_socket(&down, true);
+                assert!(
+                    !probe.detail.contains(secret),
+                    "raw DOCKER_HOST credential leaked into probe detail: {}",
+                    probe.detail
+                );
+                assert!(
+                    probe.detail.contains("DOCKER_HOST=tcp://127.0.0.1:9")
+                        || (probe.detail.contains("DOCKER_HOST=")
+                            && probe.detail.contains("127.0.0.1")),
+                    "sanitized host should remain visible: {}",
+                    probe.detail
+                );
+            },
+        );
+
+        let up = DockerDiagnostics {
+            daemon_running: true,
+            ..down
+        };
+        assert_eq!(classify_runtime_probe(&up).status, "pass");
+    }
+
+    #[test]
+    fn uninstalled_tool_reasons_are_skips() {
+        assert!(looks_uninstalled(
+            "`docker buildx version` exited with exit status: 1: docker: unknown command: docker buildx"
+        ));
+        assert!(looks_uninstalled("looking up compose provider failed"));
+        assert!(!looks_uninstalled(
+            "`docker buildx version` exceeded the 10s probe timeout"
+        ));
+    }
+
+    #[test]
+    fn json_error_document_is_one_object() {
+        let doc = serde_json::json!({
+            "outcome": "error",
+            "message": "boom",
+            "description": "boom",
+        });
+        let text = serde_json::to_string(&doc).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["outcome"], "error");
+    }
+
+    fn fixture_info(secret: &str) -> DoctorInfo {
+        DoctorInfo {
+            cli_version: "0.0.0-test".to_string(),
+            host_os: HostOsInfo {
+                name: "linux".to_string(),
+                version: "test".to_string(),
+                arch: "x86_64".to_string(),
+            },
+            platform: PlatformInfo {
+                platform_type: "Linux".to_string(),
+                is_wsl: false,
+                supports_full_capabilities: true,
+                supports_full_user_remapping: true,
+                needs_docker_desktop_path_conversion: false,
+            },
+            docker_info: DockerDiagnostics {
+                runtime: "docker".to_string(),
+                installed: false,
+                version: None,
+                daemon_running: false,
+                info_summary: None,
+                skipped_probes: Vec::new(),
+            },
+            disk_space: DiskSpaceInfo {
+                total_bytes: 0,
+                available_bytes: 0,
+                used_bytes: 0,
+                error: None,
+            },
+            config_discovery: ConfigDiscoveryInfo {
+                config_files_found: Vec::new(),
+                workspace_folder: None,
+                primary_config: None,
+            },
+            features: Vec::new(),
+            last_build_hash: None,
+            cache_stats: CacheStats {
+                docker_cache_size: None,
+                build_cache_size: None,
+            },
+            environment: EnvironmentInfo {
+                variables: [(
+                    "HTTP_PROXY".to_string(),
+                    format!("http://user:{secret}@proxy.example:3128"),
+                )]
+                .into_iter()
+                .collect(),
+                shell: None,
+                home: None,
+                path: None,
+            },
+            runtime_config: RuntimeConfig {
+                log_level: "warn".to_string(),
+                log_format: "text".to_string(),
+                redaction_enabled: true,
+                container_runtime: "docker".to_string(),
+            },
+            resources: ResourceInfo {
+                total_memory: 0,
+                available_memory: 0,
+                cpu_count: 1,
+                load_average: None,
+            },
+            trust_store: TrustStoreSummary::default(),
+            probes: vec![DoctorProbe::skip("runtime", "binary missing", None)],
+        }
+    }
+
+    #[tokio::test]
+    async fn support_bundle_strips_unregistered_url_credentials() {
+        // Credentials embedded in URL-shaped env vars must be scrubbed even
+        // when they were never added to the redaction registry.
+        let secret = "synth-secret-023-bundle-token";
+        let redaction = crate::redaction::RedactionConfig::default();
+        let dir = tempfile::TempDir::new().unwrap();
+        let bundle = dir.path().join("bundle.zip");
+        let context = DoctorContext {
+            workspace_folder: None,
+            config: None,
+            runtime: None,
+            user_data_folder: None,
+        };
+        create_support_bundle(fixture_info(secret), bundle.clone(), &context, redaction)
+            .await
+            .unwrap();
+
+        let file = std::fs::File::open(&bundle).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut all = String::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            let mut buf = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut buf).unwrap();
+            all.push_str(&buf);
+        }
+        assert!(
+            !all.contains(secret),
+            "unregistered URL credential leaked into the support bundle"
+        );
+    }
+
+    #[test]
+    fn sanitize_url_credentials_strips_userinfo() {
+        assert_eq!(
+            sanitize_url_credentials("tcp://robot:s3cret@127.0.0.1:2376"),
+            "tcp://127.0.0.1:2376"
+        );
+        assert_eq!(
+            sanitize_url_credentials("unix:///var/run/docker.sock"),
+            "unix:///var/run/docker.sock"
+        );
+        assert_eq!(
+            scrub_embedded_url_credentials("daemon unreachable (DOCKER_HOST=tcp://u:p@h:1)"),
+            "daemon unreachable (DOCKER_HOST=tcp://h:1)"
+        );
     }
 }

@@ -616,8 +616,12 @@ fn emit_port_event(event: &PortEvent) {
 }
 
 /// Write the per-container marker atomically (temp file + rename).
+///
+/// Holds the shared forwarder-state lock for the publish so `clean` cannot
+/// delete the live marker between its plan-time dead-pid check and delete.
 fn write_marker(config: &DaemonConfig) -> Result<()> {
     let udf = config.user_data_folder.as_deref();
+    let _guard = registry::lock_state(udf)?;
     let path = marker_path(udf, &config.container_id)?;
     let log = log_path(udf, &config.container_id)?;
     if let Some(parent) = path.parent() {
@@ -650,7 +654,9 @@ fn write_marker(config: &DaemonConfig) -> Result<()> {
 
 /// Remove the per-container marker (idempotent).
 fn remove_marker(config: &DaemonConfig) -> Result<()> {
-    let path = marker_path(config.user_data_folder.as_deref(), &config.container_id)?;
+    let udf = config.user_data_folder.as_deref();
+    let _guard = registry::lock_state(udf)?;
+    let path = marker_path(udf, &config.container_id)?;
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

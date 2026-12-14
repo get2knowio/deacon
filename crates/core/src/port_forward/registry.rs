@@ -48,6 +48,18 @@ pub struct Allocation {
     pub listener: TcpListener,
 }
 
+/// Acquire the advisory lock guarding forwarder state (registry + markers).
+///
+/// Shared by registry mutations, marker publish/remove, and `clean`'s marker
+/// deletion so a concurrent `up` cannot have a freshly written live marker
+/// wiped by a cleanup that planned against a prior dead pid.
+///
+/// The lock auto-releases when the returned `File` is dropped (or the process
+/// dies), which is the crash-safety the multi-container requirement needs.
+pub fn lock_state(user_data_folder: Option<&Path>) -> Result<File> {
+    lock(user_data_folder)
+}
+
 /// Acquire the advisory lock guarding the allocate-and-bind critical section.
 ///
 /// The lock auto-releases when `lock` is dropped (or the process dies), which
@@ -118,7 +130,7 @@ fn prune_dead(registry: &mut RegistryFile) -> bool {
 /// it. Binding **is** the atomic check-and-take — the returned listener keeps
 /// holding the port, so there is no check/use window inside the allocator.
 fn bind_loopback(port: u16) -> Option<TcpListener> {
-    TcpListener::bind(("127.0.0.1", port)).ok()
+    TcpListener::bind((super::HOST_BIND_IP, port)).ok()
 }
 
 /// Try to reserve `port`: fail if already in the registry or `bind` refuses it.
@@ -295,6 +307,14 @@ mod tests {
     /// take 41246).
     fn all_free(_port: u16) -> Option<TcpListener> {
         TcpListener::bind(("127.0.0.1", 0)).ok()
+    }
+
+    #[test]
+    fn host_listener_binds_loopback_only() {
+        let listener = bind_loopback(0).expect("ephemeral loopback bind");
+        let addr = listener.local_addr().expect("local addr");
+        assert!(addr.ip().is_loopback());
+        assert_eq!(addr.ip().to_string(), crate::port_forward::HOST_BIND_IP);
     }
 
     #[test]
