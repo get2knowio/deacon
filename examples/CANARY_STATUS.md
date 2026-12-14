@@ -20,26 +20,170 @@ pass, so they don't have to be re-evaluated from scratch every session.
 - `⚠️ fixture` — does **not** pass as-is; the cause is the example/environment,
   **not** a deacon bug (documented in Notes). Not a regression signal.
 - `🚫 deferred` — exercises a deacon capability that isn't implemented yet.
-- `❓ unverified` — not evaluated this cycle.
+- `⚠️ env` — does not pass on the measuring host because of the host itself
+  (blocked network, running as root), **not** deacon and **not** the
+  fixture. The Notes say what it needs. Unverified for that binary.
+- `❓ unverified` / `❓ not-run` — not evaluated this cycle, or the script
+  exited 2 because a prerequisite is missing. Not a pass.
 
-Targeted sweep: **2026-12-14** on `cursor/024-examples-docs-governance-9556` @ `b43f3f3` plus the spec 024 working tree. Candidate binary `target/release/deacon` (`deacon 0.5.0`), not a release archive. `docker info` failed (no daemon), so every Docker-backed canary is **❓ not-run**. Hermetic scripts that were executed:
+Full sweep: **2026-12-14**, every `examples/*/*/exec.sh` (99 scripts), one at a
+time with a 15-minute timeout, on `main` @ `30d0579` plus this change's fixture
+fixes (the rows say which scripts changed; each changed script was re-run after
+its fix and the row shows that re-run).
 
-| Example | Status | Notes |
-|---|---|---|
-| `doctor/host-requirements` | ✅ pass | 2026-12-14 `123771d`+review fixes, release binary, run twice. Text headings, JSON fields (`cli_version`, `host_os`, `docker_info`, `disk_space`, `resources`, `config_discovery`) and zip bundle. |
-| `template-management/minimal-template` | ✅ pass | Covered by `templates-apply/exec.sh` (manifest check plus apply). The directory holds no `exec.sh` so apply copies only template content. |
-| `template-management/template-with-options` | ✅ pass | Covered by `templates-apply/exec.sh` (option schema, substitution, apply). No `exec.sh` of its own. |
-| `template-management/templates-apply` | ✅ pass | 2026-12-14 `123771d`+review fixes, run twice. Asserts substituted values (defaults, `my-awesome-app`, `updated-project`), no overwrite without `--force`, `--dry-run` writes nothing, invalid enum/boolean exit non-zero, minimal-template apply. |
-| `features/lockfile-demo` | ✅ pass | Lockfile shape plus `read-configuration`. No registry. |
-| `features/dependencies-and-ordering` | ✅ pass | `read-configuration` names feature-a/b/c. `features plan` is not a deacon command. |
-| `read-configuration/basic` | ✅ pass | Representative existing hermetic canary. |
-| `cli/custom-container-name` | ❓ not-run | `exec.sh` exits 2 when Docker is absent. Not a product result. |
-| `cli/port-forwarding` | ✅ pass | 2026-12-14 `123771d`+review fixes, Docker 29.9.3, run twice. Merged `forwardPorts` for `--forward-port`; `--auto-forward` forwarder answers HTTP 200 on a host port and is gone after `down`. |
-| `compose/multiservice-basic` | ✅ pass | 2026-12-14 same run, twice. Compose-project-scoped cleanup; `down --remove --volumes` leaves no app/redis container or volume; `exec` ping and env check to redis. |
-| `compose/port-events` | ✅ pass | 2026-12-14 same run, twice. `up --ports-events` returns and prints `PORT_EVENT:` for 8080; port published; `down` leaves nothing. |
-| Remaining advertised Docker canaries | ❓ not-run | Not re-run. Older ✅ rows below are for their recorded commits, not for this binary. |
+- **Binary:** `cargo build --release -p deacon` at `30d0579c0c7473552030879de895e5488e826ea1`,
+  copied out of the target directory before the sweep so no rebuild could
+  change it mid-run. `deacon 0.5.0`, SHA-256
+  `64528d1ccf67cdbe49ca81c7376b10f8d3d9a1f5c673aa5626545bb53739736f`. This is a
+  release-profile build of `main`, **not** a published archive.
+- **Host:** Ubuntu 24.04.5 LTS, Linux 6.18.44 x86_64, running as **root**
+  (uid 0). Docker Engine 29.9.3, buildx 0.39.0, Compose v5.7.1. No Podman.
+- **Network:** `ghcr.io` manifests reachable; Feature **blob** downloads
+  redirect to `pkg-containers.githubusercontent.com`, which this host's proxy
+  refuses; `dl-cdn.alpinelinux.org` refused; Docker Hub answered `429 Too Many
+  Requests`. Docker Hub images the canaries need (`node:20-alpine`,
+  `postgres:15-alpine`, `postgres:13`, `nginx:1.25-alpine`,
+  `axllent/mailpit:v1.35.1`) were pulled from `mirror.gcr.io` and tagged
+  locally beforehand; `alpine:3.18`, `alpine:3.19`, `debian:bookworm-slim`,
+  `ubuntu:22.04`, `redis:7-alpine`, `nginx:1.27-alpine` were already present.
+- **Leak check:** a before/after snapshot of `docker ps -a`, `docker image ls -a`,
+  `docker volume ls`, `docker network ls` and `git status --ignored` around each
+  script. Other sessions share this daemon, so every leftover was attributed
+  by its `devcontainer.local_folder` / Compose `working_dir` label or helper
+  image name before being counted. Every leak found is a fixture defect and is
+  fixed below; the re-runs left **nothing** behind and no script dirtied
+  `git status`.
+- **Result:** **87 ✅ pass, 10 ⚠️ env, 2 ❓ not-run, 0 ✗ deacon bug, 0 ⚠️
+  fixture left open.** 29 scripts had fixture defects, all fixed in this
+  change: 25 left Docker resources behind (`build/unwritable-output` and
+  `up/update-remote-user-uid` also reported root-only false failures),
+  `build/duplicate-tags` deleted `deacon-build:` images it did not create,
+  `cli/custom-container-name` did not run its README scenarios,
+  `up/compose-profiles` used floating images and a missing `nginx.conf`, and
+  `exec/container-id-targeting` asserted behavior #322 removed. Separately, 11
+  `exec.sh` files were mode 100644 (now 100755) and 24 configs used floating
+  `mcr.microsoft.com/devcontainers/base` tags (now pinned to the versioned tag
+  with the same digest: `2.2.7-debian13`, `3.0.14-ubuntu26.04`,
+  `4.0.11-alpine3.23`). `features/lockfile-demo` and
+  `features/dependencies-and-ordering` still use floating tags; those two
+  directories were outside this change.
+- `⚠️ env` means the host, not deacon and not the fixture: 7 need Feature blobs
+  from `pkg-containers.githubusercontent.com`, 2 need `dl-cdn.alpinelinux.org`,
+  1 needs a non-root host user. They stay unverified for this binary until run
+  where those are available.
+- Packaged `v0.5.0` archive canaries: **❓ not-run** (the packaged archives were
+  qualified with `scripts/qualify/run-shapes.sh` instead; see
+  `docs/readiness/PLATFORM_MATRIX.md`).
 
-Packaged `v0.5.0` archive canaries: **❓ not-run**.
+Deacon finding from this sweep (not a canary failure, so no row is `✗`):
+`down` followed by `down --remove` on a single-container workspace exits 0 and
+leaves the stopped container. Plain `down` (default `shutdownAction:
+stopContainer`) stops the container and drops the workspace state, so the
+second call finds nothing (`No running containers or compose projects found
+for workspace`). `down --all --remove` does remove it. Same on packaged
+`v0.5.0`. `up/up-exec-down` therefore uses `down --remove` directly.
+
+| Example | Status | Exit | Notes |
+|---|---|---|---|
+| `build/basic-dockerfile` | ✅ pass | 0 |  |
+| `build/buildkit-gated-feature` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/compose-missing-service` | ✅ pass | 0 |  |
+| `build/compose-service-target` | ⚠️ env | 1 | env: the Dockerfile runs `apk add`, and `dl-cdn.alpinelinux.org` is refused by this host's proxy (403). Not a deacon or fixture defect. |
+| `build/compose-unsupported-flags` | ✅ pass | 0 |  |
+| `build/compose-with-features` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image and the `deacon_compose_…-app` tag. Now removes helper tags that point at the image it tagged. |
+| `build/dockerfile-with-features` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/duplicate-tags` | ✅ pass | 0 | Fixture fixed: cleanup ran `docker images --filter reference=deacon-build:*` and force-removed **every** `deacon-build:` image on the daemon, including ones it did not create (it removed pre-existing images during this sweep). Now removes only helper tags on the image it tagged. |
+| `build/image-reference` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/image-reference-with-features` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/invalid-config-name` | ✅ pass | 0 |  |
+| `build/multi-tags-and-labels` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/output-archive` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/platform-and-cache` | ✅ pass | 0 |  |
+| `build/push` | ✅ pass | 0 | Fixture fixed: cleanup removed the `--image-name` tag but left the `deacon-build:<hash>` tag on the same image. Now removes helper tags that point at the image it tagged. |
+| `build/push-output-conflict` | ✅ pass | 0 |  |
+| `build/secrets-and-ssh` | ✅ pass | 0 |  |
+| `build/unwritable-output` | ❓ not-run | 2 | Exit 2 `NOT-RUN`: running as root, where a mode-500 directory is still writable. Fixture fixed: it used to report `Expected failure but command succeeded` as a fail; it now detects uid 0. Earlier the run also left its `deacon-build:` tag. |
+| `cli/custom-container-name` | ✅ pass | 0 | Fixture fixed (README/exec.sh lockstep): exec.sh now runs every README scenario: generated `deacon-<8 hex>` name, `--container-name`, reuse without `--remove-existing-container` (same ID), recreate with `--remove-existing-container --skip-post-create` (new ID, same name), `down --remove`, and an invalid name rejected with an `error` outcome and nothing created. |
+| `cli/port-forwarding` | ✅ pass | 0 |  |
+| `compose/multiple-compose-files` | ✅ pass | 0 |  |
+| `compose/multiservice-basic` | ✅ pass | 0 |  |
+| `compose/multiservice-down` | ✅ pass | 0 |  |
+| `compose/port-events` | ✅ pass | 0 |  |
+| `compose/run-services` | ✅ pass | 0 | Fixture fixed: cleanup removed containers but left the Compose project network. Now removes the project's networks too. |
+| `configuration/extends-chain-cycle` | ✅ pass | 0 |  |
+| `configuration/secrets-declarative` | ✅ pass | 0 |  |
+| `configuration/substitute` | ✅ pass | 0 |  |
+| `configuration/workspace-trust` | ✅ pass | 0 |  |
+| `doctor/diagnostics` | ✅ pass | 0 |  |
+| `doctor/gpu-host-requirements` | ✅ pass | 0 |  |
+| `doctor/host-requirements` | ✅ pass | 0 |  |
+| `doctor/host-requirements-failure` | ✅ pass | 0 |  |
+| `down/basic` | ✅ pass | 0 |  |
+| `exec/container-id-targeting` | ✅ pass | 0 | Fixture fixed: stale since #322 closed. `up` now writes `devcontainer.metadata`, so `exec --container-id` recovers `remoteEnv` and `remoteUser` (as the reference CLI does). The script asserted the old "config not applied" behavior and failed; it now asserts `CONTAINER_ENV_VAR=set-by-config` and `whoami` = `vscode`. README updated. |
+| `exec/exit-code-handling` | ✅ pass | 0 |  |
+| `exec/id-label-targeting` | ✅ pass | 0 |  |
+| `exec/interactive-pty` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`node` Feature.) |
+| `exec/non-interactive-streaming` | ✅ pass | 0 |  |
+| `exec/remote-env-variables` | ✅ pass | 0 |  |
+| `exec/remote-user-execution` | ⚠️ env | 1 | env: host user is root (uid 0). The bind-mounted workspace is root-owned and `updateRemoteUserUID` does not map to UID 0, so `remoteUser` `node` cannot `touch /workspace/shared-workspace/...` (Permission denied). Every earlier step passed. Run as a non-root host user. |
+| `exec/user-env-probe-modes` | ✅ pass | 0 |  |
+| `exec/workspace-folder-discovery` | ✅ pass | 0 |  |
+| `features/contributed-options` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `features/dependencies-and-ordering` | ✅ pass | 0 |  |
+| `features/dependency-ordering` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `features/feature-contributed-lifecycle` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `features/feature-env-injection` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `features/local-feature` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `features/lockfile` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`git` Feature.) |
+| `features/lockfile-demo` | ✅ pass | 0 |  |
+| `features/oci-digest-pin` | ✅ pass | 0 | Cleanup hardened: also removes the `deacon-devcontainer-features:` image the container ran. Re-run after the change. |
+| `features/option-sanitization` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `features/override-install-order` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
+| `observability/json-logs` | ✅ pass | 0 |  |
+| `outdated/basic` | ✅ pass | 0 |  |
+| `read-configuration/basic` | ✅ pass | 0 |  |
+| `read-configuration/compose` | ✅ pass | 0 |  |
+| `read-configuration/extends-chain` | ✅ pass | 0 |  |
+| `read-configuration/features-additional` | ✅ pass | 0 |  |
+| `read-configuration/features-minimal` | ✅ pass | 0 |  |
+| `read-configuration/id-labels-and-devcontainerId` | ✅ pass | 0 |  |
+| `read-configuration/legacy-normalization` | ✅ pass | 0 |  |
+| `read-configuration/named-config-search` | ✅ pass | 0 |  |
+| `read-configuration/override-config` | ✅ pass | 0 |  |
+| `read-configuration/with-variables` | ✅ pass | 0 |  |
+| `run-user-commands/basic` | ✅ pass | 0 | Cleanup hardened: also removes the `deacon-devcontainer-features:` image the container ran. Re-run after the change. |
+| `set-up/basic` | ✅ pass | 0 |  |
+| `template-management/optional-paths` | ✅ pass | 0 |  |
+| `template-management/templates-apply` | ✅ pass | 0 |  |
+| `up/additional-mounts` | ✅ pass | 0 |  |
+| `up/auto-forward` | ✅ pass | 0 |  |
+| `up/basic-image` | ✅ pass | 0 |  |
+| `up/compose-basic` | ✅ pass | 0 | Fixture fixed: `docker compose down -v` targeted the directory-named project, not deacon's `composeProjectName`, so both services, the network and the `postgres-data` volume stayed running. Now tears down the reported project, asserts `app` and `db` were running, and asserts nothing remains. Obsolete `version:` key dropped. |
+| `up/compose-profiles` | ✅ pass | 0 | Fixture fixed: images pinned (`base:3.0.14-ubuntu26.04`, `axllent/mailpit:v1.35.1` replacing `schickling/mailcatcher:latest`, `nginx:1.27-alpine`), `nginx.conf` committed, project name from top-level `name: myapp` (the README's `.env` never existed), workspace mount `.` not `..`. exec.sh asserts `composeProjectName`, the exact running service set per profile, nginx serving the committed config, and an empty project after each teardown (the old bare `docker compose down` targeted the wrong project). |
+| `up/configuration-output` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`git` Feature.) |
+| `up/container-user-vs-remote-user` | ✅ pass | 0 |  |
+| `up/dockerfile-build` | ⚠️ env | 1 | env: the Dockerfile runs `apk add`, and `dl-cdn.alpinelinux.org` is refused by this host's proxy (403). Not a deacon or fixture defect. |
+| `up/dotfiles-integration` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`common-utils` Feature.) |
+| `up/gpu-modes` | ✅ pass | 0 | Fixture fixed: `--gpu-mode all` on a host without GPUs left a `Created` container. Exit trap now sweeps by label. |
+| `up/host-ca` | ✅ pass | 0 |  |
+| `up/id-labels-reconnect` | ✅ pass | 0 |  |
+| `up/image-metadata-merge` | ✅ pass | 0 | Fixture fixed: cleanup removed only the first labelled container; scenarios that change the config leave others (2 to 3 exited containers per run, plus `deacon-build:` images). Now removes every labelled container and the helper images they ran. |
+| `up/initialize-command` | ✅ pass | 0 |  |
+| `up/lifecycle-hooks` | ✅ pass | 0 |  |
+| `up/override-command` | ✅ pass | 0 | Fixture fixed: cleanup removed only the first labelled container; scenarios that change the config leave others (2 to 3 exited containers per run, plus `deacon-build:` images). Now removes every labelled container and the helper images they ran. |
+| `up/ports-config` | ✅ pass | 0 |  |
+| `up/prebuild-mode` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`common-utils` Feature.) Exit trap now sweeps containers and helper images by label. |
+| `up/remote-env-secrets` | ✅ pass | 0 |  |
+| `up/remove-existing` | ✅ pass | 0 |  |
+| `up/security-options` | ✅ pass | 0 |  |
+| `up/skip-lifecycle` | ✅ pass | 0 |  |
+| `up/up-exec-down` | ✅ pass | 0 | Fixture fixed: finished with plain `down`, which under `shutdownAction: stopContainer` only stops, so one exited container was left every run. Now ends with `down --remove`, asserts no container labelled `devcontainer.local_folder=<dir>` remains, and the exit trap does the same. README re-synced (it still described `--mount-workspace-git-root false`). |
+| `up/update-remote-user-uid` | ❓ not-run | 2 | Exit 2 `NOT-RUN`: host user is root and UID sync to 0 is skipped by design (deacon and the reference CLI). Fixture fixed: it used to fail with `expected container UID=0, got 5000`. Cleanup now removes every labelled container and its `deacon-build:` image (one leaked before). |
+| `up/user-env-probe-modes` | ✅ pass | 0 | Fixture fixed: cleanup removed only the first labelled container; scenarios that change the config leave others (2 to 3 exited containers per run). Now removes every labelled container and the helper images they ran. |
+| `up/wait-for` | ✅ pass | 0 | Fixture fixed: cleanup removed only the first labelled container; scenarios that change the config leave others (2 to 3 exited containers per run). Now removes every labelled container and the helper images they ran. |
+| `up/with-features` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`common-utils` Feature.) Exit trap now sweeps containers and helper images by label. |
+| `up/workspace-mount` | ✅ pass | 0 |  |
+| `upgrade/basic` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`upgrade --dry-run` resolves the `git` Feature.) |
 
 Targeted sweep: **2026-08-20** against `main` @ `f716920`, verifying the #179
 self-cleaning change (every `up`/`build` `exec.sh` now removes its own workspace
@@ -161,94 +305,94 @@ and aren't listed.
 
 | Canary | Status | Verified | Notes |
 |---|---|---|---|
-| build/basic-dockerfile | ✅ pass | 2026-08-20 `f716920` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| build/buildkit-gated-feature | ✅ pass | 2026-08-05 `a496609` | needs debian base + `build.dockerfile` (#129) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| build/compose-missing-service | ✅ pass | 2026-08-20 `f716920` | asserts error #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| build/compose-service-target | ✅ pass | 2026-07-20 `de5b045` |  |
-| build/compose-unsupported-flags | ✅ pass | 2026-07-20 `de5b045` | asserts errors (`--push`/`--output`) |
-| build/compose-with-features | ✅ pass | 2026-08-05 `a496609` | compose+features build (#139) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| build/dockerfile-with-features | ✅ pass | 2026-08-20 `f716920` | feature layering (#129) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| build/duplicate-tags | ✅ pass | 2026-07-22 `3db4306` | tag de-dup (#129); exec.sh updated to assert `imageName` array form (#330) |
-| build/image-reference | ✅ pass | 2026-07-20 `de5b045` |  |
-| build/image-reference-with-features | ✅ pass | 2026-08-05 `a496609` | image-ref+features (#134) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| build/invalid-config-name | ✅ pass | 2026-07-20 `de5b045` | asserts error |
-| build/multi-tags-and-labels | ✅ pass | 2026-07-20 `de5b045` |  |
-| build/output-archive | ✅ pass | 2026-07-20 `de5b045` |  |
-| build/platform-and-cache | ✅ pass | 2026-07-20 `de5b045` |  |
-| build/push | ✅ pass | 2026-07-20 `de5b045` | push denial expected w/o registry (allow-fail) |
-| build/push-output-conflict | ✅ pass | 2026-07-20 `de5b045` | asserts error |
-| build/secrets-and-ssh | ✅ pass | 2026-07-20 `de5b045` | ssh needs `SSH_AUTH_SOCK` (allow-fail) |
-| build/unwritable-output | ✅ pass | 2026-07-20 `de5b045` | asserts error |
-| compose/multiple-compose-files | ✅ pass | 2026-07-20 `de5b045` |  |
-| compose/multiservice-down | ✅ pass | 2026-07-20 `de5b045` | compose `down`/`stopCompose` + `--remove`/`--volumes`; needs the `stop_project` fix (#153). `runServices` dropped — unset now brings up ALL services (#156, PR #157) |
-| compose/run-services | ✅ pass | 2026-07-20 `de5b045` | `runServices` selectivity (app+worker up, idle down) (new) |
-| configuration/extends-chain-cycle | ✅ pass | 2026-07-20 `de5b045` | asserts cycle errors |
-| configuration/secrets-declarative | ✅ pass | 2026-07-20 `de5b045` |  |
-| configuration/substitute | ✅ pass | 2026-07-20 `de5b045` | `config substitute`: localEnv/localWorkspaceFolderBasename, `--dry-run` (new) |
-| configuration/workspace-trust | ✅ pass | 2026-07-20 `de5b045` | host `initializeCommand` trust gate: `DEACON_NO_PROMPT` denies, `--trust-workspace` allows (new) |
-| doctor/diagnostics | ✅ pass | 2026-07-20 `de5b045` | plain `doctor`, `--json`, `--bundle` (new) |
-| doctor/gpu-host-requirements | ✅ pass | 2026-07-20 `de5b045` |  |
-| doctor/host-requirements-failure | ✅ pass | 2026-07-20 `de5b045` |  |
-| down/basic | ✅ pass | 2026-07-20 `de5b045` | `--all` now sweeps by `devcontainer.local_folder` + idempotent down on gone container (#147) |
-| exec/container-id-targeting | ✅ pass | 2026-07-20 `8179744` | **Semantics decided:** `--container-id` names a container, not a workspace — no config is loaded, so `remoteEnv`/`remoteUser` do NOT apply. The example README always said this ("bypasses workspace/config discovery entirely"); `exec.sh` had drifted. Script realigned + contrast step added. Fuller recovery via `devcontainer.metadata` needs deacon to write that label: issue #322. |
-| exec/exit-code-handling | ✅ pass | 2026-07-20 `de5b045` | baked `--mount-workspace-git-root false` (#149) |
-| exec/id-label-targeting | ✅ pass | 2026-07-20 `de5b045` | non-spec `containerLabels`→`runArgs --label`; git-root mount flag (#149) |
-| exec/interactive-pty | ✅ pass | 2026-07-20 `de5b045` |  |
-| exec/non-interactive-streaming | ✅ pass | 2026-07-20 `de5b045` | PTY-on-non-tty + JSON stream fixes (#148); `xxd`→`od`, git-root flag (#149) |
-| exec/remote-env-variables | ✅ pass | 2026-07-20 `de5b045` | git-root mount flag (#149) |
-| exec/remote-user-execution | ✅ pass | 2026-07-20 `de5b045` | git-root mount flag (#149) |
-| exec/user-env-probe-modes | ✅ pass | 2026-07-20 `de5b045` | camelCase `--default-user-env-probe` values (#148); git-root flag (#149) |
-| exec/workspace-folder-discovery | ✅ pass | 2026-07-20 `de5b045` | git-root mount flag (#149) |
-| features/contributed-options | ✅ pass | 2026-08-05 `a496609` | feature-contributed mount/entrypoint/init/capAdd reach the container (new) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| features/dependency-ordering | ✅ pass | 2026-08-05 `a496609` | auto install order via `installsAfter`+`dependsOn` (no override); now uses local-path `dependsOn` form `./feature-lib` (#155, PR #158) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| features/feature-contributed-lifecycle | ✅ pass | 2026-08-05 `a496609` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| features/feature-env-injection | ✅ pass | 2026-08-05 `a496609` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| features/local-feature | ✅ pass | 2026-08-20 `f716920` | local `./` feature install + option override (new) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| features/lockfile | ✅ pass | 2026-07-20 `de5b045` | lockfile generate / `--frozen-lockfile` pass + mismatch fail; needs ghcr (new) |
-| features/oci-digest-pin | ✅ pass | 2026-07-20 `8179744` | digest ref round-trip regression of #131, fixed in PR #321 (`reference()` now joins a digest with `@`); re-verified green post-merge. |
-| features/option-sanitization | ✅ pass | 2026-08-05 `a496609` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| features/override-install-order | ✅ pass | 2026-08-05 `a496609` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| observability/json-logs | ✅ pass | 2026-07-20 `de5b045` | Output Streams Contract: `--log-format json` stdout=1 JSON doc, stderr=JSON log lines, no log leakage to stdout; hermetic (read-configuration, no Docker) (new) |
-| outdated/basic | ✅ pass | 2026-07-20 `de5b045` | `outdated --output json` + `--fail-on-outdated`; needs ghcr (new) |
-| read-configuration/basic | ✅ pass | 2026-07-20 `de5b045` |  |
-| read-configuration/compose | ✅ pass | 2026-07-20 `de5b045` |  |
-| read-configuration/extends-chain | ✅ pass | 2026-07-20 `de5b045` |  |
-| read-configuration/features-additional | ✅ pass | 2026-08-05 `a496609` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| read-configuration/features-minimal | ✅ pass | 2026-08-05 `a496609` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
-| read-configuration/id-labels-and-devcontainerId | ✅ pass | 2026-07-20 `de5b045` |  |
-| read-configuration/legacy-normalization | ✅ pass | 2026-07-20 `de5b045` |  |
-| read-configuration/named-config-search | ✅ pass | 2026-07-20 `de5b045` |  |
-| read-configuration/override-config | ✅ pass | 2026-07-20 `de5b045` | switched overlay demo to `--merge-config` (#285: `--override-config` now replaces) |
-| read-configuration/with-variables | ✅ pass | 2026-07-20 `de5b045` |  |
-| run-user-commands/basic | ✅ pass | 2026-07-20 `de5b045` | prebuild (#130) + feature lifecycle (#140) |
-| set-up/basic | ✅ pass | 2026-07-20 `de5b045` |  |
-| template-management/optional-paths | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/additional-mounts | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/auto-forward | ✅ pass | 2026-07-20 `de5b045` | `--auto-forward` loopback reach + multi-container collision-free (015) |
-| up/basic-image | ✅ pass | 2026-08-20 `f716920` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| up/compose-basic | ✅ pass | 2026-08-20 `f716920` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| up/compose-profiles | ⚠️ fixture | 2026-07-20 `de5b045` | `nginx.conf` referenced by docker-compose.yml but never committed → docker makes a dir, bind mount fails. Not a deacon bug. |
-| up/configuration-output | ✅ pass | 2026-07-20 `de5b045` | base switched alpine→debian:bookworm-slim (git feature needs bash) (#151) |
-| up/container-user-vs-remote-user | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/dockerfile-build | ✅ pass | 2026-08-20 `f716920` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| up/dotfiles-integration | ✅ pass | 2026-07-20 `de5b045` | repo URL `codespaces/dotfiles` (404)→`holman/dotfiles` (#151); `~` target-path expansion (#150) |
-| up/gpu-modes | ✅ pass | 2026-07-20 `de5b045` | GPU `all` failure expected on non-GPU hosts (tolerated) |
-| up/host-ca | ✅ pass | 2026-08-20 `f716920` | `--inject-host-ca` explicit bundle; debian-slim → env-var-only fallback (no `ca-certificates`), canonical bundle + CA env vars present (016) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| up/id-labels-reconnect | ✅ pass | 2026-07-20 `de5b045` | full-ID on reconnect (#143) |
-| up/image-metadata-merge | ✅ pass | 2026-07-22 `3db4306` | scenario 4 (warm read-config) regressed by #339, fixed in PR #342 (container-first metadata resolution) |
-| up/initialize-command | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/lifecycle-hooks | ✅ pass | 2026-07-20 `de5b045` | non-existent `devuser`→root (apt needs root); array hooks→argv `["bash","-c",…]` (#151) |
-| up/override-command | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/ports-config | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/prebuild-mode | ✅ pass | 2026-07-20 `8179744` | **Fixture bug, deacon correct.** `vscode` DOES exist (created by common-utils, uid 1000) and has passwordless sudo; lifecycle correctly runs as `remoteUser`, and the example just omitted `sudo` on `apt-get`. Same defect class as the lifecycle-hooks fix (#151). Fixed with `sudo`, keeping `remoteUser: vscode` per the README. |
-| up/remote-env-secrets | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/remove-existing | ✅ pass | 2026-07-20 `de5b045` | full-ID reuse (#143) |
-| up/security-options | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/skip-lifecycle | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/up-exec-down | ✅ pass | 2026-08-20 `f716920` | compound-flow up→exec→run-user-commands→down by --workspace-folder (#187 configHash fix); exec.sh drops `--mount-workspace-git-root false` so all four subcommands anchor consistently (run-user-commands/down lack the flag) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
-| up/update-remote-user-uid | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/user-env-probe-modes | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/wait-for | ✅ pass | 2026-07-20 `de5b045` |  |
-| up/with-features | ✅ pass | 2026-07-20 `de5b045` | canary python fix (#144) |
-| up/workspace-mount | ✅ pass | 2026-07-20 `de5b045` |  |
-| upgrade/basic | ✅ pass | 2026-07-20 `de5b045` | `upgrade --dry-run` + lockfile write; needs ghcr (new) |
+| build/basic-dockerfile | ✅ pass | 2026-12-14 `30d0579` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| build/buildkit-gated-feature | ✅ pass | 2026-12-14 `30d0579` | needs debian base + `build.dockerfile` (#129) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| build/compose-missing-service | ✅ pass | 2026-12-14 `30d0579` | asserts error #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| build/compose-service-target | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. |
+| build/compose-unsupported-flags | ✅ pass | 2026-12-14 `30d0579` | asserts errors (`--push`/`--output`) |
+| build/compose-with-features | ✅ pass | 2026-12-14 `30d0579` | compose+features build (#139) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| build/dockerfile-with-features | ✅ pass | 2026-12-14 `30d0579` | feature layering (#129) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| build/duplicate-tags | ✅ pass | 2026-12-14 `30d0579` | tag de-dup (#129); exec.sh updated to assert `imageName` array form (#330) |
+| build/image-reference | ✅ pass | 2026-12-14 `30d0579` |  |
+| build/image-reference-with-features | ✅ pass | 2026-12-14 `30d0579` | image-ref+features (#134) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| build/invalid-config-name | ✅ pass | 2026-12-14 `30d0579` | asserts error |
+| build/multi-tags-and-labels | ✅ pass | 2026-12-14 `30d0579` |  |
+| build/output-archive | ✅ pass | 2026-12-14 `30d0579` |  |
+| build/platform-and-cache | ✅ pass | 2026-12-14 `30d0579` |  |
+| build/push | ✅ pass | 2026-12-14 `30d0579` | push denial expected w/o registry (allow-fail) |
+| build/push-output-conflict | ✅ pass | 2026-12-14 `30d0579` | asserts error |
+| build/secrets-and-ssh | ✅ pass | 2026-12-14 `30d0579` | ssh needs `SSH_AUTH_SOCK` (allow-fail) |
+| build/unwritable-output | ❓ not-run | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. asserts error |
+| compose/multiple-compose-files | ✅ pass | 2026-12-14 `30d0579` |  |
+| compose/multiservice-down | ✅ pass | 2026-12-14 `30d0579` | compose `down`/`stopCompose` + `--remove`/`--volumes`; needs the `stop_project` fix (#153). `runServices` dropped — unset now brings up ALL services (#156, PR #157) |
+| compose/run-services | ✅ pass | 2026-12-14 `30d0579` | `runServices` selectivity (app+worker up, idle down) (new) |
+| configuration/extends-chain-cycle | ✅ pass | 2026-12-14 `30d0579` | asserts cycle errors |
+| configuration/secrets-declarative | ✅ pass | 2026-12-14 `30d0579` |  |
+| configuration/substitute | ✅ pass | 2026-12-14 `30d0579` | `config substitute`: localEnv/localWorkspaceFolderBasename, `--dry-run` (new) |
+| configuration/workspace-trust | ✅ pass | 2026-12-14 `30d0579` | host `initializeCommand` trust gate: `DEACON_NO_PROMPT` denies, `--trust-workspace` allows (new) |
+| doctor/diagnostics | ✅ pass | 2026-12-14 `30d0579` | plain `doctor`, `--json`, `--bundle` (new) |
+| doctor/gpu-host-requirements | ✅ pass | 2026-12-14 `30d0579` |  |
+| doctor/host-requirements-failure | ✅ pass | 2026-12-14 `30d0579` |  |
+| down/basic | ✅ pass | 2026-12-14 `30d0579` | `--all` now sweeps by `devcontainer.local_folder` + idempotent down on gone container (#147) |
+| exec/container-id-targeting | ✅ pass | 2026-12-14 `30d0579` | 2026-12-14: assertion flipped after #322 (`--container-id` now recovers `remoteEnv`/`remoteUser` from `devcontainer.metadata`); see the full-sweep table. Earlier: **Semantics decided:** `--container-id` names a container, not a workspace — no config is loaded, so `remoteEnv`/`remoteUser` do NOT apply. The example README always said this ("bypasses workspace/config discovery entirely"); `exec.sh` had drifted. Script realigned + contrast step added. Fuller recovery via `devcontainer.metadata` needs deacon to write that label: issue #322. |
+| exec/exit-code-handling | ✅ pass | 2026-12-14 `30d0579` | baked `--mount-workspace-git-root false` (#149) |
+| exec/id-label-targeting | ✅ pass | 2026-12-14 `30d0579` | non-spec `containerLabels`→`runArgs --label`; git-root mount flag (#149) |
+| exec/interactive-pty | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. |
+| exec/non-interactive-streaming | ✅ pass | 2026-12-14 `30d0579` | PTY-on-non-tty + JSON stream fixes (#148); `xxd`→`od`, git-root flag (#149) |
+| exec/remote-env-variables | ✅ pass | 2026-12-14 `30d0579` | git-root mount flag (#149) |
+| exec/remote-user-execution | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. git-root mount flag (#149) |
+| exec/user-env-probe-modes | ✅ pass | 2026-12-14 `30d0579` | camelCase `--default-user-env-probe` values (#148); git-root flag (#149) |
+| exec/workspace-folder-discovery | ✅ pass | 2026-12-14 `30d0579` | git-root mount flag (#149) |
+| features/contributed-options | ✅ pass | 2026-12-14 `30d0579` | feature-contributed mount/entrypoint/init/capAdd reach the container (new) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| features/dependency-ordering | ✅ pass | 2026-12-14 `30d0579` | auto install order via `installsAfter`+`dependsOn` (no override); now uses local-path `dependsOn` form `./feature-lib` (#155, PR #158) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| features/feature-contributed-lifecycle | ✅ pass | 2026-12-14 `30d0579` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| features/feature-env-injection | ✅ pass | 2026-12-14 `30d0579` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| features/local-feature | ✅ pass | 2026-12-14 `30d0579` | local `./` feature install + option override (new) #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| features/lockfile | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. lockfile generate / `--frozen-lockfile` pass + mismatch fail; needs ghcr (new) |
+| features/oci-digest-pin | ✅ pass | 2026-12-14 `30d0579` | digest ref round-trip regression of #131, fixed in PR #321 (`reference()` now joins a digest with `@`); re-verified green post-merge. |
+| features/option-sanitization | ✅ pass | 2026-12-14 `30d0579` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| features/override-install-order | ✅ pass | 2026-12-14 `30d0579` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| observability/json-logs | ✅ pass | 2026-12-14 `30d0579` | Output Streams Contract: `--log-format json` stdout=1 JSON doc, stderr=JSON log lines, no log leakage to stdout; hermetic (read-configuration, no Docker) (new) |
+| outdated/basic | ✅ pass | 2026-12-14 `30d0579` | `outdated --output json` + `--fail-on-outdated`; needs ghcr (new) |
+| read-configuration/basic | ✅ pass | 2026-12-14 `30d0579` |  |
+| read-configuration/compose | ✅ pass | 2026-12-14 `30d0579` |  |
+| read-configuration/extends-chain | ✅ pass | 2026-12-14 `30d0579` |  |
+| read-configuration/features-additional | ✅ pass | 2026-12-14 `30d0579` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| read-configuration/features-minimal | ✅ pass | 2026-12-14 `30d0579` | #493 moved the local Features under `.devcontainer/` and re-spelled the ids config-relative; deacon **and** the reference CLI 0.87.0 both accept the new layout (both exited 1 before). |
+| read-configuration/id-labels-and-devcontainerId | ✅ pass | 2026-12-14 `30d0579` |  |
+| read-configuration/legacy-normalization | ✅ pass | 2026-12-14 `30d0579` |  |
+| read-configuration/named-config-search | ✅ pass | 2026-12-14 `30d0579` |  |
+| read-configuration/override-config | ✅ pass | 2026-12-14 `30d0579` | switched overlay demo to `--merge-config` (#285: `--override-config` now replaces) |
+| read-configuration/with-variables | ✅ pass | 2026-12-14 `30d0579` |  |
+| run-user-commands/basic | ✅ pass | 2026-12-14 `30d0579` | prebuild (#130) + feature lifecycle (#140) |
+| set-up/basic | ✅ pass | 2026-12-14 `30d0579` |  |
+| template-management/optional-paths | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/additional-mounts | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/auto-forward | ✅ pass | 2026-12-14 `30d0579` | `--auto-forward` loopback reach + multi-container collision-free (015) |
+| up/basic-image | ✅ pass | 2026-12-14 `30d0579` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| up/compose-basic | ✅ pass | 2026-12-14 `30d0579` | #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| up/compose-profiles | ✅ pass | 2026-12-14 `30d0579` | Was ⚠️ fixture (missing `nginx.conf`). Fixed 2026-12-14: `nginx.conf` committed, images pinned, assertions added. |
+| up/configuration-output | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. base switched alpine→debian:bookworm-slim (git feature needs bash) (#151) |
+| up/container-user-vs-remote-user | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/dockerfile-build | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| up/dotfiles-integration | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. repo URL `codespaces/dotfiles` (404)→`holman/dotfiles` (#151); `~` target-path expansion (#150) |
+| up/gpu-modes | ✅ pass | 2026-12-14 `30d0579` | GPU `all` failure expected on non-GPU hosts (tolerated) |
+| up/host-ca | ✅ pass | 2026-12-14 `30d0579` | `--inject-host-ca` explicit bundle; debian-slim → env-var-only fallback (no `ca-certificates`), canonical bundle + CA env vars present (016) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| up/id-labels-reconnect | ✅ pass | 2026-12-14 `30d0579` | full-ID on reconnect (#143) |
+| up/image-metadata-merge | ✅ pass | 2026-12-14 `30d0579` | scenario 4 (warm read-config) regressed by #339, fixed in PR #342 (container-first metadata resolution) |
+| up/initialize-command | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/lifecycle-hooks | ✅ pass | 2026-12-14 `30d0579` | non-existent `devuser`→root (apt needs root); array hooks→argv `["bash","-c",…]` (#151) |
+| up/override-command | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/ports-config | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/prebuild-mode | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. **Fixture bug, deacon correct.** `vscode` DOES exist (created by common-utils, uid 1000) and has passwordless sudo; lifecycle correctly runs as `remoteUser`, and the example just omitted `sudo` on `apt-get`. Same defect class as the lifecycle-hooks fix (#151). Fixed with `sudo`, keeping `remoteUser: vscode` per the README. |
+| up/remote-env-secrets | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/remove-existing | ✅ pass | 2026-12-14 `30d0579` | full-ID reuse (#143) |
+| up/security-options | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/skip-lifecycle | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/up-exec-down | ✅ pass | 2026-12-14 `30d0579` | compound-flow up→exec→run-user-commands→down by --workspace-folder (#187 configHash fix); exec.sh drops `--mount-workspace-git-root false` so all four subcommands anchor consistently (run-user-commands/down lack the flag) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
+| up/update-remote-user-uid | ❓ not-run | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. |
+| up/user-env-probe-modes | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/wait-for | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/with-features | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. canary python fix (#144) |
+| up/workspace-mount | ✅ pass | 2026-12-14 `30d0579` |  |
+| upgrade/basic | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. `upgrade --dry-run` + lockfile write; needs ghcr (new) |

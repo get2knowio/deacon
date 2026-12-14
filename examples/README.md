@@ -20,15 +20,27 @@ so a directory stays copy-and-run self-contained.
 
 ### Status: which examples pass today
 
-Several of the newer examples are intentionally designed as **canaries** — they exercise spec-mandated behavior that deacon doesn't fully implement yet. If you run them today and they fail, it's by design.
+Every advertised example is meant to pass. An `exec.sh` that asserts an error
+(an invalid config, a refused flag) passes when deacon refuses as documented;
+nothing here is expected to fail "by design".
 
-The **single source of truth** for which examples are currently blocked on upstream deacon bugs is the tracking issue:
+The per-example result — status, date, commit and binary of the last run, and
+whether a failure is a deacon bug, a fixture defect or the environment — is
+kept in **[CANARY_STATUS.md](./CANARY_STATUS.md)**. Check it before re-running
+canaries and update the row after.
 
-➡️ **[#74 — Tracking: example scripts blocked on upstream deacon bugs](https://github.com/get2knowio/deacon/issues/74)**
+Examples that fail because of a deacon bug are tracked on
+**[#74](https://github.com/get2knowio/deacon/issues/74)** and in the example's
+own `README.md`.
 
-That issue lists each blocked example, the specific deacon bug it surfaces, and ticks them off as the underlying issues land. Each affected example's own `README.md` also links to the specific issue(s) it surfaces, as a breadcrumb back to #74.
-
-**Workaround for running examples today**: most `up`-based examples currently need `--mount-workspace-git-root false` (see [#67](https://github.com/get2knowio/deacon/issues/67)) when run from inside the deacon repo, to avoid silently picking up the repo's own `.devcontainer/`. Once #67 lands, the workaround is no longer needed.
+**Running inside this repository:** config discovery uses the
+`--workspace-folder` you pass ([#67](https://github.com/get2knowio/deacon/issues/67)
+is fixed), so an example never picks up the repo's own `.devcontainer/`. By
+default `up` still mounts the enclosing **git root** into the container, so a
+file kept next to an example's config appears under
+`examples/<area>/<name>/` inside the mounted repository rather than directly
+in the container's workspace folder. Pass `--mount-workspace-git-root false` to mount
+the example directory itself; several scripts already do.
 
 ### Index
 
