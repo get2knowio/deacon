@@ -1077,6 +1077,34 @@ impl ProgressEmitter for RedactingStdoutEmitter {
     }
 }
 
+/// Redacting standard error emitter for JSON progress events.
+///
+/// Used when a command also emits a JSON result document on stdout so progress
+/// lines cannot break the single-document automation contract (FR-002).
+#[derive(Debug)]
+pub struct RedactingStderrEmitter {
+    writer: RedactingWriter<std::io::Stderr>,
+}
+
+impl RedactingStderrEmitter {
+    /// Create a new [`RedactingStderrEmitter`].
+    pub fn new(config: RedactionConfig, registry: &SecretRegistry) -> Self {
+        let stderr = std::io::stderr();
+        let redacting_writer = RedactingWriter::new(stderr, config, registry);
+        Self {
+            writer: redacting_writer,
+        }
+    }
+}
+
+impl ProgressEmitter for RedactingStderrEmitter {
+    fn emit(&mut self, event: &ProgressEvent) -> Result<()> {
+        let line = serde_json::to_string(event)?;
+        self.writer.write_line(&line)?;
+        Ok(())
+    }
+}
+
 /// Helper for tracking phase durations
 #[derive(Debug)]
 pub struct PhaseTracker {
@@ -1558,7 +1586,7 @@ pub enum ProgressFormat {
 /// `ProgressEmitter` (if any) is attached:
 /// - `ProgressFormat::None` -> no emitter (silent).
 /// - `ProgressFormat::Json` -> writes JSON lines to `progress_file` if provided,
-///   otherwise to stdout.
+///   otherwise to stderr (stdout stays reserved for command result JSON).
 /// - `ProgressFormat::Auto` -> writes JSON lines to `progress_file` if provided;
 ///   otherwise remains silent (TTY-based progress UI may be added later).
 ///
@@ -1599,7 +1627,10 @@ pub fn create_progress_tracker(
                     registry,
                 )?))
             } else {
-                Some(Box::new(RedactingStdoutEmitter::new(
+                // stderr — never stdout. Commands that advertise a JSON result
+                // document on stdout must keep that stream a single parseable
+                // document (FR-002 / automation contract).
+                Some(Box::new(RedactingStderrEmitter::new(
                     redaction_config.clone(),
                     registry,
                 )))

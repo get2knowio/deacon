@@ -491,7 +491,28 @@ fn apply(
                     deleted.push(target.path.clone());
                 }
             }
-            CleanupKind::ForwarderMarker | CleanupKind::LifecycleMarker => {
+            CleanupKind::ForwarderMarker => {
+                let path = PathBuf::from(&target.path);
+                // Hold the shared forwarder-state lock and re-check ownership
+                // so a concurrent `up` that replaced a dead marker with a live
+                // one cannot have its marker (or log) wiped.
+                let _guard = crate::port_forward::registry::lock_state(Some(user_data))
+                    .map_err(|e| clean_error(e.to_string()))?;
+                if !forwarder_marker_still_stale(user_data, target)? {
+                    continue;
+                }
+                match fs::remove_file(&path) {
+                    Ok(()) => deleted.push(target.path.clone()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(clean_error(format!(
+                            "failed to remove {}: {e}",
+                            path.display()
+                        )));
+                    }
+                }
+            }
+            CleanupKind::LifecycleMarker => {
                 let path = PathBuf::from(&target.path);
                 match fs::remove_file(&path) {
                     Ok(()) => deleted.push(target.path.clone()),
@@ -532,6 +553,50 @@ fn read_registry_entries(path: &Path) -> Result<Vec<RegistryEntry>> {
 fn marker_log(user_data: &Path, container_id: &str) -> PathBuf {
     log_path(Some(user_data), container_id)
         .unwrap_or_else(|_| user_data.join(format!("forward_daemon_{container_id}.log")))
+}
+
+/// Re-read the marker (or its sibling for a log target) under the forwarder
+/// lock and confirm the owning pid is still dead. Returns `false` when a
+/// concurrent `up` has published a live marker — the delete must be skipped.
+fn forwarder_marker_still_stale(user_data: &Path, target: &CleanupTarget) -> Result<bool> {
+    let path = Path::new(&target.path);
+    let is_log = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("log"));
+
+    let marker_path = if is_log {
+        let Some(container_id) = target.container_id.as_deref() else {
+            // Log without a container id: refuse to delete rather than guess.
+            return Ok(false);
+        };
+        crate::port_forward::marker_path(Some(user_data), container_id)
+            .map_err(|e| clean_error(e.to_string()))?
+    } else {
+        path.to_path_buf()
+    };
+
+    match fs::read_to_string(&marker_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Marker already gone; deleting a sibling log (if any) is fine.
+            Ok(true)
+        }
+        Err(e) => Err(clean_error(format!(
+            "failed to revalidate marker {}: {e}",
+            marker_path.display()
+        ))),
+        Ok(text) => {
+            let marker: DaemonMarker = match serde_json::from_str(&text) {
+                Ok(marker) => marker,
+                Err(_) => {
+                    // Unrecognized content was planned as owned only when it
+                    // parsed at plan time; if it no longer parses, leave it.
+                    return Ok(false);
+                }
+            };
+            Ok(!pid_alive(marker.pid))
+        }
+    }
 }
 
 /// `candidate` is strictly inside `root` by path components, without
@@ -713,6 +778,42 @@ mod tests {
         assert_eq!(fs::read(workspace.join("keep.json")).unwrap(), b"project");
         assert!(legacy.join("onCreate.json").symlink_metadata().is_ok());
         assert!(report.deleted.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_skips_marker_replaced_by_a_live_pid_before_delete() {
+        // Plan saw a dead pid; before delete a concurrent up publishes a live
+        // marker at the same path. Revalidation under the lock must keep it.
+        let tmp = TempDir::new().unwrap();
+        let marker = tmp.path().join("forward_daemon_cid.pid");
+        fs::write(
+            &marker,
+            r#"{"pid":2000000000,"container_id":"cid","workspace":"/ws","started_at":"2026-01-01T00:00:00Z","log_path":"/tmp/cid.log"}"#,
+        )
+        .unwrap();
+        let targets = vec![CleanupTarget {
+            kind: CleanupKind::ForwarderMarker,
+            path: marker.display().to_string(),
+            owned: true,
+            workspace: Some("/ws".into()),
+            container_id: Some("cid".into()),
+            detail: "dead pid 2000000000".into(),
+        }];
+        fs::write(
+            &marker,
+            format!(
+                r#"{{"pid":{},"container_id":"cid","workspace":"/ws","started_at":"2026-01-01T00:00:00Z","log_path":"/tmp/cid.log"}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let deleted = apply(tmp.path(), None, &targets).unwrap();
+        assert!(
+            deleted.is_empty(),
+            "live replacement must not be deleted: {deleted:?}"
+        );
+        assert!(marker.exists());
     }
 
     #[cfg(unix)]

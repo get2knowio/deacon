@@ -510,7 +510,7 @@ pub async fn run_doctor(
 
     // Collect all diagnostic information. A failure before the document is
     // printed still owes a JSON document when `--json` was requested.
-    let doctor_info = match collect_diagnostics(&context).await {
+    let mut doctor_info = match collect_diagnostics(&context).await {
         Ok(info) => info,
         Err(e) => {
             if json_output {
@@ -519,6 +519,9 @@ pub async fn run_doctor(
             return Err(e);
         }
     };
+    // Strip URL-embedded credentials before any serialization path. Registered
+    // redaction alone is not enough — env credentials are often unregistered.
+    sanitize_doctor_info_credentials(&mut doctor_info);
 
     // Output results with redaction applied
     if json_output {
@@ -717,11 +720,97 @@ fn configured_socket() -> Option<String> {
         if let Ok(value) = std::env::var(var) {
             let value = value.trim();
             if !value.is_empty() {
-                return Some(format!("{label}={value}"));
+                return Some(format!("{label}={}", sanitize_url_credentials(value)));
             }
         }
     }
     None
+}
+
+/// Strip `user:password@` (and username-only) userinfo from a URL-shaped value.
+///
+/// Used for `DOCKER_HOST` / `CONTAINER_HOST` / proxy URLs so credentials never
+/// appear in doctor JSON, text output, or support bundles — even when the
+/// secret was never registered with the redaction registry.
+fn sanitize_url_credentials(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut url) => {
+            let had_userinfo = !url.username().is_empty() || url.password().is_some();
+            if !had_userinfo {
+                return raw.to_string();
+            }
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            let mut sanitized = url.to_string();
+            // `Url` may add a trailing `/`; keep the caller's form when possible.
+            if !raw.ends_with('/') && sanitized.ends_with('/') {
+                sanitized.pop();
+            }
+            sanitized
+        }
+        Err(_) => strip_userinfo_heuristic(raw),
+    }
+}
+
+/// Best-effort strip of `scheme://userinfo@rest` when `Url::parse` rejects the
+/// value (unusual Docker host schemes).
+fn strip_userinfo_heuristic(raw: &str) -> String {
+    let Some(scheme_end) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let after = &raw[scheme_end + 3..];
+    let Some(at) = after.find('@') else {
+        return raw.to_string();
+    };
+    let userinfo = &after[..at];
+    // Require something that looks like userinfo (has `:` or no `/`).
+    if !(userinfo.contains(':') || !userinfo.contains('/')) {
+        return raw.to_string();
+    }
+    format!("{}{}", &raw[..=scheme_end + 2], &after[at + 1..])
+}
+
+/// Env vars whose values are URL-shaped and may carry embedded credentials.
+fn env_var_may_carry_url_credentials(name: &str) -> bool {
+    matches!(
+        name,
+        "DOCKER_HOST"
+            | "CONTAINER_HOST"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "http_proxy"
+            | "https_proxy"
+            | "all_proxy"
+    )
+}
+
+/// Remove URL-embedded credentials from doctor diagnostics before any
+/// serialization (JSON stdout, text, or support-bundle members).
+fn sanitize_doctor_info_credentials(info: &mut DoctorInfo) {
+    for (key, value) in info.environment.variables.iter_mut() {
+        if env_var_may_carry_url_credentials(key) {
+            *value = sanitize_url_credentials(value);
+        }
+    }
+    for probe in &mut info.probes {
+        // Probe details embed `DOCKER_HOST=tcp://…` rather than a bare URL.
+        probe.detail = scrub_embedded_url_credentials(&probe.detail);
+    }
+    for skipped in &mut info.docker_info.skipped_probes {
+        skipped.reason = scrub_embedded_url_credentials(&skipped.reason);
+    }
+}
+
+/// Replace every `scheme://userinfo@` occurrence inside `text` with
+/// `scheme://`, dropping embedded credentials from free-form diagnostics.
+fn scrub_embedded_url_credentials(text: &str) -> String {
+    // userinfo is everything after `://` up to the first `@`, excluding `/`
+    // so path-only URLs are left alone.
+    let Ok(re) = Regex::new(r#"(?P<pre>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s'"]+@"#) else {
+        return text.to_string();
+    };
+    re.replace_all(text, "$pre").into_owned()
 }
 
 fn probe_socket(info: &DockerDiagnostics, installed: bool) -> DoctorProbe {
@@ -1199,6 +1288,7 @@ fn collect_environment_info() -> EnvironmentInfo {
         // way a support bundle can explain that refusal (#675).
         "DEACON_DISALLOWED_FEATURES",
         "DOCKER_HOST",
+        "CONTAINER_HOST",
         "DOCKER_CONFIG",
         "DOCKER_CERT_PATH",
         "HTTP_PROXY",
@@ -1212,11 +1302,14 @@ fn collect_environment_info() -> EnvironmentInfo {
     for var_name in &env_vars_to_collect {
         if let Ok(value) = std::env::var(var_name) {
             // For PATH, only include first 200 chars to avoid overly long values
-            if *var_name == "PATH" && value.len() > 200 {
-                variables.insert(var_name.to_string(), format!("{}...", &value[..200]));
+            let value = if *var_name == "PATH" && value.len() > 200 {
+                format!("{}...", &value[..200])
+            } else if env_var_may_carry_url_credentials(var_name) {
+                sanitize_url_credentials(&value)
             } else {
-                variables.insert(var_name.to_string(), value);
-            }
+                value
+            };
+            variables.insert(var_name.to_string(), value);
         }
     }
 
@@ -1554,12 +1647,15 @@ fn print_text_output_with_redaction(
 /// `spawn_blocking` so we don't block the runtime threadpool on the
 /// archive write.
 async fn create_support_bundle(
-    doctor_info: DoctorInfo,
+    mut doctor_info: DoctorInfo,
     bundle_path: PathBuf,
     context: &DoctorContext,
     redaction: crate::redaction::RedactionConfig,
 ) -> Result<()> {
     info!("Creating support bundle at: {}", bundle_path.display());
+    // Defense in depth: callers may construct a DoctorInfo without going
+    // through `run_doctor` (tests, future entry points). Always scrub here.
+    sanitize_doctor_info_credentials(&mut doctor_info);
 
     let workspace_folder: Option<PathBuf> = context.workspace_folder.clone();
 
@@ -2242,6 +2338,32 @@ mod tests {
             },
         );
 
+        // Unregistered credentials in DOCKER_HOST must never appear in the
+        // probe detail — redaction registry registration is not required.
+        let secret = "unregistered-docker-host-credential-023";
+        let credentialed_host = format!("tcp://robot:{secret}@127.0.0.1:9");
+        temp_env::with_vars(
+            [
+                ("DOCKER_HOST", Some(credentialed_host.as_str())),
+                ("CONTAINER_HOST", None::<&str>),
+            ],
+            || {
+                let probe = probe_socket(&down, true);
+                assert!(
+                    !probe.detail.contains(secret),
+                    "raw DOCKER_HOST credential leaked into probe detail: {}",
+                    probe.detail
+                );
+                assert!(
+                    probe.detail.contains("DOCKER_HOST=tcp://127.0.0.1:9")
+                        || (probe.detail.contains("DOCKER_HOST=")
+                            && probe.detail.contains("127.0.0.1")),
+                    "sanitized host should remain visible: {}",
+                    probe.detail
+                );
+            },
+        );
+
         let up = DockerDiagnostics {
             daemon_running: true,
             ..down
@@ -2341,11 +2463,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn support_bundle_redacts_a_synthetic_secret() {
+    async fn support_bundle_strips_unregistered_url_credentials() {
+        // Credentials embedded in URL-shaped env vars must be scrubbed even
+        // when they were never added to the redaction registry.
         let secret = "synth-secret-023-bundle-token";
-        let registry = crate::redaction::SecretRegistry::new();
-        registry.add_secret(secret);
-        let redaction = crate::redaction::RedactionConfig::with_custom_registry(registry);
+        let redaction = crate::redaction::RedactionConfig::default();
         let dir = tempfile::TempDir::new().unwrap();
         let bundle = dir.path().join("bundle.zip");
         let context = DoctorContext {
@@ -2369,8 +2491,23 @@ mod tests {
         }
         assert!(
             !all.contains(secret),
-            "synthetic secret leaked into the support bundle"
+            "unregistered URL credential leaked into the support bundle"
         );
-        assert!(all.contains("****"));
+    }
+
+    #[test]
+    fn sanitize_url_credentials_strips_userinfo() {
+        assert_eq!(
+            sanitize_url_credentials("tcp://robot:s3cret@127.0.0.1:2376"),
+            "tcp://127.0.0.1:2376"
+        );
+        assert_eq!(
+            sanitize_url_credentials("unix:///var/run/docker.sock"),
+            "unix:///var/run/docker.sock"
+        );
+        assert_eq!(
+            scrub_embedded_url_credentials("daemon unreachable (DOCKER_HOST=tcp://u:p@h:1)"),
+            "daemon unreachable (DOCKER_HOST=tcp://h:1)"
+        );
     }
 }

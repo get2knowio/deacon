@@ -48,6 +48,18 @@ pub struct Allocation {
     pub listener: TcpListener,
 }
 
+/// Acquire the advisory lock guarding forwarder state (registry + markers).
+///
+/// Shared by registry mutations, marker publish/remove, and `clean`'s marker
+/// deletion so a concurrent `up` cannot have a freshly written live marker
+/// wiped by a cleanup that planned against a prior dead pid.
+///
+/// The lock auto-releases when the returned `File` is dropped (or the process
+/// dies), which is the crash-safety the multi-container requirement needs.
+pub fn lock_state(user_data_folder: Option<&Path>) -> Result<File> {
+    lock(user_data_folder)
+}
+
 /// Acquire the advisory lock guarding the allocate-and-bind critical section.
 ///
 /// The lock auto-releases when `lock` is dropped (or the process dies), which

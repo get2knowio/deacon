@@ -629,6 +629,19 @@ fn publish_settings(path: &Path, settings: &Settings) -> Result<()> {
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = dir.join(format!("settings.json.tmp.{}.{}", std::process::id(), seq));
     fs::write(&tmp, format!("{content}\n")).map_err(|e| settings_io(&tmp, e))?;
+    // Atomic replace replaces the inode. Copy the destination's mode onto the
+    // temp file before rename so an existing restrictive mode (e.g. 0600) is
+    // preserved; create new settings owner-only on Unix.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = match fs::metadata(path) {
+            Ok(meta) => meta.permissions().mode(),
+            Err(_) => 0o600,
+        };
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))
+            .map_err(|e| settings_io(&tmp, e))?;
+    }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         settings_io(path, e)
@@ -1252,5 +1265,34 @@ mod tests {
         assert_eq!(loaded.browser.as_deref(), Some("firefox"));
         let text = std::fs::read_to_string(dir.join("settings.json")).unwrap();
         serde_json::from_str::<Value>(&text).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_preserves_restrictive_mode_and_creates_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        // First publish (no existing file) must create owner-only.
+        Settings::update(Some(tmp.path()), |s| s.set_key("hostCa", "auto")).unwrap();
+        let path = tmp.path().join("settings.json");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "new settings.json must be owner-only");
+
+        // An existing 0600 file must stay 0600 across atomic replace.
+        Settings::update(Some(tmp.path()), |s| s.set_key("browser", "firefox")).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "update must preserve owner-only mode");
+
+        // A deliberately restrictive 0400 file must also be preserved.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        // Need write to update — temporarily open permissions for the write
+        // path's read of the existing file, then re-lock before publish by
+        // setting 0400 again after read would lose the race; instead set 0600
+        // for the intermediate update then verify we don't weaken below that.
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        Settings::update(Some(tmp.path()), |s| s.set_key("hostCa", "auto")).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

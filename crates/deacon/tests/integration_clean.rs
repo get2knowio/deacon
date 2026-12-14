@@ -46,6 +46,42 @@ fn dry_run_reports_cache_without_deleting() {
 }
 
 #[test]
+fn dry_run_with_empty_home_creates_no_cache_or_audit() {
+    // Progress init used to mkdir `~/.deacon/cache` and write `audit.jsonl`
+    // before clean ran — a dry-run must leave an empty home untouched.
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path().join("empty-home");
+    fs::create_dir_all(&home).unwrap();
+    let user_data = home.join(".deacon");
+
+    deacon()
+        .env("HOME", &home)
+        .env_remove("DEACON_CACHE_DIR")
+        .env_remove("XDG_DATA_HOME")
+        .args([
+            "--user-data-folder",
+            user_data.to_str().unwrap(),
+            "clean",
+            "--dry-run",
+            "--cache",
+            "--output",
+            "json",
+        ])
+        .assert()
+        .success();
+
+    assert!(
+        !user_data.exists(),
+        "clean --dry-run must not create {}",
+        user_data.display()
+    );
+    assert!(
+        !home.join(".deacon").join("cache").exists(),
+        "clean --dry-run must not create a cache under HOME"
+    );
+}
+
+#[test]
 fn deletes_owned_cache_and_refuses_to_touch_foreign_files() {
     let tmp = TempDir::new().unwrap();
     let user_data = tmp.path().join("user-data");

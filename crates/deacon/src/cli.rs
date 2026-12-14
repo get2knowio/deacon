@@ -1630,11 +1630,19 @@ impl Cli {
             self.publish_secrets_for_redaction(secret_registry);
         }
 
-        // Initialize progress tracking
+        // Initialize progress tracking.
+        //
+        // `clean` never emits progress events, and creating a tracker always
+        // materializes `{user-data}/cache/audit.jsonl` via `get_cache_dir`.
+        // Skip init entirely so `clean --dry-run` cannot create the state it
+        // is supposed to only report.
         let progress_format: deacon_core::progress::ProgressFormat = self.progress.clone().into();
+        let skip_progress = matches!(self.command, Some(Commands::Clean { .. }));
 
         // Prefer spinner emitter in eligible sessions; otherwise fall back to core helper
-        let progress_tracker = if spinner_eligible {
+        let progress_tracker = if skip_progress {
+            None
+        } else if spinner_eligible {
             // Build a tracker with SpinnerEmitter
             use deacon_core::progress::ProgressTracker;
             use deacon_core::progress::get_cache_dir;

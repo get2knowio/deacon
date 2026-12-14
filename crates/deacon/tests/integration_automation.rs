@@ -138,6 +138,36 @@ fn build_json_failure_is_one_document() {
 }
 
 #[test]
+fn build_json_with_progress_json_keeps_single_stdout_document() {
+    // `--progress json` without `--progress-file` must not interleave
+    // progress events onto stdout when a JSON result document is expected.
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path().join("ws");
+    let config_dir = workspace.join(".devcontainer");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("devcontainer.json"), "{ not json").unwrap();
+    let cache = tmp.path().join("cache");
+
+    let output = deacon()
+        .env("DEACON_CACHE_DIR", &cache)
+        .args(["--workspace-folder"])
+        .arg(&workspace)
+        .args([
+            "--docker-path",
+            NO_RUNTIME,
+            "--progress",
+            "json",
+            "build",
+            "--output-format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_single_error_json(&output.stdout);
+}
+
+#[test]
 fn down_json_success_and_failure_shapes() {
     let tmp = TempDir::new().unwrap();
     let workspace = tmp.path().join("empty-ws");
