@@ -134,10 +134,11 @@ US1 alone delivers the urgent security CI fix. US2/US3 complete the batch accept
 
 ## Deferred Work
 
-- [ ] T028 [Deferral] Staged-release redesign (draft releases, atomic asset publish, no checksum clobber, Pages/tap coordination) per research.md Decision 7 and vision tasks 12 / batch 04
+- [X] T028 [Deferral] Staged-release redesign (draft releases, atomic asset publish, no checksum clobber, Pages/tap coordination) per research.md Decision 7 and vision tasks 12 / batch 04
   - **Decision**: Decision 7 — this batch only adds the minimal `cargo deny` release-verify hook
   - **Rationale**: Full release-integrity plumbing is owned by batch 04; landing it here would expand scope past G01 remediation
   - **Acceptance**: `release.yml` stages draft → complete assets/SBOMs/attestations → publish; no clobber of published assets; coordinated Pages/tap updates
+  - **Delivered** by spec `021-release-integrity` ([#815](https://github.com/get2knowio/deacon/pull/815), merge `7f411c8`): `release.yml` runs `create-release` (draft) → `build` / `checksums` / `provenance` → `validate-release` → `promote-release`, uploads go through `scripts/release/upload-immutable.sh`, and `deploy-pages` needs `promote-release`. The Homebrew formula is prepared, not merged (ledger task 23). A live draft → promote of a new tag is NOT RUN (owner-gated; spec 021 T039)
 
 - [ ] T029 [Deferral] Add MSRV locked check and clippy `--all-features` to `release.yml` `verify` (plan.md Phase C / Decision 7 residual)
   - **Decision**: Decision 7 deferred the non-deny verify gaps; `ci.yml` already covers MSRV and full-features clippy on PRs

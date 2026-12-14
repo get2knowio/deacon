@@ -85,6 +85,17 @@ description: "Task list for 019-workspace-trust-secrets"
 
 ## Deferred Work
 
-- [ ] T027 [Deferral] Interactive trust prompt (`Prompt` policy) — out of scope; remains deny-equivalent
-- [ ] T028 [Deferral] Full MITM disposable-proxy e2e / Docker credential helper implementation — NOT RUN unless environment already supports; track under task 20
-- [ ] T029 [Deferral] Defense-in-depth trust check inside `execute_host_lifecycle_phase` — optional follow-up
+- [ ] T027 [Deferral] Interactive trust prompt (`Prompt` policy) — out of scope; remains deny-equivalent (research.md Decision 8)
+  - **Decision**: Decision 8 — no interactive prompt in this batch; the default stays allowlist-or-deny
+  - **Rationale**: spec.md Assumptions ("Interactive trust prompts remain out of scope") and FR-005 (no trust-on-prompt-without-flag); "Verified non-goals" in research.md
+  - **Acceptance**: a `Prompt` policy that asks only on a TTY, never when `DEACON_NO_PROMPT=1` or non-interactive (spec.md US1 scenario 4), with `integration_trust` cases for accept, decline and non-TTY deny
+
+- [ ] T028 [Deferral] Full MITM disposable-proxy e2e / Docker credential helper implementation — NOT RUN unless environment already supports; track under task 20 (research.md Decision 5)
+  - **Decision**: Decision 5 — record NOT RUN for full MITM / private-registry + proxy e2e when the environment lacks fixtures; credential helpers are not implemented (doc-fixed, not built)
+  - **Rationale**: not run in this environment (no disposable proxy, no private registry, no helper binaries); ledger task 20 owns the qualification
+  - **Acceptance**: an e2e run through a disposable TLS-intercepting proxy and an authenticated private registry with no secret in host logs or stdout JSON, recorded on ledger task 20; credential helpers either implemented with tests or kept documented as unsupported in `docs/REGISTRY_AUTH.md`. Partial progress: #827 (`30d0579`, fixes #821) sends configured username/password to the Bearer token service, covered by five hermetic wiremock tests in `crates/core/src/oci/client.rs`; the live private-registry run is still NOT RUN
+
+- [ ] T029 [Deferral] Defense-in-depth trust check inside `execute_host_lifecycle_phase` — optional follow-up (research.md Decision 8)
+  - **Decision**: Decision 8 — keep the gate at the call site (`execute_initialize_command` → `enforce_host_trust`); no second check inside the phase executor this batch
+  - **Rationale**: the T012 audit found `initializeCommand` is the only workspace-sourced host shell and both `up` paths gate it at that call site; an inner check is defense in depth, not a missing gate
+  - **Acceptance**: `execute_host_lifecycle_phase` (`crates/core/src/container_lifecycle.rs`) refuses a workspace-sourced command without a `Trusted` decision, with a unit test calling it directly, and the FR-020a owner-profile exemption still passes

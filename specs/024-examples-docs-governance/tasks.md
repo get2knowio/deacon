@@ -143,8 +143,27 @@ description: "Task list for 024-examples-docs-governance"
 
 ## Deferred Work
 
-- Full product-site expansion (task 35 / batch 08).
-- Mass SHA-pin of every GitHub Action unless done opportunistically (record debt).
-- History rewrite / secret rotation (owner only).
-- Closing GitHub issues (Paul — agent 403).
-- Packaged release-archive canary matrix if candidate-binary-only in this env (LEDGER NOT-RUN).
+- [ ] T036 [Deferral] Full product-site expansion (task 35 / batch 08) (research.md Decision 6)
+  - **Decision**: Decision 6 — fix stale version/RC claims in `scripts/pages/index.html` only
+  - **Rationale**: site expansion is task 35, owned by batch 08 (spec out of scope)
+  - **Acceptance**: ledger task 35 executed (release-specific install, compatibility, migration and docs pages) and gate G11 re-measured
+
+- [ ] T037 [Deferral] SHA-pin every GitHub Action (research.md Decision 7)
+  - **Decision**: Decision 7 — inventory the tag pins as debt; no mass rewrite in this batch
+  - **Rationale**: recorded as `fail` in `docs/readiness/GOVERNANCE.md` (88 `uses:` references, 0 SHA pins); `dtolnay/rust-toolchain@1.95` is the MSRV pin and is handled separately
+  - **Acceptance**: every third-party `uses:` pinned to a 40-character SHA with its tag in a comment, Dependabot still updating them, and the GOVERNANCE.md row re-measured
+
+- [ ] T038 [Deferral] History rewrite / secret rotation (owner only) (research.md Decision 8)
+  - **Decision**: Decision 8 — untrack clutter with `git rm --cached`; no `filter-repo`; confirmed secrets go to the owner privately
+  - **Rationale**: the audit found no confirmed secret (`docs/readiness/TRACKED_CONTENT_AUDIT.md`); rewriting public history is an owner decision
+  - **Acceptance**: only if a secret is confirmed: owner-run rotation and, if the owner chooses, a history rewrite, recorded in TRACKED_CONTENT_AUDIT.md
+
+- [ ] T039 [Deferral] Closing GitHub issues (research.md Decision 9)
+  - **Decision**: Decision 9 — draft evidence comments; the agent does not close issues
+  - **Rationale**: the agent token could not close issues (403); owner action
+  - **Acceptance**: #74 commented with the CANARY_STATUS evidence and closed or kept open by the owner; reconciliation of #791, #785, #723, #799, #480, #198, #186, #189–#194 tracked on [#829](https://github.com/get2knowio/deacon/issues/829)
+
+- [ ] T040 [Deferral] Packaged release-archive canary matrix (research.md Decision 2)
+  - **Decision**: Decision 2 — canaries run on `target/release/deacon`; packaged `v0.5.0` runs optional, NOT-RUN if skipped
+  - **Rationale**: not run in that environment for most Docker canaries (see ledger task 27)
+  - **Acceptance**: the Docker canaries re-run on a packaged release archive, with the archive digest recorded in `examples/CANARY_STATUS.md` and ledger task 27

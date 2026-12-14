@@ -115,10 +115,25 @@ description: "Task list for 023-cli-agent-polish"
 
 ## Deferred Work
 
-- [ ] T034 [Deferral] Windows auto-forward detach (#189) — out of scope unless approved
-- [ ] T035 [Deferral] Multiplex relay (#190), LAN bind (#191), UDP (#192), #194 surfaces
-- [ ] T036 [Deferral] Task 14 formal 1.0 stability promises / RC — batch 09; consume automation-output.md later
-- [ ] T037 [Deferral] Nested `settings set profiles.*` editor — Decision 3
+- [ ] T034 [Deferral] Windows auto-forward detach (#189) — out of scope unless approved (research.md Decision 5)
+  - **Decision**: Decision 5 — #189 deferred and kept open
+  - **Rationale**: the forwarder is Unix-only (README "Limits (v1)"); Windows detach was out of scope for this batch and NOT-RUN
+  - **Acceptance**: `up --auto-forward` on Windows detaches and reaps its forwarder, with a `windows-latest` test; [#189](https://github.com/get2knowio/deacon/issues/189) closed
+
+- [ ] T035 [Deferral] Multiplex relay (#190), LAN bind (#191), UDP (#192), #194 surfaces (research.md Decision 5)
+  - **Decision**: Decision 5 — each deferred and kept open; no new forwarder surface in 023
+  - **Rationale**: the batch prompt deferred UDP / LAN / multiplex / Windows unless approved; host listeners stay loopback-only (`host_listener_binds_loopback_only`) and TCP-only
+  - **Acceptance**: per issue, a design accepted by the owner (a security review first for #191's non-loopback bind) and tests for the new surface; until then the issues stay open
+
+- [ ] T036 [Deferral] Task 14 formal 1.0 stability promises / RC — batch 09; consume automation-output.md later (research.md Decision 1)
+  - **Decision**: Decision 1 — `contracts/automation-output.md` is an inventory, not a 1.0 promise; task 14 is not claimed
+  - **Rationale**: task 14 belongs to batch 01 (plan) / 09 (execution); G10 needed a concrete inventory now
+  - **Acceptance**: ledger task 14 executed: the promise covers commands, flags, JSON, exit codes, config and state, cites `automation-output.md`, and an RC is qualified with owner approval
+
+- [ ] T037 [Deferral] Nested `settings set profiles.*` editor (research.md Decision 3)
+  - **Decision**: Decision 3 — `get`/`set`/`reset` cover `hostCa`, `browser`, `mergeConfig`, `defaultProfile`; nested `profiles.<name>.*` is deferred
+  - **Rationale**: `list` already shows profiles; the batch kept to the keys #198 named; `set profiles…` fails with `NestedProfilesDeferred` and tells the user to edit the file
+  - **Acceptance**: `deacon settings set profiles.<name>.<key> <value>` validates and writes under the same lock + atomic rename, with `integration_settings` coverage, and the `NestedProfilesDeferred` error removed
 
 ---
 

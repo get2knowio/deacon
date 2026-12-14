@@ -113,9 +113,20 @@ description: "Task list for 022-cross-platform-qualification"
 
 ## Deferred Work
 
-- [ ] T030 [Deferral] Native macOS Intel / Windows ARM64 / SELinux host packaged-binary passes when hardware available — Acceptance: matrix cells flip from NOT-RUN to pass/fail with digests
-- [ ] T031 [Deferral] Full Remo provision/attach/resume e2e on a real host — Acceptance: REMO_DOWNSTREAM surfaces marked pass with host evidence; separate Remo PR if pin bump needed
-- [ ] T032 [Deferral] Windows Podman full support — Acceptance: required lane + remaining product gaps on #30, or an explicit owner deferral. #773 is closed (PR #781, in `v0.5.0`); that closure is not full support. The smoke workflow stays non-required.
+- [ ] T030 [Deferral] Native macOS Intel / Windows ARM64 / SELinux host packaged-binary passes when hardware available (research.md R2, R3)
+  - **Decision**: R3 — only a packaged release binary qualifies a cell; R2 places these platforms in the secondary / limited tiers
+  - **Rationale**: not run in that environment: Ubuntu 24.04.5 x86_64 with no macOS Intel, Windows ARM64 or SELinux host (ledger tasks 10, 26)
+  - **Acceptance**: matrix cells flip from NOT-RUN to pass/fail with digests
+
+- [ ] T031 [Deferral] Full Remo provision/attach/resume e2e on a real host (research.md R4)
+  - **Decision**: R4 — Remo spec `026-deacon-default-runtime` is the authority; Deacon records a downstream note and verifies flags against the pin
+  - **Rationale**: not run in that environment: no Remo host, no docker, no podman (ledger task 33)
+  - **Acceptance**: REMO_DOWNSTREAM surfaces marked pass with host evidence; separate Remo PR if pin bump needed
+
+- [ ] T032 [Deferral] Windows Podman full support (research.md R5)
+  - **Decision**: R5 — `windows-podman-smoke.yml` is non-required preview evidence; the #773/#774 closures do not make Windows Podman supported
+  - **Rationale**: the lane is cargo-built, image-only and non-required; remaining gaps live on #30
+  - **Acceptance**: required lane + remaining product gaps on #30, or an explicit owner deferral. #773 is closed (PR #781, in `v0.5.0`); that closure is not full support. The smoke workflow stays non-required.
 
 ## Dependencies (story order)
 
