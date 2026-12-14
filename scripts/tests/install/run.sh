@@ -658,6 +658,28 @@ if grep -n -E 'Unblock-File|com\.apple\.quarantine|xattr' "$ROOT/scripts/install
 fi
 ok "install.ps1 has no quarantine or mark-of-the-web strip"
 
+# The release gate must be at least as strict as PR CI: clippy with
+# --all-features and an MSRV `--locked` check on the pinned toolchain (spec 018
+# T029). The MSRV step names its toolchain with `+`, because rust-toolchain.toml
+# selects stable and outranks `rustup default`.
+python3 - "$ROOT/.github/workflows/release.yml" "$ROOT/Cargo.toml" <<'PY'
+import re, sys, yaml
+release = yaml.safe_load(open(sys.argv[1]))
+msrv = re.search(r'^rust-version\s*=\s*"([^"]+)"', open(sys.argv[2]).read(), re.M).group(1)
+steps = release["jobs"]["verify"]["steps"]
+runs = [str(s.get("run", "")) for s in steps]
+uses = [str(s.get("uses", "")) for s in steps]
+assert any("cargo clippy" in r and "--all-features" in r and "-D warnings" in r for r in runs), \
+    "release verify clippy lacks --all-features"
+assert f"dtolnay/rust-toolchain@{msrv}" in uses, f"release verify does not install MSRV {msrv}"
+msrv_step = next(s for s in steps if s.get("uses") == f"dtolnay/rust-toolchain@{msrv}")
+check = [r for r in runs if "cargo +" in r and " check " in r]
+assert check, "release verify has no explicit-toolchain cargo check"
+assert all(flag in check[0] for flag in ("--workspace", "--all-targets", "--all-features", "--locked")), check[0]
+assert msrv_step.get("id") and f"steps.{msrv_step['id']}.outputs.name" in check[0], check[0]
+PY
+ok "release verify runs clippy --all-features and an MSRV --locked check"
+
 echo "installer tests passed: $pass"
 
 bash "$ROOT/scripts/tests/release/test_release_scripts.sh"

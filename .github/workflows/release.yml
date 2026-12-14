@@ -39,6 +39,12 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.version || github.ref }}
+      # Pin to the declared MSRV (rust-version in [workspace.package]), exactly as
+      # ci.yml's MSRV job does, so a tag cannot ship code PR CI would reject. If
+      # this fails, fix the offending code or bump rust-version in lockstep.
+      - name: Install MSRV toolchain (1.95)
+        id: msrv
+        uses: dtolnay/rust-toolchain@1.95
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
       - name: Cache cargo registry
@@ -61,7 +67,12 @@ jobs:
       - name: Fmt check
         run: cargo fmt --all -- --check
       - name: Clippy (deny warnings)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      # `+<toolchain>` names the MSRV explicitly. The repository's rust-toolchain.toml
+      # selects `stable`, and a toolchain file outranks the `rustup default` the
+      # toolchain action sets, so a plain `cargo check` here would run on stable.
+      - name: Check on MSRV
+        run: cargo +${{ steps.msrv.outputs.name }} check --workspace --all-targets --all-features --locked
       - name: Unit tests (no Docker-dependent tests)
         run: cargo test --workspace --lib -- --test-threads=1
       - name: Install cargo-nextest
