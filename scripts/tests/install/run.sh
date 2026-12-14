@@ -399,17 +399,134 @@ expect_fail_install "require attestation wins over skip" "$SANDBOX_GH" "$fix" "$
 [[ -s "$GH_LOG" ]]
 [[ ! -e "$dest/deacon" ]]
 
-# No-TTY overwrite refusal, exercised on the function the installer calls.
-have_tty() { return 1; }
-set +e
-overwrite_out=$(confirm_overwrite "deacon 0.0.1" 2>&1)
-overwrite_ec=$?
-set -e
-[[ "$overwrite_ec" -ne 0 ]]
-printf '%s' "$overwrite_out" | grep -q 'DEACON_FORCE=true'
-ok "no terminal refuses overwrite without DEACON_FORCE"
-DEACON_FORCE=true confirm_overwrite "deacon 0.0.1"
-ok "DEACON_FORCE skips the overwrite prompt"
+# Overwrite confirmation, exercised through the REAL terminal check. Never stub
+# have_tty here: a stub is what let `[[ -r /dev/tty ]]` (true whenever the device
+# node exists, controlling terminal or not) ship. The installer runs in a new
+# session, so it has no controlling terminal exactly like a CI job or `docker run`.
+run_detached() {
+  # run_detached <path> <fix> <dest> -- installer in a new session with no ctty.
+  local path_dir="$1" fix="$2" dest="$3"
+  set +e
+  if command -v setsid >/dev/null 2>&1; then
+    setsid -w env PATH="$path_dir" DEACON_FIXTURE_ROOT="$fix" DEACON_INSTALL_DIR="$dest" \
+      DEACON_NO_MODIFY_PATH=true "$BASH" "$INSTALL" </dev/null >"$dest/stdout" 2>"$dest/stderr"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
+      env PATH="$path_dir" DEACON_FIXTURE_ROOT="$fix" DEACON_INSTALL_DIR="$dest" \
+      DEACON_NO_MODIFY_PATH=true "$BASH" "$INSTALL" </dev/null >"$dest/stdout" 2>"$dest/stderr"
+  else
+    echo "FAIL: neither setsid nor python3 is available to detach the installer from its terminal" >&2
+    exit 1
+  fi
+  INSTALL_EC=$?
+  set -e
+}
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_archive "$fix/assets" v0.0.2 "deacon 0.0.2"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1
+expect_ok_install "baseline install before overwrite checks" "$SANDBOX_HASH" "$fix" "$dest"
+export DEACON_VERSION=v0.0.2
+run_detached "$SANDBOX_HASH" "$fix" "$dest"
+if [[ "$INSTALL_EC" -eq 0 ]]; then
+  echo "FAIL: overwrite with no controlling terminal exited 0" >&2
+  cat "$dest/stderr" >&2 || true
+  exit 1
+fi
+[[ "$("$dest/deacon" --version)" == "deacon 0.0.1" ]]
+grep -q 'DEACON_FORCE=true' "$dest/stderr"
+if grep -q 'Installation cancelled' "$dest/stdout" "$dest/stderr"; then
+  echo "FAIL: no-terminal refusal was reported as a user cancellation" >&2
+  exit 1
+fi
+ok "no controlling terminal refuses overwrite non-zero and keeps the old binary"
+
+export DEACON_FORCE=true
+run_detached "$SANDBOX_HASH" "$fix" "$dest"
+[[ "$INSTALL_EC" -eq 0 ]]
+[[ "$("$dest/deacon" --version)" == "deacon 0.0.2" ]]
+ok "DEACON_FORCE overwrites with no controlling terminal"
+unset DEACON_FORCE
+
+# With a real terminal: answer through a pseudo-terminal that becomes the
+# installer's controlling terminal. "n" is the user's choice (exit 0, binary kept);
+# end-of-input with no answer is NOT a "no" and must fail non-zero.
+if command -v python3 >/dev/null 2>&1; then
+  PY3=$(command -v python3)
+  PTY_DRIVER=$(mktemp)
+  cat >"$PTY_DRIVER" <<'PY'
+import fcntl, os, subprocess, sys, termios, time
+answer = sys.argv[1].encode().decode("unicode_escape").encode()
+cmd = sys.argv[2:]
+master, slave = os.openpty()
+def become_session_leader():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, preexec_fn=become_session_leader,
+                        pass_fds=(slave,))
+os.close(slave)
+seen = b""
+deadline = time.time() + 30
+while b"[y/N]" not in seen and time.time() < deadline and proc.poll() is None:
+    try:
+        seen += os.read(master, 4096)
+    except OSError:
+        break
+os.write(master, answer)
+try:
+    code = proc.wait(timeout=30)
+except subprocess.TimeoutExpired:
+    proc.kill()
+    print("installer hung at the overwrite prompt", file=sys.stderr)
+    sys.exit(97)
+sys.exit(code)
+PY
+  run_with_answer() {
+    local answer="$1" dest="$2"
+    set +e
+    PATH="$SANDBOX_HASH" DEACON_FIXTURE_ROOT="$fix" DEACON_INSTALL_DIR="$dest" \
+      DEACON_NO_MODIFY_PATH=true "$PY3" "$PTY_DRIVER" "$answer" "$BASH" "$INSTALL" \
+      >"$dest/stdout" 2>"$dest/stderr"
+    INSTALL_EC=$?
+    set -e
+  }
+
+  reset_env
+  fix=$(new_root)
+  mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+  mk_archive "$fix/assets" v0.0.2 "deacon 0.0.2"
+  dest=$(mktemp -d)
+  export DEACON_VERSION=v0.0.1
+  expect_ok_install "baseline install before terminal answers" "$SANDBOX_HASH" "$fix" "$dest"
+  export DEACON_VERSION=v0.0.2
+
+  run_with_answer 'n\n' "$dest"
+  [[ "$INSTALL_EC" -eq 0 ]]
+  [[ "$("$dest/deacon" --version)" == "deacon 0.0.1" ]]
+  grep -q 'Installation cancelled' "$dest/stdout"
+  ok "answering n at the terminal cancels and keeps the old binary"
+
+  run_with_answer '\x04' "$dest"
+  if [[ "$INSTALL_EC" -eq 0 ]]; then
+    echo "FAIL: end of input at the overwrite prompt exited 0" >&2
+    cat "$dest/stderr" >&2 || true
+    exit 1
+  fi
+  [[ "$("$dest/deacon" --version)" == "deacon 0.0.1" ]]
+  grep -q 'No answer was read' "$dest/stderr"
+  ok "end of input with no answer fails non-zero, not as a cancellation"
+
+  run_with_answer 'y\n' "$dest"
+  [[ "$INSTALL_EC" -eq 0 ]]
+  [[ "$("$dest/deacon" --version)" == "deacon 0.0.2" ]]
+  ok "answering y at the terminal overwrites"
+  rm -f "$PTY_DRIVER"
+else
+  echo "NOT RUN: python3 is not installed; terminal-answer overwrite cases were not run on this host"
+fi
 
 reset_env
 linkdest=$(mktemp -d)

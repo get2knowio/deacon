@@ -85,8 +85,12 @@ has_cmd() {
     command -v "$1" >/dev/null 2>&1
 }
 
+# True only when a controlling terminal can actually be opened. `[[ -r /dev/tty ]]`
+# is not that test: the device node exists and is readable on every Unix system,
+# including a CI job or `docker run` with no controlling terminal, where opening it
+# fails with ENXIO. Opening it in a subshell is the real check.
 have_tty() {
-    [[ -r /dev/tty ]]
+    ( : </dev/tty ) 2>/dev/null
 }
 
 # Detect the operating system
@@ -662,8 +666,20 @@ confirm_overwrite() {
     if have_tty; then
         # When invoked via `curl ... | bash`, stdin is the pipe, not the
         # keyboard. Read from the controlling terminal instead.
-        echo -n "Do you want to overwrite? [y/N] " >/dev/tty
-        read -r response </dev/tty || response=""
+        # A prompt that cannot be shown, or a read that ends without an answer
+        # (EOF, the terminal went away), is not the user saying "no": refuse
+        # with a non-zero exit so an unattended upgrade never reports success
+        # while the previous version stays installed.
+        if ! { printf 'Do you want to overwrite? [y/N] ' >/dev/tty; } 2>/dev/null; then
+            error "Deacon is already installed ($existing_version) and the terminal could not be written to confirm overwrite."
+            error "Re-run with DEACON_FORCE=true to overwrite non-interactively."
+            return 1
+        fi
+        if ! { read -r response </dev/tty; } 2>/dev/null && [[ -z "$response" ]]; then
+            error "No answer was read from the terminal; not overwriting $existing_version."
+            error "Re-run with DEACON_FORCE=true to overwrite non-interactively."
+            return 1
+        fi
         if [[ ! "$response" =~ ^[Yy]$ ]]; then
             info "Installation cancelled"
             exit 0
