@@ -4,68 +4,50 @@ This example demonstrates using the `--forward-port` CLI flag to forward ports f
 
 ## Overview
 
-The devcontainer configuration defines port attributes for port 80 (nginx), but doesn't include it in `forwardPorts`. Instead, we use the CLI flag to forward ports dynamically.
+The devcontainer configuration (`.devcontainer/devcontainer.json`, a discovery location, so no `--config` is needed) defines port attributes for port 80 (nginx), but does not put it in `forwardPorts`. `overrideCommand` is `false` so the image's own nginx actually runs. Inside this repository, add `--mount-workspace-git-root false`.
+
+`--forward-port` adds to the effective `forwardPorts`. Those entries are forwarding **hints**: `up` does not publish them with `docker run -p` (only `appPort` is published). To reach the port from the host, add `--auto-forward`, which starts a detached user-space forwarder that picks a free loopback port and is torn down by `down`. `exec.sh` asserts both: the merged `forwardPorts`, and an HTTP 200 from the forwarded port. It binds no fixed host port, so nothing can collide with it.
 
 ## Usage
 
 ### Forward a single port
 
-Forward port 8080 from container to host:
-
 ```bash
-deacon up --workspace-folder . --forward-port 8080
+deacon up --workspace-folder . --mount-workspace-git-root false --forward-port 8080 --include-configuration
 ```
 
 ### Forward multiple ports
 
-Forward multiple ports by repeating the flag:
-
 ```bash
-deacon up --workspace-folder . --forward-port 8080 --forward-port 3000
+deacon up --workspace-folder . --mount-workspace-git-root false --forward-port 8080 --forward-port 3000 --include-configuration
 ```
 
-### Map host port to different container port
-
-Forward host port 8080 to container port 80:
+### Host:container form
 
 ```bash
-deacon up --workspace-folder . --forward-port 8080:80
+deacon up --workspace-folder . --mount-workspace-git-root false --forward-port 8080:80 --include-configuration
 ```
 
-### Combine with config ports
+The result's `configuration.forwardPorts` shows `["8080:80"]`. If the config also has `forwardPorts`, CLI ports are appended.
 
-If the devcontainer.json has `forwardPorts` defined, CLI ports are merged:
+### Reach the port from the host
 
 ```bash
-# This would forward both 80 (from config) and 8080 (from CLI)
-deacon up --workspace-folder . --forward-port 8080
+deacon up --workspace-folder . --mount-workspace-git-root false --auto-forward --forward-port 80
+# the forwarder logs "Forwarding container 80 -> http://127.0.0.1:<port>" under the user data folder
+deacon down --workspace-folder . --remove
 ```
 
-### View port events
+### Port events
 
-Use `--ports-events` to see port forwarding events:
-
-```bash
-deacon up --workspace-folder . --forward-port 8080:80 --ports-events
-```
-
-This will emit `PORT_EVENT:` lines with JSON data about forwarded ports.
+`--ports-events` prints `PORT_EVENT:` lines for ports Docker has mapped or the configuration declares. A single container created without `-p` has no mapped ports, so this example emits none; see [../../compose/port-events](../../compose/port-events/), which asserts one. The forwarder writes its own `PORT_EVENT:` line to its log.
 
 ## Port Event Format
 
-Port events are emitted to stdout with the prefix `PORT_EVENT:` followed by JSON:
+Port events are a `PORT_EVENT:` prefix followed by JSON:
 
 ```json
-{
-  "port": 8080,
-  "protocol": "tcp",
-  "label": "Nginx Web Server",
-  "onAutoForward": "notify",
-  "autoForwarded": true,
-  "localPort": 8080,
-  "hostIp": "0.0.0.0",
-  "description": "Main web server port"
-}
+{"port":80,"protocol":null,"label":"Nginx Web Server","onAutoForward":"notify","autoForwarded":true,"localPort":1024,"hostIp":"127.0.0.1","description":null}
 ```
 
 ## Benefits of CLI Port Forwarding
@@ -73,7 +55,6 @@ Port events are emitted to stdout with the prefix `PORT_EVENT:` followed by JSON
 1. **Dynamic Configuration**: Forward ports without modifying devcontainer.json
 2. **Environment-Specific**: Different port mappings for different environments
 3. **Temporary Testing**: Test port configurations without committing changes
-4. **Conflict Resolution**: Map to different host ports when default ports are in use
 
 ## See Also
 

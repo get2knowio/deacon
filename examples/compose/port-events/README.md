@@ -26,87 +26,43 @@ This example aligns with:
 
 ## Usage
 
-### Start the service and capture port events
+`shutdownAction` is `stopCompose`, so a plain `down` only stops containers; `--remove` deletes them. Inside this repository, pass `--mount-workspace-git-root false`. The config lives at `.devcontainer/devcontainer.json`, a discovery location, so no `--config` is needed. Host port 8080 must be free.
 
 ```sh
 cd examples/compose/port-events
-deacon up --ports-events
+deacon up --workspace-folder . --mount-workspace-git-root false --ports-events
+deacon down --workspace-folder . --remove --volumes
 ```
 
-When `--ports-events` is specified, deacon will emit PORT_EVENT messages to stdout in this format:
-```
-PORT_EVENT: {"port":8080,"protocol":"tcp","hostPort":8080,"label":"Web Server","onAutoForward":"notify"}
-```
+`--ports-events` prints one `PORT_EVENT:` line per forwarded port on stdout, before the JSON result, and `up` returns. `exec.sh` asserts that line. Its shape:
 
-### Capture and parse port events
-
-Capture port events to a file for processing:
-```sh
-deacon up --ports-events 2>&1 | tee output.log
-grep "PORT_EVENT:" output.log | sed 's/PORT_EVENT: //' | jq .
+```
+PORT_EVENT: {"port":8080,"protocol":null,"label":"Web Server","onAutoForward":"notify","autoForwarded":true,"localPort":8080,"hostIp":"0.0.0.0",...}
 ```
 
-This will extract and pretty-print the JSON port event data.
-
-### Verify the port is accessible
-
-Once the service is running, test the exposed port:
-```sh
-curl http://localhost:8080
-```
-
-You should see: `Hello from port 8080`
-
-### View port configuration
-
-Check the resolved port configuration:
-```sh
-deacon read-configuration --config devcontainer.json | jq '.forwardPorts, .portsAttributes'
-```
-
-### Execute commands in the service
-
-Run commands in the web service:
-```sh
-deacon exec sh -c 'echo "Server running on port $PORT"'
-```
-
-### Stop the service
+Resolved port fields, without a daemon:
 
 ```sh
-deacon down
+deacon read-configuration --workspace-folder .
 ```
 
 ## Port Event Format
 
-Port events are emitted as JSON with the following structure:
+Port events are emitted as JSON with these fields (unset ones are `null`):
 ```json
-{
-  "port": 8080,
-  "protocol": "tcp",
-  "hostPort": 8080,
-  "label": "Web Server",
-  "onAutoForward": "notify"
-}
+{"port":8080,"protocol":null,"label":"Web Server","onAutoForward":"notify","autoForwarded":true,"localPort":8080,"hostIp":"0.0.0.0","description":null,"openPreview":null,"requireLocalPort":null,"elevateIfNeeded":null}
 ```
-
-Fields:
-- **port**: The container port being forwarded
-- **protocol**: Network protocol (typically "tcp")
-- **hostPort**: The host port mapped to the container port
-- **label**: Human-readable label from portsAttributes
-- **onAutoForward**: Auto-forward behavior (notify, openBrowser, silent, etc.)
 
 ## Files
 
-- **docker-compose.yml**: Defines a web service with port 8080 exposed
-- **devcontainer.json**: DevContainer configuration with forwardPorts and portsAttributes
+- **.devcontainer/docker-compose.yml**: Defines a web service with port 8080 exposed
+- **.devcontainer/devcontainer.json**: DevContainer configuration with forwardPorts and portsAttributes
 - **README.md**: This file
 
 ## Notes
 
 - The `web` service uses Alpine Linux with `nc` (netcat) to simulate a simple HTTP server
 - Port 8080 is both exposed in docker-compose.yml and configured in forwardPorts
-- Port events are only emitted when using the `--ports-events` flag with `deacon up`
+- Port events are only emitted when using the `--ports-events` flag with `deacon up` (it returns; it does not stream)
 - The example uses minimal images (alpine) that should be available offline after first pull
 - Port attributes like "label" and "onAutoForward" provide metadata for IDE/tooling integration

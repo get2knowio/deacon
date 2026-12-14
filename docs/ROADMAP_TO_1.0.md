@@ -3,7 +3,7 @@
 **Prepared:** 2026-05-25
 **Reconciled against the code:** 2026-10-27 (`main` at `8e3895c`). Items that have since landed are struck through or marked **done** in place; the rest of the body is the May 2026 analysis. For behavior-level status the authority is [`parity/SPEC_STATUS.md`](../parity/SPEC_STATUS.md), not this document.
 **Scope:** Consumer-side devcontainer CLI in Rust. Feature/template *authoring* remains permanently out of scope (per Constitution v1.13.0 §2).
-**Inputs:** Codebase audit, upstream `@devcontainers/cli` (HEAD ≈ v0.87.0, May 2026), `containers.dev` spec (HEAD `c95ffee`, May 2026), Rust ecosystem scan (May 2026).
+**Inputs:** Codebase audit, upstream `@devcontainers/cli` (HEAD ≈ v0.87.0, May 2026 — historical; the live oracle pin is `0.92.0` in `parity/oracle.json`), `containers.dev` spec (HEAD `c95ffee`, May 2026), Rust ecosystem scan (May 2026). This roadmap is design history, not release-gate evidence.
 
 ---
 
@@ -111,7 +111,7 @@ As of spec 020, `--help` lists every flag below, including `--omit-paths`:
 - ~~`--update-remote-user-uid-default {never|on|off}` and `--default-user-env-probe {none|loginInteractiveShell|interactiveShell|loginShell}`~~ — both accepted; `--default-user-env-probe` defaults to `loginInteractiveShell`.
 
 ### D. Podman parity
-**Decided: supported.** A required CI lane (`ci.yml`) runs the integration suite against rootless Podman, and deacon handles the items below behind `CliRuntime::is_podman()`. The remaining gaps are GPU passthrough and an unverified Windows + Podman combination (#239), tracked on #30; see the README's Known limitations. The May 2026 analysis follows.
+**Allowed-now: Unverified.** Linux rootless Podman is an intended primary runtime in [docs/readiness/SUPPORT_TIERS.md](readiness/SUPPORT_TIERS.md). A required CI lane (`ci.yml`) runs the integration suite against it with a cargo-built binary, and deacon handles the items below behind `CliRuntime::is_podman()`. That lane is not a packaged-binary qualification, so this file does not call Podman supported. GPU passthrough is unsupported. Windows + Podman is preview. The May 2026 analysis follows.
 
 The constitution listed Podman as "in development." Upstream made Podman a first-class peer over the last year:
 - `label=disable` SELinux mount option instead of `:z` for rootless ([PR #1045](https://github.com/devcontainers/cli/pull/1045), v0.80.0).
@@ -119,7 +119,7 @@ The constitution listed Podman as "in development." Upstream made Podman a first
 - Omit `--userns=keep-id` for root user.
 - Rootless Docker support landed 2026-03.
 
-Decide for 1.0: **Either** ship Podman as supported (and own the parity items above) **or** mark it explicitly experimental in `--help` and docs. The current "in development" middle ground is the worst of both.
+The 1.0 wording is the Allowed-now column in `SUPPORT_TIERS.md`, not a separate "supported" decision here.
 
 ### E. Open bug already filed
 **Closed.** Issue #1 is resolved: Features install during the image build for Dockerfile, image-reference and Compose configurations, on both `up` and `build`. The original note follows.
@@ -178,7 +178,9 @@ Constitution principle 9 mandates "Executable & Self-Verifying Examples" (every 
 
 Per-canary run status is in `examples/CANARY_STATUS.md`.
 
-**Action:** Either complete each example or delete the directory. Half-finished example dirs in `examples/` violate "no half-finished implementations" (system instructions).
+**Progress (2026-12-14, spec 024):** the same 24 directories were dispositioned in `docs/readiness/EXAMPLE_INVENTORY.md`. Consumer demos gained `exec.sh`. The configuration, container-lifecycle, `features/parallel-install-demo`, `features/cache-reuse-hint` and `registry/authentication` fixtures were deleted. The two template directories carry no `exec.sh` of their own (it would be copied into users' projects); `template-management/templates-apply` covers them. This roadmap is not the gate; `docs/readiness/LEDGER.md` task 27 is.
+
+**Action:** Complete each example or delete the directory. Half-finished example dirs must not be kept without `exec.sh`.
 
 ### Missing release artifacts
 All four have been addressed since May 2026:
@@ -224,7 +226,7 @@ implementation (`@devcontainers/cli`).
 10. ~~**Add `cargo-audit` + `cargo-deny` to CI**.~~ **Done**: `cargo deny check` in `ci.yml`.
 11. ~~**Resolve `run-user-commands` container-selection wiring** (`run_user_commands.rs:32,36`).~~ **Done**: `--container-id` / `--id-label`, with the configuration read from the container's metadata label.
 12. ~~**Resolve `read-configuration` from-running-container path**.~~ **Done** — `read-configuration` accepts `--container-id`/`--id-label`, resolves the container, and reads the `devcontainer.metadata` label (`getImageMetadataFromContainer` parity).
-13. ~~**Pick a Podman story**: either ship supported (own the items in §3.D) or explicitly mark experimental in help text + docs.~~ **Done**: supported, with a required CI lane (§3.D). Follow-ups are on #30.
+13. ~~**Pick a Podman story**: either ship supported (own the items in §3.D) or explicitly mark experimental in help text + docs.~~ **Done as a tier, not a support claim**: intended primary, Allowed-now Unverified (§3.D, `SUPPORT_TIERS.md`). Follow-ups are on #30.
 14. ~~**Add `CHANGELOG.md`** and start filling it (1.0.0-rc.1, 1.0.0-rc.2, … entries).~~ **Done**: `CHANGELOG.md` exists.
 
 ### Tier 2 — Strongly recommended
@@ -279,7 +281,7 @@ If the punchlist sequences well, a possible cadence:
 ## 8. Risks & Open Questions
 
 - **Lockfile semantics** (Tier 1 #4): the upstream graduation in v0.87.0 changed default behavior — existing Deacon users may be surprised by automatic `.devcontainer-lock.json` writes. Consider a one-time deprecation notice or opt-in flag for the 1.0-rc cycle.
-- **Podman commitment** (*resolved: supported*, §3.D): if we ship 1.0 with Podman marked supported, we own the bug surface (rootless, `userns`, SELinux). If we mark experimental, we leave a chunk of the dev-on-Linux market underserved. This is a product call, not an engineering one.
+- **Podman commitment** (Allowed-now Unverified; intended tier is primary, §3.D and `SUPPORT_TIERS.md`): a future qualifying pass would own the rootless, `userns`, and SELinux surface. Calling the combination supported before that pass contradicts the matrix.
 - **`doctor` subcommand**: not in upstream CLI. We should decide whether this is a stable contract in 1.0 or whether we mark it `--unstable`. If stable, document its contract in the CLI `--help` and README (it is a deacon-specific extension, so the official spec doesn't cover it).
 - **`down` subcommand**: same — Deacon-original, no upstream contract to follow. Document the schema clearly so it's stable.
 - ~~**Issue #1 root cause**~~ (*resolved*: issue #1 closed): needs investigation before we can scope a fix. May touch `up/compose` install-into-build-shape work (already merged for compose; verify Dockerfile path).

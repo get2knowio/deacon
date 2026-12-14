@@ -1,8 +1,0 @@
-{
-	"name": "Parallel Installation Demo",
-	"image": "mcr.microsoft.com/devcontainers/base:alpine",
-	"features": {
-		"./.devcontainer/independent-1": {},
-		"./.devcontainer/independent-2": {}
-	}
-}

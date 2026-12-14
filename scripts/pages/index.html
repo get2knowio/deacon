@@ -20,11 +20,12 @@
   <pre><code>curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash</code></pre>
 
   <h2>Install Options</h2>
-  <pre><code># Install the latest pre-release
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
-
-# Install a specific published version
+  <p>The quick install above is the latest stable release (<code>v0.5.0</code> as of the current stable tag). Pre-release installs are optional.</p>
+  <pre><code># Install a specific stable version
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.5.0 bash
+
+# Optional: install the latest release, including pre-releases
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
 
 # Install to a custom directory
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_INSTALL_DIR=~/.local/bin bash

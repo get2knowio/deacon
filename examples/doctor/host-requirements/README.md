@@ -35,6 +35,9 @@ These requirements are checked against actual system resources. The doctor comma
 
 ## Run
 
+The config lives at `.devcontainer/devcontainer.json` (a discovery location), so no `--config` is needed.
+
+
 ### Text Mode (Human-Readable)
 
 Run the doctor command to see a formatted diagnostic report:

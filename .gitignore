@@ -62,6 +62,14 @@ artifacts/nextest/full-timing.json
 /.devcontainer-state
 /.deacon
 
+# Generated coverage report (CI writes coverage/lcov.info and uploads it).
+/coverage/
+
+# Local agent plans, checkpoints, runway, and the workspace pointer.
+# Audited in spec 024; not product source.
+.maverick/
+.maverick-workspace.json
+
 # DevContainer runtime artifacts. As of #280 deacon writes lifecycle markers,
 # the build cache, feature entrypoint wrappers, and the transient build context
 # to the host user-data folder (~/.deacon/), NOT the project. These patterns are

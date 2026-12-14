@@ -996,6 +996,7 @@ RUST_LOG=debug cargo run -- up --container-data-folder /tmp/cache
 
 ## Recent Changes
 
+- 024-examples-docs-governance: example inventory and canary dispositions, doc pins (MSRV 1.95, stable `v0.5.0`, oracle `0.92.0`), `docs/MIGRATION.md`, clap-generated `docs/CLI_REFERENCE.md` (`make docs-cli-reference`), Hangar governance evidence, tracked-content audit (readiness tasks 27–31). Docker canaries in that session were NOT-RUN (no daemon).
 - 023-cli-agent-polish: `deacon settings` and `deacon clean`; `down --output json`; doctor runtime/context/socket/BuildKit/Compose probes. Task 14 (1.0 stability promises) is not closed.
 - **Replaced the conformance machinery with a differential parity suite.** Deleted the
   `deacon-conformance` crate and the discovery / drift / canary / coverage / certification

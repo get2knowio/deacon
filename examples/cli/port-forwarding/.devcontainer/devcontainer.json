@@ -1,0 +1,14 @@
+{
+  "name": "CLI Port Forwarding Example",
+  "image": "nginx:1.27-alpine",
+  "overrideCommand": false,
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+  "portsAttributes": {
+    "80": {
+      "label": "Nginx Web Server",
+      "onAutoForward": "notify",
+      "description": "Main web server port"
+    }
+  }
+}

@@ -12,7 +12,10 @@
 
 "Latest" `0.x` means the newest non-prerelease GitHub Release whose tag is in
 the `0.x` line (see <https://github.com/get2knowio/deacon/releases>), **while
-no `1.0.0` (or later) release exists**. A `0.x` release stops receiving
+no `1.0.0` (or later) release exists**. This table is which *releases* receive
+security fixes. It is not a platform support claim. OS and runtime tiers are
+[docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md); no
+combination there is Primary on current evidence. A `0.x` release stops receiving
 security fixes when either (a) a newer `0.x` release is published, or (b) the
 first stable `1.0.0` is published — whichever comes first. Pre-1.0 is not a
 long-term support line; after `1.0.0`, security response moves to the `1.0.x`

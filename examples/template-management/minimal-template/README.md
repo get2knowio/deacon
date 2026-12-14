@@ -35,6 +35,7 @@ This example implements the foundation concepts from the [DevContainer Specifica
 
 ## Commands
 ```sh
-# Validate (future command placeholder)
 cat devcontainer-template.json
 ```
+
+The canary is [`../templates-apply/exec.sh`](../templates-apply/exec.sh): it checks this manifest and applies the template. This directory holds no `exec.sh`, so applying it copies only template content.
