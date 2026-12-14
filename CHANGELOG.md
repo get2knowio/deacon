@@ -9,13 +9,31 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-14
+
 ### Added
 
+- **`deacon settings get|set|list|reset`.** Machine-owner settings in
+  `{user_data_folder}/settings.json` (`hostCa`, `browser`, `mergeConfig`,
+  `defaultProfile`), written owner-only and replaced atomically
+  ([#198](https://github.com/get2knowio/deacon/issues/198)).
+- **`deacon clean`.** Removes deacon-owned state (cache, forwarder state,
+  lifecycle markers). `--dry-run` lists what would go and creates nothing.
+  `--cache` targets the cache deacon actually writes (`DEACON_CACHE_DIR`, else
+  `~/.deacon/cache`) and refuses a root that is relative, a symlink, a
+  filesystem or top-level directory, or the home directory, a user-data root,
+  the workspace or the current directory (or a parent of one).
+- **`down --output json`**, and a JSON document on failure for every command
+  that advertises a JSON mode. `--progress json` goes to stderr so stdout
+  stays a single document.
+- **`doctor` runtime probes:** Docker context, socket, BuildKit and Compose,
+  with credentials in `DOCKER_HOST` / `CONTAINER_HOST` redacted from bundles.
+- **`templates apply --omit-paths`**, matching the reference CLI's exact-file
+  and `dir/*` semantics.
 - **`scripts/install.ps1`.** Native PowerShell installer with the same
   verification rules as `install.sh`. `DEACON_REQUIRE_ATTESTATION=true` makes
   `gh attestation verify` mandatory; `DEACON_SKIP_ATTESTATION=true` skips only
   that optional check.
-
 - **`deacon trust list`, `trust revoke`, and `trust check`.** Inspect and
   revoke workspaces persisted by `--trust-workspace-persist` in
   `{user_data_folder}/trusted_workspaces.json` (default
@@ -26,28 +44,32 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `DEACON_NO_PROMPT` and the trust-store path and entry count, and does not
   grant trust.
 
-- **Podman promoted from experimental to supported.** A required CI lane runs the
-  integration suite against rootless Podman. Beyond the parity fixes already
-  landed (local image-ref qualification, `podman ps` JSON shape, runtime
-  selection across `up`/`exec`/`down`), this adds the rootless-host arguments
-  mirroring upstream `getPodmanArgs`: `--security-opt label=disable` (so host
-  bind mounts are accessible without the destructive `:Z` relabel) and
-  `--userns=keep-id` for non-root users (skipped for root, and when the user
-  supplies their own `--uidmap`/`--gidmap`). `run-user-commands` and `set-up`
-  now honor `--runtime`/`DEACON_CONTAINER_RUNTIME` like the other commands, and
-  GPU detection no longer emits a spurious WARN under Podman (it cleanly reports
-  no GPU — CDI passthrough remains a follow-up). See
-  [#30](https://github.com/get2knowio/deacon/issues/30).
+### Changed
 
-- `DEACON_OVERRIDE_CONFIG` environment variable as an alternative to the
-  `--override-config` flag (the explicit flag takes precedence). Uses clap-native
-  `env` support, so `--help` advertises it.
+- Feature builds pass `BUILDKIT_INLINE_CACHE=1`, as the reference CLI does,
+  unless `build.options` already exports an inline cache.
+- The `--trust-workspace` / `--trust-workspace-persist` help now says what
+  the gate covers: the host-side `initializeCommand` only. Dotfiles install
+  inside the container and are not gated.
+- The differential parity oracle is pinned to `@devcontainers/cli` 0.92.0.
 
-- **`--merge-config <path>`** (repeatable; also `DEACON_MERGE_CONFIG` for a single
-  path) deep-overlays a `devcontainer.json` fragment onto the base config, later
-  flags winning. This is the CLI analogue of a profile `mergeConfig` and the new
-  home for the *merge* behavior that `--override-config` used to provide. See
-  [#285](https://github.com/get2knowio/deacon/issues/285).
+### Fixed
+
+- **Private Features on token registries.** On a 401 Bearer challenge the
+  token request now carries the registry's username/password as Basic
+  credentials, and retries once anonymously on 401/403 so stale credentials do
+  not break a public pull. A `DEACON_REGISTRY_TOKEN` bearer is never sent to
+  the token service ([#821](https://github.com/get2knowio/deacon/issues/821)).
+- **`exec`, `run-user-commands` and `read-configuration` find the running
+  container after `devcontainer.json` is edited**, by its
+  `devcontainer.local_folder` / `devcontainer.config_file` labels, as the
+  reference does ([#798](https://github.com/get2knowio/deacon/issues/798)).
+- `down --all` treats a container that another process removed first as
+  success ([#785](https://github.com/get2knowio/deacon/issues/785)).
+- `scripts/install.sh` with no usable terminal (CI, `docker run`) no longer
+  prints "Installation cancelled" and exits 0 when asked to overwrite; it
+  exits non-zero and names `DEACON_FORCE`
+  ([#828](https://github.com/get2knowio/deacon/issues/828)).
 
 ### Security
 
@@ -73,6 +95,48 @@ The 1.0 release is being assembled across a series of PRs tracked in
   targets that escape the staging directory. Explicit host-CA bundle paths
   must be absolute. Registry passwords loaded from `~/.docker/config.json`
   are registered for redaction, matching env-var credentials.
+- **Dependency remediation (lockfile only).** `Cargo.lock` now resolves
+  `serde_json` 1.0.157 (was 1.0.154, affected by RUSTSEC-2026-0649, -0650 and
+  -0659), `serde` / `serde_core` / `serde_derive` 1.0.230 (were 1.0.229, yanked) and
+  `pin-project-lite` 0.2.19 (was 0.2.17, yanked). `cargo deny check` is clean with
+  no advisory ignores and `yanked = "deny"` unchanged; MSRV 1.95 and edition 2024
+  are unchanged. The published `v0.5.0` tag carries the same pre-remediation
+  pins; see `docs/readiness/LEDGER.md` for the exposure assessment. `v0.6.0`
+  is the first release with the remediated lockfile. `release.yml`'s `verify` job now also
+  runs `cargo deny check` (pinned `cargo-deny@0.22.3`, and checks out the same
+  ref the build will use on `workflow_dispatch`), and `SECURITY.md` states that
+  the Latest published `0.x` receives urgent security fixes until `1.0.0`.
+
+## [0.5.0] and earlier
+
+Everything below was recorded under `[Unreleased]` before `v0.6.0` and shipped
+in `v0.5.0` or an earlier release; those releases were not given sections of
+their own.
+
+### Added
+
+- **Podman promoted from experimental to supported.** A required CI lane runs the
+  integration suite against rootless Podman. Beyond the parity fixes already
+  landed (local image-ref qualification, `podman ps` JSON shape, runtime
+  selection across `up`/`exec`/`down`), this adds the rootless-host arguments
+  mirroring upstream `getPodmanArgs`: `--security-opt label=disable` (so host
+  bind mounts are accessible without the destructive `:Z` relabel) and
+  `--userns=keep-id` for non-root users (skipped for root, and when the user
+  supplies their own `--uidmap`/`--gidmap`). `run-user-commands` and `set-up`
+  now honor `--runtime`/`DEACON_CONTAINER_RUNTIME` like the other commands, and
+  GPU detection no longer emits a spurious WARN under Podman (it cleanly reports
+  no GPU — CDI passthrough remains a follow-up). See
+  [#30](https://github.com/get2knowio/deacon/issues/30).
+
+- `DEACON_OVERRIDE_CONFIG` environment variable as an alternative to the
+  `--override-config` flag (the explicit flag takes precedence). Uses clap-native
+  `env` support, so `--help` advertises it.
+
+- **`--merge-config <path>`** (repeatable; also `DEACON_MERGE_CONFIG` for a single
+  path) deep-overlays a `devcontainer.json` fragment onto the base config, later
+  flags winning. This is the CLI analogue of a profile `mergeConfig` and the new
+  home for the *merge* behavior that `--override-config` used to provide. See
+  [#285](https://github.com/get2knowio/deacon/issues/285).
 
 ### Changed
 
@@ -240,20 +304,6 @@ exploration. Recording here as an audit trail:
   `f4997b9` / `65af5bb`). Issue can be verified-and-closed; no implementation
   work needed.
 
-### Security
-
-- **Dependency remediation (lockfile only).** `Cargo.lock` now resolves
-  `serde_json` 1.0.157 (was 1.0.154, affected by RUSTSEC-2026-0649, -0650 and
-  -0659), `serde` / `serde_core` / `serde_derive` 1.0.230 (were 1.0.229, yanked) and
-  `pin-project-lite` 0.2.19 (was 0.2.17, yanked). `cargo deny check` is clean with
-  no advisory ignores and `yanked = "deny"` unchanged; MSRV 1.95 and edition 2024
-  are unchanged. The published `v0.5.0` tag carries the same pre-remediation
-  pins; see `docs/readiness/LEDGER.md` for the exposure assessment and patch
-  recommendation (no release has been cut). `release.yml`'s `verify` job now also
-  runs `cargo deny check` (pinned `cargo-deny@0.22.3`, and checks out the same
-  ref the build will use on `workflow_dispatch`), and `SECURITY.md` states that
-  the Latest published `0.x` receives urgent security fixes until `1.0.0`.
-
 ## [Pre-history]
 
 Earlier releases were not formally tracked here. Notable inflection points:
@@ -267,4 +317,5 @@ Earlier releases were not formally tracked here. Notable inflection points:
   (`up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`,
   `templates`, `outdated`, `config`) per `.specify/memory/constitution.md`.
 
-[Unreleased]: https://github.com/get2knowio/deacon/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/get2knowio/deacon/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/get2knowio/deacon/compare/v0.5.0...v0.6.0

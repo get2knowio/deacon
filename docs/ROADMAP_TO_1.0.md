@@ -274,7 +274,7 @@ If the punchlist sequences well, a possible cadence:
 | **`1.1.0`** | Tier 3 items 25–30 |
 | **`1.2.0`** | Edition 2024, `oci-client`, `bollard` evaluation |
 
-*Status 2026-12-13:* releases so far are `0.x` (latest tag `v0.5.0`; the crate version on `main` is `0.5.0`), not the `1.0.0-rc.N` train above. Tier 1 is complete. In Tier 2, item 17 (`--omit-paths`) is done; items 21 (partly) and 22 remain open.
+*Status 2026-12-14:* releases so far are `0.x` (latest tag `v0.5.0`; the crate version on `main` is `0.6.0`, pending the `v0.6.0` tag), not the `1.0.0-rc.N` train above. Tier 1 is complete. In Tier 2, item 17 (`--omit-paths`) is done; items 21 (partly) and 22 remain open.
 
 ---
 
