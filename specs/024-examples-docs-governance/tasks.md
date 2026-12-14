@@ -58,7 +58,7 @@ description: "Task list for 024-examples-docs-governance"
 - [X] T014 [P] [US2] Fix `scripts/pages/index.html` stale RC / version claims
 - [X] T015 [P] [US2] Align current-oracle wording in `CLAUDE.md` / `docs/PARITY.md` (and dated ROADMAP notes) with `parity/oracle.json` `0.92.0` where they claim currency
 - [X] T016 [P] [US2] Ensure SECURITY support policy links/tiers do not contradict SUPPORT_TIERS; Notion historical pointer documented in README or `docs/readiness/`
-- [X] T017 [US2] Add hermetic drift guard (script under `scripts/tests/` or nextest) failing on forbidden stale pins per `contracts/doc-pins.md`
+- [X] T017 [US2] Add hermetic drift guard (nextest: `crates/deacon/tests/docs_hygiene.rs`) failing on forbidden stale pins per `contracts/doc-pins.md`
 
 **Checkpoint**: Task 28 closable with drift guard green.
 

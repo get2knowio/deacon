@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regenerate docs/CLI_REFERENCE.md from the shipped clap CommandFactory tree.
 #
-# The generator is crates/deacon/examples/generate_cli_reference.rs. It walks
+# The renderer is crates/deacon/src/cli_reference.rs (the example just writes it). It walks
 # `Cli::command()` and appends the hand-written precedence and extension
 # sections that live in that file. Commit the regenerated markdown with the
 # code change that moved the flags.

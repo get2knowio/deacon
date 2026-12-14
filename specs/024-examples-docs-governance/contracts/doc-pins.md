@@ -32,4 +32,4 @@ Provide a hermetic script or test that fails if README still contains `MSRV-1.82
 | Oracle | `parity/oracle.json` | `0.92.0` |
 | Stable tag | `gh release view v0.5.0` (`isPrerelease: false`, published 2026-11-28) and `git tag` | `v0.5.0` |
 
-Guard: `scripts/tests/doc-pins.sh` and `public_docs_do_not_advertise_retired_pins` in `crates/deacon/src/cli.rs`.
+Guard: `public_docs_do_not_advertise_retired_pins` in `crates/deacon/tests/docs_hygiene.rs` (versions are derived from `CARGO_PKG_VERSION` and `parity/oracle.json`, not hardcoded).
