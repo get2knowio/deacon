@@ -8,10 +8,10 @@ This example demonstrates using Docker Compose profiles with the `up` subcommand
 
 - **Base Services**: Always started (app, cache)
 - **Profiles**:
-  - `dev`: Development tools (mailcatcher for email testing)
+  - `dev`: Development tools (Mailpit for email testing)
   - `test`: Testing infrastructure (ephemeral test database)
-  - `prod`: Production-like services (nginx reverse proxy)
-- **Project Name**: Defined in `.env` file as `myapp`
+  - `prod`: Production-like services (nginx with the committed minimal `nginx.conf`)
+- **Project Name**: Set by the top-level `name: myapp` in `docker-compose.yml`
 - **Dependencies**: App depends on cache service
 
 ## Usage
@@ -34,7 +34,7 @@ Start with development tools:
 COMPOSE_PROFILES=dev deacon up --workspace-folder .
 ```
 
-Services started: `app`, `cache`, `mailcatcher`
+Services started: `app`, `cache`, `mailpit`
 
 ### Multiple Profiles
 
@@ -44,7 +44,7 @@ Combine profiles for comprehensive environment:
 COMPOSE_PROFILES=dev,test deacon up --workspace-folder .
 ```
 
-Services started: `app`, `cache`, `mailcatcher`, `test-db`
+Services started: `app`, `cache`, `mailpit`, `test-db`
 
 ### Testing Profile Only
 
@@ -53,6 +53,14 @@ COMPOSE_PROFILES=test deacon up --workspace-folder .
 ```
 
 Services started: `app`, `cache`, `test-db`
+
+### Production Simulation
+
+```bash
+COMPOSE_PROFILES=prod deacon up --workspace-folder .
+```
+
+Services started: `app`, `cache`, `nginx`
 
 ## Expected Output
 
@@ -66,9 +74,10 @@ Services started: `app`, `cache`, `test-db`
 }
 ```
 
-## Project Name from .env
+## Project Name
 
-The `.env` file defines `COMPOSE_PROJECT_NAME=myapp`, ensuring consistent project naming across invocations.
+`docker-compose.yml` declares `name: myapp` at the top level, so the project
+name is the same on every invocation and `composeProjectName` is `myapp`.
 
 ## Testing Profile Activation
 
@@ -85,7 +94,7 @@ Expected output shows only services for active profiles.
 ### Development with Email Testing
 ```bash
 COMPOSE_PROFILES=dev deacon up --workspace-folder .
-# Access mailcatcher at http://localhost:1080
+# Mailpit web UI at http://localhost:8025, SMTP on localhost:1025
 ```
 
 ### Running Integration Tests
@@ -97,21 +106,28 @@ COMPOSE_PROFILES=test deacon up --workspace-folder .
 ### Production Simulation
 ```bash
 COMPOSE_PROFILES=prod deacon up --workspace-folder .
-# Nginx reverse proxy available at http://localhost:8080
+# nginx answers on http://localhost:8080 with the fixed body from nginx.conf
 ```
 
 ## Cleanup
 
 ```bash
-# Stop all services (respects active profiles)
-docker compose down
-
-# Stop all services including profiled ones
-docker compose --profile dev --profile test --profile prod down
-
-# Remove volumes
-docker compose down -v
+# Stop and remove every service, including profiled ones, plus the named volume
+docker compose -p myapp --profile '*' down -v --remove-orphans
 ```
+
+## Run
+
+```bash
+./exec.sh
+```
+
+Requires Docker, and host ports 8025, 1025 and 8080 free. For each scenario
+above (default, `dev`, `dev,test`, `test`, `prod`) the script runs `deacon up`,
+checks `composeProjectName` is `myapp` and that exactly the listed services are
+running, and for `prod` checks nginx serves the committed `nginx.conf`. After
+each scenario it runs the cleanup command above and asserts no container,
+volume or network labelled `com.docker.compose.project=myapp` remains.
 
 ## Related Examples
 

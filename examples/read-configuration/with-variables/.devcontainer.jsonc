@@ -1,7 +1,7 @@
 {
   // Demonstrates variable substitution
   "name": "rc-vars-${localWorkspaceFolderBasename}",
-  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "remoteEnv": {
     "FROM_LOCAL_ENV": "${localEnv:MY_VAR:default-value}",

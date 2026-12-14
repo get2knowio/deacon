@@ -13,3 +13,5 @@ deacon build --workspace-folder . --image-name myorg/unwritable:latest \
 
 ## Notes
 - Exercises edge case for FR-006 (validation & error messaging).
+- Run as a non-root user. Root can write into a mode-500 directory, so as
+  uid 0 `exec.sh` prints `NOT-RUN` and exits 2 instead of reporting a result.

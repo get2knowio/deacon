@@ -19,11 +19,21 @@ container_id() {
 }
 
 cleanup() {
-	local cid
-	cid="$(container_id || true)"
-	if [ -n "${cid:-}" ]; then
+	# A scenario that changes the configuration gets its own container, so
+	# remove every container labelled with this folder, not only the first,
+	# plus the helper-named images (`deacon-build:*`,
+	# `deacon-devcontainer-features:*`) those containers ran.
+	local cid image images=""
+	for cid in $(docker ps -aq --filter "label=devcontainer.local_folder=${SCRIPT_DIR}" 2>/dev/null); do
+		image="$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)"
+		case "$image" in
+		deacon-build:* | deacon-devcontainer-features:*) images="$images $image" ;;
+		esac
 		docker rm -f "$cid" >/dev/null 2>&1 || true
-	fi
+	done
+	for image in $images; do
+		docker rmi "$image" >/dev/null 2>&1 || true
+	done
 }
 
 # Runtime artifacts `deacon up` / `deacon build` may write into this example's
@@ -49,6 +59,14 @@ host_uid="$(id -u)"
 host_gid="$(id -g)"
 
 cd "$SCRIPT_DIR"
+
+# deacon skips UID mapping when the host user is root (UID 0), as the reference
+# CLI does, so as root Scenario 1 has nothing to sync to. Report that instead of
+# a false failure.
+if [ "$host_uid" = "0" ]; then
+	echo "NOT-RUN: host user is root (UID 0); updateRemoteUserUID does not map to UID 0, so the sync cannot be observed" >&2
+	exit 2
+fi
 
 echo "== Scenario 1: updateRemoteUserUID: true (sync to host UID ${host_uid}) ==" >&2
 run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --remove-existing-container "$@" >/dev/null

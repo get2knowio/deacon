@@ -1,6 +1,6 @@
 {
   "name": "Exec Container ID Example",
-  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
   "remoteUser": "vscode",
   "remoteEnv": {
     "CONTAINER_ENV_VAR": "set-by-config"

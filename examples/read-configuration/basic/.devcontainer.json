@@ -1,6 +1,6 @@
 {
   "name": "rc-basic",
-  "image": "mcr.microsoft.com/devcontainers/base:debian",
+  "image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
   "remoteEnv": {
     "EXAMPLE": "basic"
   }
