@@ -570,6 +570,40 @@ pub(crate) async fn execute_compose_up(
         },
     };
 
+    // Spec parity (#448): fold the service image's `devcontainer.metadata` LABEL
+    // into the configuration, at lower precedence than the user's
+    // devcontainer.json — the SAME merge, at the same point in the flow (image
+    // ready, before lifecycle and env resolution), that the single-container
+    // path performs at `up/container.rs`. `merge_image_metadata_after_image_ready`
+    // stays the one implementation; there is no compose-specific re-reader.
+    //
+    // Without this a `remoteUser`, `remoteEnv` or lifecycle hook contributed
+    // only by the service image was honored by `up`'s single-container path and
+    // by every later `exec` / `run-user-commands` attach (#405), and silently
+    // dropped by a compose `up`'s own lifecycle run. Measured against the pinned
+    // reference CLI 0.87.0, which applies all three on the compose path.
+    //
+    // It runs BEFORE the label stamp below because it is what obtains the image:
+    // a service `image:` that is not in the local store yet is pulled here
+    // (#840), so the stamp reads the image's own entries too, instead of seeing
+    // a cold store and recording none of them.
+    //
+    // `raw_config` — the pre-substitution config the stamped LABEL is built from
+    // (#437) — is deliberately NOT merged into: the label records what the author
+    // wrote, not what the image contributed.
+    let merged_config = match effective_image.as_deref() {
+        Some(img) => {
+            super::merged_config::merge_image_metadata_after_image_ready(
+                &runtime.cli_docker(),
+                img,
+                config.clone(),
+            )
+            .await?
+        }
+        None => config.clone(),
+    };
+    let config = &merged_config;
+
     // #322: stamp the merged `devcontainer.metadata` on the compose service
     // container too (via `deacon_labels`, applied by the injection override), so
     // config living only in devcontainer.json — esp. `remoteEnv` — survives and
@@ -593,35 +627,6 @@ pub(crate) async fn execute_compose_up(
             );
         }
     }
-
-    // Spec parity (#448): fold the service image's `devcontainer.metadata` LABEL
-    // into the configuration, at lower precedence than the user's
-    // devcontainer.json — the SAME merge, at the same point in the flow (image
-    // ready, before lifecycle and env resolution), that the single-container
-    // path performs at `up/container.rs`. `merge_image_metadata_after_image_ready`
-    // stays the one implementation; there is no compose-specific re-reader.
-    //
-    // Without this a `remoteUser`, `remoteEnv` or lifecycle hook contributed
-    // only by the service image was honored by `up`'s single-container path and
-    // by every later `exec` / `run-user-commands` attach (#405), and silently
-    // dropped by a compose `up`'s own lifecycle run. Measured against the pinned
-    // reference CLI 0.87.0, which applies all three on the compose path.
-    //
-    // `raw_config` — the pre-substitution config the stamped LABEL is built from
-    // (#437) — is deliberately NOT merged into: the label records what the author
-    // wrote, not what the image contributed.
-    let merged_config = match effective_image.as_deref() {
-        Some(img) => {
-            super::merged_config::merge_image_metadata_after_image_ready(
-                &runtime.cli_docker(),
-                img,
-                config.clone(),
-            )
-            .await
-        }
-        None => config.clone(),
-    };
-    let config = &merged_config;
 
     // Apply `devcontainer.json` `mounts` (#266) and feature-contributed
     // `mounts` (#272) to the compose project. Run through `merge_mounts` in a

@@ -133,12 +133,11 @@ The following differences were measured on real public configurations. Each was 
 
 The same run also found defects that are not intentional and are tracked as open nonconformances in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md):
 
-- When an image-reference config's image is not yet pulled, the first `up` ignores the image's metadata (`remoteUser` and the rest).
 - deacon's state directory is not per-user.
 - A Compose `up` result reports `remoteUser: root`.
 - A non-root user on a Debian base loses the `sbin` directories from `PATH`.
 
-Until these are fixed, the workaround for the first is to `docker pull` the image before the first `deacon up`.
+A fourth, the first `up` on an image that was not pulled yet ignoring the image's metadata (`remoteUser` and the rest), is fixed: `up` now pulls the image before it reads the metadata, as the reference does.
 
 ## Switching back
 
