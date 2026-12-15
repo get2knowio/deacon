@@ -136,9 +136,10 @@ The same run also found defects that are not intentional and are tracked as open
 - A Compose `up` result reports `remoteUser: root`.
 - A non-root user on a Debian base loses the `sbin` directories from `PATH`.
 
-A fourth, the first `up` on an image that was not pulled yet ignoring the image's metadata (`remoteUser` and the rest), is fixed: `up` now pulls the image before it reads the metadata, as the reference does.
+Fixed since that run:
 
-The state directory is also per-user now: `$TMPDIR/deacon-state-<user>` instead of one `$TMPDIR/deacon-state` for every account, so a second user's `up` no longer fails on a host where someone else ran deacon first. deacon creates it readable only by you and refuses one owned by another user or replaced by a symlink. State in the old directory is not carried over: a plain `down` does not find a container started by an earlier deacon, so use `down --all`, or run `up` once (it finds the container by its labels and records it again).
+- The first `up` on an image that was not pulled yet used to ignore the image's metadata (`remoteUser` and the rest). `up` now pulls the image before it reads the metadata, as the reference does.
+- The state directory is per-user now: `$TMPDIR/deacon-state-<user>` instead of one `$TMPDIR/deacon-state` for every account, so a second user's `up` no longer fails on a host where someone else ran deacon first. deacon creates it readable only by you and refuses one owned by another user or replaced by a symlink. State in the old directory is not carried over: a plain `down` does not find a container started by an earlier deacon, so use `down --all`, or run `up` once (it finds the container by its labels and records it again).
 
 ## Switching back
 
