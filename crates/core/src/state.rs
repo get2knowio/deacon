@@ -87,13 +87,11 @@ impl StateManager {
         Ok(Self { cache })
     }
 
-    /// Get the default cache directory for state management
+    /// Resolve and prepare the default state directory: the per-user
+    /// [`default_state_dir`], created if absent and refused if unsafe.
     fn default_cache_dir() -> Result<PathBuf> {
-        // Use the same pattern as features cache
-        let cache_dir = std::env::temp_dir().join("deacon-state");
-        if !cache_dir.exists() {
-            std::fs::create_dir_all(&cache_dir).map_err(state_io(cache_dir.clone()))?;
-        }
+        let cache_dir = default_state_dir();
+        ensure_state_dir(&cache_dir)?;
         Ok(cache_dir)
     }
 
@@ -177,32 +175,6 @@ impl StateManager {
         removed
     }
 
-    /// List all tracked workspace hashes
-    pub fn list_workspace_hashes(&self) -> Vec<String> {
-        // Note: This would require extending the Cache trait to support listing keys
-        // For now, we can implement a simpler approach by scanning the cache directory
-        // This is acceptable since the cache is file-based
-
-        let cache_dir = std::env::temp_dir().join("deacon-state").join("state");
-        if !cache_dir.exists() {
-            return Vec::new();
-        }
-
-        let mut workspace_hashes = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&cache_dir) {
-            for entry in entries.flatten() {
-                if let Some(file_name) = entry.file_name().to_str() {
-                    // Remove the file extension to get the workspace hash
-                    if let Some(hash) = file_name.strip_suffix(".bin") {
-                        workspace_hashes.push(hash.to_string());
-                    }
-                }
-            }
-        }
-
-        workspace_hashes
-    }
-
     /// Clear all workspace states (for testing/cleanup)
     pub fn clear_all(&mut self) {
         self.cache.clear();
@@ -218,6 +190,134 @@ impl StateManager {
 // (it derives a cache directory and may hit IO errors), so a Default impl
 // that calls `.expect(...)` would panic at runtime. Use `StateManager::new()`
 // or `StateManager::new_with_cache_dir(path)` and propagate the `Result`.
+
+// =============================================================================
+// Per-user state directory (#841)
+// =============================================================================
+//
+// The workspace-state index lives under the host temp dir, which on Unix is
+// usually `/tmp`: one directory shared by every account and writable by all of
+// them. A single fixed name there (`deacon-state`, before #841) belonged to
+// whichever user ran deacon first, and every other user's `up` then failed to
+// write its state. The reference CLI scopes its own temp folder the same way
+// (`devcontainercli-<username>` on Linux, `getCLIHost().getUsername()`, which is
+// `os.userInfo().username`, falling back to `id -u -n`).
+
+/// Fixed prefix of the per-user state directory's name.
+const STATE_DIR_PREFIX: &str = "deacon-state";
+
+/// The per-user state directory, `<temp dir>/deacon-state-<user>` on Unix and
+/// `<temp dir>\deacon-state` on Windows (whose `%TEMP%` is already per-user,
+/// as the reference assumes too). Resolved only; nothing is created.
+///
+/// On Unix `<user>` is the effective user's login name from the passwd
+/// database, as the reference names its `devcontainercli-<user>` folder. A uid
+/// with no passwd entry (an arbitrary `--user` in a container) is named by its
+/// number instead, where the reference fails outright.
+pub fn default_state_dir() -> PathBuf {
+    std::env::temp_dir().join(state_dir_name())
+}
+
+#[cfg(unix)]
+fn state_dir_name() -> String {
+    let uid = nix::unistd::geteuid();
+    let username = match nix::unistd::User::from_uid(uid) {
+        Ok(Some(user)) => Some(user.name),
+        Ok(None) => None,
+        Err(err) => {
+            debug!(uid = uid.as_raw(), error = %err, "passwd lookup failed; naming the state directory by uid");
+            None
+        }
+    };
+    state_dir_name_for(username.as_deref(), uid.as_raw())
+}
+
+#[cfg(not(unix))]
+fn state_dir_name() -> String {
+    STATE_DIR_PREFIX.to_string()
+}
+
+/// `deacon-state-<username>`, or `deacon-state-<uid>` when the user has no
+/// name or the name is not usable as one path component.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn state_dir_name_for(username: Option<&str>, uid: u32) -> String {
+    match username {
+        Some(name) if is_single_path_component(name) => format!("{STATE_DIR_PREFIX}-{name}"),
+        _ => format!("{STATE_DIR_PREFIX}-{uid}"),
+    }
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+fn is_single_path_component(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+}
+
+/// Create the state directory if absent and refuse it if it is not safe.
+///
+/// On Unix the temp dir is shared and writable by every account, so the
+/// directory is created `0700`, and an existing one is used only if it is a
+/// real directory (not a symlink), owned by the effective user and not
+/// writable by anyone else. Anything else is an error, never a silent switch
+/// to another location. This is stricter than the reference, which
+/// `mkdir -p`s its `devcontainercli-<user>` folder with default permissions
+/// and checks neither owner nor symlinks.
+#[cfg(unix)]
+fn ensure_state_dir(path: &Path) -> Result<()> {
+    ensure_private_dir(path, nix::unistd::geteuid().as_raw())
+}
+
+#[cfg(not(unix))]
+fn ensure_state_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path).map_err(state_io(path))
+}
+
+/// [`ensure_state_dir`] against an explicit owner, so the refusals are
+/// testable without a second account.
+#[cfg(unix)]
+fn ensure_private_dir(path: &Path, owner_uid: u32) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let refuse = |reason: String| StateError::UnsafeStateDir {
+        path: path.to_path_buf(),
+        reason,
+    };
+
+    // `recursive` so a missing temp dir is created as before; the mode applies
+    // to every directory it creates. An existing path is not an error here:
+    // whatever is there is judged below from its own metadata.
+    if let Err(err) = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+    {
+        if std::fs::symlink_metadata(path).is_err() {
+            return Err(state_io(path)(err));
+        }
+    }
+
+    // `symlink_metadata`, not `metadata`: a symlink planted at the path by
+    // another user must be refused, not followed.
+    let meta = std::fs::symlink_metadata(path).map_err(state_io(path))?;
+    if meta.file_type().is_symlink() {
+        return Err(refuse("it is a symbolic link".to_string()));
+    }
+    if !meta.is_dir() {
+        return Err(refuse("it exists but is not a directory".to_string()));
+    }
+    if meta.uid() != owner_uid {
+        return Err(refuse(format!(
+            "it is owned by uid {}, not by the current user (uid {owner_uid})",
+            meta.uid()
+        )));
+    }
+    let mode = meta.mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return Err(refuse(format!(
+            "it is writable by other users (mode {mode:o})"
+        )));
+    }
+    Ok(())
+}
 
 // =============================================================================
 // Lifecycle Phase Marker Helpers
@@ -1166,6 +1266,125 @@ pub async fn record_all_phase_markers(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn state_dir_is_named_for_the_user() {
+        assert_eq!(
+            state_dir_name_for(Some("ubuntu"), 1000),
+            "deacon-state-ubuntu"
+        );
+        assert_eq!(state_dir_name_for(Some("root"), 0), "deacon-state-root");
+    }
+
+    #[test]
+    fn state_dir_falls_back_to_the_uid_without_a_usable_name() {
+        assert_eq!(state_dir_name_for(None, 1234), "deacon-state-1234");
+        for unusable in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert_eq!(
+                state_dir_name_for(Some(unusable), 42),
+                "deacon-state-42",
+                "{unusable:?} must not become a path component"
+            );
+        }
+    }
+
+    #[test]
+    fn default_state_dir_is_one_component_under_the_temp_dir() {
+        let dir = default_state_dir();
+        assert_eq!(dir.parent(), Some(std::env::temp_dir().as_path()));
+        let name = dir.file_name().and_then(|n| n.to_str()).unwrap();
+        #[cfg(unix)]
+        assert!(
+            name.starts_with("deacon-state-"),
+            "the Unix state dir must be scoped to the user, got {name}"
+        );
+        #[cfg(not(unix))]
+        assert_eq!(name, "deacon-state");
+    }
+
+    #[cfg(unix)]
+    mod private_dir {
+        use super::super::*;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use tempfile::TempDir;
+
+        fn me() -> u32 {
+            nix::unistd::geteuid().as_raw()
+        }
+
+        fn refusal(err: StateError) -> String {
+            match err {
+                StateError::UnsafeStateDir { reason, .. } => reason,
+                other => panic!("expected UnsafeStateDir, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_missing_directory_is_created_owner_only() {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path().join("missing-parent").join("deacon-state-me");
+            ensure_private_dir(&dir, me()).unwrap();
+            let meta = std::fs::symlink_metadata(&dir).unwrap();
+            assert!(meta.is_dir());
+            assert_eq!(meta.uid(), me());
+            assert_eq!(meta.mode() & 0o077, 0, "mode {:o}", meta.mode() & 0o777);
+            // Idempotent: the second call finds a directory it accepts.
+            ensure_private_dir(&dir, me()).unwrap();
+        }
+
+        #[test]
+        fn a_directory_owned_by_another_uid_is_refused() {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path().join("deacon-state-me");
+            ensure_private_dir(&dir, me()).unwrap();
+            let reason = refusal(ensure_private_dir(&dir, me() + 1).unwrap_err());
+            assert!(reason.contains("owned by uid"), "{reason}");
+        }
+
+        #[test]
+        fn a_symlink_is_refused_not_followed() {
+            let tmp = TempDir::new().unwrap();
+            let target = tmp.path().join("elsewhere");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let link = tmp.path().join("deacon-state-me");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let reason = refusal(ensure_private_dir(&link, me()).unwrap_err());
+            assert!(reason.contains("symbolic link"), "{reason}");
+        }
+
+        #[test]
+        fn a_regular_file_is_refused() {
+            let tmp = TempDir::new().unwrap();
+            let path = tmp.path().join("deacon-state-me");
+            std::fs::write(&path, "not a directory").unwrap();
+            let reason = refusal(ensure_private_dir(&path, me()).unwrap_err());
+            assert!(reason.contains("not a directory"), "{reason}");
+        }
+
+        #[test]
+        fn a_directory_writable_by_others_is_refused() {
+            let tmp = TempDir::new().unwrap();
+            let dir = tmp.path().join("deacon-state-me");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let reason = refusal(ensure_private_dir(&dir, me()).unwrap_err());
+            assert!(reason.contains("writable by other users"), "{reason}");
+        }
+
+        #[test]
+        fn the_refusal_names_the_path_and_the_way_out() {
+            let path = std::path::PathBuf::from("/tmp/deacon-state-someone");
+            let err = StateError::UnsafeStateDir {
+                path: path.clone(),
+                reason: "it is a symbolic link".to_string(),
+            };
+            let text = err.to_string();
+            assert!(text.contains("/tmp/deacon-state-someone"), "{text}");
+            assert!(text.contains("symbolic link"), "{text}");
+            assert!(text.contains("TMPDIR"), "{text}");
+        }
+    }
 
     #[test]
     fn test_state_manager_creation() {

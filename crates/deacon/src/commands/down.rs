@@ -300,8 +300,13 @@ async fn execute_down_all(
     // state pointing at a now-removed container. Best-effort: a missing state
     // entry is fine.
     if args.remove || args.force || args.volumes {
-        if let Ok(mut state_manager) = StateManager::new() {
-            state_manager.remove_workspace_state(&identity.workspace_hash);
+        // The sweep already succeeded, so an unusable state directory does not
+        // fail it — but it is said, not swallowed.
+        match StateManager::new() {
+            Ok(mut state_manager) => {
+                state_manager.remove_workspace_state(&identity.workspace_hash);
+            }
+            Err(err) => warn!("Could not clear saved workspace state: {err}"),
         }
     }
 
