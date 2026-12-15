@@ -133,7 +133,7 @@ No defect is claimed. A maintainer should decide whether this needs a `documente
 
 ## New defects (no product fix in this change)
 
-The issues are not yet filed. Each row in `SPEC_STATUS.md` says so.
+Filed as D1 [#840](https://github.com/get2knowio/deacon/issues/840), D2 [#841](https://github.com/get2knowio/deacon/issues/841), D3 [#842](https://github.com/get2knowio/deacon/issues/842), D4 [#843](https://github.com/get2knowio/deacon/issues/843) and D5 [#844](https://github.com/get2knowio/deacon/issues/844). Each has a row in `SPEC_STATUS.md`.
 
 | Id | Defect | Parity case (nightly `parity_differential` lane, red on purpose) | Minimal repro |
 |---|---|---|---|
