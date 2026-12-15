@@ -111,6 +111,10 @@ pub(crate) async fn execute_compose_up(
     runtime: &ContainerRuntimeImpl,
     cache_folder: &Option<PathBuf>,
     host_ca_set: Option<&CorporateCaSet>,
+    // Receives the primary service container's full id as soon as one is found
+    // or started, so the caller can name it in the error document of a later
+    // failure (#843).
+    container_in_hand: &mut Option<String>,
 ) -> Result<UpContainerInfo> {
     debug!("Starting Docker Compose project");
 
@@ -329,6 +333,7 @@ pub(crate) async fn execute_compose_up(
                     })?;
                 // `compose ps` reports the short id; the document names the full one (#842).
                 let container_id = super::helpers::full_container_id(runtime, &short_id).await?;
+                *container_in_hand = Some(container_id.clone());
                 debug!("Primary service container ID: {}", container_id);
 
                 // #371: this project is the workspace's live generation, so any
@@ -797,6 +802,7 @@ pub(crate) async fn execute_compose_up(
         &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
     )
     .await?;
+    *container_in_hand = Some(primary_container_id.clone());
 
     // #842: a service whose image was not known before `compose up` — a `build:`
     // service declaring no Features, which Compose itself builds — had nothing

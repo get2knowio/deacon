@@ -1,4 +1,4 @@
-//! Docker-gated checks of `up`'s JSON result document (#842).
+//! Docker-gated checks of `up`'s JSON result document (#842, #843).
 //!
 //! The container id differs between deacon and the reference by construction,
 //! so these properties cannot be a differential parity case, and the Docker-lane
@@ -11,6 +11,10 @@
 //!   service Compose itself builds. The lifecycle hook runs as that user too.
 //! - #842: with no user named anywhere, the container's own `Config.User` is
 //!   reported rather than a guessed `root`.
+//! - #843: an `up` that fails after its container exists (a failing
+//!   `postCreateCommand`) names that container in its error document, on the
+//!   single-container and the Compose path; both documents carry
+//!   `ociAuthDiagnostics`.
 //!
 //! Measured against the reference CLI 0.92.0, run as a non-root host user, on
 //! the same shapes: it reports exactly these values.
@@ -206,6 +210,22 @@ fn assert_full_container_id(doc: &Value) -> String {
     id
 }
 
+/// The exact object the reference prints when no registry traffic observed
+/// anything (`createOCIAuthDiagnostics()`, oracle 0.92.0).
+fn assert_default_oci_auth_diagnostics(doc: &Value) {
+    assert_eq!(
+        doc["ociAuthDiagnostics"],
+        serde_json::json!({
+            "authLookupWouldBeBlocked": false,
+            "authLookupBlockedKinds": [],
+            "authLookupBlockedReasons": [],
+            "registryRedirectWouldPreventCredentialForwarding": false,
+            "authServerRedirect": false
+        }),
+        "ociAuthDiagnostics missing or misshapen: {doc}"
+    );
+}
+
 /// A Dockerfile whose image's metadata names a non-root `remoteUser` that its
 /// own `USER` does not: only the label can produce the reported user.
 const METADATA_USER_DOCKERFILE: &str = concat!(
@@ -246,6 +266,7 @@ fn assert_compose_reports_metadata_user(workspace: &Path, cleanup: &mut Cleanup)
         doc["remoteUser"], "metauser",
         "the image metadata's remoteUser must be reported: {doc}"
     );
+    assert_default_oci_auth_diagnostics(&doc);
     // The document and the lifecycle agree: the hook ran as the reported user.
     assert_eq!(
         docker_exec(&id, &["cat", "/tmp/post-create-user"]),
@@ -258,6 +279,7 @@ fn assert_compose_reports_metadata_user(workspace: &Path, cleanup: &mut Cleanup)
     assert!(second.status.success(), "second deacon up failed: {doc}");
     assert_eq!(doc["containerId"], Value::String(id), "reattach: {doc}");
     assert_eq!(doc["remoteUser"], "metauser", "reattach: {doc}");
+    assert_default_oci_auth_diagnostics(&doc);
 }
 
 /// #842, `build:` shape: Compose builds the service image during `up`, so its
@@ -365,4 +387,92 @@ fn an_unnamed_user_is_reported_as_the_one_the_container_runs_as() {
     assert!(out.status.success(), "deacon up failed: {doc}");
     assert_full_container_id(&doc);
     assert_eq!(doc["remoteUser"], "imguser", "{doc}");
+}
+
+/// The single-container and Compose shapes of a failing `postCreateCommand`:
+/// the container exists, so the error document names it.
+fn assert_failure_names_the_container(workspace: &Path, cleanup: &mut Cleanup) {
+    let out = up(workspace);
+    assert!(
+        !out.status.success(),
+        "a failing postCreateCommand must fail `up`"
+    );
+    let doc = document(&out);
+    if let Some(id) = doc["containerId"].as_str() {
+        cleanup.containers.push(id.to_string());
+    }
+    assert_eq!(doc["outcome"], "error", "{doc}");
+    assert!(
+        doc["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("postCreate")),
+        "the error must be the hook's, not some other failure: {doc}"
+    );
+    let id = assert_full_container_id(&doc);
+    // And it is the container that ran the hook: this workspace's.
+    let labels = Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{index .Config.Labels \"devcontainer.local_folder\"}}",
+            &id,
+        ])
+        .output()
+        .expect("spawn docker inspect");
+    let local_folder = String::from_utf8_lossy(&labels.stdout).trim().to_string();
+    assert_eq!(
+        Path::new(&local_folder).file_name(),
+        workspace.file_name(),
+        "containerId must name this workspace's container"
+    );
+    assert_default_oci_auth_diagnostics(&doc);
+}
+
+/// #843, single-container.
+#[test]
+fn a_failing_post_create_names_the_container_single_container() {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let temp = TempDir::new().unwrap();
+    let ws = temp.path();
+    let mut cleanup = Cleanup::new(ws);
+
+    write(
+        ws,
+        ".devcontainer/devcontainer.json",
+        r#"{ "image": "alpine:3.19", "postCreateCommand": "exit 3" }"#,
+    );
+    assert_failure_names_the_container(ws, &mut cleanup);
+}
+
+/// #843, Compose.
+#[test]
+fn a_failing_post_create_names_the_container_compose() {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let temp = TempDir::new().unwrap();
+    let ws = temp.path();
+    let mut cleanup = Cleanup::new(ws);
+
+    write(
+        ws,
+        ".devcontainer/docker-compose.yml",
+        "services:\n  app:\n    image: alpine:3.19\n    command: sleep infinity\n",
+    );
+    write(
+        ws,
+        ".devcontainer/devcontainer.json",
+        r#"{
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/",
+  "postCreateCommand": "exit 3"
+}
+"#,
+    );
+    assert_failure_names_the_container(ws, &mut cleanup);
 }

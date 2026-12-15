@@ -1895,7 +1895,14 @@
               "imageName": [
                 "deacon-parity-multi-first:v1",
                 "<IMAGE_TAG>"
-              ]
+              ],
+              "ociAuthDiagnostics": {
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+              }
             }
           }
         },
@@ -1918,7 +1925,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "`--image-name` is repeatable: every name given becomes a tag on the one built image, and the result document lists them in the order they were passed. Every other `build` case in the suite passes the flag exactly once, so the repeatable half was carried by the argument parser alone.\n\nThe tag ORDER is the claim, and it needs `jsonEquals` to express — `jsonSubset` treats an array as an order-insensitive 'contains', so a subset assertion here would pass on a CLI that reversed the list. The document has exactly two keys, which is what makes an equality assertion on the whole of it possible.\n\nThe tokenized `${IMAGE_TAG}` is deliberately the SECOND name rather than the first. `chan-image` inspects only the tag the runner issued, so putting it last is what proves the later names are real tags on a real image and not just echoes in the result document — the exact failure this project has shipped once before, where `--image-name` was reported correctly and pointed at the pre-Feature base. A case that asserted only the array would pass on a CLI that reported two names and tagged one.\n\nMEASURED at oracle 0.87.0 on `fx-build-flags`: both CLIs exit 0 and both report `imageName` as the two names in order; `docker images` shows one tag per name.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, the three 'should succeed with multiple --image-name parameters …' cases), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5."
+      "notes": "`--image-name` is repeatable: every name given becomes a tag on the one built image, and the result document lists them in the order they were passed. Every other `build` case in the suite passes the flag exactly once, so the repeatable half was carried by the argument parser alone.\n\nThe tag ORDER is the claim, and it needs `jsonEquals` to express — `jsonSubset` treats an array as an order-insensitive 'contains', so a subset assertion here would pass on a CLI that reversed the list. The document is small and fully known, which is what makes an equality assertion on the whole of it possible: `outcome`, `imageName` and, since #843, `ociAuthDiagnostics` — at oracle 0.92.0 the reference's `build` success document carries that third key (MEASURED 2026-12-15, the default object, since this fixture touches no registry), and an equality assertion is exactly the place a key one side adds and the other lacks must show.\n\nThe tokenized `${IMAGE_TAG}` is deliberately the SECOND name rather than the first. `chan-image` inspects only the tag the runner issued, so putting it last is what proves the later names are real tags on a real image and not just echoes in the result document — the exact failure this project has shipped once before, where `--image-name` was reported correctly and pointed at the pre-Feature base. A case that asserted only the array would pass on a CLI that reported two names and tagged one.\n\nMEASURED at oracle 0.87.0 on `fx-build-flags`: both CLIs exit 0 and both report `imageName` as the two names in order; `docker images` shows one tag per name.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, the three 'should succeed with multiple --image-name parameters …' cases), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5."
     },
     {
       "id": "case-build-upstream-cache-from-not-found",

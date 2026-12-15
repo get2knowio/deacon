@@ -92,6 +92,9 @@ pub(crate) async fn execute_container_up(
     // be spliced into the user's own Dockerfile and both built in a single
     // BuildKit invocation (#595).
     dockerfile_build: Option<&crate::commands::up::image_build::BuildConfig>,
+    // Receives the container's id as soon as one is created or found, so the
+    // caller can name it in the error document of a later failure (#843).
+    container_in_hand: &mut Option<String>,
 ) -> Result<UpContainerInfo> {
     debug!("Starting traditional development container");
 
@@ -779,6 +782,7 @@ pub(crate) async fn execute_container_up(
     }
 
     let container_result = container_result?;
+    *container_in_hand = Some(container_result.container_id.clone());
 
     if args.expect_existing_container && !container_result.reused {
         return Err(DeaconError::Docker(DockerError::ContainerNotFound {

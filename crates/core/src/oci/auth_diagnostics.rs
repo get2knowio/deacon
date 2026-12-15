@@ -22,6 +22,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -41,11 +42,28 @@ const DOCKER_HUB_REGISTRY_HOSTS: &[&str] = &[
     "registry.hub.docker.com",
 ];
 
+/// Registry-to-token-service mappings hardening trusts without being told to.
+///
+/// Upstream's `defaultAllowedCrossOriginAuthHosts`, which it unions with
+/// `--allow-cross-origin-auth-host` before deciding whether a realm on another
+/// host would be blocked. Without them every Docker Hub pull — whose realm is
+/// `auth.docker.io` — would be recorded as blocked, which the reference never
+/// reports (oracle 0.92.0). deacon has no such flag, so these are the whole list.
+const DEFAULT_CROSS_ORIGIN_AUTH_HOSTS: &[(&str, &str)] = &[
+    ("registry-1.docker.io", "auth.docker.io"),
+    ("registry.docker.io", "auth.docker.io"),
+    ("docker.io", "auth.docker.io"),
+    ("index.docker.io", "auth.docker.io"),
+    ("registry.gitlab.com", "gitlab.com"),
+];
+
 /// What kind of OCI lookup was in flight when a token realm would be blocked.
 ///
 /// Upstream's `OCIAuthLookupKind`. Deacon's consumer surface records `feature` and
 /// `template` today; `image` is reserved for symmetry with the reference.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "camelCase")]
 pub enum OciAuthLookupKind {
     Image,
@@ -57,7 +75,7 @@ pub enum OciAuthLookupKind {
 /// Why hardening would refuse a token-service realm.
 ///
 /// Upstream's `OCIAuthLookupBlockedReason`, checked in this order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OciAuthLookupBlockedReason {
     HttpRealm,
@@ -67,7 +85,12 @@ pub enum OciAuthLookupBlockedReason {
 }
 
 /// The observations, as the reference serializes them (oracle 0.92.0).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Emitted, always with all five fields, by `read-configuration`, by `up` on
+/// success AND on error, and by `build` on success — the four documents the
+/// reference attaches it to. Not by `build`'s error document, `set-up`,
+/// `run-user-commands` or `exec`, which do not carry it there either.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OciAuthDiagnosticsSnapshot {
     /// A token-service realm that hardening would refuse to contact: not
@@ -106,6 +129,27 @@ impl OciAuthDiagnostics {
     /// A fresh accumulator, shareable by clone.
     pub fn new_shared() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    /// The accumulator for this whole CLI invocation.
+    ///
+    /// The reference creates ONE `ociAuthDiagnostics` object per command and
+    /// threads it into every registry request the command makes; the result
+    /// document reports that object. A deacon process is one invocation, and its
+    /// fetchers are built deep inside `up`'s and `build`'s Feature resolution,
+    /// so the default fetchers report here and the result document reads
+    /// [`Self::invocation_snapshot`] — the same object, without threading it
+    /// through every layer in between. A client constructed directly keeps its
+    /// own accumulator, which is what isolated tests want.
+    pub fn invocation() -> Arc<Self> {
+        static INVOCATION: OnceLock<Arc<OciAuthDiagnostics>> = OnceLock::new();
+        Arc::clone(INVOCATION.get_or_init(Self::new_shared))
+    }
+
+    /// What this invocation's registry traffic observed so far. "Nothing" —
+    /// three falses and two empty arrays — when it made none.
+    pub fn invocation_snapshot() -> OciAuthDiagnosticsSnapshot {
+        Self::invocation().snapshot()
     }
 
     /// Set the kind recorded on the next blocked-realm observation.
@@ -314,10 +358,11 @@ fn is_oci_registry_origin(url: &str, registry: &str) -> bool {
 /// Would hardening permit contacting `realm` as `registry`'s token service?
 ///
 /// Upstream's `isAllowedTokenServiceRealmForPolicy` / `isSameAuthorityHttpOrHttps`:
-/// same host AND (HTTPS, or HTTP to localhost), or HTTPS to a CONFIGURED
+/// same host AND (HTTPS, or HTTP to localhost), or HTTPS to a trusted
 /// cross-origin host. deacon has no `--allow-cross-origin-auth-host`, so the
-/// second arm can never hold. An HTTP realm on a non-localhost same host is
-/// therefore blocked (`httpRealm`) — matching the reference, not a lenient
+/// trusted hosts are upstream's built-in defaults alone
+/// ([`DEFAULT_CROSS_ORIGIN_AUTH_HOSTS`]). An HTTP realm on a non-localhost same
+/// host is blocked (`httpRealm`) — matching the reference, not a lenient
 /// same-host-only check.
 fn is_allowed_token_service_realm(realm: &str, registry: &str) -> bool {
     let Ok(realm_url) = reqwest::Url::parse(realm) else {
@@ -337,7 +382,10 @@ fn is_allowed_token_service_realm(realm: &str, registry: &str) -> bool {
                     .host_str()
                     .is_some_and(|h| h.eq_ignore_ascii_case("localhost")));
     }
-    false
+    realm_url.scheme() == "https"
+        && DEFAULT_CROSS_ORIGIN_AUTH_HOSTS
+            .iter()
+            .any(|(from, to)| registry_host == *from && realm_host == *to)
 }
 
 /// Classify why `realm` would be blocked for `registry` — upstream's reason order.
@@ -464,13 +512,73 @@ mod tests {
             "https://ghcr.io/token",
             "ghcr.io"
         ));
-        // deacon has no `--allow-cross-origin-auth-host`, so no cross-origin realm is
-        // configured and every one of them would be blocked.
+        // deacon has no `--allow-cross-origin-auth-host`, so only upstream's
+        // built-in mappings are trusted, and a realm outside them would be blocked.
         assert!(!is_allowed_token_service_realm(
             "https://auth.ghcr.io/token",
             "ghcr.io"
         ));
         assert!(!is_allowed_token_service_realm("not a url", "ghcr.io"));
+    }
+
+    #[test]
+    fn docker_hub_and_gitlab_token_services_are_trusted_by_default() {
+        // Upstream's `defaultAllowedCrossOriginAuthHosts`. Without them every
+        // Docker Hub Feature pull would report `authLookupWouldBeBlocked: true`,
+        // which the reference never does.
+        for registry in [
+            "registry-1.docker.io",
+            "registry.docker.io",
+            "docker.io",
+            "index.docker.io",
+        ] {
+            assert!(
+                is_allowed_token_service_realm("https://auth.docker.io/token", registry),
+                "{registry} -> auth.docker.io"
+            );
+        }
+        assert!(is_allowed_token_service_realm(
+            "https://gitlab.com/jwt/auth",
+            "registry.gitlab.com"
+        ));
+        // HTTPS only, and only in the listed direction.
+        assert!(!is_allowed_token_service_realm(
+            "http://auth.docker.io/token",
+            "registry-1.docker.io"
+        ));
+        assert!(!is_allowed_token_service_realm(
+            "https://auth.docker.io/token",
+            "ghcr.io"
+        ));
+        let d = OciAuthDiagnostics::default();
+        d.observe_token_service_realm("registry-1.docker.io", "https://auth.docker.io/token");
+        assert_eq!(d.snapshot(), OciAuthDiagnosticsSnapshot::default());
+    }
+
+    #[test]
+    fn the_invocation_accumulator_is_one_object() {
+        // Every default fetcher reports into it and the result document reads
+        // it, so two handles must observe each other's writes.
+        let a = OciAuthDiagnostics::invocation();
+        let b = OciAuthDiagnostics::invocation();
+        assert!(Arc::ptr_eq(&a, &b));
+    }
+
+    #[test]
+    fn the_snapshot_serializes_in_the_references_shape() {
+        // The exact document the reference prints when nothing was observed
+        // (`createOCIAuthDiagnostics()`), key for key, oracle 0.92.0.
+        let json = serde_json::to_value(OciAuthDiagnosticsSnapshot::default()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+            })
+        );
     }
 
     #[test]

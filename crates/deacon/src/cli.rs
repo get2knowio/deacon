@@ -1969,6 +1969,11 @@ impl Cli {
                         result =
                             result.with_injected_ca_subjects(container_info.injected_ca_subjects);
 
+                        // Always present, success or error, as in the reference (#843).
+                        result = result.with_oci_auth_diagnostics(
+                            deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+                        );
+
                         // Emit JSON to stdout. Redact the value tree before
                         // serialization so a secret containing quotes,
                         // backslashes, or newlines is not hidden by JSON
@@ -1978,8 +1983,13 @@ impl Cli {
                         Ok(())
                     }
                     Err(e) => {
-                        // Map error to standardized JSON result
-                        let result = crate::commands::UpResult::from_error(e);
+                        // Map error to standardized JSON result. It names the
+                        // container when one existed (#843) and carries the
+                        // invocation's OCI auth diagnostics like the success one.
+                        let result = crate::commands::UpResult::from_error(e)
+                            .with_oci_auth_diagnostics(
+                                deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+                            );
 
                         // Same value-tree redaction as the success path.
                         let json = result.to_redacted_pretty_json(&redaction_config)?;

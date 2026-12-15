@@ -6074,7 +6074,14 @@
           "assertion": {
             "jsonSubset": {
               "outcome": "success",
-              "remoteUser": "metauser"
+              "remoteUser": "metauser",
+              "ociAuthDiagnostics": {
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+              }
             }
           }
         },
@@ -6093,7 +6100,69 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "#842. A Compose `up` reported `remoteUser` from the configuration's own `remoteUser`/`containerUser`, else `root`, ignoring the service image's `devcontainer.metadata` — and its `containerId` was the 12-character short id. The fixture's `remoteUser` lives ONLY in the label of an image Compose builds during `up` (`build:` from stock `alpine:3.19`), so the reported user can only be right if the metadata was read.\n\nMEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference reports `\"remoteUser\": \"metauser\"` and a 64-character `containerId`; deacon before the fix reported `root` and a 12-character id. That agreement is why this is a `spec-expectation`: it runs on the gating Docker lane rather than the nightly.\n\n`containerId` is asserted by SHAPE through `chan-stdout` — the value differs per run and per side, so no comparison can pin it, but its length can."
+      "notes": "#842. A Compose `up` reported `remoteUser` from the configuration's own `remoteUser`/`containerUser`, else `root`, ignoring the service image's `devcontainer.metadata` — and its `containerId` was the 12-character short id. The fixture's `remoteUser` lives ONLY in the label of an image Compose builds during `up` (`build:` from stock `alpine:3.19`), so the reported user can only be right if the metadata was read.\n\nMEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference reports `\"remoteUser\": \"metauser\"`, a 64-character `containerId` and the default `ociAuthDiagnostics` object; deacon before the fix reported `root`, a 12-character id and no `ociAuthDiagnostics`. That agreement is why this is a `spec-expectation`: it runs on the gating Docker lane rather than the nightly.\n\n`containerId` is asserted by SHAPE through `chan-stdout` — the value differs per run and per side, so no comparison can pin it, but its length can. The `ociAuthDiagnostics` value is the reference's `createOCIAuthDiagnostics()` default: this fixture touches no registry, so nothing could have flipped a field."
+    },
+    {
+      "id": "case-up-error-document-names-the-container",
+      "behaviors": [
+        "bhv-up-error-document-names-the-container"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-post-create-fails"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "ociAuthDiagnostics": {
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"containerId\"\\s*:\\s*\"[0-9a-f]{64}\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#843. When `up` fails AFTER the container exists, the reference's error document names it (`containerId`, set in its `up` catch whenever a container was found or created) and, like every `up` document, carries `ociAuthDiagnostics`. deacon's error document had neither: `UpResult::with_container_id` had no caller.\n\nThe failure is a `postCreateCommand` that exits 3, the shape the G09 real-configuration run met (`try-node`, `try-python`). MEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference's error document carries a 64-character `containerId` and the default `ociAuthDiagnostics`; deacon before the fix carried neither. Hence `spec-expectation`, on the gating Docker lane.\n\n`containerId` is asserted by SHAPE through `chan-stdout`, for the reason `case-up-compose-result-reports-effective-user` gives. The exit code is 1 on both sides."
     }
   ]
 }
