@@ -323,11 +323,12 @@ pub(crate) static FORCED_TRANSIENT_FAILURES: std::sync::atomic::AtomicU32 =
 /// status (and, for `Captured`, the full stdout/stderr).
 pub async fn run_build_with_retry(
     runtime_path: &Path,
+    global_args: &[String],
     args: &[String],
     io: BuildIo<'_>,
 ) -> Result<Output> {
     let sink = match io {
-        BuildIo::Inherited => return run_build_inherited(runtime_path, args).await,
+        BuildIo::Inherited => return run_build_inherited(runtime_path, global_args, args).await,
         BuildIo::Captured(sink) => sink,
     };
 
@@ -353,7 +354,7 @@ pub async fn run_build_with_retry(
                     sink.reset();
                 }
 
-                let output = stream_build_once(runtime_path, args, sink).await?;
+                let output = stream_build_once(runtime_path, global_args, args, sink).await?;
 
                 if output.status.success() {
                     return Ok(output);
@@ -377,8 +378,12 @@ pub async fn run_build_with_retry(
 /// Nothing is captured, so there is no retry-on-transient (the classifier needs
 /// stderr) and no failing-step trim. Returns an `Output` with empty stdout/stderr
 /// buffers and the real exit status; a non-zero exit becomes a `CLIError`.
-async fn run_build_inherited(runtime_path: &Path, args: &[String]) -> Result<Output> {
-    let status = tokio::process::Command::new(runtime_path)
+async fn run_build_inherited(
+    runtime_path: &Path,
+    global_args: &[String],
+    args: &[String],
+) -> Result<Output> {
+    let status = crate::runtime_cli::command(runtime_path, global_args)
         .args(args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -416,10 +421,11 @@ async fn run_build_inherited(runtime_path: &Path, args: &[String]) -> Result<Out
 /// emits no progress there.
 async fn stream_build_once(
     runtime_path: &Path,
+    global_args: &[String],
     args: &[String],
     sink: Option<&dyn BuildLineSink>,
 ) -> std::result::Result<Output, DockerSubprocessError> {
-    let child = tokio::process::Command::new(runtime_path)
+    let child = crate::runtime_cli::command(runtime_path, global_args)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -807,6 +813,7 @@ mod tests {
 
         let result = run_build_with_retry(
             std::path::Path::new("/usr/bin/true"),
+            &[],
             &[] as &[String],
             BuildIo::Captured(None),
         )
@@ -834,6 +841,7 @@ mod tests {
 
         let result = run_build_with_retry(
             std::path::Path::new("/usr/bin/true"),
+            &[],
             &[] as &[String],
             BuildIo::Captured(None),
         )
@@ -865,6 +873,7 @@ mod tests {
 
         let result = run_build_with_retry(
             std::path::Path::new("/usr/bin/true"),
+            &[],
             &[] as &[String],
             BuildIo::Captured(None),
         )
@@ -916,6 +925,7 @@ mod tests {
 
         let result = run_build_with_retry(
             std::path::Path::new("/bin/sh"),
+            &[],
             &args,
             BuildIo::Captured(Some(&sink as &dyn BuildLineSink)),
         )
@@ -964,6 +974,7 @@ mod tests {
 
         let result = run_build_with_retry(
             std::path::Path::new("/bin/sh"),
+            &[],
             &args,
             BuildIo::Captured(Some(&sink as &dyn BuildLineSink)),
         )
@@ -993,6 +1004,7 @@ mod tests {
 
         let result = run_build_with_retry(
             std::path::Path::new("/usr/bin/true"),
+            &[],
             &[] as &[String],
             BuildIo::Inherited,
         )
@@ -1013,8 +1025,13 @@ mod tests {
         clear_fail_hook();
 
         let args = vec!["-c".to_string(), "exit 3".to_string()];
-        let result =
-            run_build_with_retry(std::path::Path::new("/bin/sh"), &args, BuildIo::Inherited).await;
+        let result = run_build_with_retry(
+            std::path::Path::new("/bin/sh"),
+            &[],
+            &args,
+            BuildIo::Inherited,
+        )
+        .await;
 
         let err = result.expect_err("non-zero exit should error");
         assert!(err.to_string().contains("Image build failed"));

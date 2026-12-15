@@ -47,6 +47,8 @@ pub struct DaemonConfig {
     pub ports_events: bool,
     /// Docker CLI path used for `exec`/`inspect`.
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`) for every invocation.
+    pub docker_args: Vec<String>,
     /// Resolved browser program for `onAutoForward: openBrowser` auto-open
     /// (`DEACON_BROWSER` > settings, resolved by the parent `up`); `None` ⇒ OS
     /// default opener. See [`crate::browser`].
@@ -185,7 +187,8 @@ fn silent_exec() -> ExecConfig {
 /// marker) on exit (FR-002, FR-004, FR-015, FR-024).
 pub async fn run(config: DaemonConfig) -> Result<()> {
     let udf = config.user_data_folder.as_deref();
-    let runtime = CliRuntime::with_runtime_path(config.docker_path.clone());
+    let runtime = CliRuntime::with_runtime_path(config.docker_path.clone())
+        .with_global_args(config.docker_args.clone());
 
     // Resolve port attributes from the devcontainer config (best-effort).
     let cfg = load_config(config.config_path.as_deref()).await;
@@ -424,6 +427,7 @@ async fn start_forward(
     let task = tokio::spawn(relay::serve(
         listener,
         config.docker_path.clone(),
+        config.docker_args.clone(),
         config.container_id.clone(),
         relay_argv,
     ));

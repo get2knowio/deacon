@@ -203,6 +203,7 @@ impl StartEventWatch {
     #[instrument(skip(filter))]
     pub async fn open(
         runtime_path: &str,
+        global_args: &[String],
         is_podman: bool,
         filter: StartEventFilter,
         what: impl Into<String> + std::fmt::Debug,
@@ -260,7 +261,7 @@ impl StartEventWatch {
             runtime_path, args
         );
 
-        let mut command = Command::new(runtime_path);
+        let mut command = crate::runtime_cli::command(runtime_path, global_args);
         command
             .args(&args)
             .stdin(Stdio::null())
@@ -321,11 +322,12 @@ impl StartEventWatch {
     /// wait — proceed, having said so — so the two are handled identically at both sites.
     pub async fn open_or_warn(
         runtime_path: &str,
+        global_args: &[String],
         is_podman: bool,
         filter: StartEventFilter,
         what: impl Into<String> + std::fmt::Debug + Clone,
     ) -> Option<Self> {
-        match Self::open(runtime_path, is_podman, filter, what.clone()).await {
+        match Self::open(runtime_path, global_args, is_podman, filter, what.clone()).await {
             Ok(watch) => Some(watch),
             Err(e) => {
                 warn!(
@@ -643,6 +645,7 @@ mod tests {
     async fn opening_against_a_missing_binary_fails_rather_than_waiting() {
         let opened = StartEventWatch::open(
             "/nonexistent/deacon-no-such-runtime",
+            &[],
             false,
             StartEventFilter::default(),
             "test",
@@ -662,9 +665,10 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_stream_that_dies_reports_what_the_runtime_said() {
-        let watch = StartEventWatch::open("/bin/sh", false, StartEventFilter::default(), "test")
-            .await
-            .expect("/bin/sh spawns");
+        let watch =
+            StartEventWatch::open("/bin/sh", &[], false, StartEventFilter::default(), "test")
+                .await
+                .expect("/bin/sh spawns");
 
         match watch.wait_with_timeout(Duration::from_secs(10)).await {
             StartEventOutcome::Unavailable(reason) => {
@@ -715,6 +719,7 @@ mod tests {
 
         let watch = StartEventWatch::open(
             shim.to_str().expect("utf-8 path"),
+            &[],
             false,
             StartEventFilter::default(),
             "test",
@@ -789,6 +794,7 @@ mod tests {
         // `is_podman` so the argv carries no `{{…}}`, which a batch file would mangle.
         let watch = StartEventWatch::open(
             shim.to_str().expect("utf-8 path"),
+            &[],
             true,
             StartEventFilter::default(),
             "test",

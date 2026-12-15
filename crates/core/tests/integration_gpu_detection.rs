@@ -14,7 +14,7 @@ use deacon_core::gpu::{HostGpuCapability, detect_gpu_capability};
 /// This test requires Docker to be available and running.
 #[tokio::test]
 async fn test_detect_gpu_capability_with_docker() {
-    let result = detect_gpu_capability("docker").await;
+    let result = detect_gpu_capability("docker", &[]).await;
 
     // The result should be one of three valid states:
     // 1. GPU available with runtime_name set
@@ -48,7 +48,7 @@ async fn test_detect_gpu_capability_with_docker() {
 /// Test that GPU detection handles missing Docker gracefully.
 #[tokio::test]
 async fn test_detect_gpu_capability_missing_runtime() {
-    let result = detect_gpu_capability("nonexistent-docker-xyz").await;
+    let result = detect_gpu_capability("nonexistent-docker-xyz", &[]).await;
 
     assert!(!result.available);
     assert!(result.runtime_name.is_none());

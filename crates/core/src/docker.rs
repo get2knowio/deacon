@@ -856,6 +856,9 @@ pub struct CliRuntime {
     runtime_path: String,
     /// Which runtime this drives — gates podman-specific behavior.
     flavor: RuntimeFlavor,
+    /// Global CLI arguments (`--docker-arg`) placed before the subcommand of
+    /// EVERY invocation of `runtime_path`; see [`crate::runtime_cli`].
+    global_args: Vec<String>,
 }
 
 impl CliRuntime {
@@ -864,6 +867,7 @@ impl CliRuntime {
         Self {
             runtime_path: "docker".to_string(),
             flavor: RuntimeFlavor::Docker,
+            global_args: Vec::new(),
         }
     }
 
@@ -872,6 +876,7 @@ impl CliRuntime {
         Self {
             runtime_path: "podman".to_string(),
             flavor: RuntimeFlavor::Podman,
+            global_args: Vec::new(),
         }
     }
 
@@ -894,6 +899,7 @@ impl CliRuntime {
         Self {
             runtime_path,
             flavor,
+            global_args: Vec::new(),
         }
     }
 
@@ -902,6 +908,7 @@ impl CliRuntime {
         Self {
             runtime_path,
             flavor,
+            global_args: Vec::new(),
         }
     }
 
@@ -918,6 +925,30 @@ impl CliRuntime {
     /// This is an alias for `CliRuntime::with_runtime_path()` provided for backward compatibility.
     pub fn with_path(runtime_path: String) -> Self {
         Self::with_runtime_path(runtime_path)
+    }
+
+    /// Place `global_args` (`--docker-arg`) before the subcommand of every
+    /// invocation this runtime makes, in the order given.
+    #[must_use]
+    pub fn with_global_args(mut self, global_args: Vec<String>) -> Self {
+        self.global_args = global_args;
+        self
+    }
+
+    /// The global CLI arguments every invocation carries; see [`Self::with_global_args`].
+    pub fn global_args(&self) -> &[String] {
+        &self.global_args
+    }
+
+    /// A command for this runtime's binary with the global arguments in place;
+    /// the caller appends the subcommand. The ONLY way this type spawns its binary.
+    pub fn command(&self) -> Command {
+        crate::runtime_cli::command(&self.runtime_path, &self.global_args)
+    }
+
+    /// The blocking twin of [`Self::command`].
+    pub fn std_command(&self) -> std::process::Command {
+        crate::runtime_cli::std_command(&self.runtime_path, &self.global_args)
     }
 
     /// Whether this runtime is podman (gates podman-specific command construction).
@@ -977,7 +1008,8 @@ impl CliRuntime {
                 ))
             })?;
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .arg("build")
             .arg("-t")
             .arg(&tag)
@@ -1042,17 +1074,13 @@ impl CliRuntime {
     }
 
     async fn version_probe(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new(&self.runtime_path)
-            .args(args)
-            .output()
-            .await
-            .map_err(|e| {
-                DockerError::CLIError(format!(
-                    "Failed to run `{} {}`: {e}",
-                    self.runtime_path,
-                    args.join(" ")
-                ))
-            })?;
+        let output = self.command().args(args).output().await.map_err(|e| {
+            DockerError::CLIError(format!(
+                "Failed to run `{} {}`: {e}",
+                self.runtime_path,
+                args.join(" ")
+            ))
+        })?;
         if !output.status.success() {
             return Err(DockerError::CLIError(format!(
                 "`{} {}` failed: {}",
@@ -1132,7 +1160,7 @@ impl CliRuntime {
     /// purpose-built check). Docker lacks `image exists`, but this is only
     /// called on the podman path.
     async fn image_exists_local(&self, image_ref: &str) -> bool {
-        Command::new(&self.runtime_path)
+        self.command()
             .args(["image", "exists", image_ref])
             .output()
             .await
@@ -1321,9 +1349,7 @@ impl CliRuntime {
             self.runtime_path
         );
 
-        let output = std::process::Command::new(&self.runtime_path)
-            .arg("--version")
-            .output();
+        let output = self.std_command().arg("--version").output();
 
         match output {
             Ok(output) => {
@@ -1361,7 +1387,7 @@ impl CliRuntime {
         if self.is_podman() {
             return crate::gpu::HostGpuCapability::unavailable();
         }
-        crate::gpu::detect_gpu_capability(&self.runtime_path).await
+        crate::gpu::detect_gpu_capability(&self.runtime_path, &self.global_args).await
     }
 
     /// Execute container runtime command and return stdout
@@ -1374,12 +1400,9 @@ impl CliRuntime {
             args.join(" ")
         );
 
-        let output = std::process::Command::new(&self.runtime_path)
-            .args(args)
-            .output()
-            .map_err(|e| {
-                DockerError::CLIError(format!("Failed to execute runtime command: {}", e))
-            })?;
+        let output = self.std_command().args(args).output().map_err(|e| {
+            DockerError::CLIError(format!("Failed to execute runtime command: {}", e))
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1760,7 +1783,8 @@ impl Docker for CliRuntime {
     async fn ping(&self) -> Result<()> {
         debug!("Pinging container runtime daemon");
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["version", "--format", "json"])
             .output()
             .await;
@@ -1819,7 +1843,8 @@ impl Docker for CliRuntime {
             }
         }
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(&args)
             .output()
             .await
@@ -1901,7 +1926,8 @@ impl Docker for CliRuntime {
     async fn inspect_container(&self, id: &str) -> Result<Option<ContainerInfo>> {
         debug!("Inspecting container: {}", id);
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["inspect", id])
             .output()
             .await
@@ -2062,7 +2088,8 @@ impl Docker for CliRuntime {
         // image, which the array parser below would reject; this surfaced
         // when image-metadata merging started actually consuming the
         // labels (#70).
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["image", "inspect", &qualified])
             .output()
             .await
@@ -2167,7 +2194,8 @@ impl Docker for CliRuntime {
 
         debug!("Image '{}' not present locally; pulling", image_ref);
         let qualified = self.qualify_image_ref(image_ref).await;
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["pull", &qualified])
             .output()
             .await
@@ -2206,7 +2234,7 @@ impl Docker for CliRuntime {
 
         debug!("Runtime exec args: {:?}", sanitize_runtime_args(&args));
 
-        let mut cmd = tokio::process::Command::new(&self.runtime_path);
+        let mut cmd = self.command();
         cmd.args(&args);
 
         #[cfg(unix)]
@@ -2364,7 +2392,7 @@ impl Docker for CliRuntime {
             sanitize_runtime_args(&args)
         );
 
-        let mut cmd = tokio::process::Command::new(&self.runtime_path);
+        let mut cmd = self.command();
         cmd.args(&args);
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
@@ -2437,7 +2465,7 @@ impl Docker for CliRuntime {
             sanitize_runtime_args(&args)
         );
 
-        let mut cmd = tokio::process::Command::new(&self.runtime_path);
+        let mut cmd = self.command();
         cmd.args(&args);
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -2485,7 +2513,8 @@ impl Docker for CliRuntime {
 
         args.push(container_id.to_string());
 
-        let output = tokio::process::Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(&args)
             .output()
             .await
@@ -2775,7 +2804,8 @@ impl ContainerOps for CliRuntime {
         }
 
         // Execute container create command
-        let output = tokio::process::Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(&args)
             .output()
             .await
@@ -2801,7 +2831,8 @@ impl ContainerOps for CliRuntime {
     async fn start_container(&self, container_id: &str) -> Result<()> {
         debug!("Starting container: {}", container_id);
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["start", container_id])
             .output()
             .await
@@ -2826,7 +2857,8 @@ impl ContainerOps for CliRuntime {
     async fn get_container_image(&self, container_id: &str) -> Result<String> {
         debug!("Getting image for container: {}", container_id);
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["inspect", "--format", "{{.Image}}", container_id])
             .output()
             .await
@@ -2853,7 +2885,8 @@ impl ContainerOps for CliRuntime {
             container_id, image_tag
         );
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["commit", container_id, image_tag])
             .output()
             .await
@@ -2951,6 +2984,7 @@ impl DockerLifecycle for CliRuntime {
         // its own idiom for the case where it has one (`dockerUtils.ts:188`).
         let start_watch = StartEventWatch::open_or_warn(
             &self.runtime_path,
+            &self.global_args,
             self.is_podman(),
             StartEventFilter::for_container(container_id.clone()),
             "devcontainer",
@@ -3035,11 +3069,10 @@ impl CliRuntime {
         interval: std::time::Duration,
     ) -> Result<()> {
         for attempt in 1..=attempts {
-            let output = Command::new(&self.runtime_path)
-                .args(args)
-                .output()
-                .await
-                .map_err(|e| DockerError::CLIError(format!("Failed to remove container: {}", e)))?;
+            let output =
+                self.command().args(args).output().await.map_err(|e| {
+                    DockerError::CLIError(format!("Failed to remove container: {}", e))
+                })?;
 
             if output.status.success() {
                 return Ok(());
@@ -3094,7 +3127,8 @@ impl CliRuntime {
     /// Any other inspect failure (daemon down, a different error) is NOT
     /// absence: treating it as success would hide a teardown that did not happen.
     async fn container_confirmed_absent(&self, container_id: &str) -> bool {
-        let output = match Command::new(&self.runtime_path)
+        let output = match self
+            .command()
             .args(["inspect", "--type", "container", container_id])
             .output()
             .await
@@ -3162,6 +3196,7 @@ impl CliRuntime {
 
         let _output = crate::docker_retry::run_build_with_retry(
             std::path::Path::new(&self.runtime_path),
+            &self.global_args,
             &args,
             io,
         )
