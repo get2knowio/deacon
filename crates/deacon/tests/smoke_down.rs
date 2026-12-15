@@ -576,12 +576,16 @@ fn test_down_all_tears_down_the_compose_project() {
     );
 }
 
-/// A `deacon` command whose temp dir — and so its state cache — is `tmp`, so a test
-/// can delete the cache between `up` and `down` without touching anyone else's.
-fn deacon_in(tmp: &std::path::Path) -> assert_cmd::Command {
-    let mut cmd = support::deacon_command();
-    cmd.env("TMPDIR", tmp).env("TMP", tmp).env("TEMP", tmp);
-    cmd
+/// The temp dir every [`support::deacon_command`] in this test process uses, and so
+/// the one its state cache lives under; deleting the cache there touches nothing
+/// outside this test.
+///
+/// Deliberately the process-lifetime home rather than a `TempDir` of the test's own:
+/// a directory deleted when the test returns would still be the `TMPDIR` of every
+/// process the runtime started on deacon's behalf (conmon, a rootless network
+/// helper, an exit-command cleanup), and no other test hands the runtime one.
+fn state_home() -> &'static std::path::Path {
+    support::isolated_home_for_external_spawn()
 }
 
 /// Delete every state directory under `tmp`, asserting there was one to delete — the
@@ -633,7 +637,6 @@ fn plain_down_without_state_finds_the_container_by_label() {
     }
     let temp_dir = TempDir::new().unwrap();
     let workspace = temp_dir.path().canonicalize().unwrap();
-    let state_tmp = TempDir::new().unwrap();
     let _cleanup = RemoveOnDrop(workspace.clone());
 
     fs::create_dir(workspace.join(".devcontainer")).unwrap();
@@ -643,7 +646,7 @@ fn plain_down_without_state_finds_the_container_by_label() {
     )
     .unwrap();
 
-    let up = deacon_in(state_tmp.path())
+    let up = support::deacon_command()
         .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
         .arg("--workspace-folder")
         .arg(&workspace)
@@ -660,8 +663,8 @@ fn plain_down_without_state_finds_the_container_by_label() {
     assert_eq!(before[0].1, "running");
 
     // Plain `down` with no state: stopped, not removed (`shutdownAction: stopContainer`).
-    delete_state_cache(state_tmp.path());
-    let down = deacon_in(state_tmp.path())
+    delete_state_cache(state_home());
+    let down = support::deacon_command()
         .args(["down", "--workspace-folder"])
         .arg(&workspace)
         .output()
@@ -682,8 +685,8 @@ fn plain_down_without_state_finds_the_container_by_label() {
 
     // `down --remove` with no state: gone. `down` above left no entry behind, and the
     // cache directory is deleted again so this does not rest on that.
-    delete_state_cache(state_tmp.path());
-    let down = deacon_in(state_tmp.path())
+    delete_state_cache(state_home());
+    let down = support::deacon_command()
         .args(["down", "--remove", "--output", "json", "--workspace-folder"])
         .arg(&workspace)
         .output()
@@ -715,7 +718,6 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
     }
     let temp_dir = TempDir::new().unwrap();
     let workspace = temp_dir.path().canonicalize().unwrap();
-    let state_tmp = TempDir::new().unwrap();
     let dc = workspace.join(".devcontainer");
     fs::create_dir(&dc).unwrap();
     fs::write(
@@ -729,7 +731,7 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
     )
     .unwrap();
 
-    let up = deacon_in(state_tmp.path())
+    let up = support::deacon_command()
         .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
         .arg("--workspace-folder")
         .arg(&workspace)
@@ -772,8 +774,8 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
     assert_eq!(networks(), 1, "expected the project network");
 
     // Plain `down` with no state: every service stopped, nothing removed.
-    delete_state_cache(state_tmp.path());
-    let down = deacon_in(state_tmp.path())
+    delete_state_cache(state_home());
+    let down = support::deacon_command()
         .args(["down", "--workspace-folder"])
         .arg(&workspace)
         .output()
@@ -790,7 +792,7 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
     // `down --remove` with no state. The project is stopped, so `execute_compose_down`
     // treats it as not running — exactly as it would a recorded entry — and leaves it.
     // Bring it back up first so the removal path is the one exercised.
-    let up = deacon_in(state_tmp.path())
+    let up = support::deacon_command()
         .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
         .arg("--workspace-folder")
         .arg(&workspace)
@@ -801,8 +803,8 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
         "second up failed: {}",
         String::from_utf8_lossy(&up.stderr)
     );
-    delete_state_cache(state_tmp.path());
-    let down = deacon_in(state_tmp.path())
+    delete_state_cache(state_home());
+    let down = support::deacon_command()
         .args(["down", "--remove", "--workspace-folder"])
         .arg(&workspace)
         .output()
