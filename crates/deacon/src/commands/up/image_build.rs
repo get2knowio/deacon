@@ -37,6 +37,7 @@ pub(crate) fn extract_build_config_from_devcontainer(
         Some(resolved) => resolved,
         None => return Ok(None),
     };
+    resolved.warn_on_defaulted_context();
 
     let dockerfile = resolved
         .dockerfile_path

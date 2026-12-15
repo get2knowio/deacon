@@ -3269,6 +3269,99 @@
         "tempdir": true
       },
       "notes": "#813, the upstream test's third `it`: `build` forwards `--docker-arg` to every Docker invocation it makes, `buildx build` and the image inspection around it included. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. The `chan-image` label is only on the image if the build ran against the daemon the harness inspects, so the exit code alone is not the evidence. The case builds its own fixture, `fx-docker-arg-build`, which authors no configuration pick: on `fx-docker-arg-dockerfile` (whose `postCreateCommand`/`remoteEnv` the `up` case needs) both sides write a `devcontainer.metadata` label that differs only in the JSON whitespace `bhv-container-metadata-label-serialization` already records for three named cases (measured at oracle 0.92.0: `[ {…} ]` vs `[{…}]`), and widening that record's scope is not this issue's business. With no pick neither side writes the label, so the only tolerated key is deacon's `org.deacon.configHash`. WATCHED TO FAIL against oracle 0.92.0: with `--docker-arg` removed from the argv both builds fail, no image exists to inspect, and the harness fails the case as one that observed nothing. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-build-context-defaults-to-dockerfile-dir",
+      "behaviors": [
+        "bhv-build-context-default-dockerfile-dir"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--config",
+            "${WORKSPACE}/.devcontainer/minimal/devcontainer.json",
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}"
+          ],
+          "fixtures": [
+            "fx-build-context-dockerfile-dir"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `build.context` default, ADJUDICATED 2026-12-15: when the configuration names no context, the build runs from the DOCKERFILE's directory — the reference CLI's default (`getDockerContextPath`, `Rx` in the 0.92.0 bundle: `context ? resolve(configDir, context) : dirname(dockerfilePath)`) — over the spec text's `\".\"` relative to `devcontainer.json` (`devcontainerjson-reference.md:42`). The two only differ when the Dockerfile is not beside the configuration, which is this fixture's whole shape, taken from `withastro/astro`'s `.devcontainer/minimal/devcontainer.json` (G09, docs/readiness/CONFIG_COMPATIBILITY.md row 10): `.devcontainer/minimal/devcontainer.json` names `\"dockerfile\": \"../app.Dockerfile\"`, and that Dockerfile `COPY`s `marker.txt`, which sits beside IT in `.devcontainer/`. Under the spec's `.` the context is `minimal/`, the file is not in it and the build fails; under the reference's default it builds. `chan-exit-code` is therefore the whole claim: a build can only succeed when the context holds the file. `--config` names the document because `.devcontainer/<name>/devcontainer.json` is not where `--workspace-folder` alone looks. MEASURED 2026-12-15 against oracle 0.92.0: both sides exit 0. WATCHED TO FAIL: with deacon's default reverted to the configuration's directory (`build_resolution::default_context` returning `\".\"`), the case diverges on `chan-exit-code` — deacon exits 1 on `COPY marker.txt` (`\"/marker.txt\": not found`), the reference exits 0. deacon's one-line warning naming both directories is asserted separately by `case-build-context-default-warns-when-dirs-differ`. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-build-context-default-warns-when-dirs-differ",
+      "behaviors": [
+        "bhv-build-context-default-dockerfile-dir"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--config",
+            "${WORKSPACE}/.devcontainer/minimal/devcontainer.json",
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}"
+          ],
+          "fixtures": [
+            "fx-build-context-dockerfile-dir"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "No build.context is set, so the Docker build context is the Dockerfile's directory"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The deacon half of the 2026-12-15 `build.context` ruling, which the differential sibling `case-build-context-defaults-to-dockerfile-dir` cannot carry: deacon matches the reference's default (the Dockerfile's directory) AND says so, in one `warn` line on stderr, whenever that directory is not the configuration's own — the one case where the result differs from the spec text's `\".\"`. The line names both directories and suggests setting `build.context` explicitly. It is never emitted when an explicit context is given or when the Dockerfile sits beside `devcontainer.json` (unit tests in `commands/shared/build_resolution.rs` hold those arms). A `spec-expectation` so it gates pull requests in `parity_docker`; the reference prints no such line, so there is nothing to compare. `contains` on the sentence's opening, never on the paths, which differ per run and per operating system. Image pinned to alpine:3.19 (V18)."
     }
   ]
 }
