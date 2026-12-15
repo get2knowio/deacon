@@ -438,16 +438,14 @@ pub(crate) async fn execute_container_up(
         None
     };
 
-    // Spec parity (#70): once the base/feature image is locally available,
-    // merge its `devcontainer.metadata` LABEL into the user config as the
-    // lower-precedence layer so containerEnv / remoteUser / lifecycle
-    // entries baked into the image actually contribute to the final
-    // configuration. For plain `image:` configs without features, the image
-    // may not be local yet — the helper falls through cleanly in that case
-    // and Docker will still apply the image's own ENV/USER instructions at
-    // container run time.
+    // Spec parity (#70): merge the image's `devcontainer.metadata` LABEL into
+    // the user config as the lower-precedence layer so containerEnv /
+    // remoteUser / lifecycle entries baked into the image actually contribute
+    // to the final configuration. For plain `image:` configs without features
+    // the image may not be local yet; the helper pulls it first (#840), so the
+    // first `up` on a cold image store merges exactly what the second would.
     if let Some(image_ref) = config.image.clone() {
-        config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await;
+        config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await?;
     }
 
     // Merge security options from config and features

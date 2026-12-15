@@ -22,13 +22,45 @@ pub(crate) struct ResolvedBuildConfig {
     /// "an array of Docker image build options that should be passed to the
     /// build command when building a Dockerfile".
     pub options: Vec<String>,
+    /// Set when the configuration named no build context AND the default this
+    /// resolved to — the Dockerfile's directory — is not the configuration's own
+    /// directory: the one case where deacon's choice differs from the spec
+    /// text's `"."`. Carries the warning [`Self::warn_on_defaulted_context`]
+    /// emits; `None` whenever an explicit context was given or the two
+    /// directories coincide.
+    pub defaulted_context_warning: Option<String>,
+}
+
+impl ResolvedBuildConfig {
+    /// Emit [`Self::defaulted_context_warning`], if any, on stderr (tracing
+    /// `warn`). Called by the subcommands that BUILD (`build`, `up`), not by
+    /// `read-configuration`, which only reads the Dockerfile.
+    pub(crate) fn warn_on_defaulted_context(&self) {
+        if let Some(message) = &self.defaulted_context_warning {
+            tracing::warn!("{}", message);
+        }
+    }
 }
 
 /// Resolve a devcontainer Dockerfile build configuration.
 ///
 /// Dev Container `dockerFile` and `build.dockerfile` paths are resolved
-/// relative to the directory containing the active config file. The build
-/// context is also interpreted relative to that config directory by callers.
+/// relative to the directory containing the active config file. An explicit
+/// build context (`build.context`, or the legacy top-level `context` beside a
+/// legacy `dockerFile`) is interpreted relative to that config directory too;
+/// `context_folder.join(context)` is the directory the build runs from.
+///
+/// **An unset context defaults to the DOCKERFILE's directory** — the reference
+/// CLI's default (`getDockerContextPath`: `context ? resolve(configDir, context)
+/// : dirname(dockerfilePath)`), chosen by the owner on 2026-12-15 over the spec
+/// text's `"."` (`devcontainerjson-reference.md:42`). The two only differ when
+/// the Dockerfile is not beside `devcontainer.json`, e.g.
+/// `"dockerfile": "../app.Dockerfile"` from `.devcontainer/<name>/`; real
+/// configurations (withastro/astro) `COPY` files that sit beside such a
+/// Dockerfile and build only under the reference's default. When they differ,
+/// [`ResolvedBuildConfig::defaulted_context_warning`] names both directories so
+/// the difference from the spec is visible. There is no probing: the default is
+/// one directory, chosen from the configuration alone.
 pub(crate) fn resolve_devcontainer_build_config(
     config: &DevContainerConfig,
     config_path: &Path,
@@ -38,7 +70,9 @@ pub(crate) fn resolve_devcontainer_build_config(
     }
 
     let config_folder = config_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut context = ".".to_string();
+    // `None` until the configuration names a context; the default is derived
+    // from the Dockerfile below, once it is known.
+    let mut context: Option<String> = None;
     let mut target = None;
     let mut build_args = HashMap::new();
     let mut options: Vec<String> = Vec::new();
@@ -51,7 +85,7 @@ pub(crate) fn resolve_devcontainer_build_config(
         })?;
 
         if let Some(build_context) = build_obj.get("context").and_then(|v| v.as_str()) {
-            context = build_context.to_string();
+            context = Some(build_context.to_string());
         }
 
         if let Some(build_target) = build_obj.get("target").and_then(|v| v.as_str()) {
@@ -89,6 +123,16 @@ pub(crate) fn resolve_devcontainer_build_config(
         None
     };
 
+    // The legacy shape pairs a top-level `dockerFile` with a top-level `context`
+    // (unmodeled, so it rides `extra`). The reference reads THAT context when
+    // `dockerFile` is present; a `build.context` beside a legacy `dockerFile` is
+    // still honored after it, as deacon always has.
+    if config.dockerfile.is_some() {
+        if let Some(legacy_context) = config.extra.get("context").and_then(|v| v.as_str()) {
+            context = Some(legacy_context.to_string());
+        }
+    }
+
     let dockerfile = config.dockerfile.clone().or(build_dockerfile);
 
     match dockerfile {
@@ -101,6 +145,11 @@ pub(crate) fn resolve_devcontainer_build_config(
                 .into());
             }
 
+            let (context, defaulted_context_warning) = match context {
+                Some(explicit) => (explicit, None),
+                None => default_context(config_folder, &dockerfile),
+            };
+
             Ok(Some(ResolvedBuildConfig {
                 dockerfile,
                 dockerfile_path,
@@ -109,6 +158,7 @@ pub(crate) fn resolve_devcontainer_build_config(
                 target,
                 build_args,
                 options,
+                defaulted_context_warning,
             }))
         }
         None if config.build.is_some() => Err(DeaconError::Config(ConfigError::Validation {
@@ -179,6 +229,36 @@ pub(crate) async fn resolve_dockerfile_base_image_on_engine(
     }
 }
 
+/// The build context for a configuration that names none: the Dockerfile's own
+/// directory, as a path relative to `config_folder` (`"."` when the Dockerfile
+/// sits beside `devcontainer.json`), plus the warning to emit when that is not
+/// the configuration's directory. See [`resolve_devcontainer_build_config`].
+fn default_context(config_folder: &Path, dockerfile: &str) -> (String, Option<String>) {
+    let dockerfile_dir = Path::new(dockerfile)
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let context = dockerfile_dir.to_string_lossy().into_owned();
+
+    // Compared lexically, after collapsing `.`/`..`, which is how the reference
+    // resolves both paths (`path.posix.resolve`): `sub/../Dockerfile` is beside
+    // the configuration, `../Dockerfile` is not.
+    let config_dir = deacon_core::workspace::absolutize(config_folder);
+    let context_dir = deacon_core::workspace::absolutize(&config_folder.join(dockerfile_dir));
+    let warning = (context_dir != config_dir).then(|| {
+        format!(
+            "No build.context is set, so the Docker build context is the Dockerfile's \
+             directory '{}', not the directory of devcontainer.json '{}' (the spec's \
+             \".\" default). deacon follows the reference CLI here; set \"build.context\" \
+             explicitly (e.g. \"{}\") to make the choice independent of either tool.",
+            context_dir.display(),
+            config_dir.display(),
+            context.replace('\\', "/"),
+        )
+    });
+    (context, warning)
+}
+
 fn insert_stringified_values(
     options: &mut HashMap<String, String>,
     values: &serde_json::Map<String, serde_json::Value>,
@@ -246,6 +326,127 @@ mod tests {
         assert_eq!(resolved.build_args.get("FOO"), Some(&"bar".to_string()));
         // Preserved in authored order, as discrete argv elements.
         assert_eq!(resolved.options, vec!["--label", "x=y"]);
+    }
+
+    /// The astro shape: `.devcontainer/minimal/devcontainer.json` naming
+    /// `../app.Dockerfile`, which `COPY`s a file beside itself.
+    fn nested_config(
+        build: Option<serde_json::Value>,
+    ) -> (tempfile::TempDir, PathBuf, DevContainerConfig) {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let dc = temp_dir.path().join(".devcontainer");
+        let minimal = dc.join("minimal");
+        std::fs::create_dir_all(&minimal).unwrap();
+        std::fs::write(
+            dc.join("app.Dockerfile"),
+            "FROM alpine:3.19\nCOPY marker.txt /\n",
+        )
+        .unwrap();
+        std::fs::write(minimal.join("Dockerfile"), "FROM alpine:3.19\n").unwrap();
+        let config_path = minimal.join("devcontainer.json");
+        let config = DevContainerConfig {
+            build,
+            ..DevContainerConfig::default()
+        };
+        (temp_dir, config_path, config)
+    }
+
+    fn context_dir(resolved: &ResolvedBuildConfig) -> PathBuf {
+        deacon_core::workspace::absolutize(&resolved.context_folder.join(&resolved.context))
+    }
+
+    #[test]
+    fn unset_context_defaults_to_the_dockerfile_directory_with_a_warning() {
+        let (temp, config_path, config) = nested_config(Some(
+            serde_json::json!({ "dockerfile": "../app.Dockerfile" }),
+        ));
+        let resolved = resolve_devcontainer_build_config(&config, &config_path)
+            .unwrap()
+            .unwrap();
+        let dc = deacon_core::workspace::absolutize(&temp.path().join(".devcontainer"));
+        assert_eq!(resolved.context, "..");
+        assert_eq!(context_dir(&resolved), dc);
+
+        let warning = resolved
+            .defaulted_context_warning
+            .as_deref()
+            .expect("the Dockerfile's directory differs from the config's: warn");
+        assert!(warning.contains(&dc.display().to_string()), "{warning}");
+        assert!(
+            warning.contains(&config_path.parent().unwrap().display().to_string()),
+            "names the configuration's directory too: {warning}"
+        );
+        assert!(warning.contains("build.context"), "{warning}");
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn legacy_dockerfile_without_context_defaults_to_its_directory() {
+        let (temp, config_path, mut config) = nested_config(None);
+        config.dockerfile = Some("../app.Dockerfile".to_string());
+        let resolved = resolve_devcontainer_build_config(&config, &config_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            context_dir(&resolved),
+            deacon_core::workspace::absolutize(&temp.path().join(".devcontainer"))
+        );
+        assert!(resolved.defaulted_context_warning.is_some());
+    }
+
+    #[test]
+    fn dockerfile_beside_the_config_defaults_to_dot_without_a_warning() {
+        for dockerfile in ["Dockerfile", "./Dockerfile", "sub/../Dockerfile"] {
+            let (_temp, config_path, config) =
+                nested_config(Some(serde_json::json!({ "dockerfile": dockerfile })));
+            std::fs::create_dir_all(config_path.parent().unwrap().join("sub")).unwrap();
+            let resolved = resolve_devcontainer_build_config(&config, &config_path)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                context_dir(&resolved),
+                deacon_core::workspace::absolutize(config_path.parent().unwrap()),
+                "{dockerfile}"
+            );
+            assert_eq!(resolved.defaulted_context_warning, None, "{dockerfile}");
+        }
+        let (_temp, config_path, config) =
+            nested_config(Some(serde_json::json!({ "dockerfile": "Dockerfile" })));
+        let resolved = resolve_devcontainer_build_config(&config, &config_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.context, ".");
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn explicit_context_wins_over_the_default_and_never_warns() {
+        // `build.context` on the build shape.
+        let (_temp, config_path, config) = nested_config(Some(serde_json::json!({
+            "dockerfile": "../app.Dockerfile",
+            "context": "."
+        })));
+        let resolved = resolve_devcontainer_build_config(&config, &config_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.context, ".");
+        assert_eq!(resolved.defaulted_context_warning, None);
+
+        // The legacy top-level `context` beside a legacy `dockerFile`.
+        let (temp, config_path, mut config) = nested_config(None);
+        config.dockerfile = Some("../app.Dockerfile".to_string());
+        config
+            .extra
+            .insert("context".to_string(), serde_json::json!("../.."));
+        let resolved = resolve_devcontainer_build_config(&config, &config_path)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved.context, "../..");
+        assert_eq!(
+            context_dir(&resolved),
+            deacon_core::workspace::absolutize(temp.path())
+        );
+        assert_eq!(resolved.defaulted_context_warning, None);
     }
 
     #[test]

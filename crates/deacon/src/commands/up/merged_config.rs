@@ -225,6 +225,66 @@ pub(crate) async fn merge_image_metadata_into_config(
     Ok(config)
 }
 
+/// Inspect `image_ref` in the local image store, pulling it first when it is
+/// not there (#840).
+///
+/// This is the reference CLI's `inspectDockerImage(params, image, pullImageOnError
+/// = true)`: inspect; on a miss, pull; inspect again. (The reference tries to read
+/// the image's configuration from the registry before falling back to the pull;
+/// deacon goes straight to the pull, which leaves the image where the very next
+/// step — creating the container — needs it anyway.)
+///
+/// Inspecting FIRST is what keeps a local-only image — a tag deacon or the user
+/// just built, one loaded from a tarball — working: it is never pulled. A pull
+/// that fails is an ERROR naming the image and carrying the runtime's own
+/// diagnostic; there is no fallback to "no metadata", because that fallback is
+/// exactly how the first `up` on a cold store silently dropped `remoteUser`,
+/// `capAdd`, `securityOpt`, `init` and the image's lifecycle hooks while the
+/// second `up` honored them. A failed INSPECT is treated like a miss, as the
+/// reference treats it: the pull then decides, and reports.
+///
+/// The pull goes through [`Docker::pull_image`], i.e. the runtime's own command
+/// builder — `--docker-path`, `--docker-arg` and Podman's image-reference
+/// qualification all apply.
+pub(crate) async fn inspect_or_pull_image(
+    docker: &impl Docker,
+    image_ref: &str,
+) -> Result<deacon_core::docker::ImageInfo> {
+    use anyhow::Context;
+
+    match docker.inspect_image(image_ref).await {
+        Ok(Some(info)) => return Ok(info),
+        Ok(None) => debug!(
+            "Image '{}' is not in the local image store; pulling it to read its \
+             devcontainer.metadata (#840)",
+            image_ref
+        ),
+        Err(e) => debug!(
+            "Inspecting image '{}' failed ({}); pulling it to read its \
+             devcontainer.metadata (#840)",
+            image_ref, e
+        ),
+    }
+
+    docker.pull_image(image_ref).await.with_context(|| {
+        format!(
+            "Image '{}' is not in the local image store and could not be pulled",
+            image_ref
+        )
+    })?;
+
+    docker
+        .inspect_image(image_ref)
+        .await
+        .with_context(|| format!("Failed to inspect image '{}' after pulling it", image_ref))?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Image '{}' was pulled but is still not in the local image store",
+                image_ref
+            )
+        })
+}
+
 /// Merge the image's `devcontainer.metadata` LABEL into the user config.
 ///
 /// Per the upstream spec (`docs/specs/devcontainer-reference.md` § Image
@@ -233,16 +293,17 @@ pub(crate) async fn merge_image_metadata_into_config(
 /// object or an array of partial entries — and merge each entry into the resolved configuration with
 /// **lower precedence than the user's devcontainer.json**.
 ///
-/// This call site runs *after* the image is locally available (i.e. after
-/// `build_image_with_features` for feature builds, or after a pull/load for
-/// plain `image:` configs).
+/// The image is obtained first with [`inspect_or_pull_image`]: an `image:`
+/// configuration's image is usually NOT in the local store yet when this runs
+/// (#840), and the merge must not depend on whether some earlier `up` happened
+/// to pull it. A feature-extended or Dockerfile-built tag is already local and
+/// is only inspected.
 ///
-/// Behaviour (#70):
-/// - If the image cannot be inspected (not local, daemon unavailable, etc.),
-///   log a warn and return the config unchanged. The user's invocation still
-///   succeeds — the merge is best-effort lifting of metadata baked into the
-///   image. The container itself still runs with the image's own ENV/USER
-///   instructions, which Docker applies at run time.
+/// Behaviour (#70, #840):
+/// - If the image is absent locally and cannot be pulled, FAIL with the pull's
+///   diagnostic. Creating the container would need the same pull, so this
+///   moves the failure earlier rather than adding one — and it never proceeds
+///   with a configuration missing the image's `remoteUser`, `capAdd`, hooks …
 /// - If the LABEL is absent, return the config unchanged.
 /// - If the LABEL is present but malformed (not valid JSON, or entries
 ///   that don't deserialize as `DevContainerConfig`), surface a warn with
@@ -255,32 +316,14 @@ pub(crate) async fn merge_image_metadata_after_image_ready(
     docker: &impl Docker,
     image_ref: &str,
     user_config: DevContainerConfig,
-) -> DevContainerConfig {
-    let info = match docker.inspect_image(image_ref).await {
-        Ok(Some(info)) => info,
-        Ok(None) => {
-            debug!(
-                "Image '{}' not locally available; image-metadata merge skipped (#70)",
-                image_ref
-            );
-            return user_config;
-        }
-        Err(e) => {
-            tracing::warn!(
-                "Failed to inspect image '{}' for devcontainer.metadata label; \
-                 proceeding without image-metadata merge: {}",
-                image_ref,
-                e
-            );
-            return user_config;
-        }
-    };
+) -> Result<DevContainerConfig> {
+    let info = inspect_or_pull_image(docker, image_ref).await?;
 
-    apply_metadata_label(
+    Ok(apply_metadata_label(
         &format!("Image '{}'", image_ref),
         info.labels.get("devcontainer.metadata"),
         user_config,
-    )
+    ))
 }
 
 /// Resolve the four spec-mandated feature-install env vars (`_REMOTE_USER`,
@@ -1530,5 +1573,198 @@ mod feature_install_env_tests {
         // Falls back to the image USER rather than failing the build.
         assert_eq!(env.remote_user.as_deref(), Some("root"));
         assert_eq!(env.container_user.as_deref(), Some("root"));
+    }
+}
+
+/// #840: the first `up` on a COLD image store must merge exactly what the second
+/// one does. A runtime that reports the image absent until it is pulled stands
+/// in for the cold store; the call log is the assertion that the merge obtained
+/// the image (inspect → pull → inspect) instead of skipping the label.
+#[cfg(test)]
+mod cold_store_tests {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use deacon_core::config::DevContainerConfig;
+    use deacon_core::docker::{ContainerInfo, Docker, ExecConfig, ExecResult, ImageInfo};
+    use deacon_core::errors::{DockerError, Result};
+
+    use super::merge_image_metadata_after_image_ready;
+
+    const LABEL: &str = r#"[{"remoteUser":"vscode","capAdd":["SYS_PTRACE"],"init":true}]"#;
+
+    /// An image store holding one image whose label is [`LABEL`]: present from the
+    /// start when `local`, otherwise present only once `pull_image` succeeded.
+    struct ImageStore {
+        present: Mutex<bool>,
+        pull_error: Option<&'static str>,
+        inspect_error_first: bool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl ImageStore {
+        fn new(local: bool) -> Self {
+            Self {
+                present: Mutex::new(local),
+                pull_error: None,
+                inspect_error_first: false,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn unsupported<T>(what: &str) -> Result<T> {
+            Err(DockerError::CLIError(format!("{what} is not part of this test")).into())
+        }
+    }
+
+    impl Docker for ImageStore {
+        async fn ping(&self) -> Result<()> {
+            Ok(())
+        }
+
+        async fn list_containers(&self, _: Option<&str>) -> Result<Vec<ContainerInfo>> {
+            Self::unsupported("list_containers")
+        }
+
+        async fn inspect_container(&self, _: &str) -> Result<Option<ContainerInfo>> {
+            Self::unsupported("inspect_container")
+        }
+
+        async fn inspect_image(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
+            let first = self.calls.lock().unwrap().is_empty();
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("inspect {image_ref}"));
+            if first && self.inspect_error_first {
+                return Err(DockerError::CLIError("daemon hiccup".to_string()).into());
+            }
+            if !*self.present.lock().unwrap() {
+                return Ok(None);
+            }
+            Ok(Some(ImageInfo {
+                id: "sha256:img".to_string(),
+                labels: HashMap::from([("devcontainer.metadata".to_string(), LABEL.to_string())]),
+                user: None,
+                env: HashMap::new(),
+            }))
+        }
+
+        async fn pull_image(&self, image_ref: &str) -> Result<()> {
+            self.calls.lock().unwrap().push(format!("pull {image_ref}"));
+            if let Some(e) = self.pull_error {
+                return Err(DockerError::CLIError(e.to_string()).into());
+            }
+            *self.present.lock().unwrap() = true;
+            Ok(())
+        }
+
+        async fn exec(&self, _: &str, _: &[String], _: ExecConfig) -> Result<ExecResult> {
+            Self::unsupported("exec")
+        }
+
+        async fn stop_container(&self, _: &str, _: Option<u32>) -> Result<()> {
+            Self::unsupported("stop_container")
+        }
+    }
+
+    fn assert_label_merged(config: &DevContainerConfig) {
+        assert_eq!(config.remote_user.as_deref(), Some("vscode"));
+        assert_eq!(config.cap_add(), ["SYS_PTRACE".to_string()]);
+        assert_eq!(config.init, Some(true));
+    }
+
+    #[tokio::test]
+    async fn cold_store_pulls_then_merges_the_image_metadata() {
+        let store = ImageStore::new(false);
+        let merged =
+            merge_image_metadata_after_image_ready(&store, "img:1", DevContainerConfig::default())
+                .await
+                .expect("a pullable image merges");
+        assert_label_merged(&merged);
+        assert_eq!(
+            store.calls(),
+            ["inspect img:1", "pull img:1", "inspect img:1"],
+            "a cold store must be inspected, pulled, then inspected again"
+        );
+    }
+
+    #[tokio::test]
+    async fn cold_and_warm_store_merge_the_same_configuration() {
+        let cold = ImageStore::new(false);
+        let warm = ImageStore::new(true);
+        let user = DevContainerConfig {
+            container_env: Some([("A".to_string(), "1".to_string())].into_iter().collect()),
+            ..DevContainerConfig::default()
+        };
+        let from_cold = merge_image_metadata_after_image_ready(&cold, "img:1", user.clone())
+            .await
+            .unwrap();
+        let from_warm = merge_image_metadata_after_image_ready(&warm, "img:1", user)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&from_cold).unwrap(),
+            serde_json::to_value(&from_warm).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn local_image_is_never_pulled() {
+        // A local-only image (a tag deacon just built, a `docker load`ed one) has
+        // no registry to pull from; inspecting first is what keeps it working.
+        let store = ImageStore::new(true);
+        let merged = merge_image_metadata_after_image_ready(
+            &store,
+            "local:tag",
+            DevContainerConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert_label_merged(&merged);
+        assert_eq!(store.calls(), ["inspect local:tag"]);
+    }
+
+    #[tokio::test]
+    async fn failed_pull_is_an_error_naming_the_image_and_the_cause() {
+        let store = ImageStore {
+            pull_error: Some("pull access denied for nope"),
+            ..ImageStore::new(false)
+        };
+        let err =
+            merge_image_metadata_after_image_ready(&store, "nope:1", DevContainerConfig::default())
+                .await
+                .expect_err(
+                    "an image that is neither local nor pullable must fail, not merge nothing",
+                );
+        let msg = format!("{err:#}");
+        assert!(msg.contains("'nope:1'"), "names the image: {msg}");
+        assert!(
+            msg.contains("pull access denied"),
+            "carries the pull's diagnostic: {msg}"
+        );
+        assert_eq!(store.calls(), ["inspect nope:1", "pull nope:1"]);
+    }
+
+    #[tokio::test]
+    async fn failed_inspect_is_treated_like_a_miss() {
+        // The reference's `inspectDockerImage` pulls on ANY inspect failure.
+        let store = ImageStore {
+            inspect_error_first: true,
+            ..ImageStore::new(false)
+        };
+        let merged =
+            merge_image_metadata_after_image_ready(&store, "img:1", DevContainerConfig::default())
+                .await
+                .unwrap();
+        assert_label_merged(&merged);
+        assert_eq!(
+            store.calls(),
+            ["inspect img:1", "pull img:1", "inspect img:1"]
+        );
     }
 }

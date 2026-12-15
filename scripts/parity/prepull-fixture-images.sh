@@ -135,8 +135,27 @@ images="$(printf '%s\n%s\n' "${config_images}" "${compose_declared}" \
           | sort -u \
           | grep -v ':local$' || true)"
 
+# A fixture holding a `.parity-cold-store` marker is EXCLUDED from warming: its case
+# exists to observe what happens when the image is NOT in the local store yet (#840 —
+# `case-up-image-metadata-cold-store-remote-user`, whose subject is the first `up` on an
+# unpulled image). Warming it here made that case agree on CI with and without the fix,
+# because the store was never cold in the one lane that runs it. The marker sits beside
+# the config so the reason travels with the fixture; its image must be named by no other
+# fixture, or that fixture's case warms it anyway. The pull this skips is paid inside the
+# case's own bound instead — measured at ~20s for `base:alpine3.21`, well under 120s.
+cold_images="$(find "${fixtures}" -name '.parity-cold-store' -type f 2>/dev/null | sort \
+               | while read -r marker; do
+                   fx="$(dirname "${marker}")"
+                   printf '%s\n' "${configs}" | grep "^${fx}/" \
+                     | while read -r cfg; do config_image "${cfg}"; done
+                 done | sed '/^$/d' | sort -u)"
+
 while read -r img; do
   [ -n "${img}" ] || continue
+  if [ -n "${cold_images}" ] && printf '%s\n' "${cold_images}" | grep -qxF "${img}"; then
+    echo "prepull: deliberately NOT warming ${img} (a .parity-cold-store fixture needs it cold)"
+    continue
+  fi
   if docker image inspect "${img}" >/dev/null 2>&1; then
     echo "prepull: already cached ${img}"
     continue

@@ -1361,6 +1361,7 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
     }
 
     if let Some(resolved) = resolve_devcontainer_build_config(config, config_path)? {
+        resolved.warn_on_defaulted_context();
         return Ok(BuildConfig {
             dockerfile: resolved.dockerfile,
             dockerfile_path: resolved.dockerfile_path,

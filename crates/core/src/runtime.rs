@@ -356,6 +356,13 @@ impl Docker for ContainerRuntimeImpl {
         }
     }
 
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        match self {
+            Self::Docker(runtime) => runtime.pull_image(image_ref).await,
+            Self::Podman(runtime) => runtime.pull_image(image_ref).await,
+        }
+    }
+
     async fn exec(
         &self,
         container_id: &str,
@@ -592,6 +599,10 @@ impl Docker for DockerRuntime {
         self.docker.ensure_image_available(image_ref).await
     }
 
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        self.docker.pull_image(image_ref).await
+    }
+
     async fn exec(
         &self,
         container_id: &str,
@@ -761,6 +772,10 @@ impl Docker for PodmanRuntime {
 
     async fn ensure_image_available(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
         self.runtime.ensure_image_available(image_ref).await
+    }
+
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        self.runtime.pull_image(image_ref).await
     }
 
     async fn exec(

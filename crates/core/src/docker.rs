@@ -708,6 +708,25 @@ pub trait Docker {
         self.inspect_image(image_ref).await
     }
 
+    /// Pull `image_ref` into the local image store, failing with the runtime's
+    /// own diagnostic when it cannot.
+    ///
+    /// Unlike [`ensure_image_available`](Self::ensure_image_available), a
+    /// failure here IS an error: this is for callers that cannot proceed
+    /// without the image (#840 — `up` must read an `image:` configuration's
+    /// `devcontainer.metadata` before it creates the container). Callers
+    /// inspect first and pull only on a miss, so a local-only image is never
+    /// pulled.
+    ///
+    /// The default refuses: a runtime that cannot reach a registry must say so
+    /// rather than pretend the pull happened. Every wrapper runtime forwards it.
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        Err(DockerError::CLIError(format!(
+            "this container runtime cannot pull images (needed for '{image_ref}')"
+        ))
+        .into())
+    }
+
     /// Execute a command in a running container
     async fn exec(
         &self,
@@ -816,6 +835,14 @@ impl<T: Docker> Docker for &T {
 
     async fn inspect_image(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
         (*self).inspect_image(image_ref).await
+    }
+
+    async fn ensure_image_available(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
+        (*self).ensure_image_available(image_ref).await
+    }
+
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        (*self).pull_image(image_ref).await
     }
 
     async fn exec(
@@ -2193,6 +2220,17 @@ impl Docker for CliRuntime {
         }
 
         debug!("Image '{}' not present locally; pulling", image_ref);
+        if let Err(e) = self.pull_image(image_ref).await {
+            // Best-effort: fall through to the inspect below rather than
+            // failing. See the trait docs for why a pull failure is not fatal.
+            tracing::warn!("{}", e);
+        }
+
+        self.inspect_image(image_ref).await
+    }
+
+    #[instrument(skip(self))]
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
         let qualified = self.qualify_image_ref(image_ref).await;
         let output = self
             .command()
@@ -2202,16 +2240,14 @@ impl Docker for CliRuntime {
             .map_err(|e| DockerError::CLIError(format!("Failed to run image pull: {}", e)))?;
 
         if !output.status.success() {
-            // Best-effort: fall through to the inspect below rather than
-            // failing. See the trait docs for why a pull failure is not fatal.
-            tracing::warn!(
+            return Err(DockerError::CLIError(format!(
                 "Failed to pull image '{}': {}",
                 image_ref,
                 String::from_utf8_lossy(&output.stderr).trim()
-            );
+            ))
+            .into());
         }
-
-        self.inspect_image(image_ref).await
+        Ok(())
     }
 
     // `command` and `config` carry the argv and env values. Recording them
