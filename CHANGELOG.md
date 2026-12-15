@@ -9,7 +9,7 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
-## [0.6.0] - 2026-12-14
+## [0.6.0] - 2026-12-15
 
 ### Added
 
@@ -59,9 +59,53 @@ The 1.0 release is being assembled across a series of PRs tracked in
   the gate covers: the host-side `initializeCommand` only. Dotfiles install
   inside the container and are not gated.
 - The differential parity oracle is pinned to `@devcontainers/cli` 0.92.0.
+- **`build.context` defaults to the Dockerfile's directory**, as the reference
+  CLI does, instead of the folder holding `devcontainer.json` (the spec text's
+  `"."`). The two differ only when `build.dockerfile` (or the legacy
+  `dockerFile`) points outside the config's folder, as in `"../Dockerfile"`.
+  `build` and `up` print one warning naming both directories when they differ;
+  set `build.context` explicitly to silence it. The legacy top-level `context`
+  is now honoured next to `dockerFile`. This is recorded as a documented choice.
+- **`up` patches the container's `/etc/profile` once, as the reference does,
+  and `exec` no longer reconstructs `PATH`**
+  ([#844](https://github.com/get2knowio/deacon/issues/844)). Each literal
+  `PATH=` assignment becomes `PATH=${PATH:-…}`, as root, before the user-env
+  probe, guarded by `<container system data folder>/.patchEtcProfileMarker`
+  (default `/var/devcontainer`). `set-up`'s former `/etc/profile` block is
+  replaced by the same edit. A container created by an earlier deacon is
+  patched on its next `up`.
+- **The state directory is per-user**: `$TMPDIR/deacon-state-<user>` on Unix
+  (`%TEMP%\deacon-state` on Windows, already per-user) instead of one
+  `$TMPDIR/deacon-state` shared by every account
+  ([#841](https://github.com/get2knowio/deacon/issues/841)). It is created
+  `0700`; one that is a symlink, owned by another user, or writable by others is
+  refused. Old state is not migrated: after upgrading, a plain `down` does not
+  find a container started by an earlier deacon, so use `down --all` or run `up`
+  once. The old `$TMPDIR/deacon-state` can be deleted.
 
 ### Fixed
 
+- **The first `up` on an image that is not in the local store honours the
+  image's `devcontainer.metadata`** (`remoteUser`, `capAdd`, `securityOpt`,
+  `init`, lifecycle hooks). `up` used to read the label before the image was
+  pulled and silently skip it, so only a second `up` was right. It now
+  inspects, pulls on a miss, and inspects again, as the reference does; a pull
+  that fails is an error. A local-only image is never pulled
+  ([#840](https://github.com/get2knowio/deacon/issues/840)).
+- **A second user's `up` no longer fails, leaving its container running, on a
+  host where another user ran deacon first** (the per-user state directory
+  above, [#841](https://github.com/get2knowio/deacon/issues/841)).
+- **Compose `up` reports the user the container runs as and the full
+  64-character `containerId`**, and a Compose `build:` service's image
+  metadata is applied before the lifecycle hooks, so they run as that user
+  ([#842](https://github.com/get2knowio/deacon/issues/842)).
+- **`up`'s error document names the container** when the failure comes after
+  the container was created, and `up` (success and error) and `build`
+  (success) documents carry `ociAuthDiagnostics` in the reference's shape
+  ([#843](https://github.com/get2knowio/deacon/issues/843)).
+- **A non-root user on a Debian/Ubuntu base keeps `/usr/local/sbin`,
+  `/usr/sbin` and `/sbin` in `exec`'s `PATH`** (the `/etc/profile` patch
+  above, [#844](https://github.com/get2knowio/deacon/issues/844)).
 - **Private Features on token registries.** On a 401 Bearer challenge the
   token request now carries the registry's username/password as Basic
   credentials, and retries once anonymously on 401/403 so stale credentials do
