@@ -299,6 +299,12 @@ pub struct ContainerInfo {
     pub labels: HashMap<String, String>,
     /// Container mounts (from Mounts array)
     pub mounts: Vec<Mount>,
+    /// The user the container runs as (from `Config.User`): the image's `USER`,
+    /// or what `-u`/Compose `user:` replaced it with. `None` when Docker reports
+    /// an empty string (the container runs as the image default, `root`) or when
+    /// the source does not carry it (`docker ps` output).
+    #[serde(default)]
+    pub user: Option<String>,
 }
 
 /// Image information returned by Docker operations
@@ -1505,6 +1511,7 @@ impl CliRuntime {
                 env: HashMap::new(),    // Not available in list format (requires inspect)
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
+                user: None,             // Not available in list format (requires inspect)
             };
             result.push(container_info);
         }
@@ -1516,6 +1523,16 @@ impl CliRuntime {
     pub fn is_tty() -> bool {
         use std::io::IsTerminal;
         std::io::stdin().is_terminal()
+    }
+
+    /// `Config.User` of an inspected container, `None` when empty or absent.
+    fn parse_config_user(container: &serde_json::Value) -> Option<String> {
+        container
+            .get("Config")
+            .and_then(|config| config.get("User"))
+            .and_then(|v| v.as_str())
+            .filter(|user| !user.is_empty())
+            .map(str::to_string)
     }
 
     /// Parse environment variables from KEY=VALUE format
@@ -1657,6 +1674,7 @@ impl CliRuntime {
             env,
             labels,
             mounts,
+            user: Self::parse_config_user(container),
         };
 
         Ok(Some(container_info))
@@ -1942,6 +1960,7 @@ impl Docker for CliRuntime {
                 env: HashMap::new(),    // Not available in list format (requires inspect)
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
+                user: None,             // Not available in list format (requires inspect)
             };
             containers.push(container_info);
         }
@@ -2095,6 +2114,7 @@ impl Docker for CliRuntime {
                 env,
                 labels,
                 mounts,
+                user: Self::parse_config_user(container),
             };
 
             Ok(Some(container_info))
@@ -3484,6 +3504,7 @@ pub mod mock {
                 env: container.env.clone(),
                 labels: container.labels.clone(),
                 mounts: vec![], // Not implemented for mock
+                user: None,
             }
         }
 
@@ -4405,6 +4426,21 @@ mod tests {
     }
 
     #[test]
+    fn config_user_is_read_from_an_inspect_and_empty_means_none() {
+        // #842: `up` reports the container's own user when neither the
+        // configuration nor the image metadata names one. Docker reports an
+        // image with no `USER` as an empty string, which must not read as a user.
+        let with_user = serde_json::json!({"Config": {"User": "node"}});
+        assert_eq!(
+            CliRuntime::parse_config_user(&with_user).as_deref(),
+            Some("node")
+        );
+        let empty = serde_json::json!({"Config": {"User": ""}});
+        assert_eq!(CliRuntime::parse_config_user(&empty), None);
+        assert_eq!(CliRuntime::parse_config_user(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn test_container_info_serialization() {
         let container = ContainerInfo {
             id: "abc123".to_string(),
@@ -4417,6 +4453,7 @@ mod tests {
             env: HashMap::new(),
             labels: HashMap::new(),
             mounts: vec![],
+            user: None,
         };
 
         let serialized = serde_json::to_string(&container).unwrap();

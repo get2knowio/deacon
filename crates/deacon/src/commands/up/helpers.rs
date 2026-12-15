@@ -39,6 +39,84 @@ pub(crate) fn default_remote_workspace_folder(
     )
 }
 
+/// The `remoteUser` an `up` result document reports (#842).
+///
+/// The reference's `getContainerProperties` takes the merged configuration's
+/// `remoteUser`, else the container's own `Config.User`, else `root`; keeps only
+/// the user half of a `user:group` spelling; and reports uid `0` as `root`.
+/// `configured` is what this `up` already resolved for the lifecycle run — a
+/// `--user`/remote user, else the configuration's `remoteUser`, else its
+/// `containerUser` (which is also the container's `Config.User` whenever it is
+/// set, since that is what the container is started as). Only when none of those
+/// exists is the running container asked, so a configuration and its image that
+/// both stay silent report the user the container really runs as rather than a
+/// guessed `root`.
+///
+/// Shared by the single-container and Compose paths so the two cannot drift: the
+/// Compose path once took the configuration's own values and fell back to `root`
+/// while its lifecycle hooks ran as the user the service image's metadata named.
+pub(crate) async fn reported_remote_user<R: deacon_core::docker::Docker + Send + Sync + ?Sized>(
+    runtime: &R,
+    container_id: &str,
+    configured: Option<&str>,
+) -> String {
+    let container_user = match configured.filter(|u| !u.is_empty()) {
+        Some(_) => None,
+        None => match runtime.inspect_container(container_id).await {
+            Ok(Some(info)) => info.user,
+            Ok(None) => None,
+            Err(e) => {
+                warn!(
+                    "Could not inspect container {} for its user; reporting the configured \
+                     user or root: {}",
+                    container_id, e
+                );
+                None
+            }
+        },
+    };
+    reported_user_from(configured, container_user.as_deref())
+}
+
+/// Pure half of [`reported_remote_user`]: the reference's
+/// `remoteUser || Config.User || 'root'`, user half only, `0` reported as `root`.
+pub(crate) fn reported_user_from(configured: Option<&str>, container_user: Option<&str>) -> String {
+    let spelled = configured
+        .filter(|u| !u.is_empty())
+        .or(container_user.filter(|u| !u.is_empty()))
+        .unwrap_or("root");
+    match spelled.split(':').next().unwrap_or(spelled) {
+        "0" => "root".to_string(),
+        "" => "root".to_string(),
+        user => user.to_string(),
+    }
+}
+
+/// The container's full 64-character id, from whatever spelling of it a caller
+/// holds (#842).
+///
+/// `docker compose ps --format json` reports the 12-character short id, and that
+/// is what the Compose path resolves its primary container through. Every `up`
+/// result document names the container by its full id — the single-container
+/// path always did, and so does the reference on both paths — so the Compose
+/// path canonicalizes through an inspect, which works the same under Podman.
+pub(crate) async fn full_container_id<R: deacon_core::docker::Docker + Send + Sync + ?Sized>(
+    runtime: &R,
+    container_id: &str,
+) -> Result<String> {
+    match runtime.inspect_container(container_id).await? {
+        Some(info) if !info.id.is_empty() && info.id != "unknown" => Ok(info.id),
+        Some(_) => Err(anyhow::anyhow!(
+            "Inspecting container {} returned no id",
+            container_id
+        )),
+        None => Err(anyhow::anyhow!(
+            "Container {} disappeared before it could be inspected",
+            container_id
+        )),
+    }
+}
+
 /// Discover id-labels from configuration when not explicitly provided via CLI.
 ///
 /// Per FR-004: Configuration resolution MUST discover id labels when not provided.
@@ -600,5 +678,37 @@ mod update_remote_user_uid_default_tests {
             os_default_update_uid,
             "absent updateRemoteUserUID must use the OS default, not hard-coded false (#71)"
         );
+    }
+}
+
+/// #842: the `remoteUser` a result document reports.
+#[cfg(test)]
+mod reported_remote_user_tests {
+    use super::reported_user_from;
+
+    #[test]
+    fn the_configured_user_wins() {
+        assert_eq!(reported_user_from(Some("node"), Some("other")), "node");
+    }
+
+    #[test]
+    fn with_nothing_configured_the_container_user_is_reported() {
+        // The reference's `remoteUser || Config.User || 'root'`.
+        assert_eq!(reported_user_from(None, Some("node")), "node");
+        assert_eq!(reported_user_from(Some(""), Some("node")), "node");
+    }
+
+    #[test]
+    fn with_nothing_anywhere_root_is_reported() {
+        assert_eq!(reported_user_from(None, None), "root");
+        assert_eq!(reported_user_from(None, Some("")), "root");
+    }
+
+    #[test]
+    fn only_the_user_half_of_user_group_is_reported_and_uid_zero_is_root() {
+        assert_eq!(reported_user_from(Some("node:staff"), None), "node");
+        assert_eq!(reported_user_from(None, Some("1000:1000")), "1000");
+        assert_eq!(reported_user_from(Some("0"), None), "root");
+        assert_eq!(reported_user_from(None, Some("0:0")), "root");
     }
 }

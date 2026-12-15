@@ -15,7 +15,7 @@ use crate::features::parse_feature_metadata;
 use crate::progress::{ProgressEvent, ProgressTracker};
 use crate::retry::{RetryConfig, retry_async};
 
-use super::auth_diagnostics::OciAuthLookupKind;
+use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthLookupKind};
 use super::client::{HttpClient, ReqwestClient};
 use super::types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, Manifest, TagList, TemplateRef,
@@ -1345,9 +1345,11 @@ pub fn feature_fetch_retry_config() -> RetryConfig {
 
 /// Convenience function to create a default feature fetcher
 pub fn default_fetcher() -> Result<FeatureFetcher<ReqwestClient>> {
-    let client = ReqwestClient::new().map_err(|e| FeatureError::Authentication {
-        message: format!("Failed to create HTTP client: {}", e),
-    })?;
+    let client = ReqwestClient::new()
+        .map_err(|e| FeatureError::Authentication {
+            message: format!("Failed to create HTTP client: {}", e),
+        })?
+        .with_auth_diagnostics(OciAuthDiagnostics::invocation());
     Ok(FeatureFetcher::new(client))
 }
 
@@ -1377,10 +1379,11 @@ pub fn default_fetcher_with_config(
     timeout: Option<std::time::Duration>,
     retry_config: RetryConfig,
 ) -> Result<FeatureFetcher<ReqwestClient>> {
-    let client =
-        ReqwestClient::with_timeout(timeout).map_err(|e| FeatureError::Authentication {
+    let client = ReqwestClient::with_timeout(timeout)
+        .map_err(|e| FeatureError::Authentication {
             message: format!("Failed to create HTTP client with timeout: {}", e),
-        })?;
+        })?
+        .with_auth_diagnostics(OciAuthDiagnostics::invocation());
 
     let cache_dir = get_features_cache_dir()?;
     Ok(FeatureFetcher::with_retry_config(

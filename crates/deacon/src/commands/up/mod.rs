@@ -38,7 +38,9 @@ mod tests;
 #[allow(unused_imports)]
 pub use args::{BuildkitMode, MountType, NormalizedMount, NormalizedUpInput, UpArgs};
 #[allow(unused_imports)]
-pub use result::{EffectiveMount, UpContainerInfo, UpError, UpResult, UpSuccess};
+pub use result::{
+    EffectiveMount, FailedWithContainer, UpContainerInfo, UpError, UpResult, UpSuccess,
+};
 
 // Re-export NormalizedRemoteEnv from shared module
 #[allow(unused_imports)]
@@ -584,8 +586,12 @@ pub(crate) async fn execute_up_with_runtime(
     // Initialize state manager
     let mut state_manager = StateManager::new()?;
 
+    // Set by either path the moment it has a container in hand, so a failure
+    // after that point can name it in the error document (#843).
+    let mut container_in_hand: Option<String> = None;
+
     // Check if this is a compose-based configuration
-    let container_info = if config.uses_compose() {
+    let outcome = if config.uses_compose() {
         execute_compose_up(
             &config,
             &raw_config,
@@ -599,8 +605,9 @@ pub(crate) async fn execute_up_with_runtime(
             &runtime,
             &cache_folder,
             host_ca_set.as_ref(),
+            &mut container_in_hand,
         )
-        .await?
+        .await
     } else {
         execute_container_up(
             &config,
@@ -617,9 +624,14 @@ pub(crate) async fn execute_up_with_runtime(
             &build_options,
             host_ca_set.as_ref(),
             deferred_dockerfile_build.as_ref(),
+            &mut container_in_hand,
         )
-        .await?
+        .await
     };
+    let container_info = outcome.map_err(|error| match container_in_hand {
+        Some(container_id) => FailedWithContainer::wrap(error, container_id),
+        None => error,
+    })?;
 
     // Output final metrics summary in debug mode
     if let Ok(tracker_guard) = args.progress_tracker.lock() {

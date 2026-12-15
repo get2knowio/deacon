@@ -1014,6 +1014,7 @@ mod tests {
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         }
     }
 

@@ -92,6 +92,9 @@ pub(crate) async fn execute_container_up(
     // be spliced into the user's own Dockerfile and both built in a single
     // BuildKit invocation (#595).
     dockerfile_build: Option<&crate::commands::up::image_build::BuildConfig>,
+    // Receives the container's id as soon as one is created or found, so the
+    // caller can name it in the error document of a later failure (#843).
+    container_in_hand: &mut Option<String>,
 ) -> Result<UpContainerInfo> {
     debug!("Starting traditional development container");
 
@@ -779,6 +782,7 @@ pub(crate) async fn execute_container_up(
     }
 
     let container_result = container_result?;
+    *container_in_hand = Some(container_result.container_id.clone());
 
     if args.expect_existing_container && !container_result.reused {
         return Err(DeaconError::Docker(DockerError::ContainerNotFound {
@@ -1004,17 +1008,17 @@ pub(crate) async fn execute_container_up(
 
     info!("Traditional container up completed successfully");
 
-    // Collect container information for JSON output
-    let remote_user = env_user_resolution
-        .effective_user
-        .clone()
-        .or_else(|| {
-            config
-                .remote_user
-                .clone()
-                .or_else(|| config.container_user.clone())
-        })
-        .unwrap_or_else(|| "root".to_string());
+    // Collect container information for JSON output. The same rule as the
+    // Compose path, from one helper (#842).
+    let remote_user = super::helpers::reported_remote_user(
+        runtime,
+        &container_result.container_id,
+        env_user_resolution
+            .effective_user
+            .as_deref()
+            .or(config_user.as_deref()),
+    )
+    .await;
 
     // Spec default for the container workspace folder is
     // `/workspaces/${localWorkspaceFolderBasename}` (not a bare `/workspaces`).

@@ -131,15 +131,12 @@ The following differences were measured on real public configurations. Each was 
 - **`deacon build` prints text by default.** The reference's `build` always prints a JSON result document on stdout, and it has no flag to change that. A script that parses `devcontainer build` stdout must pass `--output-format json` to `deacon build`.
 - **`build.context` defaults to the Dockerfile's folder, as in the reference, and deacon warns when that is not the folder holding `devcontainer.json`.** The spec text says the context is "relative to `devcontainer.json` … Defaults to `"."`". The reference instead uses the Dockerfile's own directory when `build.context` is unset, and real configurations rely on that, so deacon does the same (maintainer ruling, 2026-12-15). The two only differ when `build.dockerfile` (or the legacy `dockerFile`) points outside the config's folder, for example `"../Dockerfile"` from `.devcontainer/<name>/`. Such a config now builds the same way under both CLIs. deacon also prints one warning line on stderr that names both directories. To silence it, and to make the config mean the same thing to any tool that follows the spec text, set `build.context` explicitly. For `../Dockerfile` that is `".."`. Measured on `withastro/astro`'s `.devcontainer/minimal/devcontainer.json`, and recorded as a `documented choice` in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) (`build` area).
 
-The same run also found defects that are not intentional and are tracked as open nonconformances in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md):
-
-- A Compose `up` result reports `remoteUser: root`.
-
-Fixed since that run:
+The same run also found defects that were not intentional. All of them are fixed (see [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md)):
 
 - The first `up` on an image that was not pulled yet used to ignore the image's metadata (`remoteUser` and the rest). `up` now pulls the image before it reads the metadata, as the reference does.
 - The state directory is per-user now: `$TMPDIR/deacon-state-<user>` instead of one `$TMPDIR/deacon-state` for every account, so a second user's `up` no longer fails on a host where someone else ran deacon first. deacon creates it readable only by you and refuses one owned by another user or replaced by a symlink. State in the old directory is not carried over: a plain `down` does not find a container started by an earlier deacon, so use `down --all`, or run `up` once (it finds the container by its labels and records it again).
 - A non-root user on a Debian base no longer loses the `sbin` directories from `PATH`: `up` patches `/etc/profile` once per container, as the reference does.
+- A Compose `up` result reports the user the container actually runs as and the full container id, and `up`'s error document names the container it created.
 
 ## Switching back
 

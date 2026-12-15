@@ -3582,6 +3582,11 @@ fn output_result(
                 _ => result::BuildSuccess::new_multiple(display_tags),
             };
 
+            // Always present on success, as in the reference (#843).
+            success_result = success_result.with_oci_auth_diagnostics(
+                deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+            );
+
             // Add push status if --push was used
             if pushed {
                 success_result = success_result.with_pushed(true);
