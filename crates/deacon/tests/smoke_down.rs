@@ -588,6 +588,31 @@ fn state_home() -> &'static std::path::Path {
     support::isolated_home_for_external_spawn()
 }
 
+/// Rootless Podman's shared network state, for a failure message: the network
+/// helper and pause processes with their owners and ages, and the files Podman keeps
+/// for the rootless network namespace. Empty under Docker, which has neither.
+fn rootless_network_snapshot() -> String {
+    if runtime_bin() != "podman" {
+        return String::new();
+    }
+    let script = r#"ps -eo pid,ppid,pgid,user,etimes,args | grep -E '[p]asta|[c]atatonit|[s]lirp4netns|[a]ardvark|[p]odman system service'
+dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containers/networks/rootless-netns"
+echo "--- $dir"
+ls -la "$dir" 2>&1
+for f in "$dir"/*; do [ -f "$f" ] && { echo "--- $f"; head -c 400 "$f"; echo; }; done"#;
+    match std::process::Command::new("sh")
+        .args(["-c", script])
+        .output()
+    {
+        Ok(out) => format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(e) => format!("(could not take the snapshot: {e})"),
+    }
+}
+
 /// Delete every state directory under `tmp`, asserting there was one to delete — the
 /// premise of a "state cache is gone" test is that it existed.
 fn delete_state_cache(tmp: &std::path::Path) {
@@ -774,6 +799,7 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
     assert_eq!(networks(), 1, "expected the project network");
 
     // Plain `down` with no state: every service stopped, nothing removed.
+    let network_before = rootless_network_snapshot();
     delete_state_cache(state_home());
     let down = support::deacon_command()
         .args(["down", "--workspace-folder"])
@@ -781,7 +807,11 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&down.stderr);
-    assert!(down.status.success(), "down failed: {stderr}");
+    assert!(
+        down.status.success(),
+        "down failed: {stderr}\n=== rootless network before down ===\n{network_before}\n=== after ===\n{}",
+        rootless_network_snapshot()
+    );
     let services = containers_labelled(&project_label);
     assert_eq!(services.len(), 2, "plain down removed a service: {stderr}");
     assert!(
