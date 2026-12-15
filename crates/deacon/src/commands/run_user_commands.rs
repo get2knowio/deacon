@@ -45,6 +45,9 @@ pub struct RunUserCommandsArgs {
     pub secrets_files: Vec<std::path::PathBuf>,
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     pub container_data_folder: Option<std::path::PathBuf>,
     /// Host user-data folder (`--user-data-folder`); `None` → `~/.deacon`.
     /// Roots lifecycle markers outside the project (#280).
@@ -217,7 +220,7 @@ async fn execute_run_user_commands_inner(
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would talk to docker while the container
     // lives in podman → "Dev container not found" (mirrors the up/exec/down fix).
-    let cli = resolve_runtime(runtime, &args.docker_path)
+    let cli = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
         .await
         .cli_docker();
 
@@ -357,6 +360,7 @@ async fn execute_run_user_commands_inner(
                 &target_config_dir,
                 None,
                 &args.docker_path,
+                &args.docker_args,
                 &[],
             )
             .await
@@ -898,6 +902,7 @@ mod tests {
             secrets_files: vec![],
             progress_tracker,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
         };
@@ -930,6 +935,7 @@ mod tests {
             secrets_files: vec![],
             progress_tracker,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
         };

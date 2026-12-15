@@ -36,6 +36,9 @@ pub struct DownArgs {
     /// Path to docker executable
     #[allow(dead_code)] // Future: Will be used for custom docker executable path
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Path to docker-compose executable (legacy standalone binary)
     #[allow(dead_code)] // Future: Will be used for standalone docker-compose binary support
     pub docker_compose_path: String,
@@ -173,9 +176,10 @@ async fn execute_down_all(
 ) -> Result<()> {
     debug!("Finding all containers with matching labels");
 
-    let docker = crate::commands::shared::resolve_runtime(runtime, &args.docker_path)
-        .await
-        .cli_docker();
+    let docker =
+        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+            .await
+            .cli_docker();
 
     // `--all` sweeps *every* container for this workspace, including stale
     // ones created under an older/different config. Match on the durable,
@@ -354,6 +358,7 @@ async fn compose_down_by_name(docker_path: &str, project: &str, args: &DownArgs)
     let command =
         deacon_core::compose::ComposeCommand::new(scratch.path().to_path_buf(), Vec::new())
             .with_docker_path(docker_path.to_string())
+            .with_docker_args(args.docker_args.clone())
             .with_project_name(project.to_string());
     let flags: &[&str] = if args.volumes { &["--volumes"] } else { &[] };
     command.down_with_flags(flags).await?;
@@ -439,9 +444,10 @@ async fn execute_container_down(
         );
     }
 
-    let docker = crate::commands::shared::resolve_runtime(runtime, &args.docker_path)
-        .await
-        .cli_docker();
+    let docker =
+        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+            .await
+            .cli_docker();
 
     // Determine if we should remove based on flags
     let should_remove = args.remove || args.force;
@@ -560,12 +566,10 @@ async fn execute_compose_down(
     // (#710) — `binary_for` maps an untouched default to the flavor's own name, so
     // under `--runtime podman` the flag still reads "docker". Tearing a project down
     // with a different client than `up` created it with finds nothing to remove.
-    let compose_manager = ComposeManager::with_docker_path(
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path)
+    let compose_manager = ComposeManager::for_runtime(
+        &crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
             .await
-            .cli_docker()
-            .runtime_path()
-            .to_string(),
+            .cli_docker(),
     );
 
     // Create project from saved state
@@ -769,6 +773,7 @@ mod tests {
             config_path: None,
             user_data_folder: None,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
         };
 

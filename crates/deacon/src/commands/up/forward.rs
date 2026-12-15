@@ -163,6 +163,11 @@ fn spawn_daemon(
 
     // Global flags first so they bind to the top-level parser.
     cmd.arg("--docker-path").arg(&args.docker_path);
+    // `=`-joined: a value is usually hyphen-led (`-H`), and clap reads a
+    // separate hyphen-led token as a flag, exactly as the reference does.
+    for docker_arg in &args.docker_args {
+        cmd.arg(format!("--docker-arg={docker_arg}"));
+    }
     if let Some(udf) = &args.user_data_folder {
         cmd.arg("--user-data-folder").arg(udf);
     }

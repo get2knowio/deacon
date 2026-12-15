@@ -3203,6 +3203,72 @@
         "tempdir": true
       },
       "notes": "Fixes #812. The Dockerfile's final stage is `FROM base-${TARGETARCH}`, and every `base-<arch>` stage ends `USER nobody`. The Feature-install stage runs as root and hands the image back to the user the DOCKERFILE resolves to (#685), which deacon reads statically through `findUserStatement` before the build — so the produced image's `Config.User` is what that static resolution answered. MEASURED at oracle 0.92.0 on docker 29.9.3 (linux/amd64), BEFORE the fix: the reference produced `User: nobody` and handed the marker Feature `_CONTAINER_USER=nobody`; deacon resolved `base-${TARGETARCH}` to `base-` with no platform args, found no such stage, tried to inspect an image called `base-` (`invalid reference format`), and produced `User: root` with an EMPTY `_CONTAINER_USER`. After the fix both sides produce `nobody`. The two arch stages agree on purpose so the case means the same thing on an arm64 host; which stage a given arch picks is the unit tests' job (`from_target_arch_resolves_to_the_stage_named_by_that_arch`). The `user` assertion is what makes the input matter: with the platform args withheld, deacon's side fails it. Image pinned to alpine:3.19."
+    },
+    {
+      "id": "case-build-docker-arg-reaches-the-builder",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--docker-arg=--context=default"
+          ],
+          "fixtures": [
+            "fx-docker-arg-build"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-image",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "source": "image",
+              "labels": {
+                "parity.docker-arg.token": "docker-arg-build"
+              }
+            }
+          }
+        }
+      ],
+      "allowedDifferences": [
+        {
+          "behavior": "bhv-docker-arg-forwarded-to-every-invocation",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.configHash",
+          "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label. Identical in scope and reasoning to the tolerance every other `chan-image` case in this suite carries: one named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole. Measured at oracle 0.92.0 on this fixture; no other image key differs, so a regression on any of them surfaces as a divergence.",
+          "divergenceId": "ext-build-image-bookkeeping-label"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#813, the upstream test's third `it`: `build` forwards `--docker-arg` to every Docker invocation it makes, `buildx build` and the image inspection around it included. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. The `chan-image` label is only on the image if the build ran against the daemon the harness inspects, so the exit code alone is not the evidence. The case builds its own fixture, `fx-docker-arg-build`, which authors no configuration pick: on `fx-docker-arg-dockerfile` (whose `postCreateCommand`/`remoteEnv` the `up` case needs) both sides write a `devcontainer.metadata` label that differs only in the JSON whitespace `bhv-container-metadata-label-serialization` already records for three named cases (measured at oracle 0.92.0: `[ {…} ]` vs `[{…}]`), and widening that record's scope is not this issue's business. With no pick neither side writes the label, so the only tolerated key is deacon's `org.deacon.configHash`. WATCHED TO FAIL against oracle 0.92.0: with `--docker-arg` removed from the argv both builds fail, no image exists to inspect, and the harness fails the case as one that observed nothing. Image pinned to alpine:3.19 (V18)."
     }
   ]
 }

@@ -576,7 +576,7 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
     // SAME decision every other command makes, so a podman-only host is reported as the
     // podman host the other commands will treat it as.
     let (runtime_kind, runtime_binary) =
-        RuntimeFactory::resolve(context.runtime, crate::runtime::DEFAULT_DOCKER_PATH).await;
+        RuntimeFactory::resolve(context.runtime, crate::runtime::DEFAULT_DOCKER_PATH, &[]).await;
     let runtime_cli =
         RuntimeFactory::create_runtime_with_path(runtime_kind, &runtime_binary).cli_docker();
     let runtime_path = runtime_cli.runtime_path();

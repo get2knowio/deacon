@@ -42,6 +42,7 @@ async fn integration_exec_non_tty_preserves_streams_and_tty_flag() {
         cli_merge_paths: Vec::new(),
         secrets_files: Vec::new(),
         docker_path: "docker".to_string(),
+        docker_args: Vec::new(),
         docker_compose_path: "docker-compose".to_string(),
         env_file: Vec::new(),
         force_tty_if_json: false,
@@ -104,6 +105,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
         cli_merge_paths: Vec::new(),
         secrets_files: Vec::new(),
         docker_path: "docker".to_string(),
+        docker_args: Vec::new(),
         docker_compose_path: "docker-compose".to_string(),
         env_file: Vec::new(),
         force_tty_if_json: false, // Default: no forced PTY
@@ -144,6 +146,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
         cli_merge_paths: Vec::new(),
         secrets_files: Vec::new(),
         docker_path: "docker".to_string(),
+        docker_args: Vec::new(),
         docker_compose_path: "docker-compose".to_string(),
         env_file: Vec::new(),
         force_tty_if_json: true, // Force PTY
@@ -200,6 +203,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
         cli_merge_paths: Vec::new(),
         secrets_files: Vec::new(),
         docker_path: "docker".to_string(),
+        docker_args: Vec::new(),
         docker_compose_path: "docker-compose".to_string(),
         env_file: Vec::new(),
         force_tty_if_json: true, // Force takes precedence
@@ -241,6 +245,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
         cli_merge_paths: Vec::new(),
         secrets_files: Vec::new(),
         docker_path: "docker".to_string(),
+        docker_args: Vec::new(),
         docker_compose_path: "docker-compose".to_string(),
         env_file: Vec::new(),
         force_tty_if_json: false,

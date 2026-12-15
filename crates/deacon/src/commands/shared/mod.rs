@@ -19,12 +19,18 @@ use deacon_core::runtime::{ContainerRuntimeImpl, RuntimeFactory, RuntimeKind};
 /// running container found"; `RuntimeFactory::create_runtime` honors the flavor
 /// but drops the path, so `--docker-path` silently does nothing. `build` did the
 /// first and `up` the second.
+///
+/// `docker_args` (`--docker-arg`) ride on the runtime it returns, so every
+/// invocation the runtime makes — the flavor probe here included — carries them
+/// ahead of its subcommand. A caller that spawns the binary some other way must
+/// take them from [`deacon_core::docker::CliRuntime::global_args`].
 pub(crate) async fn resolve_runtime(
     cli_runtime: Option<RuntimeKind>,
     docker_path: &str,
+    docker_args: &[String],
 ) -> ContainerRuntimeImpl {
-    let (kind, binary) = RuntimeFactory::resolve(cli_runtime, docker_path).await;
-    RuntimeFactory::create_runtime_with_path(kind, &binary)
+    let (kind, binary) = RuntimeFactory::resolve(cli_runtime, docker_path, docker_args).await;
+    RuntimeFactory::create_runtime_with_path(kind, &binary).with_global_args(docker_args.to_vec())
 }
 
 pub(crate) mod build_resolution;

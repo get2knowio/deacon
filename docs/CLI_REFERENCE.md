@@ -465,23 +465,23 @@ Options:
       --container-data-folder <CONTAINER_DATA_FOLDER>
           Container-side data folder for user state inside the container
 
-      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
-          Container-side system data folder inside the container
-
       --prefer-cli-features
           CLI features take precedence over config features on conflicts
 
+      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
+          Container-side system data folder inside the container
+
       --feature-install-order <FEATURE_INSTALL_ORDER>
           Override feature installation order (comma-separated list of IDs)
+
+      --ignore-additional-features
+          Ignore --additional-features; resolve only the Features declared in devcontainer.json
 
       --user-data-folder <USER_DATA_FOLDER>
           Host-side user data folder for persistent user state
 
       --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
           Container-side session data folder for temporary session state
-
-      --ignore-additional-features
-          Ignore --additional-features; resolve only the Features declared in devcontainer.json
 
       --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
           Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
@@ -513,6 +513,9 @@ Options:
           
           Conflicts with --trust-workspace-persist.
 
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles repository URL
+
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
           
@@ -527,23 +530,20 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --dotfiles-repository <DOTFILES_REPOSITORY>
-          Dotfiles repository URL
-
       --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
           Dotfiles installation command
-
-      --terminal-columns <TERMINAL_COLUMNS>
-          Terminal columns for output formatting (requires --terminal-rows)
 
       --dotfiles-target-path <DOTFILES_TARGET_PATH>
           Dotfiles target path inside container
 
-      --terminal-rows <TERMINAL_ROWS>
-          Terminal rows for output formatting (requires --terminal-columns)
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
 
       --omit-config-remote-env-from-metadata
           Omit config remoteEnv from image metadata
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
 
       --include-configuration
           Include configuration in JSON output
@@ -593,6 +593,9 @@ Options:
 
       --env-file <ENV_FILE>
           Environment file(s) to pass to docker compose (can be repeated)
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
   -h, --help
           Print help (see a summary with '-h')
@@ -804,20 +807,23 @@ Options:
       --ignore-host-requirements
           Suppress the advisory warning when hostRequirements are not met. hostRequirements are advisory per the containers.dev spec: deacon always proceeds and only warns; this flag downgrades that warning to a debug log
 
-      --container-data-folder <CONTAINER_DATA_FOLDER>
-          Container-side data folder for user state inside the container
-
       --inject-host-ca [<PATH>]
           Enable host-CA injection into the generated feature-layering Dockerfile (016). Omit the value for auto-discovery; provide an absolute PEM path to inject that bundle verbatim. Machine-owner controlled — never read from the workspace
 
-      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
-          Container-side system data folder inside the container
+      --container-data-folder <CONTAINER_DATA_FOLDER>
+          Container-side data folder for user state inside the container
 
       --env-file <ENV_FILE>
           Environment file(s) to pass to docker compose (can be repeated)
 
+      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
+          Container-side system data folder inside the container
+
       --image-name <IMAGE_NAMES>
           Image name(s) to apply as tags (can be repeated)
+
+      --label <LABEL>
+          Metadata label to apply to the image in key=value format (can be repeated)
 
       --user-data-folder <USER_DATA_FOLDER>
           Host-side user data folder for persistent user state
@@ -825,8 +831,8 @@ Options:
       --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
           Container-side session data folder for temporary session state
 
-      --label <LABEL>
-          Metadata label to apply to the image in key=value format (can be repeated)
+      --push
+          Push image to registry after build (requires BuildKit)
 
       --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
           Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
@@ -845,8 +851,8 @@ Options:
           [default: false]
           [possible values: true, false]
 
-      --push
-          Push image to registry after build (requires BuildKit)
+      --output <OUTPUT>
+          Export image to file or directory (BuildKit format: type=...,dest=...)
 
       --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
           Default user env probe mode (none|loginInteractiveShell|interactiveShell|loginShell). Also settable via the `DEACON_DEFAULT_USER_ENV_PROBE` environment variable
@@ -854,9 +860,6 @@ Options:
           [env: DEACON_DEFAULT_USER_ENV_PROBE=]
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
-
-      --output <OUTPUT>
-          Export image to file or directory (BuildKit format: type=...,dest=...)
 
       --ignore-additional-features
           Ignore --additional-features; resolve only the Features declared in devcontainer.json
@@ -867,6 +870,9 @@ Options:
           Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
+
+      --no-lockfile
+          Disable lockfile generation and verification. Mutually exclusive with --frozen-lockfile
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
@@ -882,14 +888,14 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --no-lockfile
-          Disable lockfile generation and verification. Mutually exclusive with --frozen-lockfile
-
       --frozen-lockfile
           Require an up-to-date lockfile; fail if resolution would change it. Mutually exclusive with --no-lockfile
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --terminal-rows <TERMINAL_ROWS>
           Terminal rows for output formatting (requires --terminal-columns)
@@ -1057,6 +1063,9 @@ Options:
           Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
           
           [env: DEACON_NO_REDACT=]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
@@ -1308,6 +1317,9 @@ Options:
 
       --user-data-folder <USER_DATA_FOLDER>
           User data folder (accepted but not used by this subcommand)
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
@@ -2611,6 +2623,9 @@ Options:
           
           [env: DEACON_CONFIG=]
 
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
+
       --override-config <PATH>
           Replace the discovered/base configuration with this file.
           
@@ -2888,6 +2903,9 @@ Options:
           
           [default: auto]
 
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
+
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
 
@@ -3078,6 +3096,9 @@ Options:
           Also settable via the `DEACON_OVERRIDE_CONFIG` environment variable (the flag takes precedence over the env var).
           
           [env: DEACON_OVERRIDE_CONFIG=]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --merge-config <PATH>
           Deep-overlay this configuration fragment onto the base config.
@@ -3307,6 +3328,9 @@ Options:
           
           [default: text]
           [alias: --output-format]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --override-config <PATH>
           Replace the discovered/base configuration with this file.

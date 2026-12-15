@@ -129,15 +129,16 @@ pub(crate) async fn execute_compose_up(
     // made with it ran `docker compose`, building the service image into DOCKER's
     // store while deacon reported success against podman. `runtime` is already
     // resolved here; take the binary from it.
-    let runtime_bin = runtime.cli_docker().runtime_path().to_string();
+    let runtime_cli = runtime.cli_docker();
+    let runtime_bin = runtime_cli.runtime_path().to_string();
     // `--buildkit never` (or `DOCKER_BUILDKIT=0`) reaches Compose too. It used to
     // be parsed and then ignored on this path, so every Compose build ran on
     // BuildKit regardless. Every Compose invocation now carries `DOCKER_BUILDKIT=0`,
     // and the Feature build below stages its content as an image, since the
     // classic builder has no named build contexts.
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager = ComposeManager::with_docker_path(runtime_bin.clone())
-        .with_classic_builder(buildkit_off.is_some());
+    let compose_manager =
+        ComposeManager::for_runtime(&runtime_cli).with_classic_builder(buildkit_off.is_some());
     // Compose files resolve relative to the directory containing devcontainer.json
     // (the `.devcontainer` dir for the standard layout), not the workspace folder.
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
@@ -700,7 +701,8 @@ pub(crate) async fn execute_compose_up(
     // failure.
     let start_watch = StartEventWatch::open_or_warn(
         &runtime_bin,
-        runtime.cli_docker().is_podman(),
+        runtime_cli.global_args(),
+        runtime_cli.is_podman(),
         StartEventFilter::for_labels(vec![
             (
                 "com.docker.compose.project".to_string(),
@@ -835,7 +837,7 @@ pub(crate) async fn execute_compose_up(
         identity,
         workspace_folder,
         args,
-        &runtime_bin,
+        &runtime_cli,
         effective_env,
         cache_folder,
         feature_build
@@ -852,7 +854,7 @@ pub(crate) async fn execute_compose_up(
             &project,
             &args.redaction_config,
             &args.secret_registry,
-            &runtime_bin,
+            &runtime_cli,
             args.auto_forward,
             args.browser_setting.as_deref(),
         )
@@ -866,7 +868,7 @@ pub(crate) async fn execute_compose_up(
             &project,
             state_manager,
             workspace_hash,
-            &runtime_bin,
+            &runtime_cli,
         )
         .await?;
     }
@@ -1042,7 +1044,7 @@ async fn execute_compose_lifecycle(
     identity: &ContainerIdentity,
     workspace_folder: &Path,
     args: &UpArgs,
-    runtime_bin: &str,
+    runtime_cli: &deacon_core::docker::CliRuntime,
     cli_remote_env: &IndexMap<String, String>,
     cache_folder: &Option<PathBuf>,
     resolved_features: &[deacon_core::features::ResolvedFeature],
@@ -1066,9 +1068,11 @@ async fn execute_compose_lifecycle(
     //
     // `CliRuntime::with_runtime_path` still derives the flavor from the binary
     // name, so this client stays Podman-shaped when `runtime_bin` names podman.
+    // The `--docker-arg` values travel with it, as they do with every client.
     let compose_runtime = ContainerRuntimeImpl::Docker(
-        deacon_core::runtime::DockerRuntime::with_path(runtime_bin.to_string()),
-    );
+        deacon_core::runtime::DockerRuntime::with_path(runtime_cli.runtime_path().to_string()),
+    )
+    .with_global_args(runtime_cli.global_args().to_vec());
     let runtime = &compose_runtime;
 
     // Resolve the hook's user and environment through the SAME shared helper the
@@ -1688,13 +1692,13 @@ fn dedupe_compose_mounts_by_target(
 }
 
 /// Handle shutdown for compose configurations
-#[instrument(skip(config, state_manager, docker_path))]
+#[instrument(skip(config, state_manager, runtime_cli))]
 pub(crate) async fn handle_compose_shutdown(
     config: &DevContainerConfig,
     project: &ComposeProject,
     state_manager: &mut StateManager,
     workspace_hash: &str,
-    docker_path: &str,
+    runtime_cli: &deacon_core::docker::CliRuntime,
 ) -> Result<()> {
     debug!("Handling shutdown for compose project: {}", project.name);
 
@@ -1706,7 +1710,7 @@ pub(crate) async fn handle_compose_shutdown(
         }
         "stopCompose" => {
             debug!("Stopping compose project due to shutdown action");
-            let compose_manager = ComposeManager::with_docker_path(docker_path.to_string());
+            let compose_manager = ComposeManager::for_runtime(runtime_cli);
             compose_manager.stop_project(project).await?;
             state_manager.remove_workspace_state(workspace_hash);
             info!("Compose project stopped and removed from state");
