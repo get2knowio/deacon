@@ -678,9 +678,41 @@ jobs:
     # with `COPY --from=` whenever build contexts are unavailable, which is the
     # reference's own fallback. MEASURED against real rootless podman 4.9.3: 7 of 7,
     # up from 4 of 7.
+    #
+    # SERIAL (`--test-threads 1`) because of a podman bug, not a deacon one (#835).
+    # Builds here intermittently failed with
+    #   checking if cached image exists from a previous build: getting top layer info: layer not known
+    # buildah's layer-cache lookup (`intermediateImageExists`, buildah v1.42.0 — what
+    # this runner's podman 5.7.0 vendors) lists EVERY image in the store, then reads
+    # each one's top layer and aborts the build if any of them is gone. So ANY image
+    # deleted between those two reads fails ANY concurrent cache-enabled build —
+    # whatever either image contains. The hypothesis first filed on #835 (siblings
+    # with near-identical Dockerfiles picking each other as cache candidates) is
+    # REFUTED: reproduced with no deacon at all, a build of one Dockerfile against a
+    # loop that `podman import`s and `rmi`s a one-file image sharing no content
+    # with it failed 61 of 150 builds on a large store, and 1 of 100 on a small one.
+    # Making each test's input unique therefore cannot help.
+    #
+    # Nor can scoping test cleanup. The deletions in this step are not only the
+    # tests' own `rmi -f`/`compose down --rmi`: deacon itself removes its throwaway
+    # `deacon-feature-content:*` image after every classic-builder Feature build
+    # (`drop_feature_content_image`) — every Compose Feature build on podman, whose
+    # provider runs with `DOCKER_BUILDKIT=0`, and every `--buildkit never` one — so
+    # those tests delete images mid-step whatever their own cleanup does. The race
+    # is between concurrency and a shared store, and serializing is the only lever
+    # this job has on it. Measured locally (rootful podman 4.9.3, whose buildah
+    # 1.33.7 has the same loop): this step as it was failed exactly this way in 1
+    # of 23 runs, on `build_compose_without_features_tags_every_image_name`; with
+    # one test at a time no podman build can overlap a deletion at all.
+    #
+    # Fixed upstream in buildah v1.44.0 ("ignore ErrLayerUnknown in cache lookup"),
+    # first shipped in podman 6.0.0. When the runner image's podman reaches 6, this
+    # can go back to parallel. Costs ~2 minutes: the step's tests sum to ~190s and
+    # ran in ~56s wall in parallel.
     - name: Run build tests against Podman (#30)
       run: |
         cargo nextest run --profile mvp-integration --no-fail-fast \
+          --test-threads 1 \
           --ignore-default-filter \
           -E '(binary(=integration_build) | binary(=integration_build_output)
                | binary(=integration_compose_features_build))

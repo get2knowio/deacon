@@ -41,6 +41,11 @@ for a in "$@"; do
   [ "$prev" = "--iidfile" ] && printf 'sha256:shim' > "$a"
   prev="$a"
 done
+case "$*" in
+  # The engine-platform probe `FROM`/`USER` resolution makes (#812).
+  "version --format {{{{.Server.Os}}}}/{{{{.Server.Arch}}}}"|"info --format {{{{.Host.OS}}}}/{{{{.Host.Arch}}}}")
+    echo 'linux/amd64'; exit 0 ;;
+esac
 case "$1 $2" in
   "buildx version")
     [ {buildx_rc} -eq 0 ] && echo "github.com/docker/buildx v0.20.0 shim"

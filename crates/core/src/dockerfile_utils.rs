@@ -521,12 +521,18 @@ impl Dockerfile {
     /// empty string for an unresolvable `ARG`. Callers that need an *inspectable*
     /// image should use [`resolve_base_image`], which applies that guard.
     ///
+    /// `global_buildx_args` are BuildKit's predefined platform arguments
+    /// (`TARGETARCH` and the rest, [`crate::build_platform`]), the last place a
+    /// variable is looked up — so `FROM base-${TARGETARCH}` names the stage for
+    /// that architecture (#812). Pass an empty map only where the reference does.
+    ///
     /// `None` when the document has no stages, when `target` names no stage, or
     /// when the stage chain is cyclic.
     pub fn base_image(
         &self,
         build_args: &HashMap<String, String>,
         target: Option<&str>,
+        global_buildx_args: &HashMap<String, String>,
     ) -> Option<String> {
         // The reference passes an empty baseImageEnv here: ENV is not available
         // to a FROM instruction.
@@ -542,7 +548,7 @@ impl Dockerfile {
             let image = self.replace_variables(
                 build_args,
                 &empty,
-                &empty,
+                global_buildx_args,
                 &from.image,
                 Scope::Preamble,
                 self.preamble.instructions.len() as i64,
@@ -556,14 +562,16 @@ impl Dockerfile {
 
     /// The reference's `findUserStatement`: the user the target stage ends up
     /// running as, or `None` when no stage in the chain declares one and the
-    /// answer belongs to the base image.
+    /// answer belongs to the base image. `global_buildx_args` as for
+    /// [`Dockerfile::base_image`]: they resolve both the `USER` and the `FROM`s
+    /// walked to reach it.
     pub fn user_statement(
         &self,
         build_args: &HashMap<String, String>,
         base_image_env: &HashMap<String, String>,
+        global_buildx_args: &HashMap<String, String>,
         target: Option<&str>,
     ) -> Option<String> {
-        let empty = HashMap::new();
         let mut scope = self.entry_scope(target)?;
         let mut seen: HashSet<Scope> = HashSet::new();
 
@@ -578,7 +586,7 @@ impl Dockerfile {
                 let resolved = self.replace_variables(
                     build_args,
                     base_image_env,
-                    &empty,
+                    global_buildx_args,
                     &instructions[idx].name,
                     scope,
                     idx as i64,
@@ -594,7 +602,7 @@ impl Dockerfile {
             let image = self.replace_variables(
                 build_args,
                 base_image_env,
-                &empty,
+                global_buildx_args,
                 &from.image,
                 Scope::Preamble,
                 self.preamble.instructions.len() as i64,
@@ -616,9 +624,10 @@ pub fn resolve_base_image(
     dockerfile_content: &str,
     build_args: &HashMap<String, String>,
     target: Option<&str>,
+    global_buildx_args: &HashMap<String, String>,
 ) -> Option<String> {
     extract_dockerfile(dockerfile_content)
-        .base_image(build_args, target)
+        .base_image(build_args, target, global_buildx_args)
         .filter(|image| !image.is_empty() && !image.eq_ignore_ascii_case("scratch"))
 }
 
@@ -628,13 +637,21 @@ pub fn resolve_base_image(
 /// `base_image_env` is the environment of the image the Dockerfile derives from;
 /// a `USER ${NAME}` whose `NAME` is set only in the base image resolves through
 /// it. Pass an empty map when the base image has not been inspected.
+/// `global_buildx_args` are BuildKit's platform arguments, as for
+/// [`resolve_base_image`].
 pub fn find_user_statement(
     dockerfile_content: &str,
     build_args: &HashMap<String, String>,
     base_image_env: &HashMap<String, String>,
+    global_buildx_args: &HashMap<String, String>,
     target: Option<&str>,
 ) -> Option<String> {
-    extract_dockerfile(dockerfile_content).user_statement(build_args, base_image_env, target)
+    extract_dockerfile(dockerfile_content).user_statement(
+        build_args,
+        base_image_env,
+        global_buildx_args,
+        target,
+    )
 }
 
 /// Whether a Dockerfile's declared frontend understands BuildKit named build
@@ -1040,7 +1057,7 @@ mod tests {
         build_args: &HashMap<String, String>,
         target: Option<&str>,
     ) -> Option<String> {
-        extract_dockerfile(content).base_image(build_args, target)
+        extract_dockerfile(content).base_image(build_args, target, &no_args())
     }
 
     fn user_of(
@@ -1048,13 +1065,14 @@ mod tests {
         build_args: &HashMap<String, String>,
         target: Option<&str>,
     ) -> Option<String> {
-        extract_dockerfile(content).user_statement(build_args, &no_args(), target)
+        extract_dockerfile(content).user_statement(build_args, &no_args(), &no_args(), target)
     }
 
     #[test]
     fn resolve_base_image_reads_a_single_from() {
         assert_eq!(
-            resolve_base_image("FROM alpine:3.19\nRUN true\n", &no_args(), None).as_deref(),
+            resolve_base_image("FROM alpine:3.19\nRUN true\n", &no_args(), None, &no_args())
+                .as_deref(),
             Some("alpine:3.19")
         );
     }
@@ -1063,7 +1081,7 @@ mod tests {
     fn resolve_base_image_follows_stage_references_to_the_external_image() {
         let df = "FROM debian:bookworm AS base\nRUN true\nFROM base AS mid\nFROM mid\n";
         assert_eq!(
-            resolve_base_image(df, &no_args(), None).as_deref(),
+            resolve_base_image(df, &no_args(), None, &no_args()).as_deref(),
             Some("debian:bookworm")
         );
     }
@@ -1072,12 +1090,12 @@ mod tests {
     fn resolve_base_image_honors_the_requested_target() {
         let df = "FROM debian:bookworm AS base\nFROM alpine:3.19 AS other\n";
         assert_eq!(
-            resolve_base_image(df, &no_args(), Some("base")).as_deref(),
+            resolve_base_image(df, &no_args(), Some("base"), &no_args()).as_deref(),
             Some("debian:bookworm")
         );
         // With no target the LAST FROM wins.
         assert_eq!(
-            resolve_base_image(df, &no_args(), None).as_deref(),
+            resolve_base_image(df, &no_args(), None, &no_args()).as_deref(),
             Some("alpine:3.19")
         );
     }
@@ -1086,34 +1104,47 @@ mod tests {
     fn resolve_base_image_expands_global_args_and_build_arg_overrides() {
         let df = "ARG BASE=alpine:3.19\nFROM $BASE\n";
         assert_eq!(
-            resolve_base_image(df, &no_args(), None).as_deref(),
+            resolve_base_image(df, &no_args(), None, &no_args()).as_deref(),
             Some("alpine:3.19")
         );
 
         assert_eq!(
-            resolve_base_image(df, &args(&[("BASE", "debian:bookworm")]), None).as_deref(),
+            resolve_base_image(df, &args(&[("BASE", "debian:bookworm")]), None, &no_args())
+                .as_deref(),
             Some("debian:bookworm")
         );
 
         // `${BRACED}` form, and an unset ARG resolves to nothing rather than
         // to a literal `$NAME` that would 404 against a registry.
         assert_eq!(
-            resolve_base_image("ARG B=alpine\nFROM ${B}:3.19\n", &no_args(), None).as_deref(),
+            resolve_base_image(
+                "ARG B=alpine\nFROM ${B}:3.19\n",
+                &no_args(),
+                None,
+                &no_args()
+            )
+            .as_deref(),
             Some("alpine:3.19")
         );
-        assert_eq!(resolve_base_image("FROM $UNSET\n", &no_args(), None), None);
+        assert_eq!(
+            resolve_base_image("FROM $UNSET\n", &no_args(), None, &no_args()),
+            None
+        );
     }
 
     #[test]
     fn resolve_base_image_returns_none_for_unresolvable_bases() {
-        assert_eq!(resolve_base_image("RUN true\n", &no_args(), None), None);
         assert_eq!(
-            resolve_base_image("FROM scratch\n", &no_args(), None),
+            resolve_base_image("RUN true\n", &no_args(), None, &no_args()),
+            None
+        );
+        assert_eq!(
+            resolve_base_image("FROM scratch\n", &no_args(), None, &no_args()),
             None,
             "`scratch` is not an inspectable image"
         );
         assert_eq!(
-            resolve_base_image("FROM alpine AS a\n", &no_args(), Some("nope")),
+            resolve_base_image("FROM alpine AS a\n", &no_args(), Some("nope"), &no_args()),
             None,
             "a target naming no stage resolves to nothing"
         );
@@ -1132,8 +1163,78 @@ mod tests {
             base_image_of("FROM $UNSET\n", &no_args(), None).as_deref(),
             Some("")
         );
-        assert_eq!(resolve_base_image("FROM scratch\n", &no_args(), None), None);
-        assert_eq!(resolve_base_image("FROM $UNSET\n", &no_args(), None), None);
+        assert_eq!(
+            resolve_base_image("FROM scratch\n", &no_args(), None, &no_args()),
+            None
+        );
+        assert_eq!(
+            resolve_base_image("FROM $UNSET\n", &no_args(), None, &no_args()),
+            None
+        );
+    }
+
+    fn platform_args(build: &str, target: &str) -> HashMap<String, String> {
+        use crate::build_platform::{PlatformInfo, global_buildx_args};
+        global_buildx_args(
+            &PlatformInfo::from_buildx_platform(build),
+            &PlatformInfo::from_buildx_platform(target),
+        )
+    }
+
+    /// #812: BuildKit's predefined platform args are the last place a variable is
+    /// looked up, so `FROM base-${TARGETARCH}` walks to the stage named by the
+    /// target architecture — and on to the external image that stage derives from.
+    #[test]
+    fn from_target_arch_resolves_to_the_stage_named_by_that_arch() {
+        let df = "\
+FROM alpine:3.19 AS base-amd64
+USER amd-user
+FROM debian:bookworm AS base-arm64
+USER arm-user
+FROM base-${TARGETARCH}
+RUN true
+";
+        let amd64 = platform_args("linux/amd64", "linux/amd64");
+        let arm64 = platform_args("linux/amd64", "linux/arm64");
+        assert_eq!(
+            resolve_base_image(df, &no_args(), None, &amd64).as_deref(),
+            Some("alpine:3.19")
+        );
+        assert_eq!(
+            resolve_base_image(df, &no_args(), None, &arm64).as_deref(),
+            Some("debian:bookworm")
+        );
+        assert_eq!(
+            find_user_statement(df, &no_args(), &no_args(), &amd64, None).as_deref(),
+            Some("amd-user")
+        );
+        assert_eq!(
+            find_user_statement(df, &no_args(), &no_args(), &arm64, None).as_deref(),
+            Some("arm-user")
+        );
+        // Without the map — the defect — the reference's own algorithm answers
+        // `base-`, a stage that does not exist, and finds no user at all.
+        assert_eq!(
+            base_image_of(df, &no_args(), None).as_deref(),
+            Some("base-")
+        );
+        assert_eq!(user_of(df, &no_args(), None), None);
+    }
+
+    /// The platform args are a fallback, not an override: a global `ARG` or a
+    /// build arg of the same name still wins, as in the reference's `findValue`.
+    #[test]
+    fn declared_args_shadow_the_platform_args() {
+        let df = "ARG TARGETOS=custom\nFROM img-${TARGETOS}-${BUILDARCH}${TARGETVARIANT:+-}${TARGETVARIANT}\n";
+        let arm = platform_args("linux/amd64", "linux/arm/v7");
+        assert_eq!(
+            resolve_base_image(df, &no_args(), None, &arm).as_deref(),
+            Some("img-custom-amd64-v7")
+        );
+        assert_eq!(
+            resolve_base_image(df, &args(&[("TARGETOS", "cli")]), None, &arm).as_deref(),
+            Some("img-cli-amd64-v7")
+        );
     }
 
     #[test]
@@ -1236,7 +1337,12 @@ mod tests {
         let df = "\nFROM mybase\nUSER ${USERNAME}\n";
         assert_eq!(
             extract_dockerfile(df)
-                .user_statement(&no_args(), &args(&[("USERNAME", "user1")]), None)
+                .user_statement(
+                    &no_args(),
+                    &args(&[("USERNAME", "user1")]),
+                    &no_args(),
+                    None
+                )
                 .as_deref(),
             Some("user1")
         );
