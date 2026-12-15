@@ -134,10 +134,12 @@ The following differences were measured on real public configurations. Each was 
 The same run also found defects that are not intentional and are tracked as open nonconformances in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md):
 
 - deacon's state directory is not per-user.
-- A Compose `up` result reports `remoteUser: root`.
 - A non-root user on a Debian base loses the `sbin` directories from `PATH`.
 
-A fourth, the first `up` on an image that was not pulled yet ignoring the image's metadata (`remoteUser` and the rest), is fixed: `up` now pulls the image before it reads the metadata, as the reference does.
+Fixed since that run:
+
+- The first `up` on an image that was not pulled yet used to ignore the image's metadata (`remoteUser` and the rest). `up` now pulls the image before it reads the metadata, as the reference does.
+- A Compose `up` result reports the user the container actually runs as and the full container id, and `up`'s error document names the container it created.
 
 ## Switching back
 
