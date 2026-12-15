@@ -126,6 +126,20 @@ Deacon fails fast on malformed config where the reference CLI's `read-configurat
 
 Do not treat a green `deacon` JSON `outcome` as proof the reference CLI would do the same thing. The parity nightly compares them.
 
+The following differences were measured on real public configurations. Each was run unmodified through both CLIs (deacon `e47d62d`, `@devcontainers/cli` 0.92.0). The method and the full table are in [readiness/CONFIG_COMPATIBILITY.md](readiness/CONFIG_COMPATIBILITY.md).
+
+- **`deacon build` prints text by default.** The reference's `build` always prints a JSON result document on stdout, and it has no flag to change that. A script that parses `devcontainer build` stdout must pass `--output-format json` to `deacon build`.
+- **`build.context` defaults to the folder holding `devcontainer.json`, not to the Dockerfile's folder.** The spec says the context is "relative to `devcontainer.json` … Defaults to `"."`", and deacon follows it. The reference instead uses the Dockerfile's own directory when `build.context` is unset. This only matters when `build.dockerfile` points outside the config's folder (for example `"../Dockerfile"` from `.devcontainer/<name>/`) and the Dockerfile `COPY`s files that sit next to it. In that case deacon's build fails with a missing-file error. Fix it by setting `build.context` explicitly. For `../Dockerfile` that is `".."`. An explicit context means the same thing to both CLIs (this was not separately measured). Measured on `withastro/astro`'s `.devcontainer/minimal/devcontainer.json`. This is recorded for a maintainer ruling in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) (`build` area).
+
+The same run also found defects that are not intentional and are tracked as open nonconformances in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md):
+
+- When an image-reference config's image is not yet pulled, the first `up` ignores the image's metadata (`remoteUser` and the rest).
+- deacon's state directory is not per-user.
+- A Compose `up` result reports `remoteUser: root`.
+- A non-root user on a Debian base loses the `sbin` directories from `PATH`.
+
+Until these are fixed, the workaround for the first is to `docker pull` the image before the first `deacon up`.
+
 ## Switching back
 
 Configs Deacon did not rewrite still work with the reference CLI. Point your scripts at `devcontainer` again:

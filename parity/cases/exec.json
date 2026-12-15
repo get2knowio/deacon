@@ -1190,6 +1190,64 @@
         "tempdir": true
       },
       "notes": "#798: an edit to devcontainer.json must not hide the running container from `exec`. The reference resolves an existing container by its id labels (`devcontainer.local_folder` + `devcontainer.config_file`), which an edit does not change; deacon pinned `configHash`, which every edit changes, so `exec` reported no running container while it was still Up. The edit is made THROUGH `exec` (the workspace is bind-mounted, so the container's write is the host file), because the harness materializes fixtures once at setup and has no between-operations edit; both sides perform the identical edit. `op-edit`'s stdout (`1`) proves the edit landed, so a green `op-exec` cannot be a case where nothing changed. The edit adds `containerEnv`: content that moves `configHash` and neither id label, which is the shape of the reported incident (a new `mounts` entry)."
+    },
+    {
+      "id": "case-exec-debian-nonroot-path-keeps-image-path",
+      "behaviors": [
+        "bhv-exec-nonroot-login-path-keeps-image-path"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-exec-debian-nonroot-path"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "sh",
+            "-c",
+            "echo \"$PATH\""
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.local/bin\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "RED ON PURPOSE (open nonconformance, G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). On a Debian or Ubuntu base with a NON-ROOT remote user, `/etc/profile` ASSIGNS `PATH` (`/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games` for uid != 0). The reference patches the container's `/etc/profile` so a login shell keeps the container's `PATH`, and its probe therefore reports the image's own `PATH`; deacon does not modify system files and reconstructs instead (`merge_container_path`, #370), and the reconstruction re-adds the image's entries EXCEPT `/sbin` ones for a non-root user — so `/usr/local/sbin`, `/usr/sbin` and `/sbin` are missing and Debian's `/usr/local/games:/usr/games` are present. That contradicts the documented-choice row `bhv-exec-restored-path-ordering`, whose rationale is that only the ORDER of two surviving entries differs and nothing is missing. MEASURED 2026-12-15 (deacon `e47d62d`, oracle 0.92.0) on this fixture — reference `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.local/bin`, deacon `/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games:/home/vscode/.local/bin` — and on real configurations `microsoft/vscode-remote-try-cpp` and the `javascript-node-postgres` template. `remoteUser` is set explicitly so the case does not depend on whether the image's metadata label is merged (see `case-up-image-metadata-cold-store-remote-user`). Asserts the reference's value; a fix may instead be a ruling that keeps deacon's reconstruction, in which case this becomes a documented choice with an allowlist entry rather than an edit to the assertion."
     }
   ]
 }

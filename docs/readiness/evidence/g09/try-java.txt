@@ -1,0 +1,64 @@
+[01:53:48] try-java: ref rc rc=0 (1s)
+[01:53:48] try-java: deacon rc rc=0 (0s)
+[01:53:51] try-java: deacon up rc=1 (3s)
+[01:53:51] try-java: deacon exec rc=1 (0s)
+[01:53:51] try-java: deacon exec_env rc=1 (0s)
+[01:53:51] try-java: deacon down rc=0 (0s)
+[01:54:08] try-java: ref up rc=1 (17s)
+[01:54:08] try-java: ref exec rc=1 (0s)
+[01:54:09] try-java: ref exec_env rc=1 (1s)
+[01:54:13] try-java: deacon_warm up rc=1 (4s)
+[01:54:13] try-java: deacon_warm exec rc=1 (0s)
+[01:54:13] try-java: deacon_warm exec_env rc=1 (0s)
+[01:54:13] try-java: deacon_warm down rc=0 (0s)
+[01:54:19] try-java: deacon build rc=1 (6s)
+[01:54:20] try-java: ref build rc=1 (1s)
+[01:54:20] try-java: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+deacon_warm up       exit=1
+deacon_warm exec     exit=1
+deacon_warm exec_env exit=1
+deacon_warm down     exit=0
+deacon_warm exec stdout:
+== WARM exec env (ref vs deacon_warm): IDENTICAL
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "self-signed certificate in certificate chain"
+      deacon: "Feature error: Feature download error: Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/java/blobs/sha256:87fbe083c8787962079cd6e86de6321b3aba2341e80b38180c39adcb39b72070)"
+   .description
+      ref:    "An error occurred setting up the container."
+      deacon: "Feature(Download { message: \"Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/java/blobs/sha256:87fbe083c8787962079cd6e86de6321b3aba2341e80b38180c39adcb39b72070)\" })"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "self-signed certificate in certificate chain", "description": "An error occurred building the container."}
+      deacon: null
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:4fd8f66f433ac65bff5a36d614786c8d6aa811a5adf1532bec810a999ce1c781 discourse/discourse_dev:release
+sha256:4fd8f66f433ac65bff5a36d614786c8d6aa811a5adf1532bec810a999ce1c781 mirror.gcr.io/discourse/discourse_dev:release
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:c422a8ff26dfdc23d05cabe5ffd8bb076f34efd4bb08ce71a4db17bd69f21f17 mcr.microsoft.com/devcontainers/java:3-25-trixie
+sha256:cd275c65a4b27a7790de915909be221d585fe645cf976cb1113b1ea9f62610d3 mcr.microsoft.com/devcontainers/javascript-node:5-22
+/dev/vda        252G   54G   16G  78% /

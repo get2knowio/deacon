@@ -5939,6 +5939,105 @@
         "tempdir": true
       },
       "notes": "#813, the upstream test's fourth `it`: the arguments reach the Docker Compose PLUGIN, placed before `compose` (`docker <args> compose …`), which is where the reference puts them — measured at 0.92.0, `docker --context … compose version --short`, `compose config`, `compose up`. The upstream `it` also runs `read-configuration --include-merged-configuration` on this shape; it is not repeated here because deacon answers that without invoking Docker at all on an image-based service (measured: exit 0 with the Docker context broken and no `--docker-arg`), so it would assert nothing about forwarding. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. WATCHED TO FAIL against oracle 0.92.0, twice: with `--docker-arg` removed from the argv the case diverges on `chan-exit-code` and `chan-stdout`; with the argv intact but deacon's forwarding reverted at the one Compose spawn site (`ComposeCommand::build_command_maybe_stdin` passing no global arguments) it diverges the same way, deacon failing with `context \"deacon-parity-no-such-context\": context not found` while the reference succeeds. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-up-image-metadata-cold-store-remote-user",
+      "behaviors": [
+        "bhv-up-image-metadata-cold-store"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-image-metadata-cold-store"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "id",
+            "-un"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": "vscode\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "RED ON PURPOSE (open nonconformance, G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). An `image:` configuration whose image is NOT yet in the local image store: deacon's `up` merges the image's `devcontainer.metadata` label only if `docker image inspect` finds the image BEFORE `docker run` pulls it (`merge_image_metadata_after_image_ready` returns the config unchanged on `Ok(None)`), so on a cold store every metadata-contributed property is dropped. For this image the label's last entry is `{\"remoteUser\": \"vscode\"}`; deacon reports `remoteUser: root`, runs lifecycle hooks as root and `exec` lands as root, while the reference reads the label from the registry and runs as `vscode`. A second `up` on the same host (image now local) is correct, which is why no existing scenario saw it: every other case's image is warm by the time it runs. MEASURED 2026-12-15 with deacon at `e47d62d` and oracle 0.92.0 on six `mcr.microsoft.com/devcontainers/*` image-shaped sample configurations (`microsoft/vscode-remote-try-{node,python,go,php,dotnet,rust}`) (cold: `root` on every one; warm: the image's user on every one), and reproduced on this fixture's image. ENVIRONMENT-PINNED: the case can only fail where the image is absent from the local store when deacon's side runs — true on a fresh CI runner, and NOT true on a host that has already pulled `base:alpine3.21`, where it passes without exercising the cold path. The image is used by no other case so that the nightly's fresh runner stays cold for it; do not reuse it elsewhere. deacon's side runs FIRST in a live differential (`oracle_type.rs`), so a host that has never pulled the image always presents it cold to deacon; the reference side then pulls and tags it, which is why a rerun on the same host goes green. MEASURED on this fixture: reference first then deacon -> both `vscode`; image removed, deacon alone -> `remoteUser: root` and `id -un` prints `root`. Asserts the FIXED behavior so it turns green on the fix, not on an edit."
+    },
+    {
+      "id": "case-up-state-dir-not-user-scoped",
+      "behaviors": [
+        "bhv-up-state-dir-user-scoped"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-state-dir-not-user-scoped"
+          ],
+          "env": {
+            "TMPDIR": "${WORKSPACE}/tmp"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "RED ON PURPOSE (open nonconformance, G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). deacon keeps its workspace-to-container state under ONE fixed path for every user of a host, `std::env::temp_dir().join(\"deacon-state\")` (`crates/core/src/state.rs`), created with default permissions. Once any other account has created it — a teammate on a shared box, or the same developer having run `sudo deacon` once — every later `deacon up` by a different user fails. MEASURED 2026-12-15 (deacon `e47d62d`, oracle 0.92.0) on `microsoft/vscode-remote-try-node`: `/tmp/deacon-state` owned by root 0755, `up` run as uid 1000 created and started the container, then failed with `State cache error: ... Failed to write cache file` and exit 1, leaving the container running. The reference keeps its own temp state under a per-user directory (`$TMPDIR/devcontainercli-<user>`), so the same sequence succeeds there. A parity run is uid 0 in CI, where an ownership refusal cannot be staged, so this case stands the shared directory in with a regular FILE at `$TMPDIR/deacon-state`, reached through the operation `env` channel (`TMPDIR=${WORKSPACE}/tmp`, honored by both CLIs). That fails deacon EARLIER than the real refusal (creating `state/` under it, before the container exists) but on the same unscoped path; the reference writes `tmp/devcontainercli-<user>/` beside the file and exits 0. MEASURED on this fixture: deacon exit 1 `Failed to create cache directory ... Not a directory`, reference exit 0. Asserts the FIXED behavior (`up` succeeds) so it turns green on the fix — a per-user or user-configurable state location — not on an edit."
     }
   ]
 }

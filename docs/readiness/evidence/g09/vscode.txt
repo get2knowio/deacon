@@ -1,0 +1,45 @@
+[01:56:14] vscode: ref rc rc=0 (0s)
+[01:56:15] vscode: deacon rc rc=0 (1s)
+[01:56:40] vscode: deacon up rc=1 (25s)
+[01:56:40] vscode: deacon exec rc=1 (0s)
+[01:56:40] vscode: deacon exec_env rc=1 (0s)
+[01:56:40] vscode: deacon down rc=0 (0s)
+[01:56:41] vscode: ref up rc=1 (0s)
+[01:56:41] vscode: ref exec rc=1 (0s)
+[01:56:41] vscode: ref exec_env rc=1 (0s)
+[01:56:47] vscode: deacon build rc=1 (6s)
+[01:56:47] vscode: ref build rc=1 (0s)
+[01:56:47] vscode: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "self-signed certificate in certificate chain"
+      deacon: "Feature error: Feature download error: Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/desktop-lite/blobs/sha256:10706cb6792eb340ce0d122ac543f90e560fbe11fc982940d3b50d922fd6d7a7)"
+   .description
+      ref:    "An error occurred setting up the container."
+      deacon: "Feature(Download { message: \"Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/desktop-lite/blobs/sha256:10706cb6792eb340ce0d122ac543f90e560fbe11fc982940d3b50d922fd6d7a7)\" })"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "self-signed certificate in certificate chain", "description": "An error occurred building the container."}
+      deacon: null
+--- remaining since baseline:
+sha256:5bffe882dc558bef43dbccd10c2d02d54b2d28456c7bf7ba4641642b5ad38292 mcr.microsoft.com/devcontainers/go:1.26
+sha256:b067c4021d2760daeb24de2580973033064b74c26037b6acd9b2a3268c2d3259 mcr.microsoft.com/devcontainers/typescript-node:24-bookworm
+sha256:b7d424781c0e8b5b2897f0c57cb69a15675cc2bbd260be24dce6e0672914830e mcr.microsoft.com/devcontainers/rust:1
+/dev/vda        252G   56G   14G  81% /

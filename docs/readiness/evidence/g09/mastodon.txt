@@ -1,0 +1,44 @@
+[01:57:12] mastodon: ref rc rc=0 (0s)
+[01:57:12] mastodon: deacon rc rc=0 (0s)
+[01:57:24] mastodon: deacon up rc=1 (12s)
+[01:57:24] mastodon: deacon exec rc=1 (0s)
+[01:57:24] mastodon: deacon exec_env rc=1 (0s)
+[01:57:24] mastodon: deacon down rc=0 (0s)
+[01:57:25] mastodon: ref up rc=1 (1s)
+[01:57:25] mastodon: ref exec rc=1 (0s)
+[01:57:25] mastodon: ref exec_env rc=1 (0s)
+[01:57:31] mastodon: deacon build rc=1 (6s)
+[01:57:32] mastodon: ref build rc=1 (1s)
+[01:57:32] mastodon: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "self-signed certificate in certificate chain"
+      deacon: "Feature error: Feature download error: Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/sshd/blobs/sha256:3b9883ab0679697d051dbce69a35159f0d75587b655d08c27e0ef14e8c813cc2)"
+   .description
+      ref:    "An error occurred setting up the container."
+      deacon: "Feature(Download { message: \"Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/sshd/blobs/sha256:3b9883ab0679697d051dbce69a35159f0d75587b655d08c27e0ef14e8c813cc2)\" })"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "self-signed certificate in certificate chain", "description": "An error occurred building the container."}
+      deacon: null
+--- remaining since baseline:
+sha256:41ff7ce12ec45f2704f27a6e091831186ad922ec8112e6339425bfefdf5a70f9 mcr.microsoft.com/vscode/devcontainers/base:debian
+sha256:cd39a0068c6dc3f10ebc315e0165be131397e46835e6aed6f6abc046d3d75f7c mcr.microsoft.com/devcontainers/ruby:4.1-trixie
+/dev/vda        252G   53G   17G  77% /
