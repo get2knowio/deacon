@@ -137,6 +137,8 @@ Filed as D1 [#840](https://github.com/get2knowio/deacon/issues/840), D2 [#841](h
 
 **Update:** D1 has since been fixed: `up` now pulls a missing image before it merges the image's metadata. Its parity case fails without the fix and passes with it on a cold store. Rows 1–6 above have not been re-measured; the measurements in this document are still those taken at `e47d62d`.
 
+**Update:** D2 has since been fixed: the state directory is now per-user (`$TMPDIR/deacon-state-<user>`, created `0700`; one owned by another user or a symlink is refused). Its parity case fails without the fix and passes with it, as uid 1000 and as root.
+
 | Id | Defect | Parity case (nightly `parity_differential` lane, red on purpose) | Minimal repro |
 |---|---|---|---|
 | D1 | An image-reference config whose image is not in the local store loses the image's `devcontainer.metadata` on the first `up`: `remoteUser`, `capAdd`, `securityOpt`, `init` and the rest. | `case-up-image-metadata-cold-store-remote-user` (fixture `fx-up-image-metadata-cold-store`) | `{"image":"mcr.microsoft.com/devcontainers/base:alpine3.21"}`. Run `docker rmi` on the image, then `deacon up`, then `deacon exec -- id -un`. deacon prints `root`; the reference prints `vscode`. A second `up` is correct. |
