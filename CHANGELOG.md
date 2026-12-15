@@ -79,9 +79,9 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `$TMPDIR/deacon-state` shared by every account
   ([#841](https://github.com/get2knowio/deacon/issues/841)). It is created
   `0700`; one that is a symlink, owned by another user, or writable by others is
-  refused. Old state is not migrated: after upgrading, a plain `down` does not
-  find a container started by an earlier deacon, so use `down --all` or run `up`
-  once. The old `$TMPDIR/deacon-state` can be deleted.
+  refused. Old state is not migrated and does not need to be: `down` finds a
+  container started by an earlier deacon by its labels (see below). The old
+  `$TMPDIR/deacon-state` can be deleted.
 
 ### Fixed
 
@@ -92,6 +92,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
   inspects, pulls on a miss, and inspects again, as the reference does; a pull
   that fails is an error. A local-only image is never pulled
   ([#840](https://github.com/get2knowio/deacon/issues/840)).
+- **`down` finds the workspace's container by its labels when it has no saved
+  state for it**, as `up` already did, then stops or removes it exactly as it
+  would from state (Compose projects included). The state cache lives in a temp
+  directory, so a reboot, a different `TMPDIR` or the per-user move above used
+  to leave a plain `down` reporting "No running containers" while the container
+  ran on. With several matches it acts on the one `up` would reuse and leaves
+  the rest to `down --all`. With a config loaded and no saved state, `down` now
+  needs a reachable container runtime
+  ([#849](https://github.com/get2knowio/deacon/issues/849)).
 - **A second user's `up` no longer fails, leaving its container running, on a
   host where another user ran deacon first** (the per-user state directory
   above, [#841](https://github.com/get2knowio/deacon/issues/841)).
