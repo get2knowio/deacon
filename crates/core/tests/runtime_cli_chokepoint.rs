@@ -99,6 +99,11 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "program",
         "the user's --scan command",
     ),
+    (
+        "crates/deacon/src/commands/shared/etc_profile.rs",
+        "\"/bin/sh\"",
+        "unit tests run the /etc/profile patch script under the host's /bin/sh",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {
