@@ -1,0 +1,4 @@
+{
+	"name": "ImageMetadataColdStore",
+	"image": "mcr.microsoft.com/devcontainers/base:alpine3.21"
+}

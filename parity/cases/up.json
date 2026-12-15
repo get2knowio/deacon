@@ -5662,6 +5662,105 @@
         "tempdir": true
       },
       "notes": "The `up` half of `case-build-no-buildx-compose-feature-spec`: a Compose `build:` service with a Feature, on a docker without buildx. deacon used to refuse with `BuildKit is required for feature installation`; the reference starts the container. PERTURBED by reverting the fix: exit 1 with that refusal."
+    },
+    {
+      "id": "case-up-image-metadata-cold-store-remote-user",
+      "behaviors": [
+        "bhv-up-image-metadata-cold-store"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-image-metadata-cold-store"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "id",
+            "-un"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": "vscode\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "RED ON PURPOSE (open nonconformance, G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). An `image:` configuration whose image is NOT yet in the local image store: deacon's `up` merges the image's `devcontainer.metadata` label only if `docker image inspect` finds the image BEFORE `docker run` pulls it (`merge_image_metadata_after_image_ready` returns the config unchanged on `Ok(None)`), so on a cold store every metadata-contributed property is dropped. For this image the label's last entry is `{\"remoteUser\": \"vscode\"}`; deacon reports `remoteUser: root`, runs lifecycle hooks as root and `exec` lands as root, while the reference reads the label from the registry and runs as `vscode`. A second `up` on the same host (image now local) is correct, which is why no existing scenario saw it: every other case's image is warm by the time it runs. MEASURED 2026-12-15 with deacon at `e47d62d` and oracle 0.92.0 on six `mcr.microsoft.com/devcontainers/*` image-shaped sample configurations (`microsoft/vscode-remote-try-{node,python,go,php,dotnet,rust}`) (cold: `root` on every one; warm: the image's user on every one), and reproduced on this fixture's image. ENVIRONMENT-PINNED: the case can only fail where the image is absent from the local store when deacon's side runs — true on a fresh CI runner, and NOT true on a host that has already pulled `base:alpine3.21`, where it passes without exercising the cold path. The image is used by no other case so that the nightly's fresh runner stays cold for it; do not reuse it elsewhere. deacon's side runs FIRST in a live differential (`oracle_type.rs`), so a host that has never pulled the image always presents it cold to deacon; the reference side then pulls and tags it, which is why a rerun on the same host goes green. MEASURED on this fixture: reference first then deacon -> both `vscode`; image removed, deacon alone -> `remoteUser: root` and `id -un` prints `root`. Asserts the FIXED behavior so it turns green on the fix, not on an edit."
+    },
+    {
+      "id": "case-up-state-dir-not-user-scoped",
+      "behaviors": [
+        "bhv-up-state-dir-user-scoped"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-state-dir-not-user-scoped"
+          ],
+          "env": {
+            "TMPDIR": "${WORKSPACE}/tmp"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "RED ON PURPOSE (open nonconformance, G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). deacon keeps its workspace-to-container state under ONE fixed path for every user of a host, `std::env::temp_dir().join(\"deacon-state\")` (`crates/core/src/state.rs`), created with default permissions. Once any other account has created it — a teammate on a shared box, or the same developer having run `sudo deacon` once — every later `deacon up` by a different user fails. MEASURED 2026-12-15 (deacon `e47d62d`, oracle 0.92.0) on `microsoft/vscode-remote-try-node`: `/tmp/deacon-state` owned by root 0755, `up` run as uid 1000 created and started the container, then failed with `State cache error: ... Failed to write cache file` and exit 1, leaving the container running. The reference keeps its own temp state under a per-user directory (`$TMPDIR/devcontainercli-<user>`), so the same sequence succeeds there. A parity run is uid 0 in CI, where an ownership refusal cannot be staged, so this case stands the shared directory in with a regular FILE at `$TMPDIR/deacon-state`, reached through the operation `env` channel (`TMPDIR=${WORKSPACE}/tmp`, honored by both CLIs). That fails deacon EARLIER than the real refusal (creating `state/` under it, before the container exists) but on the same unscoped path; the reference writes `tmp/devcontainercli-<user>/` beside the file and exits 0. MEASURED on this fixture: deacon exit 1 `Failed to create cache directory ... Not a directory`, reference exit 0. Asserts the FIXED behavior (`up` succeeds) so it turns green on the fix — a per-user or user-configurable state location — not on an edit."
     }
   ]
 }

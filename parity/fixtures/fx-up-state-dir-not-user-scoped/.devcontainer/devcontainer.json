@@ -1,0 +1,4 @@
+{
+	"name": "StateDirNotUserScoped",
+	"image": "alpine:3.19"
+}
