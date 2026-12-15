@@ -1338,7 +1338,10 @@ mod tests {
             let dir = tmp.path().join("deacon-state-me");
             ensure_private_dir(&dir, me()).unwrap();
             let reason = refusal(ensure_private_dir(&dir, me() + 1).unwrap_err());
-            assert!(reason.contains("owned by uid"), "{reason}");
+            assert!(
+                reason.contains("owned by uid"),
+                "the refusal reason does not name the expected cause"
+            );
         }
 
         #[test]
@@ -1350,7 +1353,10 @@ mod tests {
             let link = tmp.path().join("deacon-state-me");
             std::os::unix::fs::symlink(&target, &link).unwrap();
             let reason = refusal(ensure_private_dir(&link, me()).unwrap_err());
-            assert!(reason.contains("symbolic link"), "{reason}");
+            assert!(
+                reason.contains("symbolic link"),
+                "the refusal reason does not name the expected cause"
+            );
         }
 
         #[test]
@@ -1359,7 +1365,10 @@ mod tests {
             let path = tmp.path().join("deacon-state-me");
             std::fs::write(&path, "not a directory").unwrap();
             let reason = refusal(ensure_private_dir(&path, me()).unwrap_err());
-            assert!(reason.contains("not a directory"), "{reason}");
+            assert!(
+                reason.contains("not a directory"),
+                "the refusal reason does not name the expected cause"
+            );
         }
 
         #[test]
@@ -1369,7 +1378,10 @@ mod tests {
             std::fs::create_dir(&dir).unwrap();
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
             let reason = refusal(ensure_private_dir(&dir, me()).unwrap_err());
-            assert!(reason.contains("writable by other users"), "{reason}");
+            assert!(
+                reason.contains("writable by other users"),
+                "the refusal reason does not name the expected cause"
+            );
         }
 
         #[test]
