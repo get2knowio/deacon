@@ -599,7 +599,11 @@ fn rootless_network_snapshot() -> String {
 dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/containers/networks/rootless-netns"
 echo "--- $dir"
 ls -la "$dir" 2>&1
-for f in "$dir"/*; do [ -f "$f" ] && { echo "--- $f"; head -c 400 "$f"; echo; }; done"#;
+for f in "$dir"/*; do [ -f "$f" ] && { echo "--- $f"; head -c 400 "$f"; echo; }; done
+pause="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/libpod/tmp/pause.pid"
+echo "--- $pause"; cat "$pause" 2>&1; echo
+log="${RUNNER_TEMP:-/nonexistent}/podman-service.log"
+[ -f "$log" ] && { echo "--- $log (tail)"; tail -n 40 "$log"; }"#;
     match std::process::Command::new("sh")
         .args(["-c", script])
         .output()
@@ -797,6 +801,33 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
     };
     assert_eq!(containers_labelled(&project_label).len(), 2);
     assert_eq!(networks(), 1, "expected the project network");
+
+    // Control: the same plain `down` WITH the state cache, which is the path that
+    // predates the label fallback. If this fails the way the label path does, the
+    // failure is in stopping the project, not in finding it.
+    let network_before_recorded = rootless_network_snapshot();
+    let recorded = support::deacon_command()
+        .args(["down", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        recorded.status.success(),
+        "the RECORDED-state down (no label fallback involved) failed: {}\n=== rootless network before down ===\n{network_before_recorded}\n=== after ===\n{}",
+        String::from_utf8_lossy(&recorded.stderr),
+        rootless_network_snapshot()
+    );
+    let up = support::deacon_command()
+        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "Up after the recorded-state down failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
 
     // Plain `down` with no state: every service stopped, nothing removed.
     let network_before = rootless_network_snapshot();
