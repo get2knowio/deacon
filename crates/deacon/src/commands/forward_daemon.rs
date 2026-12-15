@@ -31,6 +31,8 @@ pub struct ForwardDaemonArgs {
     pub ports_events: bool,
     /// Docker CLI path.
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`).
+    pub docker_args: Vec<String>,
     /// Parent-resolved browser program for `onAutoForward` auto-open
     /// (`DEACON_BROWSER` > settings); `None` ⇒ OS default opener.
     pub browser: Option<String>,
@@ -62,6 +64,7 @@ pub async fn run_forward_daemon(args: ForwardDaemonArgs) -> anyhow::Result<()> {
         config_path: args.config_path,
         ports_events: args.ports_events,
         docker_path: args.docker_path,
+        docker_args: args.docker_args,
         browser: args.browser,
         auto_open: args.auto_open,
     };

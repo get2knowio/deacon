@@ -346,6 +346,9 @@ pub struct NormalizedUpInput {
 
     // Runtime paths
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     pub docker_compose_path: String,
 
     // Internal flags
@@ -506,6 +509,9 @@ pub struct UpArgs {
 
     // Runtime paths
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     pub docker_compose_path: String,
 
     // Terminal
@@ -616,6 +622,7 @@ impl Default for UpArgs {
             ignore_host_requirements: false,
             env_file: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             terminal_dimensions: None,
             progress_tracker: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -790,6 +797,7 @@ pub(crate) fn normalize_and_validate_args(args: &UpArgs) -> Result<NormalizedUpI
         user_data_folder: args.user_data_folder.clone(),
         container_session_data_folder: args.container_session_data_folder.clone(),
         docker_path: args.docker_path.clone(),
+        docker_args: args.docker_args.clone(),
         docker_compose_path: args.docker_compose_path.clone(),
         ports_events: args.ports_events,
         shutdown: args.shutdown,

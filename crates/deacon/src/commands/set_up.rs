@@ -94,6 +94,9 @@ pub struct SetUpArgs {
     /// [`resolve_runtime`] so a `--docker-path` override reaches the selected
     /// runtime (and, under docker, the binary it shells out to).
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Progress tracker shared with the CLI shell.
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
 }
@@ -258,7 +261,7 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would inspect/exec via docker while the
     // container lives in podman → "Dev container not found" (mirrors up/exec/down).
-    let docker = resolve_runtime(runtime, &args.docker_path)
+    let docker = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
         .await
         .cli_docker();
 
@@ -1052,6 +1055,7 @@ mod tests {
             user_data_folder: None,
             container_system_data_folder: None,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             progress_tracker: empty_progress_tracker(),
         }
     }

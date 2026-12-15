@@ -1,7 +1,7 @@
 use crate::commands::shared::TerminalDimensions;
 use crate::ui::spinner::{PlainSpinner, SpinnerEmitter};
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use deacon_core::container_env_probe::ContainerProbeMode;
 
 /// CLI-facing probe enum (value_enum for clap) to map into core probe mode
@@ -241,6 +241,24 @@ pub struct CliContext {
     pub runtime: Option<deacon_core::runtime::RuntimeKind>,
 }
 
+/// `--docker-arg`, declared on each subcommand that forwards it (#813).
+///
+/// Not a `global` arg, deliberately. clap does not merge a global `Vec` across
+/// levels: `deacon --docker-arg=-H up --docker-arg=x` keeps only the values given
+/// after the subcommand, and drops the rest without a word. So the top-level
+/// [`Cli::docker_arg`] (before the subcommand) and this one (after it) are
+/// separate args, concatenated in argv order by the dispatcher — which is also
+/// how the reference's parser treats them. And a subcommand that does not declare
+/// it rejects it at parse time, as the reference's strict parser does.
+#[derive(Debug, Clone, Default, Args)]
+pub struct DockerArgOpts {
+    /// Global argument for the Docker CLI, inserted before the subcommand of every
+    /// Docker CLI invocation (including the Docker Compose plugin). Repeat
+    /// --docker-arg=VALUE for each argument.
+    #[arg(long = "docker-arg", value_name = "VALUE")]
+    pub docker_arg: Vec<String>,
+}
+
 /// DevContainer CLI subcommands
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)]
@@ -434,6 +452,8 @@ pub enum Commands {
         /// Environment file(s) to pass to docker compose (can be repeated)
         #[arg(long)]
         env_file: Vec<PathBuf>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Build development container image
@@ -530,6 +550,8 @@ pub enum Commands {
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
         omit_syntax_directive: bool,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Execute a command inside a running container.
@@ -595,6 +617,8 @@ pub enum Commands {
         /// the command name is opaque.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Read and display configuration
@@ -638,6 +662,8 @@ pub enum Commands {
         /// User data folder (accepted but not used by this subcommand)
         #[arg(long)]
         user_data_folder: Option<PathBuf>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Configuration management commands
@@ -681,6 +707,8 @@ pub enum Commands {
         // the long `--target-version` form.
         #[arg(long, hide = true)]
         target_version: Option<String>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Convert an already-running container into a DevContainer by applying
@@ -730,6 +758,8 @@ pub enum Commands {
         /// (default `/var/devcontainer`). Spec §6.
         #[arg(long)]
         container_system_data_folder: Option<PathBuf>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Run user-defined lifecycle commands
@@ -757,6 +787,8 @@ pub enum Commands {
         /// Identify container by labels (KEY=VALUE format, can be specified multiple times)
         #[arg(long, action = clap::ArgAction::Append)]
         id_label: Vec<String>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     // PR-6a SetUp variant moved earlier in this file with PR-6b dotfiles flags.
@@ -786,6 +818,8 @@ pub enum Commands {
             default_value = "text"
         )]
         output: OutputFormat,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Inspect and revoke persisted workspace trust
@@ -921,6 +955,8 @@ pub enum Commands {
         /// Suppress browser auto-open (parent decided headless/CI/no-TTY).
         #[arg(long)]
         no_auto_open: bool,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 }
 
@@ -1232,6 +1268,12 @@ pub struct Cli {
     )]
     pub docker_compose_path: String,
 
+    /// `--docker-arg` given BEFORE the subcommand. Hidden: the documented place is
+    /// after it, where each subcommand that honors the flag declares it
+    /// ([`DockerArgOpts`]). See [`DockerArgOpts`] for why this is not `global`.
+    #[arg(long = "docker-arg", value_name = "VALUE", hide = true)]
+    pub docker_arg: Vec<String>,
+
     /// Container-side data folder for user state inside the container
     #[arg(long, global = true)]
     pub container_data_folder: Option<PathBuf>,
@@ -1521,6 +1563,51 @@ impl Cli {
         }
     }
 
+    /// The error for a `--docker-arg` given BEFORE a subcommand that would drop it.
+    ///
+    /// The reference declares `--docker-arg` on exactly the commands that declare
+    /// `--docker-path` — `up`, `set-up`, `build`, `run-user-commands`,
+    /// `read-configuration`, `exec` and `upgrade` — and its strict parser refuses
+    /// it anywhere else ("Unknown arguments: docker-arg", measured at 0.92.0 on
+    /// `outdated` and `templates apply`). deacon declares it on those seven plus
+    /// `down` ([`DockerArgOpts`]), so after any other subcommand clap refuses it.
+    /// Before the subcommand it lands on the top-level [`Cli::docker_arg`], which
+    /// clap accepts whatever follows — so the refusal for that position is here.
+    /// `doctor` is refused: it probes the default runtime and takes no
+    /// `--docker-path` either. `upgrade` runs no container CLI at all; it accepts
+    /// the flag for the reference's surface, as it accepts `--docker-path`.
+    fn docker_arg_refusal(&self) -> Option<String> {
+        if self.docker_arg.is_empty() {
+            return None;
+        }
+        let subcommand = match &self.command {
+            Some(Commands::Config { .. }) => "config",
+            Some(Commands::Templates { .. }) => "templates",
+            Some(Commands::Trust { .. }) => "trust",
+            Some(Commands::Settings { .. }) => "settings",
+            Some(Commands::Clean { .. }) => "clean",
+            Some(Commands::Doctor { .. }) => "doctor",
+            Some(Commands::Outdated { .. }) => "outdated",
+            Some(
+                Commands::Up { .. }
+                | Commands::Build { .. }
+                | Commands::Exec { .. }
+                | Commands::ReadConfiguration { .. }
+                | Commands::Upgrade { .. }
+                | Commands::SetUp { .. }
+                | Commands::RunUserCommands { .. }
+                | Commands::Down { .. }
+                | Commands::ForwardDaemon { .. },
+            )
+            | None => return None,
+        };
+        Some(format!(
+            "--docker-arg is not supported by `deacon {subcommand}`: it runs no Docker CLI \
+             invocation that could carry the argument. Use it with up, set-up, build, exec, \
+             run-user-commands, read-configuration or down."
+        ))
+    }
+
     /// Dispatches the CLI subcommand represented by this `Cli` instance.
     ///
     /// Initializes logging and progress tracking according to the CLI options, then
@@ -1543,6 +1630,13 @@ impl Cli {
     /// // Runtime::new().unwrap().block_on(cli.dispatch()).unwrap();
     /// ```
     pub async fn dispatch(self) -> Result<()> {
+        // `--docker-arg` may sit before the subcommand, as it can in the reference.
+        // A subcommand that never forwards it must refuse it there rather than
+        // accept and drop it — see `docker_arg_refusal`.
+        if let Some(refusal) = self.docker_arg_refusal() {
+            anyhow::bail!(refusal);
+        }
+
         // Normalize terminal dimensions once for downstream consumers
         let terminal_dimensions = self.normalized_terminal_dimensions()?;
 
@@ -1678,6 +1772,7 @@ impl Cli {
 
         match self.command {
             Some(Commands::Up {
+                docker_arg_opts,
                 id_label,
                 remove_existing_container,
                 expect_existing_container,
@@ -1806,6 +1901,7 @@ impl Cli {
                     secrets_files: self.secrets_file.clone(),
                     env_file,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                     container_data_folder: self.container_data_folder.clone(),
                     container_system_data_folder: self.container_system_data_folder.clone(),
@@ -1911,6 +2007,7 @@ impl Cli {
                 }
             }
             Some(Commands::Build {
+                docker_arg_opts,
                 no_cache,
                 platform,
                 build_arg,
@@ -2004,6 +2101,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                     env_file,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     terminal_dimensions,
                     image_names,
                     label,
@@ -2021,6 +2119,7 @@ impl Cli {
                 Ok(())
             }
             Some(Commands::Exec {
+                docker_arg_opts,
                 user,
                 no_tty,
                 remote_env,
@@ -2062,6 +2161,7 @@ impl Cli {
                     cli_merge_paths: self.merge_config,
                     secrets_files: self.secrets_file.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                     // Thread global options. JSON log format auto-forces PTY allocation
                     // (BEAD-11) so streamed exec output remains coherent for JSON consumers.
@@ -2075,6 +2175,7 @@ impl Cli {
                 execute_exec(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::ReadConfiguration {
+                docker_arg_opts,
                 include_merged_configuration,
                 include_features_configuration,
                 container_id,
@@ -2120,6 +2221,7 @@ impl Cli {
                     additional_features,
                     ignore_additional_features,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                     user_data_folder,
                     terminal_columns,
@@ -2163,6 +2265,9 @@ impl Cli {
                 execute_templates(args).await
             }
             Some(Commands::Upgrade {
+                // Accepted for the reference's surface; `upgrade` runs no container
+                // CLI, so there is nothing to forward it to.
+                docker_arg_opts: _,
                 dry_run,
                 docker_path,
                 docker_compose_path,
@@ -2194,6 +2299,7 @@ impl Cli {
                 execute_upgrade(args).await
             }
             Some(Commands::RunUserCommands {
+                docker_arg_opts,
                 skip_post_create,
                 skip_post_attach,
                 skip_non_blocking_commands,
@@ -2221,6 +2327,7 @@ impl Cli {
                     secrets_files: self.secrets_file,
                     progress_tracker: progress_tracker.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     container_data_folder: self.container_data_folder.clone(),
                     user_data_folder: self.user_data_folder.clone(),
                 };
@@ -2228,6 +2335,7 @@ impl Cli {
                 execute_run_user_commands(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::SetUp {
+                docker_arg_opts,
                 container_id,
                 config,
                 skip_post_create,
@@ -2260,6 +2368,7 @@ impl Cli {
                         .or_else(|| self.container_data_folder.clone()),
                     container_system_data_folder,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     progress_tracker: progress_tracker.clone(),
                     user_data_folder: self.user_data_folder.clone(),
                 };
@@ -2267,6 +2376,7 @@ impl Cli {
                 execute_set_up(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::Down {
+                docker_arg_opts,
                 remove,
                 all,
                 volumes,
@@ -2286,6 +2396,7 @@ impl Cli {
                     config_path: self.config,
                     user_data_folder: self.user_data_folder.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                 };
                 let down_runtime = self.runtime.map(|r| r.into());
@@ -2425,6 +2536,7 @@ impl Cli {
                 }
             }
             Some(Commands::ForwardDaemon {
+                docker_arg_opts,
                 container_id,
                 workspace,
                 declared_port,
@@ -2441,6 +2553,7 @@ impl Cli {
                         config_path: self.config.clone(),
                         ports_events,
                         docker_path: self.docker_path.clone(),
+                        docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                         browser,
                         auto_open: !no_auto_open,
                     },
@@ -3136,6 +3249,136 @@ mod tests {
             let cli = Cli::parse_from(["deacon"]);
             assert_eq!(cli.docker_compose_path, "/opt/compose");
         });
+    }
+
+    /// The effective `--docker-arg` values of a parsed command line: before the
+    /// subcommand, then after it — what the dispatcher hands each command.
+    fn effective_docker_args(cli: &Cli) -> Vec<String> {
+        let after = match &cli.command {
+            Some(
+                Commands::Up {
+                    docker_arg_opts, ..
+                }
+                | Commands::Build {
+                    docker_arg_opts, ..
+                }
+                | Commands::Exec {
+                    docker_arg_opts, ..
+                }
+                | Commands::ReadConfiguration {
+                    docker_arg_opts, ..
+                }
+                | Commands::Upgrade {
+                    docker_arg_opts, ..
+                }
+                | Commands::SetUp {
+                    docker_arg_opts, ..
+                }
+                | Commands::RunUserCommands {
+                    docker_arg_opts, ..
+                }
+                | Commands::Down {
+                    docker_arg_opts, ..
+                }
+                | Commands::ForwardDaemon {
+                    docker_arg_opts, ..
+                },
+            ) => docker_arg_opts.docker_arg.clone(),
+            _ => Vec::new(),
+        };
+        [cli.docker_arg.clone(), after].concat()
+    }
+
+    /// `--docker-arg` is repeatable, keeps its order, takes hyphen-led values in the
+    /// `=` form, and is accepted before AND after the subcommand in one invocation
+    /// without either half being dropped (#813) — the case a clap `global` Vec gets
+    /// wrong, which is why the flag is not one.
+    #[test]
+    fn docker_arg_is_repeatable_and_ordered_in_either_position() {
+        let cli = Cli::parse_from([
+            "deacon",
+            "--docker-arg=-H",
+            "up",
+            "--docker-arg",
+            "unix:///tmp/other.sock",
+            "--docker-arg=--log-level=debug",
+        ]);
+        assert_eq!(
+            effective_docker_args(&cli),
+            ["-H", "unix:///tmp/other.sock", "--log-level=debug"]
+        );
+        let after_only = Cli::parse_from([
+            "deacon",
+            "exec",
+            "--docker-arg=-H",
+            "--docker-arg=x",
+            "true",
+        ]);
+        assert_eq!(effective_docker_args(&after_only), ["-H", "x"]);
+        assert!(effective_docker_args(&Cli::parse_from(["deacon", "up"])).is_empty());
+    }
+
+    /// A hyphen-led value in the SPACE form is not swallowed as the value: it is
+    /// refused, as the reference refuses it ("Not enough arguments following:
+    /// docker-arg", measured at 0.92.0), rather than silently eating a real flag.
+    #[test]
+    fn docker_arg_space_form_does_not_swallow_a_short_flag() {
+        assert!(Cli::try_parse_from(["deacon", "up", "--docker-arg", "-H", "x"]).is_err());
+    }
+
+    /// `--docker-arg` has no environment variable: the reference has none, and
+    /// none is invented here.
+    #[test]
+    fn docker_arg_reads_no_environment_variable() {
+        temp_env::with_var("DEACON_DOCKER_ARG", Some("-H"), || {
+            assert!(effective_docker_args(&Cli::parse_from(["deacon", "up"])).is_empty());
+        });
+    }
+
+    /// Every subcommand that runs the container CLI accepts `--docker-arg` in
+    /// either position; every other one refuses it in either position instead of
+    /// accepting and dropping it — after the subcommand at parse time, as the
+    /// reference does, and before it at dispatch.
+    #[test]
+    fn docker_arg_is_refused_where_it_would_be_dropped() {
+        for honored in [
+            vec!["up"],
+            vec!["build"],
+            vec!["exec", "true"],
+            vec!["read-configuration"],
+            vec!["run-user-commands"],
+            vec!["set-up", "--container-id", "abc"],
+            vec!["down"],
+            vec!["upgrade"],
+        ] {
+            let mut before = vec!["deacon", "--docker-arg=-H"];
+            before.extend(honored.iter().copied());
+            assert_eq!(
+                Cli::parse_from(before).docker_arg_refusal(),
+                None,
+                "{honored:?}"
+            );
+
+            let mut after = vec!["deacon", honored[0], "--docker-arg=-H"];
+            after.extend(honored[1..].iter().copied());
+            let cli = Cli::try_parse_from(&after)
+                .unwrap_or_else(|e| panic!("{after:?} must accept --docker-arg: {e}"));
+            assert_eq!(effective_docker_args(&cli), ["-H"], "{after:?}");
+        }
+        for name in ["doctor", "outdated", "clean"] {
+            let refusal = Cli::parse_from(["deacon", "--docker-arg=-H", name])
+                .docker_arg_refusal()
+                .unwrap_or_else(|| panic!("`{name}` must refuse --docker-arg"));
+            assert!(refusal.contains(&format!("`deacon {name}`")), "{refusal}");
+            assert!(
+                Cli::try_parse_from(["deacon", name, "--docker-arg=-H"]).is_err(),
+                "`{name} --docker-arg` must be a parse error"
+            );
+        }
+        assert_eq!(
+            Cli::parse_from(["deacon", "doctor"]).docker_arg_refusal(),
+            None
+        );
     }
 
     #[test]

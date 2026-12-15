@@ -57,6 +57,9 @@ pub struct ExecArgs {
     pub secrets_files: Vec<PathBuf>,
     /// Path to docker executable
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Path to docker-compose executable (legacy standalone binary)
     #[allow(dead_code)] // Future: Will be used for standalone docker-compose binary support
     pub docker_compose_path: String,
@@ -212,6 +215,7 @@ pub async fn resolve_target_container<D>(
     config_dir: &Path,
     target_service: Option<&str>,
     docker_path: &str,
+    docker_args: &[String],
     env_files: &[PathBuf],
 ) -> Result<String>
 where
@@ -222,13 +226,15 @@ where
     // Check if this is a Docker Compose configuration
     if config.uses_compose() {
         debug!("Configuration uses Docker Compose, resolving via compose manager");
+        let compose_manager = ComposeManager::with_docker_path(docker_path.to_string())
+            .with_docker_args(docker_args.to_vec());
         return resolve_compose_target_container(
             docker_client,
+            compose_manager,
             workspace_folder,
             config,
             config_dir,
             target_service,
-            docker_path,
             env_files,
         )
         .await;
@@ -409,14 +415,15 @@ where
     }
 }
 
+/// `compose_manager` arrives already carrying the runtime path and the `--docker-arg`
+/// values, so every `docker compose` call it makes forwards them (#813).
 async fn create_compose_project_for_exec(
+    compose_manager: ComposeManager,
     workspace_folder: &Path,
     config: &DevContainerConfig,
     config_dir: &Path,
-    docker_path: &str,
     env_files: &[PathBuf],
 ) -> Result<(ComposeManager, ComposeProject)> {
-    let compose_manager = ComposeManager::with_docker_path(docker_path.to_string());
     let project = compose_manager
         .create_project(config, workspace_folder, config_dir, env_files)
         .await?;
@@ -424,23 +431,23 @@ async fn create_compose_project_for_exec(
 }
 
 /// Resolve the target container for Docker Compose configurations
-#[instrument(skip(docker_client))]
+#[instrument(skip(docker_client, compose_manager))]
 async fn resolve_compose_target_container(
     docker_client: &impl Docker,
+    compose_manager: ComposeManager,
     workspace_folder: &Path,
     config: &DevContainerConfig,
     config_dir: &Path,
     target_service: Option<&str>,
-    docker_path: &str,
     env_files: &[PathBuf],
 ) -> Result<String> {
     debug!("Resolving compose target container");
 
     let (compose_manager, project) = create_compose_project_for_exec(
+        compose_manager,
         workspace_folder,
         config,
         config_dir,
-        docker_path,
         env_files,
     )
     .await?;
@@ -590,7 +597,9 @@ pub async fn execute_exec(
     mut args: ExecArgs,
     runtime: Option<deacon_core::runtime::RuntimeKind>,
 ) -> Result<()> {
-    let docker = crate::commands::shared::resolve_runtime(runtime, &args.docker_path).await;
+    let docker =
+        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+            .await;
     // Downstream, `args.docker_path` names the container CLI to RUN — the compose
     // client is built from it (`resolve_target_container` → `ComposeManager`). The
     // raw flag is not that: `binary_for` maps an untouched default to the flavor's
@@ -745,6 +754,7 @@ where
                 config_dir,
                 args.service.as_deref(),
                 &args.docker_path,
+                &args.docker_args,
                 &args.env_file,
             )
             .await?
@@ -1094,6 +1104,7 @@ mod tests {
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1126,6 +1137,7 @@ mod tests {
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1159,6 +1171,7 @@ mod tests {
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1316,6 +1329,7 @@ mod tests {
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1371,6 +1385,7 @@ mod tests {
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1413,6 +1428,7 @@ mod tests {
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1487,10 +1503,15 @@ services:
         };
 
         let env_files = vec![env_file.clone()];
-        let (compose_manager, project) =
-            create_compose_project_for_exec(workspace, &config, workspace, "docker", &env_files)
-                .await
-                .unwrap();
+        let (compose_manager, project) = create_compose_project_for_exec(
+            ComposeManager::with_docker_path("docker".to_string()),
+            workspace,
+            &config,
+            workspace,
+            &env_files,
+        )
+        .await
+        .unwrap();
 
         assert_eq!(project.env_files, env_files);
 
@@ -1533,6 +1554,7 @@ services:
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1566,6 +1588,7 @@ services:
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,
@@ -1650,6 +1673,7 @@ services:
             cli_merge_paths: Vec::new(),
             secrets_files: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             docker_compose_path: "docker-compose".to_string(),
             env_file: Vec::new(),
             force_tty_if_json: false,

@@ -5664,6 +5664,283 @@
       "notes": "The `up` half of `case-build-no-buildx-compose-feature-spec`: a Compose `build:` service with a Feature, on a docker without buildx. deacon used to refuse with `BuildKit is required for feature installation`; the reference starts the container. PERTURBED by reverting the fix: exit 1 with that refusal."
     },
     {
+      "id": "case-docker-arg-reaches-every-invocation",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default"
+          ],
+          "fixtures": [
+            "fx-docker-arg-dockerfile"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default",
+            "cat",
+            "/tmp/docker-arg-marker"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/.devcontainer.json",
+            "--docker-arg=--context=default"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-run-user-commands",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/.devcontainer.json",
+            "--docker-arg=--context=default"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "post-create"
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run-user-commands",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-run-user-commands",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success",
+              "result": "done"
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "remoteEnv": {
+                  "FROM_CONTAINER": "from-image"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#813. `--docker-arg` (reference 0.91.0+, PR #1304) puts global Docker CLI arguments before the subcommand of EVERY Docker CLI invocation. MEASURED at oracle 0.92.0 with `--log-level trace`: every `docker` call its `up` makes on a Dockerfile configuration — the `-v` flavor probe, `version`, `buildx version`, `ps`, `inspect`, `buildx build`, `run`, `events`, `exec` — carried the arguments ahead of the subcommand. This case is the upstream test's second `it` (up, exec, set-up, run-user-commands, read-configuration on one container). Each operation can only succeed if every Docker call it makes carried the argument, so the case asserts each one: `op-read` in particular resolves `${containerEnv:DOCKER_ARG_TEST}` only by finding and probing the running container, and a dropped argument there leaves the token literal rather than failing the command. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. WATCHED TO FAIL against oracle 0.92.0: with `--docker-arg` removed from every operation's argv, `op-up` exits 1 on both sides and the run aborts at `op-set-up`, whose `${CONTAINER_ID}` no operation produced. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-docker-arg-absent-cannot-reach-docker",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-docker-arg-dockerfile"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The control for the `--docker-arg` cases, and the upstream test's first `it` ('cannot reach Docker without --docker-arg'). Same fixture, same `DOCKER_CONTEXT` naming a context that does not exist, NO `--docker-arg`: both CLIs exit 1 (measured: the reference on `docker ps`, deacon with `Docker CLI operation failed`). It exists so the positive cases cannot pass vacuously: if this one ever exits 0, the perturbation the others depend on no longer bites on the host running the suite — most likely because the runner sets `DOCKER_HOST`, which makes Docker ignore `DOCKER_CONTEXT` — and the others prove nothing until it is fixed. Only the exit code is compared: the two CLIs word the failure differently."
+    },
+    {
+      "id": "case-docker-arg-compose-plugin",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default"
+          ],
+          "fixtures": [
+            "fx-docker-arg-compose"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default",
+            "cat",
+            "/tmp/docker-arg-marker"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "post-create"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#813, the upstream test's fourth `it`: the arguments reach the Docker Compose PLUGIN, placed before `compose` (`docker <args> compose …`), which is where the reference puts them — measured at 0.92.0, `docker --context … compose version --short`, `compose config`, `compose up`. The upstream `it` also runs `read-configuration --include-merged-configuration` on this shape; it is not repeated here because deacon answers that without invoking Docker at all on an image-based service (measured: exit 0 with the Docker context broken and no `--docker-arg`), so it would assert nothing about forwarding. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. WATCHED TO FAIL against oracle 0.92.0, twice: with `--docker-arg` removed from the argv the case diverges on `chan-exit-code` and `chan-stdout`; with the argv intact but deacon's forwarding reverted at the one Compose spawn site (`ComposeCommand::build_command_maybe_stdin` passing no global arguments) it diverges the same way, deacon failing with `context \"deacon-parity-no-such-context\": context not found` while the reference succeeds. Image pinned to alpine:3.19 (V18)."
+    },
+    {
       "id": "case-up-image-metadata-cold-store-remote-user",
       "behaviors": [
         "bhv-up-image-metadata-cold-store"

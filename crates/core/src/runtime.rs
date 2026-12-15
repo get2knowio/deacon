@@ -114,22 +114,26 @@ impl RuntimeFactory {
     /// and returns false), and it is the right fallback here: an absent binary
     /// must surface as the command's own clear error when it runs the thing, not
     /// as a confusing misdetection at selection time.
+    ///
+    /// `global_args` (`--docker-arg`) go ahead of the `-v` probe as they go ahead
+    /// of every other invocation — the reference's own `-v` probe carries them.
     pub async fn detect_runtime_for_path(
         cli_runtime: Option<RuntimeKind>,
         runtime_path: &str,
+        global_args: &[String],
     ) -> RuntimeKind {
         if let Some(kind) = cli_runtime {
             return kind;
         }
-        if Self::binary_reports_podman(runtime_path).await {
+        if Self::binary_reports_podman(runtime_path, global_args).await {
             RuntimeKind::Podman
         } else {
             RuntimeKind::Docker
         }
     }
 
-    async fn binary_reports_podman(runtime_path: &str) -> bool {
-        match tokio::process::Command::new(runtime_path)
+    async fn binary_reports_podman(runtime_path: &str, global_args: &[String]) -> bool {
+        match crate::runtime_cli::command(runtime_path, global_args)
             .arg("-v")
             .output()
             .await
@@ -162,10 +166,12 @@ impl RuntimeFactory {
     pub async fn resolve(
         cli_runtime: Option<RuntimeKind>,
         docker_path: &str,
+        global_args: &[String],
     ) -> (RuntimeKind, String) {
         Self::resolve_with_search_path(
             cli_runtime,
             docker_path,
+            global_args,
             std::env::var_os("PATH").as_deref(),
         )
         .await
@@ -176,6 +182,7 @@ impl RuntimeFactory {
     async fn resolve_with_search_path(
         cli_runtime: Option<RuntimeKind>,
         docker_path: &str,
+        global_args: &[String],
         search_path: Option<&OsStr>,
     ) -> (RuntimeKind, String) {
         if let Some(podman) = podman_fallback(cli_runtime, docker_path, search_path).await {
@@ -186,7 +193,7 @@ impl RuntimeFactory {
             );
             return (RuntimeKind::Podman, "podman".to_string());
         }
-        let kind = Self::detect_runtime_for_path(cli_runtime, docker_path).await;
+        let kind = Self::detect_runtime_for_path(cli_runtime, docker_path, global_args).await;
         (kind, binary_for(kind, docker_path).to_string())
     }
 
@@ -284,6 +291,22 @@ impl ContainerRuntimeImpl {
         match self {
             Self::Docker(_) => "docker",
             Self::Podman(_) => "podman",
+        }
+    }
+
+    /// Place `global_args` (`--docker-arg`) before the subcommand of every
+    /// invocation this runtime makes; see [`crate::runtime_cli`].
+    #[must_use]
+    pub fn with_global_args(self, global_args: Vec<String>) -> Self {
+        match self {
+            Self::Docker(mut runtime) => {
+                runtime.docker = runtime.docker.with_global_args(global_args);
+                Self::Docker(runtime)
+            }
+            Self::Podman(mut runtime) => {
+                runtime.runtime = runtime.runtime.with_global_args(global_args);
+                Self::Podman(runtime)
+            }
         }
     }
 
@@ -1003,7 +1026,8 @@ mod tests {
         let path = search_path(&[dir.path()]);
 
         assert_eq!(
-            RuntimeFactory::resolve_with_search_path(None, DEFAULT_DOCKER_PATH, Some(&path)).await,
+            RuntimeFactory::resolve_with_search_path(None, DEFAULT_DOCKER_PATH, &[], Some(&path))
+                .await,
             (RuntimeKind::Podman, "podman".to_string())
         );
         // An explicit flavor goes straight through, with no probe and no lookup.
@@ -1011,6 +1035,7 @@ mod tests {
             RuntimeFactory::resolve_with_search_path(
                 Some(RuntimeKind::Docker),
                 DEFAULT_DOCKER_PATH,
+                &[],
                 Some(&path)
             )
             .await,
@@ -1150,22 +1175,24 @@ mod tests {
 
         // The binary is asked, and its answer is taken.
         assert_eq!(
-            RuntimeFactory::detect_runtime_for_path(None, &podmanish).await,
+            RuntimeFactory::detect_runtime_for_path(None, &podmanish, &[]).await,
             RuntimeKind::Podman
         );
         assert_eq!(
-            RuntimeFactory::detect_runtime_for_path(None, &dockerish).await,
+            RuntimeFactory::detect_runtime_for_path(None, &dockerish, &[]).await,
             RuntimeKind::Docker
         );
 
         // An explicit selection wins over whatever the binary says — clap owns
         // flag > env, and neither may be overridden by a probe.
         assert_eq!(
-            RuntimeFactory::detect_runtime_for_path(Some(RuntimeKind::Docker), &podmanish).await,
+            RuntimeFactory::detect_runtime_for_path(Some(RuntimeKind::Docker), &podmanish, &[])
+                .await,
             RuntimeKind::Docker
         );
         assert_eq!(
-            RuntimeFactory::detect_runtime_for_path(Some(RuntimeKind::Podman), &dockerish).await,
+            RuntimeFactory::detect_runtime_for_path(Some(RuntimeKind::Podman), &dockerish, &[])
+                .await,
             RuntimeKind::Podman
         );
 
@@ -1173,12 +1200,16 @@ mod tests {
         // a missing or broken binary must surface as the command's own error when
         // it runs the thing, not as a misdetection here.
         assert_eq!(
-            RuntimeFactory::detect_runtime_for_path(None, &failing).await,
+            RuntimeFactory::detect_runtime_for_path(None, &failing, &[]).await,
             RuntimeKind::Docker
         );
         assert_eq!(
-            RuntimeFactory::detect_runtime_for_path(None, "/nonexistent/definitely-not-a-runtime")
-                .await,
+            RuntimeFactory::detect_runtime_for_path(
+                None,
+                "/nonexistent/definitely-not-a-runtime",
+                &[]
+            )
+            .await,
             RuntimeKind::Docker
         );
 

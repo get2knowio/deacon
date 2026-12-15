@@ -1,0 +1,6 @@
+{
+	"name": "ParityDockerArgBuild",
+	"build": {
+		"dockerfile": "Dockerfile"
+	}
+}

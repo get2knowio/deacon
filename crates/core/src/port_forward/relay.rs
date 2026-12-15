@@ -15,7 +15,6 @@ use std::process::Stdio;
 
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 use tracing::{debug, warn};
 
 use super::PortForwardError;
@@ -88,6 +87,7 @@ pub fn no_relay_strategy(container_id: &str) -> PortForwardError {
 pub async fn serve(
     listener: TcpListener,
     docker_path: String,
+    docker_args: Vec<String>,
     container_id: String,
     relay_argv: Vec<String>,
 ) {
@@ -96,11 +96,18 @@ pub async fn serve(
             Ok((stream, peer)) => {
                 debug!(%peer, container_id = %container_id, "relay: accepted connection");
                 let docker_path = docker_path.clone();
+                let docker_args = docker_args.clone();
                 let container_id = container_id.clone();
                 let relay_argv = relay_argv.clone();
                 tokio::spawn(async move {
-                    if let Err(e) =
-                        handle_connection(stream, &docker_path, &container_id, &relay_argv).await
+                    if let Err(e) = handle_connection(
+                        stream,
+                        &docker_path,
+                        &docker_args,
+                        &container_id,
+                        &relay_argv,
+                    )
+                    .await
                     {
                         warn!(container_id = %container_id, error = %e, "relay connection ended with error");
                     }
@@ -118,10 +125,11 @@ pub async fn serve(
 async fn handle_connection(
     stream: TcpStream,
     docker_path: &str,
+    docker_args: &[String],
     container_id: &str,
     relay_argv: &[String],
 ) -> std::io::Result<()> {
-    let mut cmd = Command::new(docker_path);
+    let mut cmd = crate::runtime_cli::command(docker_path, docker_args);
     cmd.arg("exec")
         .arg("-i")
         .arg(container_id)
