@@ -26,9 +26,15 @@ use tempfile::TempDir;
 
 /// A stand-in for the container runtime: appends each invocation's argv to
 /// `$SHIM_LOG`, answers the version/inspect probes plausibly enough for deacon to
-/// proceed, and exits 0 without doing any work.
+/// proceed (including the engine-platform probe `build` makes to resolve the
+/// Dockerfile's `FROM`/`USER`, #812), and exits 0 without doing any work.
 const SHIM: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$SHIM_LOG"
+case "$*" in
+  # The engine-platform probe `FROM`/`USER` resolution makes (#812).
+  "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
+    echo 'linux/amd64'; exit 0 ;;
+esac
 case "$1 $2" in
   "image inspect"*) echo '[]' ;;
 esac
@@ -122,6 +128,11 @@ fn build_runs_on_the_runtime_named_by_docker_path() {
 /// guards.
 const COMPOSE_SHIM: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$SHIM_LOG"
+case "$*" in
+  # The engine-platform probe `FROM`/`USER` resolution makes (#812).
+  "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
+    echo 'linux/amd64'; exit 0 ;;
+esac
 case "$1" in
   -v|--version) echo "Docker version 99.0.0, build shim" ;;
   version)      echo '{"Client":{"Version":"99.0.0"},"Server":{"Version":"99.0.0"}}' ;;
@@ -201,6 +212,11 @@ fn compose_build_runs_on_the_runtime_named_by_docker_path() {
 /// follows it (the deferred push).
 const PODMAN_SHIM: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$SHIM_LOG"
+case "$*" in
+  # The engine-platform probe `FROM`/`USER` resolution makes (#812).
+  "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
+    echo 'linux/amd64'; exit 0 ;;
+esac
 prev=""
 for a in "$@"; do
   [ "$prev" = "--iidfile" ] && printf 'sha256:shim' > "$a"

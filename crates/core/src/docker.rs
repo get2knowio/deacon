@@ -1019,6 +1019,22 @@ impl CliRuntime {
             .map(|s| s.trim().to_string())
     }
 
+    /// Raw `<os>/<arch>` of the ENGINE this runtime builds on, trimmed — what
+    /// [`crate::build_platform`] turns into `BUILDPLATFORM` / `TARGETPLATFORM`.
+    ///
+    /// Docker reports it as `version`'s `Server.Os`/`Server.Arch`; podman's
+    /// `version` has no `Server` for a local engine (the template fails), so it is
+    /// read from `info`'s `Host`, which on a podman machine is the VM. Both are Go's
+    /// `GOOS`/`GOARCH` spelling (`linux/amd64`), as BuildKit uses.
+    pub async fn engine_platform_output(&self) -> Result<String> {
+        let args: &[&str] = if self.is_podman() {
+            &["info", "--format", "{{.Host.OS}}/{{.Host.Arch}}"]
+        } else {
+            &["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]
+        };
+        self.version_probe(args).await.map(|s| s.trim().to_string())
+    }
+
     /// Raw stdout of `<runtime> buildx version` — the reference's
     /// `getBuildKitVersion` probe (podman answers it with its buildah version).
     pub async fn buildx_version_output(&self) -> Result<String> {

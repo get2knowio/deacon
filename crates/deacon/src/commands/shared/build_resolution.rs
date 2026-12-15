@@ -5,6 +5,7 @@ use deacon_core::config::DevContainerConfig;
 use deacon_core::errors::{ConfigError, DeaconError};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use tracing::debug;
 
 /// Build configuration resolved from a devcontainer configuration.
 #[derive(Debug, Clone)]
@@ -119,164 +120,63 @@ pub(crate) fn resolve_devcontainer_build_config(
 }
 
 /// Resolve the external base image a Dockerfile's target stage ultimately
-/// derives from, following multi-stage `FROM … AS <name>` chains and applying
-/// global `ARG` defaults (`build.args` override them). Returns `None` when the
-/// base cannot be statically determined (`FROM scratch`, an unresolved `ARG`,
-/// or no `FROM` at all).
+/// derives from — the reference's `findBaseImage`, via
+/// [`deacon_core::dockerfile_utils::resolve_base_image`]. Returns `None` when the
+/// base cannot be statically determined (`FROM scratch`, an unresolved `ARG`, a
+/// `target` that names no stage, or no `FROM` at all).
 ///
 /// Used by `read-configuration --include-merged-configuration` to locate the
 /// image whose `devcontainer.metadata` label seeds `mergedConfiguration` for
 /// Dockerfile-based configs — matching the reference CLI, which reads the base
 /// image's baked-in metadata (e.g. `mcr.microsoft.com/devcontainers/base`'s
 /// `git` customizations) even before the image is built.
+///
+/// `global_buildx_args` are BuildKit's platform args
+/// ([`deacon_core::build_platform`]), which the reference passes here too: a
+/// `FROM base-${TARGETARCH}` names no stage without them (#812). This used to be a
+/// second, line-oriented resolver of its own that could not see them, nor
+/// in-stage `ARG`s or `${var:-word}` expressions.
 pub(crate) fn resolve_dockerfile_base_image(
     content: &str,
     build_args: &HashMap<String, String>,
     target: Option<&str>,
+    global_buildx_args: &HashMap<String, String>,
 ) -> Option<String> {
-    // Global ARGs (declared before the first FROM) are the only ones usable in
-    // FROM lines. Seed defaults from the Dockerfile; `build.args` override them.
-    let mut global_args: HashMap<String, String> = HashMap::new();
-    // (lowercased stage name, raw FROM reference) in declaration order.
-    let mut stages: Vec<(Option<String>, String)> = Vec::new();
-    let mut seen_from = false;
-
-    for logical in join_continuations(content) {
-        let line = logical.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut it = line.split_whitespace();
-        let Some(instr) = it.next() else { continue };
-        match instr.to_ascii_uppercase().as_str() {
-            "ARG" if !seen_from => {
-                if let Some(decl) = it.next() {
-                    if let Some((name, default)) = decl.split_once('=') {
-                        global_args.insert(name.to_string(), default.to_string());
-                    }
-                }
-            }
-            "FROM" => {
-                seen_from = true;
-                let Some(from_ref) = it.next() else { continue };
-                // Optional `AS <name>` (case-insensitive keyword).
-                let mut name = None;
-                if let Some(kw) = it.next() {
-                    if kw.eq_ignore_ascii_case("AS") {
-                        name = it.next().map(|n| n.to_ascii_lowercase());
-                    }
-                }
-                stages.push((name, from_ref.to_string()));
-            }
-            _ => {}
-        }
-    }
-
-    if stages.is_empty() {
-        return None;
-    }
-
-    // Pick the target stage (by name, case-insensitive) or the last stage.
-    let start = match target {
-        Some(t) => {
-            let t = t.to_ascii_lowercase();
-            stages
-                .iter()
-                .position(|(n, _)| n.as_deref() == Some(t.as_str()))
-                .unwrap_or(stages.len() - 1)
-        }
-        None => stages.len() - 1,
-    };
-
-    // Follow the FROM chain until it points at an external image rather than an
-    // earlier stage name. Bounded by the stage count to avoid cycles.
-    let mut idx = start;
-    for _ in 0..stages.len() {
-        let resolved = substitute_dockerfile_args(&stages[idx].1, &global_args, build_args);
-        if let Some(prev) = stages
-            .iter()
-            .position(|(n, _)| n.as_deref() == Some(resolved.to_ascii_lowercase().as_str()))
-        {
-            idx = prev;
-            continue;
-        }
-        if resolved.eq_ignore_ascii_case("scratch") {
-            return None;
-        }
-        return Some(resolved);
-    }
-    None
+    deacon_core::dockerfile_utils::resolve_base_image(
+        content,
+        build_args,
+        target,
+        global_buildx_args,
+    )
 }
 
-/// Join Dockerfile line continuations (`\` at end of line) into logical lines.
-fn join_continuations(content: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut acc = String::new();
-    for line in content.lines() {
-        let trimmed_end = line.trim_end();
-        if let Some(prefix) = trimmed_end.strip_suffix('\\') {
-            acc.push_str(prefix);
-            acc.push(' ');
-        } else {
-            acc.push_str(line);
-            out.push(std::mem::take(&mut acc));
-        }
-    }
-    if !acc.is_empty() {
-        out.push(acc);
-    }
-    out
-}
-
-/// Substitute `${VAR}` / `$VAR` in a Dockerfile FROM reference using build args
-/// (highest precedence) then global ARG defaults. Unresolved refs are left as-is.
-fn substitute_dockerfile_args(
-    input: &str,
-    global_args: &HashMap<String, String>,
+/// [`resolve_dockerfile_base_image`] with BuildKit's platform args read from
+/// `runtime`'s engine (#812). `read-configuration` has no `--platform`, so the
+/// target is the engine's own platform, as the reference's is.
+///
+/// The lookup is best-effort like the rest of `read-configuration`'s base-image
+/// metadata: an engine that cannot report its platform cannot be inspected for a
+/// `devcontainer.metadata` label either, so it yields `None` — logged, never
+/// resolved with a platform invented from the host.
+pub(crate) async fn resolve_dockerfile_base_image_on_engine(
+    runtime: &deacon_core::docker::CliRuntime,
+    content: &str,
     build_args: &HashMap<String, String>,
-) -> String {
-    let lookup = |name: &str| -> Option<String> {
-        build_args
-            .get(name)
-            .or_else(|| global_args.get(name))
-            .cloned()
-    };
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'{' {
-                // ${VAR} (tolerate ${VAR:-default} / ${VAR:+x} by taking the name up to ':' or '}')
-                if let Some(end) = input[i + 2..].find('}') {
-                    let raw = &input[i + 2..i + 2 + end];
-                    let name = raw.split_once(':').map(|(n, _)| n).unwrap_or(raw);
-                    if let Some(v) = lookup(name) {
-                        out.push_str(&v);
-                    }
-                    i += 2 + end + 1;
-                    continue;
-                }
-            } else {
-                // $VAR — name is [A-Za-z0-9_]+
-                let start = i + 1;
-                let mut j = start;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j > start {
-                    if let Some(v) = lookup(&input[start..j]) {
-                        out.push_str(&v);
-                    }
-                    i = j;
-                    continue;
-                }
-            }
+    target: Option<&str>,
+) -> Option<String> {
+    match deacon_core::build_platform::resolve_global_buildx_args(runtime, None).await {
+        Ok(global_buildx_args) => {
+            resolve_dockerfile_base_image(content, build_args, target, &global_buildx_args)
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        Err(e) => {
+            debug!(
+                error = %e,
+                "Could not read the engine's build platform; the Dockerfile's base image \
+                 contributes no metadata"
+            );
+            None
+        }
     }
-    out
 }
 
 fn insert_stringified_values(
@@ -382,7 +282,8 @@ RUN echo hi
 FROM base AS dev
 RUN echo dev
 ";
-        let base = resolve_dockerfile_base_image(content, &HashMap::new(), Some("dev"));
+        let base =
+            resolve_dockerfile_base_image(content, &HashMap::new(), Some("dev"), &HashMap::new());
         assert_eq!(
             base.as_deref(),
             Some("mcr.microsoft.com/devcontainers/base:bookworm")
@@ -395,7 +296,7 @@ RUN echo dev
         let mut args = HashMap::new();
         args.insert("VARIANT".to_string(), "bullseye".to_string());
         assert_eq!(
-            resolve_dockerfile_base_image(content, &args, None).as_deref(),
+            resolve_dockerfile_base_image(content, &args, None, &HashMap::new()).as_deref(),
             Some("debian:bullseye")
         );
     }
@@ -404,7 +305,8 @@ RUN echo dev
     fn base_image_defaults_to_last_stage_without_target() {
         let content = "FROM alpine:3.19 AS build\nFROM ubuntu:22.04 AS run\n";
         assert_eq!(
-            resolve_dockerfile_base_image(content, &HashMap::new(), None).as_deref(),
+            resolve_dockerfile_base_image(content, &HashMap::new(), None, &HashMap::new())
+                .as_deref(),
             Some("ubuntu:22.04")
         );
     }
@@ -412,11 +314,11 @@ RUN echo dev
     #[test]
     fn base_image_scratch_and_empty_are_none() {
         assert_eq!(
-            resolve_dockerfile_base_image("FROM scratch\n", &HashMap::new(), None),
+            resolve_dockerfile_base_image("FROM scratch\n", &HashMap::new(), None, &HashMap::new()),
             None
         );
         assert_eq!(
-            resolve_dockerfile_base_image("RUN echo hi\n", &HashMap::new(), None),
+            resolve_dockerfile_base_image("RUN echo hi\n", &HashMap::new(), None, &HashMap::new()),
             None
         );
     }

@@ -672,6 +672,120 @@ fn feature_install_becomes_root_and_restores_an_arg_named_dockerfile_user() {
     }
 }
 
+/// A Dockerfile whose final stage is `FROM base-${TARGETARCH}` resolves that
+/// stage BEFORE the build, the way BuildKit will, so the Feature install sees the
+/// user the stage declares and the image is handed back to it ([#812]).
+///
+/// MEASURED on this fixture's parity twin (`fx-build-dockerfile-targetarch-stage`)
+/// at oracle 0.92.0, before the fix: the reference produced `User: nobody` and told
+/// the Feature `_CONTAINER_USER=nobody`; deacon resolved the `FROM` to `base-`,
+/// found no such stage, and produced `User: root` with an EMPTY `_CONTAINER_USER`.
+/// Both reported `outcome: success`, so this reads the image's contents.
+///
+/// Every architecture a CI host can have gets an identical stage, so the test says
+/// the same thing on amd64 and arm64; which stage an arch picks is unit-tested.
+///
+/// [#812]: https://github.com/get2knowio/deacon/issues/812
+#[test]
+fn feature_install_resolves_a_from_named_by_buildkit_target_arch() {
+    let temp_dir = TempDir::new().unwrap();
+    let feature_dir = temp_dir.path().join(".devcontainer/marker");
+    fs::create_dir_all(&feature_dir).unwrap();
+
+    fs::write(
+        temp_dir.path().join(".devcontainer/Dockerfile"),
+        "FROM alpine:3.19 AS base-amd64\n\
+         USER nobody\n\
+         FROM alpine:3.19 AS base-arm64\n\
+         USER nobody\n\
+         FROM base-${TARGETARCH}\n\
+         RUN true\n",
+    )
+    .unwrap();
+    fs::write(
+        temp_dir.path().join(".devcontainer/devcontainer.json"),
+        r#"{
+    "name": "Feature Install TargetArch",
+    "build": { "dockerfile": "Dockerfile" },
+    "features": { "./marker": {} }
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        feature_dir.join("devcontainer-feature.json"),
+        r#"{ "id": "marker", "version": "1.0.0", "name": "marker" }"#,
+    )
+    .unwrap();
+    fs::write(
+        feature_dir.join("install.sh"),
+        "#!/bin/sh\nset -e\necho \"_CONTAINER_USER=${_CONTAINER_USER}\" > /marker.txt\n",
+    )
+    .unwrap();
+
+    let suffix: String = temp_dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let tag = format!("deacon-test-targetarch:{suffix}");
+
+    let output = Command::cargo_bin("deacon")
+        .unwrap()
+        .arg("build")
+        .arg("--workspace-folder")
+        .arg(temp_dir.path())
+        .arg("--image-name")
+        .arg(&tag)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    if !output.status.success() && is_docker_unavailable(&stderr) {
+        eprintln!("skipping: docker unavailable ({})", stderr.trim());
+        return;
+    }
+
+    let result = std::panic::catch_unwind(|| {
+        assert!(output.status.success(), "build failed; stderr:\n{stderr}");
+
+        let marker = std::process::Command::new(runtime_bin())
+            .args(["run", "--rm", "--entrypoint", "cat"])
+            .arg(&tag)
+            .arg("/marker.txt")
+            .output()
+            .unwrap();
+        let marker = String::from_utf8_lossy(&marker.stdout).trim().to_string();
+        assert_eq!(
+            marker, "_CONTAINER_USER=nobody",
+            "the Feature must be told the user of the stage `base-${{TARGETARCH}}` names (#812)"
+        );
+
+        let user = std::process::Command::new(runtime_bin())
+            .args(["image", "inspect", "--format", "{{.Config.User}}"])
+            .arg(&tag)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&user.stdout).trim(),
+            "nobody",
+            "the image must be handed back to the stage's user, not root (#812)"
+        );
+    });
+
+    let _ = std::process::Command::new(runtime_bin())
+        .args(["rmi", "-f", &tag])
+        .output();
+
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 /// `_REMOTE_USER_HOME` is the user's REAL home, read from the image's passwd
 /// database — not `/home/<name>`.
 ///
