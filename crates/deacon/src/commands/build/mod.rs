@@ -1361,6 +1361,7 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
     }
 
     if let Some(resolved) = resolve_devcontainer_build_config(config, config_path)? {
+        resolved.warn_on_defaulted_context();
         return Ok(BuildConfig {
             dockerfile: resolved.dockerfile,
             dockerfile_path: resolved.dockerfile_path,
@@ -3580,6 +3581,11 @@ fn output_result(
                 }
                 _ => result::BuildSuccess::new_multiple(display_tags),
             };
+
+            // Always present on success, as in the reference (#843).
+            success_result = success_result.with_oci_auth_diagnostics(
+                deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+            );
 
             // Add push status if --push was used
             if pushed {

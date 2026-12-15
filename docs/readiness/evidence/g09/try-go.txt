@@ -1,0 +1,119 @@
+[01:41:38] try-go: ref rc rc=0 (0s)
+[01:41:38] try-go: deacon rc rc=0 (0s)
+[01:41:56] try-go: deacon up rc=0 (18s)
+[01:41:57] try-go: deacon exec rc=0 (1s)
+[01:41:58] try-go: deacon exec_env rc=0 (1s)
+[01:41:58] try-go: deacon down rc=0 (0s)
+[01:42:09] try-go: ref up rc=0 (11s)
+[01:42:10] try-go: ref exec rc=0 (1s)
+[01:42:10] try-go: ref exec_env rc=0 (0s)
+[01:42:11] try-go: deacon_warm up rc=0 (1s)
+[01:42:12] try-go: deacon_warm exec rc=0 (1s)
+[01:42:12] try-go: deacon_warm down rc=0 (0s)
+[01:42:12] try-go: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon_warm up       exit=0
+deacon_warm exec     exit=0
+deacon_warm down     exit=0
+deacon_warm whoami: vscode
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .containerId
+      ref:    "a8d004c162dc9fca761017792252db17e26c077ea53f34d8c0707b8038140354"
+      deacon: "4890226d17a33e66236946e5848486a6481131ed4f3c5f234d1567e0b4fd86df"
+   .remoteUser
+      ref:    "vscode"
+      deacon: "root"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: DIFFERENT
+   ref:
+      vscode
+      1000
+      /workspaces/try-go
+      go version go1.27.4 linux/amd64
+
+   deacon:
+      root
+      0
+      /workspaces/try-go
+      go version go1.27.4 linux/amd64
+
+== exec env: 10 diff(s)
+   .HOME
+      ref:    "/home/vscode"
+      deacon: "/root"
+   .NVM_CD_FLAGS
+      ref:    ""
+      deacon: "-q"
+   .PATH
+      ref:    "/usr/local/share/nvm/current/bin:/usr/local/go/bin:/go/bin:/go/bin:/usr/local/go/bin:/usr/local/share/nvm/current/bin:/usr/local/go/bin:/go/bin:/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.local/bin"
+      deacon: "/usr/local/share/nvm/current/bin:/usr/local/go/bin:/go/bin:/go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin"
+   .PROMPT_DIRTRIM
+      ref:    "4"
+      deacon: "<absent>"
+   .USER
+      ref:    "vscode"
+      deacon: "root"
+   .LESS
+      ref:    "<absent>"
+      deacon: "-R"
+   .LOGNAME
+      ref:    "<absent>"
+      deacon: "root"
+   .LSCOLORS
+      ref:    "<absent>"
+      deacon: "Gxfxcxdxbxegedabagacad"
+   .PAGER
+      ref:    "<absent>"
+      deacon: "less"
+   .ZSH
+      ref:    "<absent>"
+      deacon: "/root/.oh-my-zsh"
+== container inspect (subset): 11 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "da606990"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "Go"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "Go"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "43dbefc7"
+   .metadata
+      ref:    [{"id": "ghcr.io/devcontainers/features/common-utils:2"}, {"id": "ghcr.io/devcontainers/features/git:1", "customizations": {"vscode": {"settings": {"github.copilot.chat.codeGeneration.instructions": [{"text": "This dev container includes an up-to-date version of Git, built from source as needed, pre
+      deacon: [{"customizations": {"vscode": {"settings": {}, "extensions": ["streetsidesoftware.code-spell-checker"]}}, "portsAttributes": {"9000": {"label": "Hello Remote World", "onAutoForward": "notify"}}}]
+   .CapAdd
+      ref:    ["CAP_SYS_PTRACE"]
+      deacon: null
+   .SecurityOpt
+      ref:    ["seccomp=unconfined"]
+      deacon: null
+   .Init
+      ref:    true
+      deacon: null
+   .ImageName
+      ref:    "vsc-try-go-97ed7c96932f8a6be85b002da9f232b5c4d36fda480cd6295619dffcc7afe8f3-uid"
+      deacon: "mcr.microsoft.com/devcontainers/go:2-1.27-trixie"
+removed vsc-try-go-97ed7c96932f8a6be85b002da9f232b5c4d36fda480cd6295619dffcc7afe8f3-uid:latest
+removed mcr.microsoft.com/devcontainers/go:2-1.27-trixie
+--- remaining since baseline:
+/dev/vda        252G   27G   43G  39% /

@@ -1,0 +1,5 @@
+{
+	"name": "ExecDebianNonRootPath",
+	"image": "mcr.microsoft.com/devcontainers/base:debian",
+	"remoteUser": "vscode"
+}

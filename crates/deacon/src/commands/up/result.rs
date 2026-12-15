@@ -80,6 +80,11 @@ pub struct UpSuccess {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merged_configuration: Option<serde_json::Value>,
 
+    /// What OCI auth hardening would have refused, observed over this
+    /// invocation's registry traffic (#843). Always present, as in the reference.
+    #[serde(default)]
+    pub oci_auth_diagnostics: deacon_core::oci::OciAuthDiagnosticsSnapshot,
+
     /// Subject DNs of corporate CAs injected into the container (016, FR-028).
     /// Additive and **omitted** when host-CA injection was off or yielded zero
     /// certs, so the default unconfigured output stays byte-stable (FR-029).
@@ -119,6 +124,12 @@ pub struct UpError {
     /// Optional URL for more information
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learn_more_url: Option<String>,
+
+    /// What OCI auth hardening would have refused, observed over this
+    /// invocation's registry traffic (#843). Present on the error document too:
+    /// the reference reports it whether `up` succeeded or not.
+    #[serde(default)]
+    pub oci_auth_diagnostics: deacon_core::oci::OciAuthDiagnosticsSnapshot,
 }
 
 /// Union type for up command results to enforce stdout JSON contract.
@@ -151,6 +162,7 @@ impl UpResult {
             external_volumes_preserved: None,
             configuration: None,
             merged_configuration: None,
+            oci_auth_diagnostics: Default::default(),
             injected_ca_subjects: None,
         }))
     }
@@ -165,6 +177,7 @@ impl UpResult {
             disallowed_feature_id: None,
             did_stop_container: None,
             learn_more_url: None,
+            oci_auth_diagnostics: Default::default(),
         })
     }
 
@@ -235,8 +248,19 @@ impl UpResult {
         self
     }
 
+    /// Attach the invocation's OCI auth diagnostics, to either outcome (#843).
+    pub fn with_oci_auth_diagnostics(
+        mut self,
+        diagnostics: deacon_core::oci::OciAuthDiagnosticsSnapshot,
+    ) -> Self {
+        match self {
+            UpResult::Success(ref mut success) => success.oci_auth_diagnostics = diagnostics,
+            UpResult::Error(ref mut error) => error.oci_auth_diagnostics = diagnostics,
+        }
+        self
+    }
+
     /// Add container ID to an error result
-    #[allow(dead_code)] // TODO: Will be used in T011 for error scenarios
     pub fn with_container_id(mut self, container_id: String) -> Self {
         match self {
             UpResult::Success(_) => self,
@@ -330,6 +354,16 @@ impl UpResult {
     /// - Generic errors: Fallback with debug info
     pub fn from_error(error: anyhow::Error) -> Self {
         use deacon_core::errors::{ConfigError, DeaconError, DockerError};
+
+        // A failure after the container existed names it, as the reference's
+        // error document does (#843). Unwrapped FIRST so everything below maps
+        // the underlying error exactly as it would without a container.
+        let error = match error.downcast::<FailedWithContainer>() {
+            Ok(failed) => {
+                return Self::from_error(failed.source).with_container_id(failed.container_id);
+            }
+            Err(error) => error,
+        };
 
         // Try to downcast to DeaconError for specific handling
         if let Some(deacon_error) = error.downcast_ref::<DeaconError>() {
@@ -462,6 +496,49 @@ impl UpResult {
     }
 }
 
+/// An `up` failure that happened once a container had been created or found
+/// (#843).
+///
+/// The reference's error document carries `containerId` whenever its setup
+/// failed with a container already in hand — a failing `postCreateCommand` is
+/// the everyday case — so a caller can inspect, attach to, or remove what was
+/// left behind. [`UpResult::from_error`] unwraps it and records the id.
+///
+/// Transparent to everything else: it displays as the error it wraps and
+/// continues that error's own cause chain, so `{:#}` and `{:?}` print exactly
+/// what the unwrapped error would.
+#[derive(Debug)]
+pub struct FailedWithContainer {
+    /// The full id of the container the failed `up` created or found.
+    pub container_id: String,
+    /// What failed.
+    pub source: anyhow::Error,
+}
+
+impl FailedWithContainer {
+    /// Attach `container_id` to `error`.
+    pub fn wrap(error: anyhow::Error, container_id: String) -> anyhow::Error {
+        anyhow::Error::new(Self {
+            container_id,
+            source: error,
+        })
+    }
+}
+
+impl std::fmt::Display for FailedWithContainer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.source)
+    }
+}
+
+impl std::error::Error for FailedWithContainer {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        // The wrapped error's OWN cause, not the wrapped error itself: this type
+        // already displays as it, so returning it would print it twice.
+        self.source.source()
+    }
+}
+
 /// Internal structure to pass container information from execute_up_with_runtime
 #[derive(Debug, Clone)]
 pub struct UpContainerInfo {
@@ -586,5 +663,102 @@ mod redacted_json_tests {
             format!("command quoted the secret:\n{secret}"),
         );
         assert_emitted_json_hides_secret(&result, secret);
+    }
+}
+
+/// #843: the result document's `containerId`-on-error and `ociAuthDiagnostics`.
+#[cfg(test)]
+mod result_document_843_tests {
+    use super::*;
+
+    fn default_diagnostics() -> serde_json::Value {
+        // `createOCIAuthDiagnostics()` at oracle 0.92.0, key for key.
+        serde_json::json!({
+            "authLookupWouldBeBlocked": false,
+            "authLookupBlockedKinds": [],
+            "authLookupBlockedReasons": [],
+            "registryRedirectWouldPreventCredentialForwarding": false,
+            "authServerRedirect": false
+        })
+    }
+
+    #[test]
+    fn both_outcomes_carry_oci_auth_diagnostics_in_the_references_shape() {
+        let success = UpResult::success("c".into(), "root".into(), "/w".into());
+        let json = serde_json::to_value(&success).unwrap();
+        assert_eq!(json["ociAuthDiagnostics"], default_diagnostics());
+
+        let error = UpResult::error("m".into(), "d".into());
+        let json = serde_json::to_value(&error).unwrap();
+        assert_eq!(json["ociAuthDiagnostics"], default_diagnostics());
+    }
+
+    #[test]
+    fn observed_diagnostics_reach_either_outcome() {
+        let observed = deacon_core::oci::OciAuthDiagnosticsSnapshot {
+            auth_lookup_would_be_blocked: true,
+            auth_lookup_blocked_kinds: vec![deacon_core::oci::OciAuthLookupKind::Feature],
+            auth_lookup_blocked_reasons: vec![
+                deacon_core::oci::OciAuthLookupBlockedReason::DifferentHost,
+            ],
+            ..Default::default()
+        };
+        for result in [
+            UpResult::success("c".into(), "root".into(), "/w".into()),
+            UpResult::error("m".into(), "d".into()),
+        ] {
+            let json =
+                serde_json::to_value(result.with_oci_auth_diagnostics(observed.clone())).unwrap();
+            assert_eq!(json["ociAuthDiagnostics"]["authLookupWouldBeBlocked"], true);
+            assert_eq!(
+                json["ociAuthDiagnostics"]["authLookupBlockedKinds"],
+                serde_json::json!(["feature"])
+            );
+            assert_eq!(
+                json["ociAuthDiagnostics"]["authLookupBlockedReasons"],
+                serde_json::json!(["differentHost"])
+            );
+        }
+    }
+
+    #[test]
+    fn a_failure_with_a_container_in_hand_names_it_and_maps_the_error_unchanged() {
+        use deacon_core::errors::{DeaconError, DockerError};
+        let id = "a".repeat(64);
+        let underlying =
+            || -> anyhow::Error { DeaconError::Docker(DockerError::ExecFailed { code: 7 }).into() };
+
+        let plain = UpResult::from_error(underlying());
+        let wrapped = UpResult::from_error(FailedWithContainer::wrap(underlying(), id.clone()));
+
+        let (UpResult::Error(plain), UpResult::Error(wrapped)) = (plain, wrapped) else {
+            panic!("both must be error documents");
+        };
+        assert_eq!(plain.container_id, None);
+        assert_eq!(wrapped.container_id.as_deref(), Some(id.as_str()));
+        // Everything but the id is what the unwrapped error produces: the
+        // wrapper must not change how a failure is described.
+        assert_eq!(wrapped.message, plain.message);
+        assert_eq!(wrapped.description, plain.description);
+
+        let json = serde_json::to_value(UpResult::Error(wrapped)).unwrap();
+        assert_eq!(json["containerId"], serde_json::json!(id));
+    }
+
+    #[test]
+    fn the_wrapper_is_transparent_to_display_and_the_cause_chain() {
+        let inner = anyhow::anyhow!("root cause").context("postCreateCommand failed");
+        let expected_alt = format!("{inner:#}");
+        let expected_plain = format!("{inner}");
+        let wrapped = FailedWithContainer::wrap(inner, "c".into());
+        assert_eq!(format!("{wrapped}"), expected_plain);
+        assert_eq!(format!("{wrapped:#}"), expected_alt);
+        assert_eq!(wrapped.chain().count(), 2);
+    }
+
+    #[test]
+    fn an_error_without_a_container_has_no_container_id_key() {
+        let json = serde_json::to_value(UpResult::error("m".into(), "d".into())).unwrap();
+        assert!(json.get("containerId").is_none());
     }
 }

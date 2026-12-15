@@ -45,6 +45,13 @@ pub struct BuildSuccess {
     /// Indicates registry push was attempted and succeeded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pushed: Option<bool>,
+
+    /// What OCI auth hardening would have refused, observed over this build's
+    /// registry traffic (#843). Always present on success, as in the reference.
+    /// [`BuildError`] deliberately has no such field: the reference's `build`
+    /// error document does not carry it.
+    #[serde(default)]
+    oci_auth_diagnostics: deacon_core::oci::OciAuthDiagnosticsSnapshot,
 }
 
 impl BuildSuccess {
@@ -56,6 +63,7 @@ impl BuildSuccess {
             image_name: Some(ImageNameOutput::Single(image_name)),
             export_path: None,
             pushed: None,
+            oci_auth_diagnostics: Default::default(),
         }
     }
 
@@ -66,6 +74,7 @@ impl BuildSuccess {
             image_name: Some(ImageNameOutput::Multiple(image_names)),
             export_path: None,
             pushed: None,
+            oci_auth_diagnostics: Default::default(),
         }
     }
 
@@ -73,6 +82,15 @@ impl BuildSuccess {
     #[allow(dead_code)] // Used in Phase 4 for --output support
     pub fn with_export_path(mut self, path: String) -> Self {
         self.export_path = Some(path);
+        self
+    }
+
+    /// Attaches the invocation's OCI auth diagnostics (#843).
+    pub fn with_oci_auth_diagnostics(
+        mut self,
+        diagnostics: deacon_core::oci::OciAuthDiagnosticsSnapshot,
+    ) -> Self {
+        self.oci_auth_diagnostics = diagnostics;
         self
     }
 
@@ -115,6 +133,7 @@ impl Default for BuildSuccess {
             image_name: None,
             export_path: None,
             pushed: None,
+            oci_auth_diagnostics: Default::default(),
         }
     }
 }
@@ -331,5 +350,38 @@ mod tests {
         assert_eq!(error.outcome, "error");
         assert_eq!(error.message, "Test error");
         assert_eq!(error.description, None);
+    }
+
+    /// #843: the reference's `build` success document always carries
+    /// `ociAuthDiagnostics` (oracle 0.92.0, `{outcome, imageName,
+    /// ociAuthDiagnostics}`); its error document never does. Both halves pinned.
+    #[test]
+    fn oci_auth_diagnostics_is_on_the_success_document_only() {
+        let success = BuildSuccess::new_multiple(vec!["img:1".to_string()]);
+        let json = serde_json::to_value(&success).unwrap();
+        assert_eq!(
+            json["ociAuthDiagnostics"],
+            serde_json::json!({
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+            })
+        );
+
+        let observed = deacon_core::oci::OciAuthDiagnosticsSnapshot {
+            auth_server_redirect: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(success.with_oci_auth_diagnostics(observed)).unwrap();
+        assert_eq!(json["ociAuthDiagnostics"]["authServerRedirect"], true);
+
+        let error = BuildError::with_description("m", "d");
+        let json = serde_json::to_value(&error).unwrap();
+        assert!(
+            json.get("ociAuthDiagnostics").is_none(),
+            "the reference's build ERROR document has no ociAuthDiagnostics: {json}"
+        );
     }
 }

@@ -111,6 +111,10 @@ pub(crate) async fn execute_compose_up(
     runtime: &ContainerRuntimeImpl,
     cache_folder: &Option<PathBuf>,
     host_ca_set: Option<&CorporateCaSet>,
+    // Receives the primary service container's full id as soon as one is found
+    // or started, so the caller can name it in the error document of a later
+    // failure (#843).
+    container_in_hand: &mut Option<String>,
 ) -> Result<UpContainerInfo> {
     debug!("Starting Docker Compose project");
 
@@ -319,7 +323,7 @@ pub(crate) async fn execute_compose_up(
             Ok(true) => {
                 debug!("Compose project {} is already running", project.name);
                 // Get the primary container ID for potential exec operations
-                let container_id = compose_manager
+                let short_id = compose_manager
                     .get_primary_container_id(&project)
                     .await?
                     .ok_or_else(|| {
@@ -327,6 +331,9 @@ pub(crate) async fn execute_compose_up(
                             "Failed to get primary container ID for running compose project"
                         )
                     })?;
+                // `compose ps` reports the short id; the document names the full one (#842).
+                let container_id = super::helpers::full_container_id(runtime, &short_id).await?;
+                *container_in_hand = Some(container_id.clone());
                 debug!("Primary service container ID: {}", container_id);
 
                 // #371: this project is the workspace's live generation, so any
@@ -346,12 +353,26 @@ pub(crate) async fn execute_compose_up(
                 )
                 .await;
 
-                // Return container info for already-running project
-                let remote_user = config
-                    .remote_user
-                    .clone()
-                    .or_else(|| config.container_user.clone())
-                    .unwrap_or_else(|| "root".to_string());
+                // Return container info for already-running project. The user
+                // comes from the configuration folded over the metadata the
+                // container carries, as the reference reads it on reattach (#842);
+                // the fold is used for the user alone, because a label deacon
+                // stamped already holds the configuration's own entry.
+                let with_metadata = super::merged_config::merge_container_metadata(
+                    runtime,
+                    &container_id,
+                    config.clone(),
+                )
+                .await?;
+                let remote_user = super::helpers::reported_remote_user(
+                    runtime,
+                    &container_id,
+                    with_metadata
+                        .remote_user
+                        .as_deref()
+                        .or(with_metadata.container_user.as_deref()),
+                )
+                .await;
 
                 // Spec default is `/workspaces/${localWorkspaceFolderBasename}`,
                 // not a bare `/workspaces`.
@@ -570,6 +591,40 @@ pub(crate) async fn execute_compose_up(
         },
     };
 
+    // Spec parity (#448): fold the service image's `devcontainer.metadata` LABEL
+    // into the configuration, at lower precedence than the user's
+    // devcontainer.json — the SAME merge, at the same point in the flow (image
+    // ready, before lifecycle and env resolution), that the single-container
+    // path performs at `up/container.rs`. `merge_image_metadata_after_image_ready`
+    // stays the one implementation; there is no compose-specific re-reader.
+    //
+    // Without this a `remoteUser`, `remoteEnv` or lifecycle hook contributed
+    // only by the service image was honored by `up`'s single-container path and
+    // by every later `exec` / `run-user-commands` attach (#405), and silently
+    // dropped by a compose `up`'s own lifecycle run. Measured against the pinned
+    // reference CLI 0.87.0, which applies all three on the compose path.
+    //
+    // It runs BEFORE the label stamp below because it is what obtains the image:
+    // a service `image:` that is not in the local store yet is pulled here
+    // (#840), so the stamp reads the image's own entries too, instead of seeing
+    // a cold store and recording none of them.
+    //
+    // `raw_config` — the pre-substitution config the stamped LABEL is built from
+    // (#437) — is deliberately NOT merged into: the label records what the author
+    // wrote, not what the image contributed.
+    let merged_config = match effective_image.as_deref() {
+        Some(img) => {
+            super::merged_config::merge_image_metadata_after_image_ready(
+                &runtime.cli_docker(),
+                img,
+                config.clone(),
+            )
+            .await?
+        }
+        None => config.clone(),
+    };
+    let config = &merged_config;
+
     // #322: stamp the merged `devcontainer.metadata` on the compose service
     // container too (via `deacon_labels`, applied by the injection override), so
     // config living only in devcontainer.json — esp. `remoteEnv` — survives and
@@ -593,35 +648,6 @@ pub(crate) async fn execute_compose_up(
             );
         }
     }
-
-    // Spec parity (#448): fold the service image's `devcontainer.metadata` LABEL
-    // into the configuration, at lower precedence than the user's
-    // devcontainer.json — the SAME merge, at the same point in the flow (image
-    // ready, before lifecycle and env resolution), that the single-container
-    // path performs at `up/container.rs`. `merge_image_metadata_after_image_ready`
-    // stays the one implementation; there is no compose-specific re-reader.
-    //
-    // Without this a `remoteUser`, `remoteEnv` or lifecycle hook contributed
-    // only by the service image was honored by `up`'s single-container path and
-    // by every later `exec` / `run-user-commands` attach (#405), and silently
-    // dropped by a compose `up`'s own lifecycle run. Measured against the pinned
-    // reference CLI 0.87.0, which applies all three on the compose path.
-    //
-    // `raw_config` — the pre-substitution config the stamped LABEL is built from
-    // (#437) — is deliberately NOT merged into: the label records what the author
-    // wrote, not what the image contributed.
-    let merged_config = match effective_image.as_deref() {
-        Some(img) => {
-            super::merged_config::merge_image_metadata_after_image_ready(
-                &runtime.cli_docker(),
-                img,
-                config.clone(),
-            )
-            .await
-        }
-        None => config.clone(),
-    };
-    let config = &merged_config;
 
     // Apply `devcontainer.json` `mounts` (#266) and feature-contributed
     // `mounts` (#272) to the compose project. Run through `merge_mounts` in a
@@ -767,8 +793,37 @@ pub(crate) async fn execute_compose_up(
     //    window between `docker compose up` returning and the container appearing
     //    in `docker compose ps`, so paying for it once rather than per consumer
     //    also removes a `docker compose ps` round-trip from every compose `up`.
-    let primary_container_id =
-        resolve_primary_container_id_with_retry(&compose_manager, &project).await?;
+    //
+    //    `compose ps` reports the 12-character short id. It is canonicalized to the
+    //    full id here, once, so the result document names the container the way
+    //    the single-container path and the reference both do (#842).
+    let primary_container_id = super::helpers::full_container_id(
+        runtime,
+        &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
+    )
+    .await?;
+    *container_in_hand = Some(primary_container_id.clone());
+
+    // #842: a service whose image was not known before `compose up` — a `build:`
+    // service declaring no Features, which Compose itself builds — had nothing
+    // merged above, so its image's `devcontainer.metadata` (a `remoteUser`, a
+    // `remoteEnv`, lifecycle hooks) reached neither the lifecycle run nor the
+    // result document. The container inherits the image's labels; read them now,
+    // before the user mapping and every hook, as the reference does after it
+    // starts the project. Skipped whenever the merge above ran, which would fold
+    // the same entries twice.
+    let post_start_config;
+    let config = if effective_image.is_none() {
+        post_start_config = super::merged_config::merge_container_metadata(
+            runtime,
+            &primary_container_id,
+            config.clone(),
+        )
+        .await?;
+        &post_start_config
+    } else {
+        config
+    };
 
     // #371, compose half. The project name is
     // `deacon_<stem>_<workspace_hash>_<config_hash>`
@@ -893,11 +948,16 @@ pub(crate) async fn execute_compose_up(
         .await;
     }
 
-    let remote_user = config
-        .remote_user
-        .clone()
-        .or_else(|| config.container_user.clone())
-        .unwrap_or_else(|| "root".to_string());
+    // The same rule as the single-container path, from one helper (#842).
+    let remote_user = super::helpers::reported_remote_user(
+        runtime,
+        &container_id,
+        config
+            .remote_user
+            .as_deref()
+            .or(config.container_user.as_deref()),
+    )
+    .await;
 
     // Spec default is `/workspaces/${localWorkspaceFolderBasename}`, not a bare
     // `/workspaces`.
@@ -1079,6 +1139,15 @@ async fn execute_compose_lifecycle(
     // single-container `up`, `exec` and `run-user-commands` use (CLAUDE.md
     // principle 6): probe → config `remoteEnv` → CLI `--remote-env`, with
     // `remoteUser` (else `containerUser`) as the exec user (#448).
+    // The reference's one-time `/etc/profile` patch (#844), before the probe and the
+    // hooks, exactly as on the single-container path.
+    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+        runtime,
+        container_id,
+        args.container_system_data_folder.as_deref(),
+    )
+    .await;
+
     let env_user = crate::commands::shared::resolve_env_and_user(
         runtime,
         container_id,

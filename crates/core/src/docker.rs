@@ -299,6 +299,12 @@ pub struct ContainerInfo {
     pub labels: HashMap<String, String>,
     /// Container mounts (from Mounts array)
     pub mounts: Vec<Mount>,
+    /// The user the container runs as (from `Config.User`): the image's `USER`,
+    /// or what `-u`/Compose `user:` replaced it with. `None` when Docker reports
+    /// an empty string (the container runs as the image default, `root`) or when
+    /// the source does not carry it (`docker ps` output).
+    #[serde(default)]
+    pub user: Option<String>,
 }
 
 /// Image information returned by Docker operations
@@ -708,6 +714,25 @@ pub trait Docker {
         self.inspect_image(image_ref).await
     }
 
+    /// Pull `image_ref` into the local image store, failing with the runtime's
+    /// own diagnostic when it cannot.
+    ///
+    /// Unlike [`ensure_image_available`](Self::ensure_image_available), a
+    /// failure here IS an error: this is for callers that cannot proceed
+    /// without the image (#840 — `up` must read an `image:` configuration's
+    /// `devcontainer.metadata` before it creates the container). Callers
+    /// inspect first and pull only on a miss, so a local-only image is never
+    /// pulled.
+    ///
+    /// The default refuses: a runtime that cannot reach a registry must say so
+    /// rather than pretend the pull happened. Every wrapper runtime forwards it.
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        Err(DockerError::CLIError(format!(
+            "this container runtime cannot pull images (needed for '{image_ref}')"
+        ))
+        .into())
+    }
+
     /// Execute a command in a running container
     async fn exec(
         &self,
@@ -816,6 +841,14 @@ impl<T: Docker> Docker for &T {
 
     async fn inspect_image(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
         (*self).inspect_image(image_ref).await
+    }
+
+    async fn ensure_image_available(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
+        (*self).ensure_image_available(image_ref).await
+    }
+
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        (*self).pull_image(image_ref).await
     }
 
     async fn exec(
@@ -1478,6 +1511,7 @@ impl CliRuntime {
                 env: HashMap::new(),    // Not available in list format (requires inspect)
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
+                user: None,             // Not available in list format (requires inspect)
             };
             result.push(container_info);
         }
@@ -1489,6 +1523,16 @@ impl CliRuntime {
     pub fn is_tty() -> bool {
         use std::io::IsTerminal;
         std::io::stdin().is_terminal()
+    }
+
+    /// `Config.User` of an inspected container, `None` when empty or absent.
+    fn parse_config_user(container: &serde_json::Value) -> Option<String> {
+        container
+            .get("Config")
+            .and_then(|config| config.get("User"))
+            .and_then(|v| v.as_str())
+            .filter(|user| !user.is_empty())
+            .map(str::to_string)
     }
 
     /// Parse environment variables from KEY=VALUE format
@@ -1630,6 +1674,7 @@ impl CliRuntime {
             env,
             labels,
             mounts,
+            user: Self::parse_config_user(container),
         };
 
         Ok(Some(container_info))
@@ -1915,6 +1960,7 @@ impl Docker for CliRuntime {
                 env: HashMap::new(),    // Not available in list format (requires inspect)
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
+                user: None,             // Not available in list format (requires inspect)
             };
             containers.push(container_info);
         }
@@ -2068,6 +2114,7 @@ impl Docker for CliRuntime {
                 env,
                 labels,
                 mounts,
+                user: Self::parse_config_user(container),
             };
 
             Ok(Some(container_info))
@@ -2193,6 +2240,17 @@ impl Docker for CliRuntime {
         }
 
         debug!("Image '{}' not present locally; pulling", image_ref);
+        if let Err(e) = self.pull_image(image_ref).await {
+            // Best-effort: fall through to the inspect below rather than
+            // failing. See the trait docs for why a pull failure is not fatal.
+            tracing::warn!("{}", e);
+        }
+
+        self.inspect_image(image_ref).await
+    }
+
+    #[instrument(skip(self))]
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
         let qualified = self.qualify_image_ref(image_ref).await;
         let output = self
             .command()
@@ -2202,16 +2260,14 @@ impl Docker for CliRuntime {
             .map_err(|e| DockerError::CLIError(format!("Failed to run image pull: {}", e)))?;
 
         if !output.status.success() {
-            // Best-effort: fall through to the inspect below rather than
-            // failing. See the trait docs for why a pull failure is not fatal.
-            tracing::warn!(
+            return Err(DockerError::CLIError(format!(
                 "Failed to pull image '{}': {}",
                 image_ref,
                 String::from_utf8_lossy(&output.stderr).trim()
-            );
+            ))
+            .into());
         }
-
-        self.inspect_image(image_ref).await
+        Ok(())
     }
 
     // `command` and `config` carry the argv and env values. Recording them
@@ -3448,6 +3504,7 @@ pub mod mock {
                 env: container.env.clone(),
                 labels: container.labels.clone(),
                 mounts: vec![], // Not implemented for mock
+                user: None,
             }
         }
 
@@ -4369,6 +4426,21 @@ mod tests {
     }
 
     #[test]
+    fn config_user_is_read_from_an_inspect_and_empty_means_none() {
+        // #842: `up` reports the container's own user when neither the
+        // configuration nor the image metadata names one. Docker reports an
+        // image with no `USER` as an empty string, which must not read as a user.
+        let with_user = serde_json::json!({"Config": {"User": "node"}});
+        assert_eq!(
+            CliRuntime::parse_config_user(&with_user).as_deref(),
+            Some("node")
+        );
+        let empty = serde_json::json!({"Config": {"User": ""}});
+        assert_eq!(CliRuntime::parse_config_user(&empty), None);
+        assert_eq!(CliRuntime::parse_config_user(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn test_container_info_serialization() {
         let container = ContainerInfo {
             id: "abc123".to_string(),
@@ -4381,6 +4453,7 @@ mod tests {
             env: HashMap::new(),
             labels: HashMap::new(),
             mounts: vec![],
+            user: None,
         };
 
         let serialized = serde_json::to_string(&container).unwrap();

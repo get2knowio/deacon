@@ -2193,6 +2193,7 @@ mod supersede_tests {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             mounts: vec![],
+            user: None,
         }
     }
 

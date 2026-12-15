@@ -1,0 +1,53 @@
+[01:52:19] n8n: ref rc rc=0 (0s)
+[01:52:19] n8n: deacon rc rc=0 (0s)
+[01:52:22] n8n: deacon up rc=1 (3s)
+[01:52:22] n8n: deacon exec rc=1 (0s)
+[01:52:22] n8n: deacon exec_env rc=1 (0s)
+[01:52:22] n8n: deacon down rc=0 (0s)
+[01:52:23] n8n: ref up rc=1 (1s)
+[01:52:24] n8n: ref exec rc=1 (1s)
+[01:52:24] n8n: ref exec_env rc=1 (0s)
+[01:52:24] n8n: deacon build rc=1 (0s)
+[01:52:25] n8n: ref build rc=1 (1s)
+[01:52:25] n8n: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "Command failed: docker compose --project-name n8n_devcontainer -f <R>/n8n/.devcontainer/docker-compose.yml -f <G>/tmp/devcontainercli-ubuntu/docker-compose/docker-compose.devcontainer.build-1797299543435.yml build"
+      deacon: "Docker CLI operation failed"
+   .description
+      ref:    "An error occurred building the Docker Compose images."
+      deacon: "Docker compose command failed:  Image deacon_n8n_86ce5bc3_46b9847b-n8n Building \nDockerfile:8\n\n--------------------\n\n   7 |     \n\n   8 | >>> RUN apk add --no-cache \\\n\n   9 | >>>     openssh sudo shadow bash libc-utils \\\n\n  10 | >>>     git openssl tini tzdata ca-certificates libc6-comp
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "Command failed: docker compose --project-name n8n_devcontainer -f <R>/n8n/.devcontainer/docker-compose.yml -f <G>/tmp/devcontainercli-ubuntu/docker-compose/docker-compose.devcontainer.build-1797299545184.yml build n8n", "description": "An error occurred
+      deacon: null
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:4fd8f66f433ac65bff5a36d614786c8d6aa811a5adf1532bec810a999ce1c781 discourse/discourse_dev:release
+sha256:4fd8f66f433ac65bff5a36d614786c8d6aa811a5adf1532bec810a999ce1c781 mirror.gcr.io/discourse/discourse_dev:release
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:cd275c65a4b27a7790de915909be221d585fe645cf976cb1113b1ea9f62610d3 mcr.microsoft.com/devcontainers/javascript-node:5-22
+/dev/vda        252G   48G   22G  70% /

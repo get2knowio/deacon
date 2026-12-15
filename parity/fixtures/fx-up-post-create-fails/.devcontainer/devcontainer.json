@@ -1,0 +1,4 @@
+{
+  "image": "alpine:3.19",
+  "postCreateCommand": "exit 3"
+}

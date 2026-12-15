@@ -1,0 +1,53 @@
+[01:48:50] php-mariadb: ref rc rc=0 (0s)
+[01:48:50] php-mariadb: deacon rc rc=0 (0s)
+[01:48:58] php-mariadb: deacon up rc=1 (8s)
+[01:48:58] php-mariadb: deacon exec rc=1 (0s)
+[01:48:58] php-mariadb: deacon exec_env rc=1 (0s)
+[01:48:58] php-mariadb: deacon down rc=0 (0s)
+[01:49:13] php-mariadb: ref up rc=1 (15s)
+[01:49:13] php-mariadb: ref exec rc=1 (0s)
+[01:49:13] php-mariadb: ref exec_env rc=1 (0s)
+[01:49:21] php-mariadb: deacon build rc=1 (8s)
+[01:49:29] php-mariadb: ref build rc=1 (8s)
+[01:49:29] php-mariadb: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "Command failed: docker compose --project-name php-mariadb_devcontainer -f <R>/php-mariadb/.devcontainer/docker-compose.yml -f <G>/tmp/devcontainercli-ubuntu/docker-compose/docker-compose.devcontainer.build-1797299345091.yml build"
+      deacon: "Docker CLI operation failed"
+   .description
+      ref:    "An error occurred building the Docker Compose images."
+      deacon: "Docker compose command failed: time=\"2026-12-15T01:48:50Z\" level=warning msg=\"<R>/php-mariadb/.devcontainer/docker-compose.yml: the attribute `version` is obsolete, it will be ignored, please remove it to avoid potential confusion\"\n Image deacon_php-mariadb_9b17858b_90998038-app Building \nDoc
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "Command failed: docker compose --project-name php-mariadb_devcontainer -f <R>/php-mariadb/.devcontainer/docker-compose.yml -f <G>/tmp/devcontainercli-ubuntu/docker-compose/docker-compose.devcontainer.build-1797299361734.yml build app", "description": "An
+      deacon: null
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:7ba85531591f7c65388cb0ec27727077b73c1b10831664b42a48d41eb6d2417d jsnode-pg_devcontainer-app:latest
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:d714bb5f4f6cc21dda3e69128b87faa6d67dbf90f5e08b56060217594cfdf021 deacon_jsnode-pg_27ef5c56_b7e7bd8e-app:latest
+sha256:d97527358866dc51c034031fb257bbfb1a3a8b86047c498ad72118a2b2c30177 mcr.microsoft.com/devcontainers/php:4-8.5-trixie
+/dev/vda        252G   43G   27G  62% /

@@ -376,6 +376,17 @@ impl ReqwestClient {
         })
     }
 
+    /// Report into `diagnostics` instead of this client's own accumulator.
+    ///
+    /// [`crate::oci::default_fetcher`] and its siblings attach the
+    /// per-invocation accumulator ([`OciAuthDiagnostics::invocation`]) so that a
+    /// subcommand's result document can report what every fetch it made observed,
+    /// however deep in the command the fetcher was built.
+    pub fn with_auth_diagnostics(mut self, diagnostics: Arc<OciAuthDiagnostics>) -> Self {
+        self.auth_diagnostics = diagnostics;
+        self
+    }
+
     /// Get credentials for a specific registry URL
     fn get_credentials_for_url(&self, url: &str) -> &RegistryCredentials {
         // Extract hostname from URL

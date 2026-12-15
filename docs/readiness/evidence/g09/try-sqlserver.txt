@@ -1,0 +1,43 @@
+[01:57:32] try-sqlserver: ref rc rc=0 (0s)
+[01:57:32] try-sqlserver: deacon rc rc=0 (0s)
+[01:57:56] try-sqlserver: deacon up rc=1 (24s)
+[01:57:56] try-sqlserver: deacon exec rc=1 (0s)
+[01:57:56] try-sqlserver: deacon exec_env rc=1 (0s)
+[01:57:56] try-sqlserver: deacon down rc=0 (0s)
+[01:57:56] try-sqlserver: ref up rc=1 (0s)
+[01:57:57] try-sqlserver: ref exec rc=1 (1s)
+[01:57:57] try-sqlserver: ref exec_env rc=1 (0s)
+[01:58:03] try-sqlserver: deacon build rc=1 (6s)
+[01:58:03] try-sqlserver: ref build rc=1 (0s)
+[01:58:03] try-sqlserver: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "self-signed certificate in certificate chain"
+      deacon: "Feature error: Feature download error: Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/azure-cli/blobs/sha256:cfc6ddeb075ec44a1fabbb1458ffb22d0405646848a9627b0de95fe2a60cee34)"
+   .description
+      ref:    "An error occurred setting up the container."
+      deacon: "Feature(Download { message: \"Failed to download layer: error sending request for url (https://ghcr.io/v2/devcontainers/features/azure-cli/blobs/sha256:cfc6ddeb075ec44a1fabbb1458ffb22d0405646848a9627b0de95fe2a60cee34)\" })"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "self-signed certificate in certificate chain", "description": "An error occurred building the container."}
+      deacon: null
+--- remaining since baseline:
+sha256:ec557bf5cb00970cd09488f38b15a9bf488cfb8ab15269174b5882f6b3255e82 mcr.microsoft.com/devcontainers/dotnet:0-6.0-focal
+/dev/vda        252G   54G   16G  78% /

@@ -1,0 +1,45 @@
+[01:55:02] cpython: ref rc rc=0 (0s)
+[01:55:02] cpython: deacon rc rc=0 (0s)
+[01:55:04] cpython: deacon up rc=1 (2s)
+[01:55:04] cpython: deacon exec rc=1 (0s)
+[01:55:04] cpython: deacon exec_env rc=1 (0s)
+[01:55:04] cpython: deacon down rc=0 (0s)
+[01:55:14] cpython: ref up rc=1 (10s)
+[01:55:14] cpython: ref exec rc=1 (0s)
+[01:55:14] cpython: ref exec_env rc=1 (0s)
+[01:55:15] cpython: deacon_warm up rc=1 (1s)
+[01:55:15] cpython: deacon_warm exec rc=1 (0s)
+[01:55:15] cpython: deacon_warm exec_env rc=1 (0s)
+[01:55:15] cpython: deacon_warm down rc=0 (0s)
+[01:55:15] cpython: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon_warm up       exit=1
+deacon_warm exec     exit=1
+deacon_warm exec_env exit=1
+deacon_warm down     exit=0
+deacon_warm exec stdout:
+== WARM exec env (ref vs deacon_warm): IDENTICAL
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "Command failed: docker pull ghcr.io/python/devcontainer:latest"
+      deacon: "Docker CLI operation failed"
+   .description
+      ref:    "An error occurred setting up the container."
+      deacon: "Container create failed: Unable to find image 'ghcr.io/python/devcontainer:latest' locally\nlatest: Pulling from python/devcontainer\nfailed to copy: httpReadSeeker: failed open: failed to do request: Get \"https://pkg-containers.githubusercontent.com/ghcrblobs08/blobs/sha256:18fb0faa96ff8af87b6f1b
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+--- remaining since baseline:
+sha256:5bffe882dc558bef43dbccd10c2d02d54b2d28456c7bf7ba4641642b5ad38292 mcr.microsoft.com/devcontainers/go:1.26
+/dev/vda        252G   51G   19G  73% /

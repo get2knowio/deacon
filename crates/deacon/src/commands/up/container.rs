@@ -92,6 +92,9 @@ pub(crate) async fn execute_container_up(
     // be spliced into the user's own Dockerfile and both built in a single
     // BuildKit invocation (#595).
     dockerfile_build: Option<&crate::commands::up::image_build::BuildConfig>,
+    // Receives the container's id as soon as one is created or found, so the
+    // caller can name it in the error document of a later failure (#843).
+    container_in_hand: &mut Option<String>,
 ) -> Result<UpContainerInfo> {
     debug!("Starting traditional development container");
 
@@ -438,16 +441,14 @@ pub(crate) async fn execute_container_up(
         None
     };
 
-    // Spec parity (#70): once the base/feature image is locally available,
-    // merge its `devcontainer.metadata` LABEL into the user config as the
-    // lower-precedence layer so containerEnv / remoteUser / lifecycle
-    // entries baked into the image actually contribute to the final
-    // configuration. For plain `image:` configs without features, the image
-    // may not be local yet — the helper falls through cleanly in that case
-    // and Docker will still apply the image's own ENV/USER instructions at
-    // container run time.
+    // Spec parity (#70): merge the image's `devcontainer.metadata` LABEL into
+    // the user config as the lower-precedence layer so containerEnv /
+    // remoteUser / lifecycle entries baked into the image actually contribute
+    // to the final configuration. For plain `image:` configs without features
+    // the image may not be local yet; the helper pulls it first (#840), so the
+    // first `up` on a cold image store merges exactly what the second would.
     if let Some(image_ref) = config.image.clone() {
-        config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await;
+        config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await?;
     }
 
     // Merge security options from config and features
@@ -781,6 +782,7 @@ pub(crate) async fn execute_container_up(
     }
 
     let container_result = container_result?;
+    *container_in_hand = Some(container_result.container_id.clone());
 
     if args.expect_existing_container && !container_result.reused {
         return Err(DeaconError::Docker(DockerError::ContainerNotFound {
@@ -870,6 +872,17 @@ pub(crate) async fn execute_container_up(
         )
         .await?;
     }
+
+    // Patch `/etc/profile` once per container so the probe's login shell keeps the
+    // container's PATH instead of the distribution's default (#844) — the reference's
+    // `patchEtcProfile`, at the same point: after the container is up, before the probe
+    // and before any lifecycle hook. Marker-guarded, so a reattach is a no-op.
+    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+        runtime,
+        &container_result.container_id,
+        args.container_system_data_folder.as_deref(),
+    )
+    .await;
 
     let config_user = config
         .remote_user
@@ -995,17 +1008,17 @@ pub(crate) async fn execute_container_up(
 
     info!("Traditional container up completed successfully");
 
-    // Collect container information for JSON output
-    let remote_user = env_user_resolution
-        .effective_user
-        .clone()
-        .or_else(|| {
-            config
-                .remote_user
-                .clone()
-                .or_else(|| config.container_user.clone())
-        })
-        .unwrap_or_else(|| "root".to_string());
+    // Collect container information for JSON output. The same rule as the
+    // Compose path, from one helper (#842).
+    let remote_user = super::helpers::reported_remote_user(
+        runtime,
+        &container_result.container_id,
+        env_user_resolution
+            .effective_user
+            .as_deref()
+            .or(config_user.as_deref()),
+    )
+    .await;
 
     // Spec default for the container workspace folder is
     // `/workspaces/${localWorkspaceFolderBasename}` (not a bare `/workspaces`).

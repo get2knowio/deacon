@@ -105,6 +105,7 @@ fn test_port_event_generation_with_attributes() {
         env: HashMap::new(),
         labels: HashMap::new(),
         mounts: vec![],
+        user: None,
     };
 
     // Process container ports without emitting events (for testing)
@@ -228,6 +229,7 @@ fn test_port_attribute_fallback_behavior() {
         env: HashMap::new(),
         labels: HashMap::new(),
         mounts: vec![],
+        user: None,
     };
 
     let events =
@@ -267,6 +269,7 @@ fn test_exposed_ports_without_mappings() {
         env: HashMap::new(),
         labels: HashMap::new(),
         mounts: vec![],
+        user: None,
     };
 
     let events =
@@ -325,6 +328,7 @@ fn test_port_event_redaction() {
         env: HashMap::new(),
         labels: HashMap::new(),
         mounts: vec![],
+        user: None,
     };
 
     let mut port_attrs = HashMap::new();

@@ -1,0 +1,110 @@
+[01:42:13] try-php: ref rc rc=0 (0s)
+[01:42:13] try-php: deacon rc rc=0 (0s)
+[01:42:27] try-php: deacon up rc=0 (14s)
+[01:42:28] try-php: deacon exec rc=0 (1s)
+[01:42:29] try-php: deacon exec_env rc=0 (1s)
+[01:42:59] try-php: deacon down rc=0 (30s)
+[01:43:06] try-php: ref up rc=0 (7s)
+[01:43:07] try-php: ref exec rc=0 (1s)
+[01:43:07] try-php: ref exec_env rc=0 (0s)
+[01:43:09] try-php: deacon_warm up rc=0 (2s)
+[01:43:10] try-php: deacon_warm exec rc=0 (1s)
+[01:43:40] try-php: deacon_warm down rc=0 (30s)
+[01:43:40] try-php: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon_warm up       exit=0
+deacon_warm exec     exit=0
+deacon_warm down     exit=0
+deacon_warm whoami: vscode
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .containerId
+      ref:    "6739a859e6c4cd1c3b33c10e881c856737464f4675010a5a1c64d5f76cce171c"
+      deacon: "350c8b1d338a82e3e34c641603ad8a63e43934182605b0baa5f1cb32b8a65d04"
+   .remoteUser
+      ref:    "vscode"
+      deacon: "root"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: DIFFERENT
+   ref:
+      vscode
+      1000
+      /workspaces/try-php
+      PHP 8.5.13 (cli) (built: Nov 19 2026 14:29:52) (NTS)
+
+   deacon:
+      root
+      0
+      /workspaces/try-php
+      PHP 8.5.13 (cli) (built: Nov 19 2026 14:29:52) (NTS)
+
+== exec env: 10 diff(s)
+   .HOME
+      ref:    "/home/vscode"
+      deacon: "/root"
+   .NVM_CD_FLAGS
+      ref:    ""
+      deacon: "-q"
+   .PATH
+      ref:    "/usr/local/share/nvm/current/bin:/usr/local/share/nvm/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.local/bin"
+      deacon: "/usr/local/share/nvm/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin"
+   .PROMPT_DIRTRIM
+      ref:    "4"
+      deacon: "<absent>"
+   .USER
+      ref:    "vscode"
+      deacon: "root"
+   .LESS
+      ref:    "<absent>"
+      deacon: "-R"
+   .LOGNAME
+      ref:    "<absent>"
+      deacon: "root"
+   .LSCOLORS
+      ref:    "<absent>"
+      deacon: "Gxfxcxdxbxegedabagacad"
+   .PAGER
+      ref:    "<absent>"
+      deacon: "less"
+   .ZSH
+      ref:    "<absent>"
+      deacon: "/root/.oh-my-zsh"
+== container inspect (subset): 8 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "61fa6e70"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "PHP"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "PHP"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "18814dc1"
+   .metadata
+      ref:    [{"id": "ghcr.io/devcontainers/features/common-utils:2"}, {"id": "./local-features/apache-config"}, {"id": "ghcr.io/devcontainers/features/git:1", "customizations": {"vscode": {"settings": {"github.copilot.chat.codeGeneration.instructions": [{"text": "This dev container includes an up-to-date versio
+      deacon: [{"customizations": {"vscode": {"settings": {}, "extensions": ["streetsidesoftware.code-spell-checker"]}}, "portsAttributes": {"8000": {"label": "Hello Remote World", "onAutoForward": "notify"}}}]
+   .ImageName
+      ref:    "vsc-try-php-cbbf350fe15cfcb706865e39f7e0cbbf8e27afb429deb4dc21d708d630b27286-uid"
+      deacon: "mcr.microsoft.com/devcontainers/php:4-8.5-trixie"
+removed vsc-try-php-cbbf350fe15cfcb706865e39f7e0cbbf8e27afb429deb4dc21d708d630b27286-uid:latest
+removed mcr.microsoft.com/devcontainers/php:4-8.5-trixie
+--- remaining since baseline:
+/dev/vda        252G   31G   39G  45% /

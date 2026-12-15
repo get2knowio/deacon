@@ -1,0 +1,68 @@
+[01:53:15] discourse: ref rc rc=0 (0s)
+[01:53:15] discourse: deacon rc rc=0 (0s)
+[01:53:18] discourse: deacon up rc=0 (3s)
+[01:53:18] discourse: deacon exec rc=0 (0s)
+[01:53:19] discourse: deacon exec_env rc=0 (1s)
+[01:53:20] discourse: deacon down rc=0 (1s)
+[01:53:45] discourse: ref up rc=0 (25s)
+[01:53:46] discourse: ref exec rc=0 (1s)
+[01:53:46] discourse: ref exec_env rc=0 (0s)
+[01:53:47] discourse: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+== read-configuration: IDENTICAL
+== up result: 2 diff(s)
+   .containerId
+      ref:    "ba0d726cc4fb33da971569855d3c0cd0e6ebce82b0bba674521e8f2757757016"
+      deacon: "13dfca69d22e84d72aab1b205384b1270873e7d3bc24427baf22af0e32956743"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: 1 diff(s)
+   .PATH
+      ref:    "/home/discourse/.local/share/gem/ruby/4.0.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      deacon: "/home/discourse/.local/share/gem/ruby/4.0.0/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games"
+== container inspect (subset): 7 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "52777192"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "Discourse"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "Discourse"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "24b873f2"
+   .ImageName
+      ref:    "vsc-discourse-079cd046950661f2541bd2a28cff011581dd23b8e7a777242d6fc41bac4296b4-uid"
+      deacon: "docker.io/discourse/discourse_dev:release"
+removed vsc-discourse-079cd046950661f2541bd2a28cff011581dd23b8e7a777242d6fc41bac4296b4-uid:latest
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:4fd8f66f433ac65bff5a36d614786c8d6aa811a5adf1532bec810a999ce1c781 discourse/discourse_dev:release
+sha256:4fd8f66f433ac65bff5a36d614786c8d6aa811a5adf1532bec810a999ce1c781 mirror.gcr.io/discourse/discourse_dev:release
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:cd275c65a4b27a7790de915909be221d585fe645cf976cb1113b1ea9f62610d3 mcr.microsoft.com/devcontainers/javascript-node:5-22
+/dev/vda        252G   52G   18G  75% /

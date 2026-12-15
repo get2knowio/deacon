@@ -658,6 +658,7 @@ fn test_up_success_with_new_fields_serialization() {
         ]),
         configuration: None,
         merged_configuration: None,
+        oci_auth_diagnostics: Default::default(),
         injected_ca_subjects: None,
     };
 
@@ -714,6 +715,7 @@ fn test_up_success_with_none_fields_serialization() {
         external_volumes_preserved: None,
         configuration: None,
         merged_configuration: None,
+        oci_auth_diagnostics: Default::default(),
         injected_ca_subjects: None,
     };
 

@@ -1,0 +1,108 @@
+[01:32:30] try-node: ref rc rc=0 (0s)
+[01:32:30] try-node: deacon rc rc=0 (0s)
+[01:32:33] try-node: ref up rc=1 (2s)
+[01:32:34] try-node: ref exec rc=0 (1s)
+[01:32:34] try-node: ref exec_env rc=0 (0s)
+[01:33:47] try-node: deacon up rc=1 (73s)
+[01:33:47] try-node: deacon exec rc=0 (0s)
+[01:33:48] try-node: deacon exec_env rc=0 (1s)
+[01:33:48] try-node: deacon down rc=0 (0s)
+[01:33:49] try-node: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon_warm up       exit=0
+deacon_warm exec     exit=0
+deacon_warm down     exit=0
+deacon_warm exec stdout: node
+== read-configuration: IDENTICAL
+== up result: 4 diff(s)
+   .message
+      ref:    "Command failed: /bin/sh -c npm install"
+      deacon: "Lifecycle error: Lifecycle command failed (source: config) in phase postCreate with exit code 1: npm install"
+   .description
+      ref:    "postCreateCommand from devcontainer.json failed."
+      deacon: "Lifecycle(\"Lifecycle command failed (source: config) in phase postCreate with exit code 1: npm install\")"
+   .containerId
+      ref:    "e86ef4d09e704ea687359925511a30cdc06577ba2719c313d6b8cb105eb266a1"
+      deacon: "<absent>"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: DIFFERENT
+   ref:
+      node
+      1000
+      /workspaces/try-node
+      v26.13.1
+      node_modules-absent
+
+   deacon:
+      root
+      0
+      /workspaces/try-node
+      v26.13.1
+      node_modules-absent
+
+== exec env: 10 diff(s)
+   .HOME
+      ref:    "/home/node"
+      deacon: "/root"
+   .NVM_CD_FLAGS
+      ref:    ""
+      deacon: "-q"
+   .PATH
+      ref:    "/usr/local/share/nvm/current/bin:/usr/local/share/npm-global/bin:/usr/local/share/nvm/current/bin:/usr/local/share/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/node/.local/bin"
+      deacon: "/usr/local/share/nvm/current/bin:/usr/local/share/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin"
+   .PROMPT_DIRTRIM
+      ref:    "4"
+      deacon: "<absent>"
+   .USER
+      ref:    "node"
+      deacon: "root"
+   .LESS
+      ref:    "<absent>"
+      deacon: "-R"
+   .LOGNAME
+      ref:    "<absent>"
+      deacon: "root"
+   .LSCOLORS
+      ref:    "<absent>"
+      deacon: "Gxfxcxdxbxegedabagacad"
+   .PAGER
+      ref:    "<absent>"
+      deacon: "less"
+   .ZSH
+      ref:    "<absent>"
+      deacon: "/root/.oh-my-zsh"
+== container inspect (subset): 8 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "004ef1e9"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "Node.js"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "Node.js"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "c9648fc8"
+   .metadata
+      ref:    [{"id": "ghcr.io/devcontainers/features/common-utils:2"}, {"id": "ghcr.io/devcontainers/features/git:1", "customizations": {"vscode": {"settings": {"github.copilot.chat.codeGeneration.instructions": [{"text": "This dev container includes an up-to-date version of Git, built from source as needed, pre
+      deacon: [{"postCreateCommand": "npm install", "customizations": {"vscode": {"settings": {}, "extensions": ["streetsidesoftware.code-spell-checker"]}}, "portsAttributes": {"3000": {"label": "Hello Remote World", "onAutoForward": "notify"}}}]
+   .ImageName
+      ref:    "vsc-try-node-58a26cbdcb12aba57e2e07b8abe44d83b9885e1adce5246d13e8841589957419-uid"
+      deacon: "mcr.microsoft.com/devcontainers/javascript-node:5-26-trixie"

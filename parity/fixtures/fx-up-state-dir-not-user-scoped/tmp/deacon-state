@@ -1,0 +1,1 @@
+A regular file where deacon expects its state DIRECTORY: a stand-in for a $TMPDIR/deacon-state that another user owns.
