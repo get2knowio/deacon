@@ -356,6 +356,14 @@ pub enum StateError {
     /// Could not resolve the host user-data folder that roots lifecycle markers
     #[error("Could not resolve user-data folder for lifecycle markers: {message}")]
     UserDataFolder { message: String },
+
+    /// The per-user state directory exists but is not safe to use: a symlink,
+    /// not a directory, owned by another user, or writable by other users (#841)
+    #[error(
+        "Refusing to use state directory {path}: {reason}. deacon keeps per-user workspace state \
+         there; remove it, or set TMPDIR to a directory you own, and retry"
+    )]
+    UnsafeStateDir { path: PathBuf, reason: String },
 }
 
 /// Output / stdout-stderr separation errors

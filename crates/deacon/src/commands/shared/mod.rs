@@ -39,6 +39,7 @@ pub mod container_metadata;
 pub(crate) mod container_substitution;
 pub(crate) mod disallowed_features;
 pub mod env_user;
+pub mod etc_profile;
 pub mod feature_resolver;
 pub mod host_ca;
 pub mod identity;

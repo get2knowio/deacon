@@ -873,6 +873,17 @@ pub(crate) async fn execute_container_up(
         .await?;
     }
 
+    // Patch `/etc/profile` once per container so the probe's login shell keeps the
+    // container's PATH instead of the distribution's default (#844) — the reference's
+    // `patchEtcProfile`, at the same point: after the container is up, before the probe
+    // and before any lifecycle hook. Marker-guarded, so a reattach is a no-op.
+    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+        runtime,
+        &container_result.container_id,
+        args.container_system_data_folder.as_deref(),
+    )
+    .await;
+
     let config_user = config
         .remote_user
         .clone()
