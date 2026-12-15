@@ -1,0 +1,115 @@
+[01:40:58] try-python: ref rc rc=0 (0s)
+[01:40:58] try-python: deacon rc rc=0 (0s)
+[01:41:17] try-python: deacon up rc=1 (19s)
+[01:41:18] try-python: deacon exec rc=0 (1s)
+[01:41:19] try-python: deacon exec_env rc=0 (1s)
+[01:41:19] try-python: deacon down rc=0 (0s)
+[01:41:34] try-python: ref up rc=1 (15s)
+[01:41:34] try-python: ref exec rc=0 (0s)
+[01:41:35] try-python: ref exec_env rc=0 (1s)
+[01:41:37] try-python: deacon_warm up rc=0 (2s)
+[01:41:37] try-python: deacon_warm exec rc=0 (0s)
+[01:41:38] try-python: deacon_warm down rc=0 (1s)
+[01:41:38] try-python: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon_warm up       exit=0
+deacon_warm exec     exit=0
+deacon_warm down     exit=0
+deacon_warm whoami: vscode
+== read-configuration: IDENTICAL
+== up result: 4 diff(s)
+   .message
+      ref:    "Command failed: /bin/sh -c pip3 install -r requirements.txt"
+      deacon: "Lifecycle error: Lifecycle command failed (source: config) in phase postCreate with exit code 1: pip3 install -r requirements.txt"
+   .description
+      ref:    "postCreateCommand from devcontainer.json failed."
+      deacon: "Lifecycle(\"Lifecycle command failed (source: config) in phase postCreate with exit code 1: pip3 install -r requirements.txt\")"
+   .containerId
+      ref:    "b0083b7a3c17cbc1acabcc1d324462a2e19a8b75aa652c4377d8ec6164cfdc4c"
+      deacon: "<absent>"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: DIFFERENT
+   ref:
+      vscode
+      1000
+      /workspaces/try-python
+      Python 3.14.10
+      flask-absent
+
+   deacon:
+      root
+      0
+      /workspaces/try-python
+      Python 3.14.10
+      flask-absent
+
+== exec env: 10 diff(s)
+   .HOME
+      ref:    "/home/vscode"
+      deacon: "/root"
+   .NVM_CD_FLAGS
+      ref:    ""
+      deacon: "-q"
+   .PATH
+      ref:    "/usr/local/python/current/bin:/usr/local/py-utils/bin:/usr/local/jupyter:/usr/local/share/nvm/current/bin:/usr/local/bin:/usr/local/python/current/bin:/usr/local/py-utils/bin:/usr/local/jupyter:/usr/local/share/nvm/current/bin:/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
+      deacon: "/usr/local/python/current/bin:/usr/local/py-utils/bin:/usr/local/jupyter:/usr/local/share/nvm/current/bin:/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin"
+   .PROMPT_DIRTRIM
+      ref:    "4"
+      deacon: "<absent>"
+   .USER
+      ref:    "vscode"
+      deacon: "root"
+   .LESS
+      ref:    "<absent>"
+      deacon: "-R"
+   .LOGNAME
+      ref:    "<absent>"
+      deacon: "root"
+   .LSCOLORS
+      ref:    "<absent>"
+      deacon: "Gxfxcxdxbxegedabagacad"
+   .PAGER
+      ref:    "<absent>"
+      deacon: "less"
+   .ZSH
+      ref:    "<absent>"
+      deacon: "/root/.oh-my-zsh"
+== container inspect (subset): 8 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "bfc5f64c"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "Python 3"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "Python 3"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "bae097e2"
+   .metadata
+      ref:    [{"id": "ghcr.io/devcontainers/features/common-utils:2"}, {"id": "ghcr.io/devcontainers/features/git:1", "customizations": {"vscode": {"settings": {"github.copilot.chat.codeGeneration.instructions": [{"text": "This dev container includes an up-to-date version of Git, built from source as needed, pre
+      deacon: [{"postCreateCommand": "pip3 install -r requirements.txt", "customizations": {"vscode": {"settings": {}, "extensions": ["streetsidesoftware.code-spell-checker"]}}, "portsAttributes": {"9000": {"label": "Hello Remote World", "onAutoForward": "notify"}}}]
+   .ImageName
+      ref:    "vsc-try-python-c9485ce3d62efbecf6348167de36a88205718e35c4671d692a2d5f9310500131-uid"
+      deacon: "mcr.microsoft.com/devcontainers/python:3-3.14-trixie"
+removed vsc-try-python-c9485ce3d62efbecf6348167de36a88205718e35c4671d692a2d5f9310500131-uid:latest
+removed mcr.microsoft.com/devcontainers/python:3-3.14-trixie
+--- remaining since baseline:
+/dev/vda        252G   23G   46G  34% /

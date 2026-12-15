@@ -1,0 +1,99 @@
+[01:48:02] jsnode-pg: ref rc rc=0 (0s)
+[01:48:02] jsnode-pg: deacon rc rc=0 (0s)
+[01:48:16] jsnode-pg: deacon up rc=0 (14s)
+[01:48:16] jsnode-pg: deacon exec rc=0 (0s)
+[01:48:17] jsnode-pg: deacon exec_env rc=0 (1s)
+[01:48:28] jsnode-pg: deacon down rc=0 (11s)
+[01:48:36] jsnode-pg: ref up rc=0 (8s)
+[01:48:37] jsnode-pg: ref exec rc=0 (1s)
+[01:48:37] jsnode-pg: ref exec_env rc=0 (0s)
+[01:48:48] jsnode-pg: deacon build rc=0 (0s)
+[01:48:49] jsnode-pg: ref build rc=0 (1s)
+[01:48:49] jsnode-pg: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+ref    build    exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon build    exit=0
+== read-configuration: IDENTICAL
+== up result: 4 diff(s)
+   .containerId
+      ref:    "578a527cdd6838d90c394587ace1e44d27400410079742a3726b0d98e8dc5849"
+      deacon: "9bcc11e9c42c"
+   .composeProjectName
+      ref:    "jsnode-pg_devcontainer"
+      deacon: "deacon_jsnode-pg_27ef5c56_b7e7bd8e"
+   .remoteUser
+      ref:    "node"
+      deacon: "root"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: 1 diff(s)
+   .PATH
+      ref:    "/usr/local/share/nvm/current/bin:/usr/local/share/npm-global/bin:/usr/local/share/nvm/current/bin:/usr/local/share/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/node/.local/bin"
+      deacon: "/usr/local/share/nvm/current/bin:/usr/local/share/npm-global/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games:/home/node/.local/bin"
+== container inspect (subset): 8 diff(s)
+   .Entrypoint
+      ref:    ["/bin/sh", "-c", "echo Container started\n trap \"exit 0\" 15\n \n exec \"$@\"\n while sleep 1 & wait $!; do :; done", "-", "docker-entrypoint.sh"]
+      deacon: ["/bin/sh", "-c", "trap \"exit 0\" TERM INT; exec \"$@\"; (sleep infinity || tail -f /dev/null) & wait $!", "-"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "b7e7bd8e"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "Node.js & PostgreSQL"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "Node.js & PostgreSQL"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "27ef5c56"
+   .NetworkMode
+      ref:    "jsnode-pg_devcontainer_app-network"
+      deacon: "deacon_jsnode-pg_27ef5c56_b7e7bd8e_app-network"
+   .ImageName
+      ref:    "vsc-jsnode-pg-82762658a30b1104de924379c8278090fbe9490e9da0a94743b8ab75d3e99aaa-uid"
+      deacon: "deacon_jsnode-pg_27ef5c56_b7e7bd8e-app"
+== build image (subset): 1 diff(s)
+   .Labels.com.docker.compose.project
+      ref:    "jsnode-pg_devcontainer"
+      deacon: "deacon_jsnode-pg_27ef5c56_b7e7bd8e"
+== build result: 4 diff(s)
+   .outcome
+      ref:    "success"
+      deacon: "<absent>"
+   .imageName
+      ref:    ["g09-ref-jsnode-pg:latest"]
+      deacon: "<absent>"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+   .__unparsed__
+      ref:    "<absent>"
+      deacon: "iners/features/node:2\",\"customizations\":{\"vscode\":{\"extensions\":[\"dbaeumer.vscode-eslint\"],\"settings\":{\"github.copilot.chat.codeGeneration.instructions\":[{\"text\":\"This dev container includes `node`, `npm` and `eslint` pre-installed and available on the `PATH` for Node.js and JavaScr
+removed vsc-jsnode-pg-82762658a30b1104de924379c8278090fbe9490e9da0a94743b8ab75d3e99aaa-uid:latest
+removed g09-ref-jsnode-pg:latest
+removed g09-deacon-jsnode-pg:latest
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:7ba85531591f7c65388cb0ec27727077b73c1b10831664b42a48d41eb6d2417d jsnode-pg_devcontainer-app:latest
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:d714bb5f4f6cc21dda3e69128b87faa6d67dbf90f5e08b56060217594cfdf021 deacon_jsnode-pg_27ef5c56_b7e7bd8e-app:latest
+/dev/vda        252G   44G   26G  63% /
