@@ -76,6 +76,23 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **`up` patches the container's `/etc/profile` once, the way the reference
+  does, and `exec` no longer reconstructs `PATH`**
+  ([#844](https://github.com/get2knowio/deacon/issues/844)). Debian's
+  `/etc/profile` assigns `PATH` for a non-root user, so the user-env probe's
+  login shell dropped the container's `PATH`; deacon used to rebuild it
+  afterwards (#370) and lost `/usr/local/sbin`, `/usr/sbin` and `/sbin` on the
+  way. `up` (and `set-up`) now rewrite each literal `PATH=` assignment to
+  `PATH=${PATH:-…}` as root, before the probe, guarded by
+  `{container_system_data_folder}/.patchEtcProfileMarker` (default
+  `/var/devcontainer/`), so the probe reports the container's own `PATH`.
+  `set-up`'s former `/etc/profile` block (which re-exported `PATH` from
+  `/etc/environment`) is replaced by the same edit. A Feature's
+  `/etc/profile.d` entry now lands ahead of an image `ENV PATH` entry, as on
+  the reference. A container created by an earlier deacon is patched on its
+  next `up`; until then `exec` reports the login shell's `PATH` unaltered, as
+  the reference does for a container it has not set up.
+
 - **Breaking: `--override-config` now REPLACES the base config** instead of
   deep-merging a fragment onto it, matching the reference devcontainer CLI
   (`readDocument(overrideConfigFile ?? configFile)`) and fixing the spec-parity

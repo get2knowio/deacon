@@ -1084,6 +1084,15 @@ async fn execute_compose_lifecycle(
     // single-container `up`, `exec` and `run-user-commands` use (CLAUDE.md
     // principle 6): probe → config `remoteEnv` → CLI `--remote-env`, with
     // `remoteUser` (else `containerUser`) as the exec user (#448).
+    // The reference's one-time `/etc/profile` patch (#844), before the probe and the
+    // hooks, exactly as on the single-container path.
+    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+        runtime,
+        container_id,
+        args.container_system_data_folder.as_deref(),
+    )
+    .await;
+
     let env_user = crate::commands::shared::resolve_env_and_user(
         runtime,
         container_id,
