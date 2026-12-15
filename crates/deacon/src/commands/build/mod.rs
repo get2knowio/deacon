@@ -1989,7 +1989,9 @@ async fn execute_compose_build(
     // Features are declared on this path, so the entries are the base image's own
     // plus the config pick.
     let docker = cli;
-    let base_image = resolve_compose_base_image(&plan, &project, config_path).await;
+    let base_image =
+        resolve_compose_base_image(cli, &plan, &project, config_path, args.platform.as_deref())
+            .await?;
     let metadata_label = compose_metadata_label(docker, base_image.as_deref(), raw_config).await;
 
     // A service with no `build:` builds nothing, so there is nothing for the label
@@ -2118,13 +2120,19 @@ async fn execute_compose_build(
 /// the Dockerfile cannot be read or names no resolvable base — the label is then
 /// built from the configuration alone, which is strictly better than failing a
 /// build over a diagnostic detail.
+///
+/// The one error is an engine that cannot report its platform: a `FROM
+/// base-${TARGETARCH}` cannot be resolved without it (#812), and resolving it
+/// anyway would name a stage that does not exist.
 async fn resolve_compose_base_image(
+    cli: &deacon_core::docker::CliRuntime,
     plan: &deacon_core::compose::ServiceBuildPlan,
     project: &deacon_core::compose::ComposeProject,
     config_path: &Path,
-) -> Option<String> {
+    target_platform: Option<&str>,
+) -> Result<Option<String>> {
     let Some(build) = &plan.build else {
-        return plan.image.clone();
+        return Ok(plan.image.clone());
     };
 
     // Compose resolves `build.context` and `build.dockerfile` relative to the
@@ -2151,11 +2159,20 @@ async fn resolve_compose_base_image(
     };
 
     match tokio::fs::read_to_string(&dockerfile_path).await {
-        Ok(content) => deacon_core::dockerfile_utils::resolve_base_image(
-            &content,
-            &HashMap::new(),
-            build.target.as_deref(),
-        ),
+        Ok(content) => {
+            let global_buildx_args =
+                deacon_core::build_platform::resolve_global_buildx_args(cli, target_platform)
+                    .await
+                    .context(
+                        "Failed to resolve the build platform for the Compose service's FROM",
+                    )?;
+            Ok(deacon_core::dockerfile_utils::resolve_base_image(
+                &content,
+                &HashMap::new(),
+                build.target.as_deref(),
+                &global_buildx_args,
+            ))
+        }
         Err(e) => {
             debug!(
                 "Could not read '{}' to resolve the Compose service's base image ({}); \
@@ -2163,7 +2180,7 @@ async fn resolve_compose_base_image(
                 dockerfile_path.display(),
                 e
             );
-            None
+            Ok(None)
         }
     }
 }
@@ -2511,12 +2528,28 @@ async fn execute_single_container_build(
     // defaults to. For an image-reference configuration it is the reference
     // itself; for a Dockerfile it is whatever its target stage ultimately
     // `FROM`s, which is exactly what the reference resolves (`findBaseImage`).
+    //
+    // BuildKit's platform args (`TARGETARCH` & co.) take part in both that and
+    // the `USER` lookup below, so a `FROM base-${TARGETARCH}` names its stage
+    // (#812). Read once from the engine, with `--platform` as the target; an
+    // image-reference configuration resolves nothing and reads nothing.
+    let global_buildx_args = match &config.image {
+        Some(_) => HashMap::new(),
+        None => {
+            deacon_core::build_platform::resolve_global_buildx_args(cli, args.platform.as_deref())
+                .await
+                .context(
+                    "Failed to resolve the build platform for the Dockerfile's FROM and USER",
+                )?
+        }
+    };
     let base_image_ref = match &config.image {
         Some(image) => Some(image.clone()),
         None => resolve_base_image(
             &base_content,
             &effective.build_args,
             effective.target.as_deref(),
+            &global_buildx_args,
         ),
     };
 
@@ -2571,6 +2604,7 @@ async fn execute_single_container_build(
             &base_content,
             &effective.build_args,
             &base_image_env,
+            &global_buildx_args,
             effective.target.as_deref(),
         );
         let feature_install_env = match &base_image_ref {

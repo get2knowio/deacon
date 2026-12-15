@@ -7,7 +7,7 @@
 //! Implementation: specs/001-read-config-parity/spec.md
 
 use crate::commands::shared::build_resolution::{
-    resolve_devcontainer_build_config, resolve_dockerfile_base_image,
+    resolve_devcontainer_build_config, resolve_dockerfile_base_image_on_engine,
 };
 use crate::commands::shared::workspace::resolve_workspace_folder;
 use crate::commands::shared::{ConfigLoadArgs, TerminalDimensions, load_config};
@@ -2297,11 +2297,15 @@ pub async fn execute_read_configuration(
                         // Dockerfile-based (`build.dockerfile` / legacy `dockerFile`).
                         match resolve_devcontainer_build_config(&config, cfg_path) {
                             Ok(Some(rb)) => match std::fs::read_to_string(&rb.dockerfile_path) {
-                                Ok(content) => resolve_dockerfile_base_image(
-                                    &content,
-                                    &rb.build_args,
-                                    rb.target.as_deref(),
-                                ),
+                                Ok(content) => {
+                                    resolve_dockerfile_base_image_on_engine(
+                                        &docker,
+                                        &content,
+                                        &rb.build_args,
+                                        rb.target.as_deref(),
+                                    )
+                                    .await
+                                }
                                 Err(_) => None,
                             },
                             _ => None,

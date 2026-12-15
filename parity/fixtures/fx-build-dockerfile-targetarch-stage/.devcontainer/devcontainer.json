@@ -1,0 +1,5 @@
+{
+	"name": "ParityBuildTargetArchStage",
+	"build": { "dockerfile": "Dockerfile" },
+	"features": { "./features/marker": {} }
+}

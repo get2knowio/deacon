@@ -1535,6 +1535,7 @@ async fn build_compose_service_with_features(
             None
         },
         build_options.is_some_and(|o| o.omit_syntax_directive),
+        build_options.and_then(|o| o.platform.as_deref()),
     )
     .await
     .with_context(|| {

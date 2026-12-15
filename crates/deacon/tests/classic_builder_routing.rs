@@ -47,6 +47,11 @@ for a in "$@"; do
   [ "$prev" = "-f" ] && [ "$a" = "-" ] && stdin_override=1
   prev="$a"
 done
+case "$*" in
+  # The engine-platform probe `FROM`/`USER` resolution makes (#812).
+  "version --format {{{{.Server.Os}}}}/{{{{.Server.Arch}}}}"|"info --format {{{{.Host.OS}}}}/{{{{.Host.Arch}}}}")
+    echo 'linux/amd64'; exit 0 ;;
+esac
 case "$1" in
   buildx)
     if [ "$2" = version ] && [ {buildx_rc} -eq 0 ]; then

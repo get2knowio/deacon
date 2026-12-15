@@ -683,6 +683,9 @@ pub(crate) struct DockerfileFeatureBuild {
 /// (`base_stage_for_features` / `ensure_dockerfile_has_final_stage_name`), and
 /// `declared_build_args` are the `ARG` values the build will really pass, so a
 /// `FROM $ARG` or `USER $ARG` resolves against them rather than against a guess.
+/// `target_platform` is the build's `--platform`, when it has one: with the
+/// engine's own platform it sets BuildKit's `TARGETARCH` & co., which a
+/// `FROM base-${TARGETARCH}` needs to name a stage at all (#812).
 #[allow(clippy::too_many_arguments)]
 #[instrument(
     skip(config, identity, base_dockerfile_content, declared_build_args),
@@ -708,6 +711,7 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     control_manifest: Option<&ControlManifestSource>,
     content_image_builder: Option<&deacon_core::docker::CliDocker>,
     omit_syntax_directive: bool,
+    target_platform: Option<&str>,
 ) -> Result<DockerfileFeatureBuild> {
     info!(
         "Preparing feature layer on top of user-authored Dockerfile (stage={})",
@@ -729,10 +733,15 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     // Dockerfile derives from, resolved from the document itself — the
     // reference's `findBaseImage`. Resolved up front because its environment
     // also participates in `USER ${NAME}` resolution just below (#686).
+    let global_buildx_args =
+        deacon_core::build_platform::resolve_global_buildx_args(cli, target_platform)
+            .await
+            .context("Failed to resolve the build platform for the Dockerfile's FROM and USER")?;
     let base_image_ref = deacon_core::dockerfile_utils::resolve_base_image(
         base_dockerfile_content,
         declared_build_args,
         target,
+        &global_buildx_args,
     );
     let base_image_env = match &base_image_ref {
         Some(image) => match cli.ensure_image_available(image).await {
@@ -759,6 +768,7 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         base_dockerfile_content,
         declared_build_args,
         &base_image_env,
+        &global_buildx_args,
         target,
     );
     let feature_install_env = FeatureInstallEnv::resolve(
@@ -924,6 +934,7 @@ pub(crate) async fn build_image_with_features_from_dockerfile(
         // The classic builder has no build contexts: stage the content as an image.
         classic_option_args.is_some().then_some(cli),
         build_options.is_some_and(|o| o.omit_syntax_directive),
+        build_options.and_then(|o| o.platform.as_deref()),
     )
     .await?;
     let DockerfileFeatureBuild {
