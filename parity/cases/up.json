@@ -6038,6 +6038,62 @@
         "tempdir": true
       },
       "notes": "RED ON PURPOSE (open nonconformance, G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). deacon keeps its workspace-to-container state under ONE fixed path for every user of a host, `std::env::temp_dir().join(\"deacon-state\")` (`crates/core/src/state.rs`), created with default permissions. Once any other account has created it — a teammate on a shared box, or the same developer having run `sudo deacon` once — every later `deacon up` by a different user fails. MEASURED 2026-12-15 (deacon `e47d62d`, oracle 0.92.0) on `microsoft/vscode-remote-try-node`: `/tmp/deacon-state` owned by root 0755, `up` run as uid 1000 created and started the container, then failed with `State cache error: ... Failed to write cache file` and exit 1, leaving the container running. The reference keeps its own temp state under a per-user directory (`$TMPDIR/devcontainercli-<user>`), so the same sequence succeeds there. A parity run is uid 0 in CI, where an ownership refusal cannot be staged, so this case stands the shared directory in with a regular FILE at `$TMPDIR/deacon-state`, reached through the operation `env` channel (`TMPDIR=${WORKSPACE}/tmp`, honored by both CLIs). That fails deacon EARLIER than the real refusal (creating `state/` under it, before the container exists) but on the same unscoped path; the reference writes `tmp/devcontainercli-<user>/` beside the file and exits 0. MEASURED on this fixture: deacon exit 1 `Failed to create cache directory ... Not a directory`, reference exit 0. Asserts the FIXED behavior (`up` succeeds) so it turns green on the fix — a per-user or user-configurable state location — not on an edit."
+    },
+    {
+      "id": "case-up-compose-result-reports-effective-user",
+      "behaviors": [
+        "bhv-up-compose-result-reports-effective-user"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-build-metadata-user"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success",
+              "remoteUser": "metauser"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"containerId\"\\s*:\\s*\"[0-9a-f]{64}\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#842. A Compose `up` reported `remoteUser` from the configuration's own `remoteUser`/`containerUser`, else `root`, ignoring the service image's `devcontainer.metadata` — and its `containerId` was the 12-character short id. The fixture's `remoteUser` lives ONLY in the label of an image Compose builds during `up` (`build:` from stock `alpine:3.19`), so the reported user can only be right if the metadata was read.\n\nMEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference reports `\"remoteUser\": \"metauser\"` and a 64-character `containerId`; deacon before the fix reported `root` and a 12-character id. That agreement is why this is a `spec-expectation`: it runs on the gating Docker lane rather than the nightly.\n\n`containerId` is asserted by SHAPE through `chan-stdout` — the value differs per run and per side, so no comparison can pin it, but its length can."
     }
   ]
 }

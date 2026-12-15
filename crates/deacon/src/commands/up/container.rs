@@ -993,17 +993,17 @@ pub(crate) async fn execute_container_up(
 
     info!("Traditional container up completed successfully");
 
-    // Collect container information for JSON output
-    let remote_user = env_user_resolution
-        .effective_user
-        .clone()
-        .or_else(|| {
-            config
-                .remote_user
-                .clone()
-                .or_else(|| config.container_user.clone())
-        })
-        .unwrap_or_else(|| "root".to_string());
+    // Collect container information for JSON output. The same rule as the
+    // Compose path, from one helper (#842).
+    let remote_user = super::helpers::reported_remote_user(
+        runtime,
+        &container_result.container_id,
+        env_user_resolution
+            .effective_user
+            .as_deref()
+            .or(config_user.as_deref()),
+    )
+    .await;
 
     // Spec default for the container workspace folder is
     // `/workspaces/${localWorkspaceFolderBasename}` (not a bare `/workspaces`).

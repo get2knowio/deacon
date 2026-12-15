@@ -3401,6 +3401,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3452,6 +3453,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3510,6 +3512,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3625,6 +3628,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3705,6 +3709,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3776,6 +3781,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4011,6 +4017,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4081,6 +4088,7 @@ API_KEY=another-secret
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =

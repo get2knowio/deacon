@@ -7,7 +7,7 @@
 //! - `extract_feature_metadata_from_config` - Extract feature metadata from config
 //! - `extract_feature_metadata_from_resolved` - Extract feature metadata from resolved features
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use deacon_core::config::DevContainerConfig;
 use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::FeatureInstallEnv;
@@ -321,6 +321,37 @@ pub(crate) async fn merge_image_metadata_after_image_ready(
 
     Ok(apply_metadata_label(
         &format!("Image '{}'", image_ref),
+        info.labels.get("devcontainer.metadata"),
+        user_config,
+    ))
+}
+
+/// Fold the `devcontainer.metadata` label a CREATED container carries into
+/// `user_config`, at lower precedence than the user's configuration (#842).
+///
+/// For a Compose `build:` service that declares no Features, the image the
+/// service runs does not exist until `docker compose up` has built it, so
+/// [`merge_image_metadata_after_image_ready`] has nothing to read beforehand.
+/// The container inherits its image's labels, and the reference reads the
+/// metadata from the container at exactly this point (`getContainerProperties`
+/// after `startContainer`). Only call this where nothing was merged before the
+/// container was created: a label deacon stamped already includes the
+/// configuration's own entry, and folding it again would repeat every
+/// concatenated field.
+pub(crate) async fn merge_container_metadata(
+    docker: &(impl Docker + ?Sized),
+    container_id: &str,
+    user_config: DevContainerConfig,
+) -> Result<DevContainerConfig> {
+    let info = docker
+        .inspect_container(container_id)
+        .await
+        .with_context(|| format!("Failed to inspect container '{container_id}' for its metadata"))?
+        .ok_or_else(|| {
+            anyhow::anyhow!("Container '{container_id}' disappeared before its metadata was read")
+        })?;
+    Ok(apply_metadata_label(
+        &format!("Container '{}'", container_id),
         info.labels.get("devcontainer.metadata"),
         user_config,
     ))

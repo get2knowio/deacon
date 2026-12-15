@@ -319,7 +319,7 @@ pub(crate) async fn execute_compose_up(
             Ok(true) => {
                 debug!("Compose project {} is already running", project.name);
                 // Get the primary container ID for potential exec operations
-                let container_id = compose_manager
+                let short_id = compose_manager
                     .get_primary_container_id(&project)
                     .await?
                     .ok_or_else(|| {
@@ -327,6 +327,8 @@ pub(crate) async fn execute_compose_up(
                             "Failed to get primary container ID for running compose project"
                         )
                     })?;
+                // `compose ps` reports the short id; the document names the full one (#842).
+                let container_id = super::helpers::full_container_id(runtime, &short_id).await?;
                 debug!("Primary service container ID: {}", container_id);
 
                 // #371: this project is the workspace's live generation, so any
@@ -346,12 +348,26 @@ pub(crate) async fn execute_compose_up(
                 )
                 .await;
 
-                // Return container info for already-running project
-                let remote_user = config
-                    .remote_user
-                    .clone()
-                    .or_else(|| config.container_user.clone())
-                    .unwrap_or_else(|| "root".to_string());
+                // Return container info for already-running project. The user
+                // comes from the configuration folded over the metadata the
+                // container carries, as the reference reads it on reattach (#842);
+                // the fold is used for the user alone, because a label deacon
+                // stamped already holds the configuration's own entry.
+                let with_metadata = super::merged_config::merge_container_metadata(
+                    runtime,
+                    &container_id,
+                    config.clone(),
+                )
+                .await?;
+                let remote_user = super::helpers::reported_remote_user(
+                    runtime,
+                    &container_id,
+                    with_metadata
+                        .remote_user
+                        .as_deref()
+                        .or(with_metadata.container_user.as_deref()),
+                )
+                .await;
 
                 // Spec default is `/workspaces/${localWorkspaceFolderBasename}`,
                 // not a bare `/workspaces`.
@@ -772,8 +788,36 @@ pub(crate) async fn execute_compose_up(
     //    window between `docker compose up` returning and the container appearing
     //    in `docker compose ps`, so paying for it once rather than per consumer
     //    also removes a `docker compose ps` round-trip from every compose `up`.
-    let primary_container_id =
-        resolve_primary_container_id_with_retry(&compose_manager, &project).await?;
+    //
+    //    `compose ps` reports the 12-character short id. It is canonicalized to the
+    //    full id here, once, so the result document names the container the way
+    //    the single-container path and the reference both do (#842).
+    let primary_container_id = super::helpers::full_container_id(
+        runtime,
+        &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
+    )
+    .await?;
+
+    // #842: a service whose image was not known before `compose up` — a `build:`
+    // service declaring no Features, which Compose itself builds — had nothing
+    // merged above, so its image's `devcontainer.metadata` (a `remoteUser`, a
+    // `remoteEnv`, lifecycle hooks) reached neither the lifecycle run nor the
+    // result document. The container inherits the image's labels; read them now,
+    // before the user mapping and every hook, as the reference does after it
+    // starts the project. Skipped whenever the merge above ran, which would fold
+    // the same entries twice.
+    let post_start_config;
+    let config = if effective_image.is_none() {
+        post_start_config = super::merged_config::merge_container_metadata(
+            runtime,
+            &primary_container_id,
+            config.clone(),
+        )
+        .await?;
+        &post_start_config
+    } else {
+        config
+    };
 
     // #371, compose half. The project name is
     // `deacon_<stem>_<workspace_hash>_<config_hash>`
@@ -898,11 +942,16 @@ pub(crate) async fn execute_compose_up(
         .await;
     }
 
-    let remote_user = config
-        .remote_user
-        .clone()
-        .or_else(|| config.container_user.clone())
-        .unwrap_or_else(|| "root".to_string());
+    // The same rule as the single-container path, from one helper (#842).
+    let remote_user = super::helpers::reported_remote_user(
+        runtime,
+        &container_id,
+        config
+            .remote_user
+            .as_deref()
+            .or(config.container_user.as_deref()),
+    )
+    .await;
 
     // Spec default is `/workspaces/${localWorkspaceFolderBasename}`, not a bare
     // `/workspaces`.
