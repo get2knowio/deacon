@@ -30,6 +30,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
   with credentials in `DOCKER_HOST` / `CONTAINER_HOST` redacted from bundles.
 - **`templates apply --omit-paths`**, matching the reference CLI's exact-file
   and `dir/*` semantics.
+- **`--docker-arg=<arg>`** (repeatable), as in the reference CLI 0.91.0+:
+  global Docker CLI arguments such as `--docker-arg=--context=ci`, placed
+  before the subcommand on every Docker and `docker compose` invocation.
+  Accepted on `up`, `build`, `exec`, `read-configuration`, `set-up`,
+  `run-user-commands`, `upgrade` and `down`, and refused with an error on
+  commands that make no Docker call, rather than ignored
+  ([#813](https://github.com/get2knowio/deacon/issues/813)).
 - **`scripts/install.ps1`.** Native PowerShell installer with the same
   verification rules as `install.sh`. `DEACON_REQUIRE_ATTESTATION=true` makes
   `gh attestation verify` mandatory; `DEACON_SKIP_ATTESTATION=true` skips only
@@ -64,6 +71,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
   container after `devcontainer.json` is edited**, by its
   `devcontainer.local_folder` / `devcontainer.config_file` labels, as the
   reference does ([#798](https://github.com/get2knowio/deacon/issues/798)).
+- **`FROM`/`USER` resolution sees BuildKit's platform args.** A Dockerfile
+  whose base or user is chosen through `${TARGETARCH}` (or the other
+  `BUILD*`/`TARGET*` args) now resolves to the stage BuildKit actually builds,
+  so `devcontainer.metadata`, the Feature-install user and the image's
+  `USER` come from that stage instead of from `base-`. The build platform is
+  read from the selected engine (`docker version`, `podman info`), and the
+  target from `--platform`. The reference CLI uses the host's OS and
+  architecture instead, which differs on Docker Desktop for macOS, a remote
+  `DOCKER_HOST` and a podman machine; this is recorded as a documented
+  choice. `build` and `up` fail if the engine cannot report its platform
+  ([#812](https://github.com/get2knowio/deacon/issues/812)).
 - `down --all` treats a container that another process removed first as
   success ([#785](https://github.com/get2knowio/deacon/issues/785)).
 - `scripts/install.sh` with no usable terminal (CI, `docker run`) no longer
