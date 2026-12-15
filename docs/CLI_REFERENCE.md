@@ -3255,6 +3255,8 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 ```text
 Stop and optionally remove development container or compose project
 
+Acts on the workspace's one devcontainer: the container or Compose project recorded when `up` ran or, when that record is gone (it lives in the temp directory), the container deacon labelled for this workspace and configuration file. `--all` sweeps every container labelled for the workspace folder instead.
+
 Usage: deacon down [OPTIONS]
 
 Options:
@@ -3271,7 +3273,7 @@ Options:
           Remove containers after stopping them
 
       --all
-          Include all containers matching labels (stale containers)
+          Include all containers labelled for the workspace folder (stale containers, other configurations), not only its devcontainer
 
       --log-level <LOG_LEVEL>
           Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable

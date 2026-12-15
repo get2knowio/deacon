@@ -793,11 +793,18 @@ pub enum Commands {
 
     // PR-6a SetUp variant moved earlier in this file with PR-6b dotfiles flags.
     /// Stop and optionally remove development container or compose project
+    ///
+    /// Acts on the workspace's one devcontainer: the container or Compose project
+    /// recorded when `up` ran or, when that record is gone (it lives in the temp
+    /// directory), the container deacon labelled for this workspace and
+    /// configuration file. `--all` sweeps every container labelled for the
+    /// workspace folder instead.
     Down {
         /// Remove containers after stopping them
         #[arg(long)]
         remove: bool,
-        /// Include all containers matching labels (stale containers)
+        /// Include all containers labelled for the workspace folder (stale
+        /// containers, other configurations), not only its devcontainer
         #[arg(long)]
         all: bool,
         /// Remove associated anonymous volumes

@@ -7,10 +7,14 @@ use crate::commands::shared::canonical_reconnect_identity;
 use anyhow::Result;
 use deacon_core::compose::{ComposeManager, ComposeProject};
 use deacon_core::config::{ConfigLoader, DevContainerConfig, DiscoveryResult};
-use deacon_core::container::{ContainerIdentity, ContainerOps};
-use deacon_core::docker::{CliDocker, Docker};
+use deacon_core::container::{
+    ContainerIdentity, ContainerOps, DEACON_SOURCE, LABEL_CONFIG_FILE, LABEL_CONFIG_HASH,
+    LABEL_SOURCE, LABEL_WORKSPACE_HASH,
+};
+use deacon_core::docker::{CliDocker, ContainerInfo, Docker};
 use deacon_core::errors::{ConfigError, DeaconError};
-use deacon_core::state::{StateManager, WorkspaceState};
+use deacon_core::label_path::{self, Platform};
+use deacon_core::state::{ComposeState, ContainerState, StateManager, WorkspaceState};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, instrument, warn};
 
@@ -19,7 +23,8 @@ use tracing::{debug, info, instrument, warn};
 pub struct DownArgs {
     /// Remove containers after stopping them
     pub remove: bool,
-    /// Include all containers matching labels (stale containers)
+    /// Sweep every container labelled for the workspace folder (stale ones and
+    /// other configurations' too), not only its one devcontainer
     pub all: bool,
     /// Remove associated anonymous volumes
     pub volumes: bool,
@@ -45,6 +50,11 @@ pub struct DownArgs {
 }
 
 /// Execute the down command
+///
+/// Without `--all` this tears down ONE devcontainer: the one the state cache
+/// recorded for the workspace or, when the cache has no entry, the one its labels
+/// identify (`resolve_down_target`, #849). With `--all` it sweeps every container
+/// labelled for the workspace folder (`execute_down_all`).
 #[instrument(skip(args))]
 pub async fn execute_down(
     args: DownArgs,
@@ -65,12 +75,19 @@ pub async fn execute_down(
 
     let workspace_folder = args.workspace_folder.as_deref().unwrap_or(Path::new("."));
 
-    // Try to load configuration
-    let config_result = if let Some(config_path) = args.config_path.as_ref() {
-        ConfigLoader::load_from_path(config_path).await
+    // Try to load configuration, remembering WHICH document it was: the label
+    // fallback below must not reach into a container stamped with another one.
+    let (config_file, config_result) = if let Some(config_path) = args.config_path.as_ref() {
+        (
+            config_path.clone(),
+            ConfigLoader::load_from_path(config_path).await,
+        )
     } else {
         match ConfigLoader::discover_config(workspace_folder).await? {
-            DiscoveryResult::Single(path) => ConfigLoader::load_from_path(&path).await,
+            DiscoveryResult::Single(path) => {
+                let loaded = ConfigLoader::load_from_path(&path).await;
+                (path, loaded)
+            }
             DiscoveryResult::Multiple(paths) => {
                 let display_paths: Vec<String> = paths
                     .iter()
@@ -109,8 +126,11 @@ pub async fn execute_down(
     debug!("Loaded configuration: {:?}", config.name);
 
     // Get workspace hash for state lookup. Built from the config as loaded so
-    // the label selector matches what `up` stamped (#187).
-    let identity = canonical_reconnect_identity(workspace_folder, &config, None, None);
+    // the label selector matches what `up` stamped (#187). The config file only
+    // adds the `devcontainer.config_file` label `up` stamps; it does not move
+    // either hash.
+    let identity =
+        canonical_reconnect_identity(workspace_folder, &config, None, Some(&config_file));
     let workspace_hash = &identity.workspace_hash;
 
     debug!("Workspace hash: {}", workspace_hash);
@@ -124,35 +144,29 @@ pub async fn execute_down(
     let mut state_manager = StateManager::new()?;
     let saved_state = state_manager.get_workspace_state(workspace_hash);
 
-    let container_count = match &saved_state {
-        Some(WorkspaceState::Container(_)) => 1,
-        Some(WorkspaceState::Compose(compose_state)) => {
-            // For compose, we count it as 1 project (could be multiple services)
-            debug!("Found compose project: {}", compose_state.project_name);
-            1
-        }
-        None => 0,
-    };
+    // The state cache is a temp-dir index, so a missing entry says nothing about
+    // whether the workspace has a container (#849): fall back to its labels.
+    let target = resolve_down_target(
+        saved_state,
+        async || {
+            crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+                .await
+                .cli_docker()
+        },
+        &identity,
+        config.service.as_deref(),
+    )
+    .await?;
 
-    // Add container.count to span
-    tracing::Span::current().record("container.count", container_count);
+    // Add container.count to span: one container, or one Compose project (which
+    // may run several services).
+    tracing::Span::current().record("container.count", usize::from(target.is_some()));
 
-    match saved_state {
-        Some(WorkspaceState::Container(container_state)) => {
-            execute_container_down(
+    match target {
+        Some(target) => {
+            execute_down_target(
                 &config,
-                &container_state,
-                &args,
-                &mut state_manager,
-                workspace_hash,
-                runtime,
-            )
-            .await
-        }
-        Some(WorkspaceState::Compose(compose_state)) => {
-            execute_compose_down(
-                &config,
-                &compose_state,
+                target,
                 &args,
                 &mut state_manager,
                 workspace_hash,
@@ -163,6 +177,226 @@ pub async fn execute_down(
         None => {
             info!("No running containers or compose projects found for workspace");
             Ok(())
+        }
+    }
+}
+
+/// What a plain `down` tears down: exactly one devcontainer.
+#[derive(Debug, PartialEq)]
+enum DownTarget {
+    /// The container or Compose project the state cache recorded for the workspace.
+    Recorded(WorkspaceState),
+    /// No state entry, but a container carrying the workspace's labels (#849).
+    Labelled(LabelledTarget),
+}
+
+/// The devcontainer the label fallback found when the state cache had no entry.
+#[derive(Debug, PartialEq, Eq)]
+enum LabelledTarget {
+    /// A single container, torn down as a recorded one would be.
+    Container { id: String, image: String },
+    /// The Compose project the devcontainer's service belongs to, torn down as a
+    /// project: by name, because there is no recorded compose file to hand Compose.
+    Compose { project: String, service: String },
+}
+
+/// Decide what a plain `down` acts on.
+///
+/// The recorded state wins when there is one, and the runtime is not consulted to
+/// find it. Without one, the workspace's containers are looked up by label — the
+/// cache lives under the temp dir, so a reboot, a temp cleaner, a different
+/// `TMPDIR`, or an upgrade across the per-user state directory (#841) all leave a
+/// running container with no entry, and a `down` that trusted the cache alone
+/// reported "nothing found" over it and exited 0 (#849).
+///
+/// The lookup uses `down --all`'s selector ([`sweep_selector`]) but does NOT do what
+/// `--all` does. Plain `down` reconstructs the ONE entry the cache would have held,
+/// so it picks a single devcontainer ([`pick_labelled_target`]): a container
+/// carrying this configuration's identity — the one `up` would reuse — and failing
+/// that the newest deacon container stamped for this workspace and configuration
+/// file. `--all` stays the sweep: every container carrying the workspace label,
+/// stale, foreign or from another configuration file.
+async fn resolve_down_target<D: Docker>(
+    saved_state: Option<WorkspaceState>,
+    runtime: impl AsyncFnOnce() -> D,
+    identity: &ContainerIdentity,
+    config_service: Option<&str>,
+) -> Result<Option<DownTarget>> {
+    if let Some(state) = saved_state {
+        if let WorkspaceState::Compose(compose_state) = &state {
+            debug!("Found compose project: {}", compose_state.project_name);
+        }
+        return Ok(Some(DownTarget::Recorded(state)));
+    }
+
+    debug!("No saved state for this workspace; looking its container up by label");
+    let docker = runtime().await;
+    let listed = docker
+        .list_containers(Some(&sweep_selector(identity)))
+        .await?;
+    let mut inspected = Vec::with_capacity(listed.len());
+    for (_, info) in inspect_listed(&docker, &listed).await {
+        // Unlike `--all`'s best-effort sweep, an inspect that fails here fails the
+        // command: skipping the container would report "nothing found" over it.
+        if let Some(info) = info? {
+            inspected.push(info);
+        }
+    }
+    Ok(pick_labelled_target(&inspected, identity, config_service).map(DownTarget::Labelled))
+}
+
+/// Pick the one devcontainer a state-less plain `down` acts on, from the inspected
+/// containers [`sweep_selector`] listed, newest first (the runtime's `ps` order —
+/// the same order `up` takes its reuse candidate from).
+///
+/// Eligible: containers deacon created (`devcontainer.source=deacon`; a container
+/// the reference CLI or an editor made for the same folder is never one the cache
+/// could have recorded) whose `devcontainer.config_file`, when both sides know it,
+/// names this configuration file (so `down --config b.json` never stops
+/// `a.json`'s container). Among those, a container carrying this configuration's
+/// `workspaceHash`+`configHash` — what `up` would reuse — wins; otherwise the newest,
+/// which is what the cache's last-writer-wins entry would have named after the
+/// configuration was edited or the hashing changed across an upgrade.
+fn pick_labelled_target(
+    inspected: &[ContainerInfo],
+    identity: &ContainerIdentity,
+    config_service: Option<&str>,
+) -> Option<LabelledTarget> {
+    fn label<'c>(c: &'c ContainerInfo, key: &str) -> Option<&'c str> {
+        c.labels.get(key).map(String::as_str)
+    }
+    let our_config_file = identity
+        .config_file
+        .as_ref()
+        .map(|p| label_path::normalize(Platform::HOST, &p.to_string_lossy()));
+    let eligible: Vec<&ContainerInfo> = inspected
+        .iter()
+        .filter(|c| label(c, LABEL_SOURCE) == Some(DEACON_SOURCE))
+        .filter(|c| match (&our_config_file, label(c, LABEL_CONFIG_FILE)) {
+            (Some(ours), Some(theirs)) => *ours == label_path::normalize(Platform::HOST, theirs),
+            _ => true,
+        })
+        .collect();
+    let current = eligible.iter().find(|c| {
+        label(c, LABEL_WORKSPACE_HASH) == Some(identity.workspace_hash.as_str())
+            && label(c, LABEL_CONFIG_HASH) == Some(identity.config_hash.as_str())
+    });
+    let chosen = current.or(eligible.first())?;
+    let project = label(chosen, COMPOSE_PROJECT_LABEL).filter(|p| !p.is_empty());
+
+    // A Compose project's `runServices` carry the identity labels too; they go down
+    // with it, so they are not "left alone".
+    let left_alone = eligible
+        .iter()
+        .filter(|c| c.id != chosen.id)
+        .filter(|c| project.is_none() || label(c, COMPOSE_PROJECT_LABEL) != project)
+        .count();
+    if left_alone > 0 {
+        info!(
+            chosen = %chosen.id,
+            left_alone,
+            "Other containers carry this workspace's labels and are left alone; \
+             `deacon down --all` sweeps them all"
+        );
+    }
+
+    let target = match project {
+        Some(project) => LabelledTarget::Compose {
+            project: project.to_string(),
+            // The configuration names the primary service; the label is the
+            // fallback, since `runServices` containers carry the identity labels too.
+            service: config_service
+                .or_else(|| label(chosen, COMPOSE_SERVICE_LABEL))
+                .unwrap_or_default()
+                .to_string(),
+        },
+        None => LabelledTarget::Container {
+            id: chosen.id.clone(),
+            image: chosen.image.clone(),
+        },
+    };
+    info!(
+        ?target,
+        "No saved state for this workspace; found its devcontainer by label"
+    );
+    Some(target)
+}
+
+/// Tear down what [`resolve_down_target`] found, through the same code a recorded
+/// entry takes — `shutdownAction`, `--remove`, `--volumes`, `--force` and
+/// `--timeout` mean the same thing whichever way the devcontainer was found.
+async fn execute_down_target(
+    config: &DevContainerConfig,
+    target: DownTarget,
+    args: &DownArgs,
+    state_manager: &mut StateManager,
+    workspace_hash: &str,
+    runtime: Option<deacon_core::runtime::RuntimeKind>,
+) -> Result<()> {
+    match target {
+        DownTarget::Recorded(WorkspaceState::Container(container_state)) => {
+            execute_container_down(
+                config,
+                &container_state,
+                args,
+                state_manager,
+                workspace_hash,
+                runtime,
+            )
+            .await
+        }
+        DownTarget::Recorded(WorkspaceState::Compose(compose_state)) => {
+            execute_compose_down(
+                config,
+                &compose_state,
+                args,
+                state_manager,
+                workspace_hash,
+                runtime,
+            )
+            .await
+        }
+        DownTarget::Labelled(LabelledTarget::Container { id, image }) => {
+            // `shutdown_action: None` defers to the configuration, which is where
+            // a recorded entry's value came from in the first place.
+            let container_state = ContainerState {
+                container_id: id,
+                container_name: None,
+                image_id: image,
+                shutdown_action: None,
+            };
+            execute_container_down(
+                config,
+                &container_state,
+                args,
+                state_manager,
+                workspace_hash,
+                runtime,
+            )
+            .await
+        }
+        DownTarget::Labelled(LabelledTarget::Compose { project, service }) => {
+            // No compose file is recorded, and none is needed: Compose resolves a
+            // project's containers by their labels. Run from an empty directory, as
+            // `--all` does (`compose_down_by_name`), so a compose file that happens to
+            // sit in the working directory cannot widen the teardown.
+            let scratch = tempfile::tempdir()?;
+            let compose_state = ComposeState {
+                project_name: project,
+                service_name: service,
+                base_path: scratch.path().to_string_lossy().into_owned(),
+                compose_files: Vec::new(),
+                shutdown_action: None,
+            };
+            execute_compose_down(
+                config,
+                &compose_state,
+                args,
+                state_manager,
+                workspace_hash,
+                runtime,
+            )
+            .await
         }
     }
 }
@@ -181,17 +415,7 @@ async fn execute_down_all(
             .await
             .cli_docker();
 
-    // `--all` sweeps *every* container for this workspace, including stale
-    // ones created under an older/different config. Match on the durable,
-    // spec-canonical `devcontainer.local_folder` label (the workspace path)
-    // rather than the config-pinned `source`+`workspace_hash`+`config_hash`
-    // selector used to find the single current container — otherwise a
-    // container whose config has drifted (different `config_hash`) would
-    // never be swept, defeating the purpose of `--all`. Fall back to the
-    // strict selector if the workspace path could not be canonicalized.
-    let label_selector = identity
-        .workspace_label_selector()
-        .unwrap_or_else(|| identity.label_selector());
+    let label_selector = sweep_selector(identity);
 
     debug!("Label selector: {}", label_selector);
 
@@ -314,26 +538,60 @@ async fn execute_down_all(
     Ok(())
 }
 
+/// The selector for every container belonging to this workspace.
+///
+/// `--all` sweeps *every* container for this workspace, including stale
+/// ones created under an older/different config. Match on the durable,
+/// spec-canonical `devcontainer.local_folder` label (the workspace path)
+/// rather than the config-pinned `source`+`workspace_hash`+`config_hash`
+/// selector used to find the single current container — otherwise a
+/// container whose config has drifted (different `config_hash`) would
+/// never be swept, defeating the purpose of `--all`. Fall back to the
+/// strict selector if the workspace path could not be canonicalized.
+///
+/// Plain `down`'s label fallback (#849) lists with the same selector and then
+/// narrows to one devcontainer ([`pick_labelled_target`]).
+fn sweep_selector(identity: &ContainerIdentity) -> String {
+    identity
+        .workspace_label_selector()
+        .unwrap_or_else(|| identity.label_selector())
+}
+
 /// The label Compose stamps on every container it creates, naming its project.
 const COMPOSE_PROJECT_LABEL: &str = "com.docker.compose.project";
 
+/// The label Compose stamps on every container it creates, naming its service.
+const COMPOSE_SERVICE_LABEL: &str = "com.docker.compose.service";
+
+/// Inspect each listed container, in listing order, pairing its id with the result.
+///
+/// Labels are read through `inspect`, not from the listing: `ps --format json`
+/// reports labels as one comma-joined string that cannot be split safely
+/// (`devcontainer.metadata` alone is JSON full of commas), so `list_containers`
+/// leaves `labels` empty. `Ok(None)` is a container that vanished in between.
+async fn inspect_listed<D: Docker>(
+    docker: &D,
+    containers: &[ContainerInfo],
+) -> Vec<(String, deacon_core::errors::Result<Option<ContainerInfo>>)> {
+    let mut inspected = Vec::with_capacity(containers.len());
+    for container in containers {
+        let info = docker.inspect_container(&container.id).await;
+        inspected.push((container.id.clone(), info));
+    }
+    inspected
+}
+
 /// The distinct Compose projects the swept containers belong to, in a stable order.
 ///
-/// Read through `inspect`, not from the listing: `ps --format json` reports labels as
-/// one comma-joined string that cannot be split safely (`devcontainer.metadata` alone
-/// is JSON full of commas), so `list_containers` leaves `labels` empty. Called BEFORE
-/// the sweep, while the containers still exist to be inspected.
-async fn compose_projects_of(
-    docker: &CliDocker,
-    containers: &[deacon_core::docker::ContainerInfo],
-) -> Vec<String> {
+/// Called BEFORE the sweep, while the containers still exist to be inspected.
+async fn compose_projects_of(docker: &CliDocker, containers: &[ContainerInfo]) -> Vec<String> {
     let mut labels = Vec::with_capacity(containers.len());
-    for container in containers {
-        match docker.inspect_container(&container.id).await {
+    for (container_id, info) in inspect_listed(docker, containers).await {
+        match info {
             Ok(Some(info)) => labels.push(info.labels),
             Ok(None) => {}
             Err(e) => warn!(
-                container_id = %container.id,
+                container_id = %container_id,
                 error = %e,
                 "could not inspect container for its compose project; its project network may survive down --all"
             ),
@@ -725,7 +983,6 @@ fn should_remove_container(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deacon_core::state::ContainerState;
 
     /// #688. These two predicates differ by exactly one message, and the whole
     /// defect was that one function answered both questions.
@@ -820,6 +1077,198 @@ mod tests {
         };
 
         assert!(!should_remove_container(&config, &container_state));
+    }
+
+    /// #849: what plain `down` acts on, recorded state first and labels when the
+    /// state cache has no entry.
+    mod label_fallback {
+        use super::*;
+        use deacon_core::docker::mock::{MockContainer, MockDocker};
+        use std::cell::Cell;
+        use tempfile::TempDir;
+
+        struct Fixture {
+            _dir: TempDir,
+            identity: ContainerIdentity,
+            config_file: PathBuf,
+        }
+
+        fn fixture() -> Fixture {
+            let dir = TempDir::new().unwrap();
+            let config_file = dir.path().join(".devcontainer/devcontainer.json");
+            let config = DevContainerConfig {
+                name: Some("fallback".to_string()),
+                image: Some("alpine:3.19".to_string()),
+                ..Default::default()
+            };
+            let identity =
+                canonical_reconnect_identity(dir.path(), &config, None, Some(&config_file));
+            Fixture {
+                _dir: dir,
+                identity,
+                config_file,
+            }
+        }
+
+        /// A container carrying exactly the labels `up` stamps for `identity`.
+        fn stamped(id: &str, identity: &ContainerIdentity) -> MockContainer {
+            let mut container =
+                MockContainer::new(id.to_string(), format!("name-{id}"), "img".to_string());
+            container.labels = identity.labels();
+            container
+        }
+
+        fn compose(mut container: MockContainer, project: &str, service: &str) -> MockContainer {
+            container
+                .labels
+                .insert(COMPOSE_PROJECT_LABEL.to_string(), project.to_string());
+            container
+                .labels
+                .insert(COMPOSE_SERVICE_LABEL.to_string(), service.to_string());
+            container
+        }
+
+        async fn resolve(
+            saved: Option<WorkspaceState>,
+            docker: MockDocker,
+            identity: &ContainerIdentity,
+            service: Option<&str>,
+        ) -> Option<DownTarget> {
+            resolve_down_target(saved, async || docker, identity, service)
+                .await
+                .unwrap()
+        }
+
+        fn container_state(id: &str) -> WorkspaceState {
+            WorkspaceState::Container(ContainerState {
+                container_id: id.to_string(),
+                container_name: None,
+                image_id: "img".to_string(),
+                shutdown_action: None,
+            })
+        }
+
+        #[tokio::test]
+        async fn state_hit_wins_and_never_consults_the_runtime() {
+            let fx = fixture();
+            let consulted = Cell::new(false);
+            let target = resolve_down_target(
+                Some(container_state("recorded")),
+                async || {
+                    consulted.set(true);
+                    let docker = MockDocker::new();
+                    docker.add_container(stamped("labelled", &fx.identity));
+                    docker
+                },
+                &fx.identity,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                target,
+                Some(DownTarget::Recorded(container_state("recorded")))
+            );
+            assert!(!consulted.get(), "a state hit must not list containers");
+        }
+
+        #[tokio::test]
+        async fn state_miss_finds_the_single_labelled_container() {
+            let fx = fixture();
+            let docker = MockDocker::new();
+            docker.add_container(stamped("abc", &fx.identity));
+            assert_eq!(
+                resolve(None, docker, &fx.identity, None).await,
+                Some(DownTarget::Labelled(LabelledTarget::Container {
+                    id: "abc".to_string(),
+                    image: "img".to_string(),
+                }))
+            );
+        }
+
+        #[tokio::test]
+        async fn state_miss_finds_the_compose_project_of_the_labelled_service() {
+            let fx = fixture();
+            let docker = MockDocker::new();
+            // `runServices` containers carry the identity labels too; the
+            // configuration's `service` names the primary one either way.
+            docker.add_container(compose(stamped("db", &fx.identity), "proj", "db"));
+            docker.add_container(compose(stamped("app", &fx.identity), "proj", "app"));
+            assert_eq!(
+                resolve(None, docker, &fx.identity, Some("app")).await,
+                Some(DownTarget::Labelled(LabelledTarget::Compose {
+                    project: "proj".to_string(),
+                    service: "app".to_string(),
+                }))
+            );
+        }
+
+        #[tokio::test]
+        async fn state_miss_with_no_labelled_container_finds_nothing() {
+            let fx = fixture();
+            let docker = MockDocker::new();
+            // Another workspace's container is not this one's.
+            let other = fixture();
+            docker.add_container(stamped("elsewhere", &other.identity));
+            assert_eq!(resolve(None, docker, &fx.identity, None).await, None);
+        }
+
+        #[tokio::test]
+        async fn prefers_the_container_up_would_reuse_then_the_newest() {
+            let fx = fixture();
+            let mut drifted = stamped("drifted-newer", &fx.identity);
+            drifted
+                .labels
+                .insert(LABEL_CONFIG_HASH.to_string(), "older-config".to_string());
+
+            // Listing order is newest first, as `ps` reports it.
+            let docker = MockDocker::new();
+            docker.add_container(drifted.clone());
+            docker.add_container(stamped("current", &fx.identity));
+            assert_eq!(
+                resolve(None, docker, &fx.identity, None).await,
+                Some(DownTarget::Labelled(LabelledTarget::Container {
+                    id: "current".to_string(),
+                    image: "img".to_string(),
+                })),
+                "the container carrying this configuration's identity is the one `up` reuses"
+            );
+
+            // With no current one, the newest stands in for the cache's last entry —
+            // which is also how a container whose hash changed across an upgrade is found.
+            let mut drifted_older = drifted.clone();
+            drifted_older.id = "drifted-older".to_string();
+            let docker = MockDocker::new();
+            docker.add_container(drifted);
+            docker.add_container(drifted_older);
+            assert_eq!(
+                resolve(None, docker, &fx.identity, None).await,
+                Some(DownTarget::Labelled(LabelledTarget::Container {
+                    id: "drifted-newer".to_string(),
+                    image: "img".to_string(),
+                }))
+            );
+        }
+
+        #[tokio::test]
+        async fn never_picks_a_foreign_container_or_another_configuration_files() {
+            let fx = fixture();
+            // Same workspace folder, but made by another tool: no deacon source label.
+            let mut foreign = stamped("foreign", &fx.identity);
+            foreign.labels.remove(LABEL_SOURCE);
+            // Same workspace folder, another configuration file.
+            let other_config = fx.config_file.with_file_name("other.json");
+            let mut sibling = stamped("sibling", &fx.identity);
+            sibling.labels.insert(
+                LABEL_CONFIG_FILE.to_string(),
+                label_path::for_path(&other_config),
+            );
+
+            let docker = MockDocker::new();
+            docker.add_container(foreign);
+            docker.add_container(sibling);
+            assert_eq!(resolve(None, docker, &fx.identity, None).await, None);
+        }
     }
 
     #[test]

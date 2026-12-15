@@ -4,6 +4,7 @@
 //! - Down command before any up: should succeed or gracefully handle "no container"
 //! - Down command after up: should successfully tear down (Docker-gated)
 //! - Idempotent down behavior: subsequent down calls should not error
+//! - Plain down with the state cache gone finds the container by its labels (#849)
 //!
 //! NOTE: These tests assume Docker is available and running. They will fail
 //! if Docker is not present or cannot start containers.
@@ -573,4 +574,245 @@ fn test_down_all_tears_down_the_compose_project() {
         0,
         "the named volume survived down --all --volumes: {stderr}"
     );
+}
+
+/// A `deacon` command whose temp dir — and so its state cache — is `tmp`, so a test
+/// can delete the cache between `up` and `down` without touching anyone else's.
+fn deacon_in(tmp: &std::path::Path) -> assert_cmd::Command {
+    let mut cmd = support::deacon_command();
+    cmd.env("TMPDIR", tmp).env("TMP", tmp).env("TEMP", tmp);
+    cmd
+}
+
+/// Delete every state directory under `tmp`, asserting there was one to delete — the
+/// premise of a "state cache is gone" test is that it existed.
+fn delete_state_cache(tmp: &std::path::Path) {
+    let mut deleted = 0;
+    for entry in fs::read_dir(tmp).unwrap() {
+        let entry = entry.unwrap();
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("deacon-state")
+        {
+            fs::remove_dir_all(entry.path()).unwrap();
+            deleted += 1;
+        }
+    }
+    assert!(deleted > 0, "no state directory under {}", tmp.display());
+}
+
+/// `(id, state)` of every container carrying `label`, all states.
+fn containers_labelled(label: &str) -> Vec<(String, String)> {
+    let out = std::process::Command::new(runtime_bin())
+        .args(["ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.State}}"])
+        .arg("--filter")
+        .arg(format!("label={label}"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .map(|(id, state)| (id.to_string(), state.to_string()))
+        .collect()
+}
+
+/// #849: plain `down` (and `down --remove`) must find the workspace's container by its
+/// labels when the state cache has no entry for it. The cache is a temp-dir file, so a
+/// reboot, a temp cleaner, a different `TMPDIR` or an upgrade across #841's per-user
+/// state directory all lose it; `down` used to log "No running containers…" over a
+/// running container and exit 0. Asserts the container's STATE, not the exit code,
+/// because the defect exited 0.
+#[test]
+fn plain_down_without_state_finds_the_container_by_label() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping plain_down_without_state_finds_the_container_by_label: Docker not available"
+        );
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path().canonicalize().unwrap();
+    let state_tmp = TempDir::new().unwrap();
+    let _cleanup = RemoveOnDrop(workspace.clone());
+
+    fs::create_dir(workspace.join(".devcontainer")).unwrap();
+    fs::write(
+        workspace.join(".devcontainer/devcontainer.json"),
+        r#"{ "name": "Down Without State", "image": "alpine:3.19", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+
+    let up = deacon_in(state_tmp.path())
+        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "Up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let label = format!("devcontainer.local_folder={}", workspace.display());
+    let before = containers_labelled(&label);
+    assert_eq!(before.len(), 1, "expected one container: {before:?}");
+    assert_eq!(before[0].1, "running");
+
+    // Plain `down` with no state: stopped, not removed (`shutdownAction: stopContainer`).
+    delete_state_cache(state_tmp.path());
+    let down = deacon_in(state_tmp.path())
+        .args(["down", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down failed: {stderr}");
+    let after = containers_labelled(&label);
+    assert_eq!(
+        after.len(),
+        1,
+        "plain down must not remove the container: {after:?}\n{stderr}"
+    );
+    assert_eq!(after[0].0, before[0].0);
+    assert_ne!(
+        after[0].1, "running",
+        "plain down without state left the container running: {stderr}"
+    );
+
+    // `down --remove` with no state: gone. `down` above left no entry behind, and the
+    // cache directory is deleted again so this does not rest on that.
+    delete_state_cache(state_tmp.path());
+    let down = deacon_in(state_tmp.path())
+        .args(["down", "--remove", "--output", "json", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down --remove failed: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&down.stdout).trim(),
+        r#"{"outcome":"success"}"#,
+        "the JSON document is the same whichever way the container was found"
+    );
+    let remaining = containers_labelled(&label);
+    assert!(
+        remaining.is_empty(),
+        "down --remove without state left {remaining:?}: {stderr}"
+    );
+}
+
+/// #849, Compose: with no state entry, plain `down` stops the PROJECT the labelled
+/// service belongs to, and `down --remove` removes it with its network, as the
+/// recorded path (`execute_compose_down`) would.
+#[test]
+fn plain_down_without_state_finds_the_compose_project_by_label() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping plain_down_without_state_finds_the_compose_project_by_label: Docker not available"
+        );
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path().canonicalize().unwrap();
+    let state_tmp = TempDir::new().unwrap();
+    let dc = workspace.join(".devcontainer");
+    fs::create_dir(&dc).unwrap();
+    fs::write(
+        dc.join("devcontainer.json"),
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+    fs::write(
+        dc.join("docker-compose.yml"),
+        "services:\n  app:\n    image: alpine:3.19\n    command: sleep infinity\n  db:\n    image: alpine:3.19\n    command: sleep infinity\n",
+    )
+    .unwrap();
+
+    let up = deacon_in(state_tmp.path())
+        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "Up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let labelled = containers_labelled(&format!(
+        "devcontainer.local_folder={}",
+        workspace.display()
+    ));
+    assert_eq!(labelled.len(), 1, "expected the app service: {labelled:?}");
+    let project = {
+        let out = std::process::Command::new(runtime_bin())
+            .args([
+                "inspect",
+                "--format",
+                "{{index .Config.Labels \"com.docker.compose.project\"}}",
+                &labelled[0].0,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let _guard = ComposeProjectGuard(project.clone());
+    assert!(!project.is_empty(), "the service names no compose project");
+    let project_label = format!("com.docker.compose.project={project}");
+    let networks = || -> usize {
+        let out = std::process::Command::new(runtime_bin())
+            .args(["network", "ls", "-q", "--filter"])
+            .arg(format!("label={project_label}"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().count()
+    };
+    assert_eq!(containers_labelled(&project_label).len(), 2);
+    assert_eq!(networks(), 1, "expected the project network");
+
+    // Plain `down` with no state: every service stopped, nothing removed.
+    delete_state_cache(state_tmp.path());
+    let down = deacon_in(state_tmp.path())
+        .args(["down", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down failed: {stderr}");
+    let services = containers_labelled(&project_label);
+    assert_eq!(services.len(), 2, "plain down removed a service: {stderr}");
+    assert!(
+        services.iter().all(|(_, state)| state != "running"),
+        "plain down without state left a service running: {services:?}\n{stderr}"
+    );
+
+    // `down --remove` with no state. The project is stopped, so `execute_compose_down`
+    // treats it as not running — exactly as it would a recorded entry — and leaves it.
+    // Bring it back up first so the removal path is the one exercised.
+    let up = deacon_in(state_tmp.path())
+        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "second up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    delete_state_cache(state_tmp.path());
+    let down = deacon_in(state_tmp.path())
+        .args(["down", "--remove", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down --remove failed: {stderr}");
+    assert_eq!(
+        containers_labelled(&project_label),
+        Vec::<(String, String)>::new(),
+        "down --remove without state left a service: {stderr}"
+    );
+    assert_eq!(networks(), 0, "the project network survived: {stderr}");
 }
