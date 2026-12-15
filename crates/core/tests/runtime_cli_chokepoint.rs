@@ -127,10 +127,13 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn command_new_arguments(source: &str) -> Vec<String> {
     const NEEDLE: &str = "Command::new(";
     let mut found = Vec::new();
-    for line_start in source.lines().scan(0usize, |offset, line| {
+    // `split_inclusive` keeps each line's own terminator in its length, so the
+    // offsets stay true on a CRLF checkout (Windows), where `lines()` plus a
+    // fixed `+ 1` drifts one byte per line and slices the wrong text.
+    for line_start in source.split_inclusive('\n').scan(0usize, |offset, raw| {
         let start = *offset;
-        *offset += line.len() + 1;
-        Some((start, line))
+        *offset += raw.len();
+        Some((start, raw.trim_end_matches(['\n', '\r'])))
     }) {
         let (start, line) = line_start;
         let code = line.split("//").next().unwrap_or("");
@@ -231,4 +234,13 @@ fn the_scanner_sees_multi_line_and_skips_other_types() {
                   // Command::new(\"commented\")\n\
                   let c = tokio::process::Command::new(f(\"x\"));\n";
     assert_eq!(command_new_arguments(source), ["&self.path", "f(\"x\")"]);
+}
+
+#[test]
+fn command_new_arguments_reads_crlf_sources_at_the_right_offsets() {
+    let lf = "let a = Command::new(\"x\");\nlet b = Command::new(\n    \"y\",\n);\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let expected = vec!["\"x\"".to_string(), "\"y\"".to_string()];
+    assert_eq!(command_new_arguments(lf), expected);
+    assert_eq!(command_new_arguments(&crlf), expected);
 }
