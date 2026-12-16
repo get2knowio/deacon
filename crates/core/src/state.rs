@@ -91,7 +91,7 @@ impl StateManager {
     /// [`default_state_dir`], created if absent and refused if unsafe.
     fn default_cache_dir() -> Result<PathBuf> {
         let cache_dir = default_state_dir();
-        ensure_state_dir(&cache_dir)?;
+        ensure_private_temp_dir(&cache_dir)?;
         Ok(cache_dir)
     }
 
@@ -215,35 +215,48 @@ const STATE_DIR_PREFIX: &str = "deacon-state";
 /// with no passwd entry (an arbitrary `--user` in a container) is named by its
 /// number instead, where the reference fails outright.
 pub fn default_state_dir() -> PathBuf {
-    std::env::temp_dir().join(state_dir_name())
+    user_scoped_temp_dir(STATE_DIR_PREFIX)
+}
+
+/// `<temp dir>/<prefix>-<user>` on Unix, `<temp dir>/<prefix>` on Windows: a
+/// directory under the shared temp dir that belongs to the effective user
+/// alone, named the way [`default_state_dir`] is. Resolved only; nothing is
+/// created. Pair it with [`ensure_private_temp_dir`] before writing into it.
+///
+/// Every deacon directory with a STABLE name under the temp dir must go
+/// through here (#841, #850): on Unix that dir is writable by every account,
+/// so a fixed name belongs to whoever creates it first, and another user could
+/// pre-create it or plant a symlink there.
+pub fn user_scoped_temp_dir(prefix: &str) -> PathBuf {
+    std::env::temp_dir().join(user_scoped_name(prefix))
 }
 
 #[cfg(unix)]
-fn state_dir_name() -> String {
+fn user_scoped_name(prefix: &str) -> String {
     let uid = nix::unistd::geteuid();
     let username = match nix::unistd::User::from_uid(uid) {
         Ok(Some(user)) => Some(user.name),
         Ok(None) => None,
         Err(err) => {
-            debug!(uid = uid.as_raw(), error = %err, "passwd lookup failed; naming the state directory by uid");
+            debug!(uid = uid.as_raw(), error = %err, "passwd lookup failed; naming the per-user temp directory by uid");
             None
         }
     };
-    state_dir_name_for(username.as_deref(), uid.as_raw())
+    user_scoped_name_for(prefix, username.as_deref(), uid.as_raw())
 }
 
 #[cfg(not(unix))]
-fn state_dir_name() -> String {
-    STATE_DIR_PREFIX.to_string()
+fn user_scoped_name(prefix: &str) -> String {
+    prefix.to_string()
 }
 
-/// `deacon-state-<username>`, or `deacon-state-<uid>` when the user has no
-/// name or the name is not usable as one path component.
+/// `<prefix>-<username>`, or `<prefix>-<uid>` when the user has no name or the
+/// name is not usable as one path component.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn state_dir_name_for(username: Option<&str>, uid: u32) -> String {
+fn user_scoped_name_for(prefix: &str, username: Option<&str>, uid: u32) -> String {
     match username {
-        Some(name) if is_single_path_component(name) => format!("{STATE_DIR_PREFIX}-{name}"),
-        _ => format!("{STATE_DIR_PREFIX}-{uid}"),
+        Some(name) if is_single_path_component(name) => format!("{prefix}-{name}"),
+        _ => format!("{prefix}-{uid}"),
     }
 }
 
@@ -252,7 +265,9 @@ fn is_single_path_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
-/// Create the state directory if absent and refuse it if it is not safe.
+/// Create a per-user directory under the temp dir if absent, and refuse it if
+/// it is not safe. Used for the state directory (#841) and for the Feature
+/// staging root (#850).
 ///
 /// On Unix the temp dir is shared and writable by every account, so the
 /// directory is created `0700`, and an existing one is used only if it is a
@@ -262,16 +277,17 @@ fn is_single_path_component(name: &str) -> bool {
 /// `mkdir -p`s its `devcontainercli-<user>` folder with default permissions
 /// and checks neither owner nor symlinks.
 #[cfg(unix)]
-fn ensure_state_dir(path: &Path) -> Result<()> {
+pub fn ensure_private_temp_dir(path: &Path) -> Result<()> {
     ensure_private_dir(path, nix::unistd::geteuid().as_raw())
 }
 
+/// Windows: `%TEMP%` is already per-user, so the directory is only created.
 #[cfg(not(unix))]
-fn ensure_state_dir(path: &Path) -> Result<()> {
+pub fn ensure_private_temp_dir(path: &Path) -> Result<()> {
     std::fs::create_dir_all(path).map_err(state_io(path))
 }
 
-/// [`ensure_state_dir`] against an explicit owner, so the refusals are
+/// [`ensure_private_temp_dir`] against an explicit owner, so the refusals are
 /// testable without a second account.
 #[cfg(unix)]
 fn ensure_private_dir(path: &Path, owner_uid: u32) -> Result<()> {
@@ -1270,18 +1286,24 @@ mod tests {
     #[test]
     fn state_dir_is_named_for_the_user() {
         assert_eq!(
-            state_dir_name_for(Some("ubuntu"), 1000),
+            user_scoped_name_for(STATE_DIR_PREFIX, Some("ubuntu"), 1000),
             "deacon-state-ubuntu"
         );
-        assert_eq!(state_dir_name_for(Some("root"), 0), "deacon-state-root");
+        assert_eq!(
+            user_scoped_name_for(STATE_DIR_PREFIX, Some("root"), 0),
+            "deacon-state-root"
+        );
     }
 
     #[test]
     fn state_dir_falls_back_to_the_uid_without_a_usable_name() {
-        assert_eq!(state_dir_name_for(None, 1234), "deacon-state-1234");
+        assert_eq!(
+            user_scoped_name_for(STATE_DIR_PREFIX, None, 1234),
+            "deacon-state-1234"
+        );
         for unusable in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
             assert_eq!(
-                state_dir_name_for(Some(unusable), 42),
+                user_scoped_name_for(STATE_DIR_PREFIX, Some(unusable), 42),
                 "deacon-state-42",
                 "{unusable:?} must not become a path component"
             );
