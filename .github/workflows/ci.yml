@@ -470,6 +470,37 @@ jobs:
         done
         ls -la /usr/local/lib/podman 2>&1 || echo "  /usr/local/lib/podman ABSENT"
 
+        # Ubuntu's AppArmor profile for pasta has no `signal` rule, so pasta may not
+        # RECEIVE a signal from podman. Rootless podman 5 runs one pasta for the
+        # shared network namespace that every bridge-network (Compose) container
+        # joins, and SIGTERMs it when the last of them stops. MEASURED on run
+        # 49817238582 (#853): every such teardown was refused,
+        #   apparmor="DENIED" operation="signal" profile="pasta" signal=term
+        #   requested_mask="receive" peer="podman"
+        # surfacing as `rootless netns: kill network process: permission denied`.
+        # It also left podman's user namespace split, with new pause processes, so
+        # every later `podman exec` into a Compose container failed with
+        # `crun: open /proc/<pid>/ns/mnt: Permission denied`. That is a defect in
+        # the host's policy, not in deacon. A suite that happens to stop the last
+        # Compose project early hits it on any Ubuntu host. This adds the one
+        # missing rule. It is a no-op once the profile grows one of its own, and
+        # on an image without the profile.
+        pasta_profile=/etc/apparmor.d/usr.bin.pasta
+        if [ -f "$pasta_profile" ] && command -v apparmor_parser >/dev/null; then
+          if ! grep -q 'signal' "$pasta_profile"; then
+            sudo sed -i 's|^\([[:space:]]*\)include <abstractions/pasta>|&\n\1signal (receive) set=(term) peer=podman,|' "$pasta_profile"
+            grep -q 'signal (receive) set=(term) peer=podman,' "$pasta_profile" \
+              || { echo "could not add the signal rule to $pasta_profile"; exit 1; }
+            sudo apparmor_parser -r "$pasta_profile"
+            echo "pasta AppArmor profile: allowed SIGTERM from podman"
+          else
+            echo "pasta AppArmor profile already has a signal rule:"
+            grep -n 'signal' "$pasta_profile"
+          fi
+        else
+          echo "no pasta AppArmor profile to adjust"
+        fi
+
         # deacon's PodmanRuntime drives the `podman` CLI directly, and for every
         # subcommand except compose that is the whole story.
         # Sanity-check rootless pull + run before the suite. This doubles as the
@@ -590,6 +621,14 @@ jobs:
         podman ps -a --format '{{.ID}} {{.Status}} {{.Names}}' || true
         echo "=== kernel ring buffer, for an OOM kill ==="
         sudo dmesg 2>/dev/null | tail -40 || echo "  dmesg unavailable"
+        # Every AppArmor denial since boot, not just the last 40 lines: Ubuntu
+        # ships a `pasta` profile with no `signal` rule, and a denied signal or
+        # ptrace from podman to pasta reads as a bare EPERM in the test output
+        # (`rootless netns: kill network process: permission denied`).
+        echo "=== AppArmor denials since boot ==="
+        sudo dmesg 2>/dev/null | grep -E 'apparmor="(DENIED|AUDIT)"' | tail -60 || echo "  none"
+        echo "=== AppArmor profiles in force for the rootless helpers ==="
+        sudo aa-status 2>/dev/null | grep -iE 'pasta|passt|podman|crun|conmon|catatonit|netavark|aardvark|unconfined' | head -30 || echo "  aa-status unavailable"
 
     # `deacon build` on podman, which nothing exercised until now (#30).
     #
