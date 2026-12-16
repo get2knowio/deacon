@@ -590,6 +590,14 @@ jobs:
         podman ps -a --format '{{.ID}} {{.Status}} {{.Names}}' || true
         echo "=== kernel ring buffer, for an OOM kill ==="
         sudo dmesg 2>/dev/null | tail -40 || echo "  dmesg unavailable"
+        # Every AppArmor denial since boot, not just the last 40 lines: Ubuntu
+        # ships a `pasta` profile with no `signal` rule, and a denied signal or
+        # ptrace from podman to pasta reads as a bare EPERM in the test output
+        # (`rootless netns: kill network process: permission denied`).
+        echo "=== AppArmor denials since boot ==="
+        sudo dmesg 2>/dev/null | grep -E 'apparmor="(DENIED|AUDIT)"' | tail -60 || echo "  none"
+        echo "=== AppArmor profiles in force for the rootless helpers ==="
+        sudo aa-status 2>/dev/null | grep -iE 'pasta|passt|podman|crun|conmon|catatonit|netavark|aardvark|unconfined' | head -30 || echo "  aa-status unavailable"
 
     # `deacon build` on podman, which nothing exercised until now (#30).
     #
