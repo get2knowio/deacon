@@ -858,10 +858,23 @@ async fn execute_compose_down(
 
     // Check if project is still running
     if !compose_manager.is_project_running(&project).await? {
-        debug!(
-            "Compose project {} is not running, removing from state",
-            project.name
-        );
+        // A project that is not running may still have STOPPED services and its
+        // network: a plain `down` leaves exactly that behind. `--remove`/`--force`
+        // asks for them gone, so tear the project down regardless — as the
+        // single-container path removes a container that is already stopped (#833).
+        // `compose down` on a project with nothing left is a no-op.
+        if args.remove || args.force {
+            debug!(
+                "Compose project {} is not running; removing what is left of it",
+                project.name
+            );
+            compose_down_project(&compose_manager, &project, args).await?;
+        } else {
+            debug!(
+                "Compose project {} is not running, removing from state",
+                project.name
+            );
+        }
         state_manager.remove_workspace_state(workspace_hash);
         return Ok(());
     }
@@ -888,12 +901,7 @@ async fn execute_compose_down(
 
             if should_remove {
                 debug!("Stopping and removing compose project");
-                if args.volumes {
-                    debug!("Removing compose project with volumes");
-                    compose_manager.down_project_with_volumes(&project).await?;
-                } else {
-                    compose_manager.down_project(&project).await?;
-                }
+                compose_down_project(&compose_manager, &project, args).await?;
             } else {
                 debug!("Stopping compose project");
                 compose_manager.stop_project(&project).await?;
@@ -916,7 +924,29 @@ async fn execute_compose_down(
     Ok(())
 }
 
-/// Execute down with auto-discovery when config is not available
+/// `docker compose down` for `project`, with `--volumes` when asked for.
+async fn compose_down_project(
+    compose_manager: &ComposeManager,
+    project: &ComposeProject,
+    args: &DownArgs,
+) -> Result<()> {
+    if args.volumes {
+        debug!("Removing compose project with volumes");
+        compose_manager.down_project_with_volumes(project).await?;
+    } else {
+        compose_manager.down_project(project).await?;
+    }
+    Ok(())
+}
+
+/// Execute down when no configuration was discovered.
+///
+/// `--all` does not need a configuration: its selector is the
+/// `devcontainer.local_folder` label, which only needs the workspace path, so it
+/// sweeps exactly as it does with one (#854). Without `--all` this acts on the
+/// state cache's entry alone; the label fallback ([`resolve_down_target`]) stays on
+/// the configured path, where the configuration file narrows which container is
+/// the workspace's devcontainer.
 #[instrument]
 async fn execute_down_with_auto_discovery(
     workspace_folder: &Path,
@@ -933,29 +963,18 @@ async fn execute_down_with_auto_discovery(
 
     debug!("Auto-discovery workspace hash: {}", workspace_hash);
 
-    let mut state_manager = StateManager::new()?;
-    let saved_state = state_manager.get_workspace_state(workspace_hash);
+    if args.all {
+        return execute_down_all(&identity, args, runtime).await;
+    }
 
-    match saved_state {
-        Some(WorkspaceState::Container(container_state)) => {
-            // Use default config for shutdown action
-            let default_config = DevContainerConfig::default();
-            execute_container_down(
-                &default_config,
-                &container_state,
-                args,
-                &mut state_manager,
-                workspace_hash,
-                runtime,
-            )
-            .await
-        }
-        Some(WorkspaceState::Compose(compose_state)) => {
-            // Use default config for shutdown action
-            let default_config = DevContainerConfig::default();
-            execute_compose_down(
-                &default_config,
-                &compose_state,
+    let mut state_manager = StateManager::new()?;
+    match state_manager.get_workspace_state(workspace_hash) {
+        // No configuration, so the shutdown action comes from the recorded entry or
+        // defaults.
+        Some(state) => {
+            execute_down_target(
+                &config,
+                DownTarget::Recorded(state),
                 args,
                 &mut state_manager,
                 workspace_hash,

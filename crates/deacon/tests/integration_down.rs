@@ -99,32 +99,37 @@ fn test_up_command_with_shutdown() {
         ));
 }
 
-/// Test that down command accepts --all flag
+/// `down --all` with no configuration sweeps by the workspace label, so it must ask
+/// the runtime (#854). It used to fall into the state-only path, never consult the
+/// runtime, log "No running containers…" and exit 0 — which this pins by pointing
+/// `--docker-path` at a binary that does not exist: honoring `--all` reaches the
+/// runtime and fails on it, ignoring `--all` does not. Hermetic; the Docker-backed
+/// sweep is `smoke_down::down_all_without_configuration_sweeps_by_label`.
 #[test]
 fn test_down_command_with_all() {
-    let mut cmd = support::deacon_command();
-
     let temp_dir = TempDir::new().unwrap();
 
-    let assert = cmd
-        .arg("-v")
-        .arg("down")
-        .arg("--all")
-        .arg("--workspace-folder")
+    let output = support::deacon_command()
+        .args([
+            "-v",
+            "--docker-path",
+            "/nonexistent/deacon-test-runtime/docker",
+            "down",
+            "--all",
+            "--workspace-folder",
+        ])
         .arg(temp_dir.path())
-        .assert()
-        .success();
-
-    let output = assert.get_output();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+        .output()
+        .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert!(
-        stdout.contains("No running containers or compose projects found for workspace")
-            || stderr.contains("No running containers or compose projects found for workspace"),
-        "Unexpected output\n--- stdout ---\n{}\n--- stderr ---\n{}",
-        stdout,
-        stderr
+        !output.status.success(),
+        "down --all with no configuration did not consult the runtime\n--- stderr ---\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("No running containers or compose projects found for workspace"),
+        "down --all took the state-only path\n--- stderr ---\n{stderr}"
     );
 }
 

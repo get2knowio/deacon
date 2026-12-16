@@ -5,6 +5,8 @@
 //! - Down command after up: should successfully tear down (Docker-gated)
 //! - Idempotent down behavior: subsequent down calls should not error
 //! - Plain down with the state cache gone finds the container by its labels (#849)
+//! - `down --remove` after a plain `down` removes the STOPPED devcontainer (#833)
+//! - `down --all` with no configuration still sweeps by the workspace label (#854)
 //!
 //! NOTE: These tests assume Docker is available and running. They will fail
 //! if Docker is not present or cannot start containers.
@@ -850,21 +852,11 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
         "plain down without state left a service running: {services:?}\n{stderr}"
     );
 
-    // `down --remove` with no state. The project is stopped, so `execute_compose_down`
-    // treats it as not running — exactly as it would a recorded entry — and leaves it.
-    // Bring it back up first so the removal path is the one exercised.
-    let up = support::deacon_command()
-        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
-        .arg("--workspace-folder")
-        .arg(&workspace)
-        .output()
-        .unwrap();
-    assert!(
-        up.status.success(),
-        "second up failed: {}",
-        String::from_utf8_lossy(&up.stderr)
-    );
-    delete_state_cache(state_home());
+    // `down --remove` with no state, over the project the plain `down` above just
+    // STOPPED (#833). It used to be treated as "not running" and left in place, every
+    // stopped service and the network with it, while `down` exited 0. The plain `down`
+    // left no entry behind, and `delete_state_cache` is not repeated: there is nothing
+    // to delete, which is the point.
     let down = support::deacon_command()
         .args(["down", "--remove", "--workspace-folder"])
         .arg(&workspace)
@@ -878,4 +870,236 @@ fn plain_down_without_state_finds_the_compose_project_by_label() {
         "down --remove without state left a service: {stderr}"
     );
     assert_eq!(networks(), 0, "the project network survived: {stderr}");
+}
+
+/// Writes `.devcontainer/devcontainer.json` under `workspace` and runs `up`.
+fn up_with_config(workspace: &std::path::Path, config: &str) {
+    let dc = workspace.join(".devcontainer");
+    fs::create_dir_all(&dc).unwrap();
+    fs::write(dc.join("devcontainer.json"), config).unwrap();
+    let up = support::deacon_command()
+        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "Up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+}
+
+/// #833: `down` followed by `down --remove` removes the workspace's container. The
+/// plain `down` stops it (an image configuration's `shutdownAction` is
+/// `stopContainer`) and drops the state entry, so the follow-up has to find a STOPPED
+/// container through its labels. Asserts the container's absence, not the exit code:
+/// the defect exited 0.
+#[test]
+fn down_remove_after_plain_down_removes_the_stopped_container() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping down_remove_after_plain_down_removes_the_stopped_container: Docker not available"
+        );
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path().canonicalize().unwrap();
+    let _cleanup = RemoveOnDrop(workspace.clone());
+    up_with_config(
+        &workspace,
+        r#"{ "image": "alpine:3.19", "overrideCommand": true, "workspaceFolder": "/workspace" }"#,
+    );
+    let label = format!("devcontainer.local_folder={}", workspace.display());
+
+    let down = support::deacon_command()
+        .args(["down", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down failed: {stderr}");
+    let stopped = containers_labelled(&label);
+    assert_eq!(stopped.len(), 1, "plain down must only stop: {stopped:?}");
+    assert_ne!(stopped[0].1, "running", "plain down left it running");
+
+    let down = support::deacon_command()
+        .args(["down", "--remove", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down --remove failed: {stderr}");
+    let remaining = containers_labelled(&label);
+    assert!(
+        remaining.is_empty(),
+        "down --remove after a plain down left the stopped container: {remaining:?}\n{stderr}"
+    );
+}
+
+/// #833, Compose, with the state entry still RECORDED: the services were stopped
+/// behind deacon's back (`docker compose stop`), so the recorded project is "not
+/// running". `down --remove` must still remove it — its services and its network —
+/// rather than drop the entry and leave everything behind.
+#[test]
+fn down_remove_removes_a_recorded_compose_project_that_is_stopped() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping down_remove_removes_a_recorded_compose_project_that_is_stopped: Docker not available"
+        );
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path().canonicalize().unwrap();
+    let dc = workspace.join(".devcontainer");
+    fs::create_dir(&dc).unwrap();
+    fs::write(
+        dc.join("docker-compose.yml"),
+        "services:\n  app:\n    image: alpine:3.19\n    command: sleep infinity\n  db:\n    image: alpine:3.19\n    command: sleep infinity\n",
+    )
+    .unwrap();
+    up_with_config(
+        &workspace,
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+    );
+    let labelled = containers_labelled(&format!(
+        "devcontainer.local_folder={}",
+        workspace.display()
+    ));
+    assert_eq!(labelled.len(), 1, "expected the app service: {labelled:?}");
+    let project = {
+        let out = std::process::Command::new(runtime_bin())
+            .args([
+                "inspect",
+                "--format",
+                "{{index .Config.Labels \"com.docker.compose.project\"}}",
+                &labelled[0].0,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let _guard = ComposeProjectGuard(project.clone());
+    assert!(!project.is_empty(), "the service names no compose project");
+    let project_label = format!("com.docker.compose.project={project}");
+
+    // Stop it without deacon, so the state entry survives.
+    let scratch = TempDir::new().unwrap();
+    let stop = std::process::Command::new(runtime_bin())
+        .current_dir(scratch.path())
+        .args(["compose", "-p", &project, "stop"])
+        .output()
+        .unwrap();
+    assert!(
+        stop.status.success(),
+        "compose stop failed: {}",
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    let services = containers_labelled(&project_label);
+    assert_eq!(services.len(), 2);
+    assert!(services.iter().all(|(_, s)| s != "running"), "{services:?}");
+
+    let down = support::deacon_command()
+        .args(["down", "--remove", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down --remove failed: {stderr}");
+    assert_eq!(
+        containers_labelled(&project_label),
+        Vec::<(String, String)>::new(),
+        "down --remove left the stopped project's services: {stderr}"
+    );
+    let networks = std::process::Command::new(runtime_bin())
+        .args(["network", "ls", "-q", "--filter"])
+        .arg(format!("label={project_label}"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&networks.stdout).lines().count(),
+        0,
+        "the stopped project's network survived: {stderr}"
+    );
+}
+
+/// #854: with no configuration to discover, `down --all` must still sweep every
+/// container labelled for the workspace folder — the `devcontainer.local_folder`
+/// selector needs only the path. It used to fall into the state-only auto-discovery
+/// path, which never consulted `--all`: it tore down at most the one recorded
+/// container and, with no entry, logged "No running containers…" and exited 0.
+#[test]
+fn down_all_without_configuration_sweeps_by_label() {
+    if !is_docker_available() {
+        eprintln!("Skipping down_all_without_configuration_sweeps_by_label: Docker not available");
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path().canonicalize().unwrap();
+    let _cleanup = RemoveOnDrop(workspace.clone());
+    up_with_config(
+        &workspace,
+        r#"{ "image": "alpine:3.19", "overrideCommand": true, "workspaceFolder": "/workspace" }"#,
+    );
+    let label = format!("devcontainer.local_folder={}", workspace.display());
+    // A second, stale container for the same folder (no `--rm`: see
+    // `test_down_all_sweeps_stale_by_local_folder`).
+    let stale = std::process::Command::new(runtime_bin())
+        .args([
+            "run",
+            "-d",
+            "--label",
+            &label,
+            "alpine:3.19",
+            "sleep",
+            "300",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        stale.status.success(),
+        "Failed to create stale container: {}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    let stale_id = String::from_utf8_lossy(&stale.stdout).trim().to_string();
+    assert_eq!(containers_labelled(&label).len(), 2);
+
+    // No configuration left to discover.
+    fs::remove_dir_all(workspace.join(".devcontainer")).unwrap();
+
+    // Without `--remove`, `--all` stops every labelled container.
+    let down = support::deacon_command()
+        .args(["down", "--all", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    let stopped = containers_labelled(&label);
+
+    // With `--remove`, it removes them all.
+    let down_rm = support::deacon_command()
+        .args(["down", "--all", "--remove", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr_rm = String::from_utf8_lossy(&down_rm.stderr);
+    let remaining = containers_labelled(&label);
+    let _ = std::process::Command::new(runtime_bin())
+        .args(["rm", "-f", &stale_id])
+        .output();
+
+    assert!(down.status.success(), "down --all failed: {stderr}");
+    assert_eq!(stopped.len(), 2, "down --all must only stop: {stopped:?}");
+    assert!(
+        stopped.iter().all(|(_, s)| s != "running"),
+        "down --all without a configuration left a container running: {stopped:?}\n{stderr}"
+    );
+    assert!(
+        down_rm.status.success(),
+        "down --all --remove failed: {stderr_rm}"
+    );
+    assert!(
+        remaining.is_empty(),
+        "down --all --remove without a configuration left {remaining:?}\n{stderr_rm}"
+    );
 }
