@@ -9,13 +9,38 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
 ### Added
 
+- **`deacon settings get|set|list|reset`.** Machine-owner settings in
+  `{user_data_folder}/settings.json` (`hostCa`, `browser`, `mergeConfig`,
+  `defaultProfile`), written owner-only and replaced atomically
+  ([#198](https://github.com/get2knowio/deacon/issues/198)).
+- **`deacon clean`.** Removes deacon-owned state (cache, forwarder state,
+  lifecycle markers). `--dry-run` lists what would go and creates nothing.
+  `--cache` targets the cache deacon actually writes (`DEACON_CACHE_DIR`, else
+  `~/.deacon/cache`) and refuses a root that is relative, a symlink, a
+  filesystem or top-level directory, or the home directory, a user-data root,
+  the workspace or the current directory (or a parent of one).
+- **`down --output json`**, and a JSON document on failure for every command
+  that advertises a JSON mode. `--progress json` goes to stderr so stdout
+  stays a single document.
+- **`doctor` runtime probes:** Docker context, socket, BuildKit and Compose,
+  with credentials in `DOCKER_HOST` / `CONTAINER_HOST` redacted from bundles.
+- **`templates apply --omit-paths`**, matching the reference CLI's exact-file
+  and `dir/*` semantics.
+- **`--docker-arg=<arg>`** (repeatable), as in the reference CLI 0.91.0+:
+  global Docker CLI arguments such as `--docker-arg=--context=ci`, placed
+  before the subcommand on every Docker and `docker compose` invocation.
+  Accepted on `up`, `build`, `exec`, `read-configuration`, `set-up`,
+  `run-user-commands`, `upgrade` and `down`, and refused with an error on
+  commands that make no Docker call, rather than ignored
+  ([#813](https://github.com/get2knowio/deacon/issues/813)).
 - **`scripts/install.ps1`.** Native PowerShell installer with the same
   verification rules as `install.sh`. `DEACON_REQUIRE_ATTESTATION=true` makes
   `gh attestation verify` mandatory; `DEACON_SKIP_ATTESTATION=true` skips only
   that optional check.
-
 - **`deacon trust list`, `trust revoke`, and `trust check`.** Inspect and
   revoke workspaces persisted by `--trust-workspace-persist` in
   `{user_data_folder}/trusted_workspaces.json` (default
@@ -26,28 +51,96 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `DEACON_NO_PROMPT` and the trust-store path and entry count, and does not
   grant trust.
 
-- **Podman promoted from experimental to supported.** A required CI lane runs the
-  integration suite against rootless Podman. Beyond the parity fixes already
-  landed (local image-ref qualification, `podman ps` JSON shape, runtime
-  selection across `up`/`exec`/`down`), this adds the rootless-host arguments
-  mirroring upstream `getPodmanArgs`: `--security-opt label=disable` (so host
-  bind mounts are accessible without the destructive `:Z` relabel) and
-  `--userns=keep-id` for non-root users (skipped for root, and when the user
-  supplies their own `--uidmap`/`--gidmap`). `run-user-commands` and `set-up`
-  now honor `--runtime`/`DEACON_CONTAINER_RUNTIME` like the other commands, and
-  GPU detection no longer emits a spurious WARN under Podman (it cleanly reports
-  no GPU — CDI passthrough remains a follow-up). See
-  [#30](https://github.com/get2knowio/deacon/issues/30).
+### Changed
 
-- `DEACON_OVERRIDE_CONFIG` environment variable as an alternative to the
-  `--override-config` flag (the explicit flag takes precedence). Uses clap-native
-  `env` support, so `--help` advertises it.
+- Feature builds pass `BUILDKIT_INLINE_CACHE=1`, as the reference CLI does,
+  unless `build.options` already exports an inline cache.
+- The `--trust-workspace` / `--trust-workspace-persist` help now says what
+  the gate covers: the host-side `initializeCommand` only. Dotfiles install
+  inside the container and are not gated.
+- The differential parity oracle is pinned to `@devcontainers/cli` 0.92.0.
+- **`build.context` defaults to the Dockerfile's directory**, as the reference
+  CLI does, instead of the folder holding `devcontainer.json` (the spec text's
+  `"."`). The two differ only when `build.dockerfile` (or the legacy
+  `dockerFile`) points outside the config's folder, as in `"../Dockerfile"`.
+  `build` and `up` print one warning naming both directories when they differ;
+  set `build.context` explicitly to silence it. The legacy top-level `context`
+  is now honoured next to `dockerFile`. This is recorded as a documented choice.
+- **`up` patches the container's `/etc/profile` once, as the reference does,
+  and `exec` no longer reconstructs `PATH`**
+  ([#844](https://github.com/get2knowio/deacon/issues/844)). Each literal
+  `PATH=` assignment becomes `PATH=${PATH:-…}`, as root, before the user-env
+  probe, guarded by `<container system data folder>/.patchEtcProfileMarker`
+  (default `/var/devcontainer`). `set-up`'s former `/etc/profile` block is
+  replaced by the same edit. A container created by an earlier deacon is
+  patched on its next `up`.
+- **The state directory is per-user**: `$TMPDIR/deacon-state-<user>` on Unix
+  (`%TEMP%\deacon-state` on Windows, already per-user) instead of one
+  `$TMPDIR/deacon-state` shared by every account
+  ([#841](https://github.com/get2knowio/deacon/issues/841)). It is created
+  `0700`; one that is a symlink, owned by another user, or writable by others is
+  refused. Old state is not migrated and does not need to be: `down` finds a
+  container started by an earlier deacon by its labels (see below). The old
+  `$TMPDIR/deacon-state` can be deleted.
 
-- **`--merge-config <path>`** (repeatable; also `DEACON_MERGE_CONFIG` for a single
-  path) deep-overlays a `devcontainer.json` fragment onto the base config, later
-  flags winning. This is the CLI analogue of a profile `mergeConfig` and the new
-  home for the *merge* behavior that `--override-config` used to provide. See
-  [#285](https://github.com/get2knowio/deacon/issues/285).
+### Fixed
+
+- **The first `up` on an image that is not in the local store honours the
+  image's `devcontainer.metadata`** (`remoteUser`, `capAdd`, `securityOpt`,
+  `init`, lifecycle hooks). `up` used to read the label before the image was
+  pulled and silently skip it, so only a second `up` was right. It now
+  inspects, pulls on a miss, and inspects again, as the reference does; a pull
+  that fails is an error. A local-only image is never pulled
+  ([#840](https://github.com/get2knowio/deacon/issues/840)).
+- **`down` finds the workspace's container by its labels when it has no saved
+  state for it**, as `up` already did, then stops or removes it exactly as it
+  would from state (Compose projects included). The state cache lives in a temp
+  directory, so a reboot, a different `TMPDIR` or the per-user move above used
+  to leave a plain `down` reporting "No running containers" while the container
+  ran on. With several matches it acts on the one `up` would reuse and leaves
+  the rest to `down --all`. With a config loaded and no saved state, `down` now
+  needs a reachable container runtime
+  ([#849](https://github.com/get2knowio/deacon/issues/849)).
+- **A second user's `up` no longer fails, leaving its container running, on a
+  host where another user ran deacon first** (the per-user state directory
+  above, [#841](https://github.com/get2knowio/deacon/issues/841)).
+- **Compose `up` reports the user the container runs as and the full
+  64-character `containerId`**, and a Compose `build:` service's image
+  metadata is applied before the lifecycle hooks, so they run as that user
+  ([#842](https://github.com/get2knowio/deacon/issues/842)).
+- **`up`'s error document names the container** when the failure comes after
+  the container was created, and `up` (success and error) and `build`
+  (success) documents carry `ociAuthDiagnostics` in the reference's shape
+  ([#843](https://github.com/get2knowio/deacon/issues/843)).
+- **A non-root user on a Debian/Ubuntu base keeps `/usr/local/sbin`,
+  `/usr/sbin` and `/sbin` in `exec`'s `PATH`** (the `/etc/profile` patch
+  above, [#844](https://github.com/get2knowio/deacon/issues/844)).
+- **Private Features on token registries.** On a 401 Bearer challenge the
+  token request now carries the registry's username/password as Basic
+  credentials, and retries once anonymously on 401/403 so stale credentials do
+  not break a public pull. A `DEACON_REGISTRY_TOKEN` bearer is never sent to
+  the token service ([#821](https://github.com/get2knowio/deacon/issues/821)).
+- **`exec`, `run-user-commands` and `read-configuration` find the running
+  container after `devcontainer.json` is edited**, by its
+  `devcontainer.local_folder` / `devcontainer.config_file` labels, as the
+  reference does ([#798](https://github.com/get2knowio/deacon/issues/798)).
+- **`FROM`/`USER` resolution sees BuildKit's platform args.** A Dockerfile
+  whose base or user is chosen through `${TARGETARCH}` (or the other
+  `BUILD*`/`TARGET*` args) now resolves to the stage BuildKit actually builds,
+  so `devcontainer.metadata`, the Feature-install user and the image's
+  `USER` come from that stage instead of from `base-`. The build platform is
+  read from the selected engine (`docker version`, `podman info`), and the
+  target from `--platform`. The reference CLI uses the host's OS and
+  architecture instead, which differs on Docker Desktop for macOS, a remote
+  `DOCKER_HOST` and a podman machine; this is recorded as a documented
+  choice. `build` and `up` fail if the engine cannot report its platform
+  ([#812](https://github.com/get2knowio/deacon/issues/812)).
+- `down --all` treats a container that another process removed first as
+  success ([#785](https://github.com/get2knowio/deacon/issues/785)).
+- `scripts/install.sh` with no usable terminal (CI, `docker run`) no longer
+  prints "Installation cancelled" and exits 0 when asked to overwrite; it
+  exits non-zero and names `DEACON_FORCE`
+  ([#828](https://github.com/get2knowio/deacon/issues/828)).
 
 ### Security
 
@@ -73,6 +166,48 @@ The 1.0 release is being assembled across a series of PRs tracked in
   targets that escape the staging directory. Explicit host-CA bundle paths
   must be absolute. Registry passwords loaded from `~/.docker/config.json`
   are registered for redaction, matching env-var credentials.
+- **Dependency remediation (lockfile only).** `Cargo.lock` now resolves
+  `serde_json` 1.0.157 (was 1.0.154, affected by RUSTSEC-2026-0649, -0650 and
+  -0659), `serde` / `serde_core` / `serde_derive` 1.0.230 (were 1.0.229, yanked) and
+  `pin-project-lite` 0.2.19 (was 0.2.17, yanked). `cargo deny check` is clean with
+  no advisory ignores and `yanked = "deny"` unchanged; MSRV 1.95 and edition 2024
+  are unchanged. The published `v0.5.0` tag carries the same pre-remediation
+  pins; see `docs/readiness/LEDGER.md` for the exposure assessment. `v0.6.0`
+  is the first release with the remediated lockfile. `release.yml`'s `verify` job now also
+  runs `cargo deny check` (pinned `cargo-deny@0.22.3`, and checks out the same
+  ref the build will use on `workflow_dispatch`), and `SECURITY.md` states that
+  the Latest published `0.x` receives urgent security fixes until `1.0.0`.
+
+## [0.5.0] and earlier
+
+Everything below was recorded under `[Unreleased]` before `v0.6.0` and shipped
+in `v0.5.0` or an earlier release; those releases were not given sections of
+their own.
+
+### Added
+
+- **Podman promoted from experimental to supported.** A required CI lane runs the
+  integration suite against rootless Podman. Beyond the parity fixes already
+  landed (local image-ref qualification, `podman ps` JSON shape, runtime
+  selection across `up`/`exec`/`down`), this adds the rootless-host arguments
+  mirroring upstream `getPodmanArgs`: `--security-opt label=disable` (so host
+  bind mounts are accessible without the destructive `:Z` relabel) and
+  `--userns=keep-id` for non-root users (skipped for root, and when the user
+  supplies their own `--uidmap`/`--gidmap`). `run-user-commands` and `set-up`
+  now honor `--runtime`/`DEACON_CONTAINER_RUNTIME` like the other commands, and
+  GPU detection no longer emits a spurious WARN under Podman (it cleanly reports
+  no GPU — CDI passthrough remains a follow-up). See
+  [#30](https://github.com/get2knowio/deacon/issues/30).
+
+- `DEACON_OVERRIDE_CONFIG` environment variable as an alternative to the
+  `--override-config` flag (the explicit flag takes precedence). Uses clap-native
+  `env` support, so `--help` advertises it.
+
+- **`--merge-config <path>`** (repeatable; also `DEACON_MERGE_CONFIG` for a single
+  path) deep-overlays a `devcontainer.json` fragment onto the base config, later
+  flags winning. This is the CLI analogue of a profile `mergeConfig` and the new
+  home for the *merge* behavior that `--override-config` used to provide. See
+  [#285](https://github.com/get2knowio/deacon/issues/285).
 
 ### Changed
 
@@ -240,20 +375,6 @@ exploration. Recording here as an audit trail:
   `f4997b9` / `65af5bb`). Issue can be verified-and-closed; no implementation
   work needed.
 
-### Security
-
-- **Dependency remediation (lockfile only).** `Cargo.lock` now resolves
-  `serde_json` 1.0.157 (was 1.0.154, affected by RUSTSEC-2026-0649, -0650 and
-  -0659), `serde` / `serde_core` / `serde_derive` 1.0.230 (were 1.0.229, yanked) and
-  `pin-project-lite` 0.2.19 (was 0.2.17, yanked). `cargo deny check` is clean with
-  no advisory ignores and `yanked = "deny"` unchanged; MSRV 1.95 and edition 2024
-  are unchanged. The published `v0.5.0` tag carries the same pre-remediation
-  pins; see `docs/readiness/LEDGER.md` for the exposure assessment and patch
-  recommendation (no release has been cut). `release.yml`'s `verify` job now also
-  runs `cargo deny check` (pinned `cargo-deny@0.22.3`, and checks out the same
-  ref the build will use on `workflow_dispatch`), and `SECURITY.md` states that
-  the Latest published `0.x` receives urgent security fixes until `1.0.0`.
-
 ## [Pre-history]
 
 Earlier releases were not formally tracked here. Notable inflection points:
@@ -267,4 +388,5 @@ Earlier releases were not formally tracked here. Notable inflection points:
   (`up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`,
   `templates`, `outdated`, `config`) per `.specify/memory/constitution.md`.
 
-[Unreleased]: https://github.com/get2knowio/deacon/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/get2knowio/deacon/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/get2knowio/deacon/compare/v0.5.0...v0.6.0

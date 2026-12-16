@@ -12,7 +12,7 @@ Install Deacon without removing the reference CLI:
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
 ```
 
-That installs the latest stable release (versioned archives for `v0.5.0` are linked from the README). From source:
+That installs the latest stable release (versioned archives for `v0.6.0` are linked from the README). From source:
 
 ```bash
 git clone https://github.com/get2knowio/deacon.git

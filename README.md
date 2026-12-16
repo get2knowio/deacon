@@ -63,13 +63,13 @@ Download from [releases](https://github.com/get2knowio/deacon/releases/latest):
 
 | Platform | Architecture | Download |
 |----------|--------------|----------|
-| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-aarch64-unknown-linux-gnu.tar.gz) |
-| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-unknown-linux-musl.tar.gz) |
-| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-apple-darwin.tar.gz) |
-| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-aarch64-apple-darwin.tar.gz) |
-| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-x86_64-pc-windows-msvc.zip) |
-| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/download/v0.5.0/deacon-v0.5.0-aarch64-pc-windows-msvc.zip) |
+| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-unknown-linux-gnu.tar.gz) |
+| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-unknown-linux-musl.tar.gz) |
+| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-apple-darwin.tar.gz) |
+| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-apple-darwin.tar.gz) |
+| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-pc-windows-msvc.zip) |
+| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-pc-windows-msvc.zip) |
 
 ### From Source
 ```bash
@@ -92,7 +92,7 @@ Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing
 
 ```bash
 # Install a specific version
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.5.0 bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.6.0 bash
 
 # Install the latest pre-release
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
@@ -845,7 +845,7 @@ will execute them). Every release publishes a per-archive `.sha256`, an aggregat
 provenance attestation (SLSA) covering every archive and `SHA256SUMS`. Verify before you run:
 
 ```bash
-VERSION=v0.5.0
+VERSION=v0.6.0
 ARCHIVE="deacon-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 BASE="https://github.com/get2knowio/deacon/releases/download/${VERSION}"
 curl -fLO "${BASE}/${ARCHIVE}"
