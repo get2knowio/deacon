@@ -2002,28 +2002,31 @@ async fn execute_compose_build(
     // Outside the workspace, like the single-container path's own temp context:
     // the workspace may be read-only, and it is not deacon's to write into.
     //
-    // The process id is part of the name and is LOAD-BEARING, not decoration.
-    // `calculate_config_hash` deliberately ignores the workspace folder — it
+    // The unique suffix `private_build_temp_dir` adds is LOAD-BEARING, not
+    // decoration. `calculate_config_hash` deliberately ignores the workspace folder — it
     // hashes the build description and the files' CONTENT — so two `deacon build`
     // processes running the same configuration from different directories derive
     // the SAME hash and would name the same directory. This guard removes its
     // directory on drop, so the first to finish deleted a context the second was
     // still building from: `unable to prepare context: path "…" not found`. Two
-    // parity cases share one fixture and found it in CI. A per-process suffix
-    // keeps the path unique while leaving the guard's cleanup exactly as narrow.
-    let synth_dir = TempDirGuard::new(private_build_temp_dir("deacon-compose-build", short_hash));
+    // parity cases share one fixture and found it in CI. A unique, freshly
+    // created directory keeps the path private to this run (and, #850, to this
+    // user) while leaving the cleanup exactly as narrow. Created only when a
+    // context is actually synthesized.
+    let mut synth_dir = None;
     let deterministic_tag = format!("deacon-build:{}", short_hash);
     let synthesized = match (&plan.build, &plan.image) {
         (None, Some(image)) => {
-            tokio::fs::create_dir_all(&synth_dir.path).await?;
+            let synth_dir =
+                synth_dir.insert(private_build_temp_dir("deacon-compose-build", short_hash).await?);
             tokio::fs::write(
-                synth_dir.path.join("Dockerfile"),
+                synth_dir.path().join("Dockerfile"),
                 format!("FROM {}\n", image).as_bytes(),
             )
             .await?;
             Some(SynthesizedServiceBuild {
                 image_name: &deterministic_tag,
-                context_dir: &synth_dir.path,
+                context_dir: synth_dir.path(),
                 dockerfile: "Dockerfile",
             })
         }
@@ -2359,48 +2362,45 @@ async fn execute_compose_build_with_features(
     })
 }
 
-/// A private temp directory for one build's synthesized context, named so that no
-/// two concurrent `deacon build` processes can pick the same path.
+/// A private temp directory for one build's synthesized context, created
+/// fresh and removed when the returned [`tempfile::TempDir`] drops.
 ///
-/// [`TempDirGuard`] deletes the directory it names on drop, which makes a SHARED
-/// name a use-after-free across processes: the first invocation to finish removes
-/// a context the second is still building from, and Docker reports `unable to
-/// prepare context: path "…" not found`. The discriminator therefore has to be
-/// per-process — the caller's hash is not enough on its own, and on the Compose
-/// path it is not even workspace-unique, since `calculate_config_hash` hashes the
-/// build description and file content rather than the location.
-fn private_build_temp_dir(prefix: &str, discriminator: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "{}-{}-{}",
-        prefix,
-        discriminator,
-        std::process::id()
-    ))
-}
-
-/// RAII guard that removes a temporary directory on drop.
+/// The name is `<prefix>-<discriminator>-<random>`, created by `tempfile`,
+/// which makes the directory atomically and retries rather than reuse anything
+/// already at the path; on Unix it is created with mode `0700` (#850). Both halves
+/// matter:
 ///
-/// Covers the error/early-return (`?`), panic, and unwind paths that an explicit
-/// end-of-function cleanup would miss, so deacon does not leave a
-/// `.deacon-temp-build/` directory behind in the user's workspace when a build
-/// fails partway through (issue #280).
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        // Best-effort synchronous cleanup: the directory holds a single small
-        // Dockerfile, so the blocking remove is negligible, and it is a no-op
-        // when the happy-path async cleanup already removed it.
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
+/// * Uniqueness. The directory is deleted on drop, which makes a SHARED name a
+///   use-after-free across processes: the first invocation to finish removes a
+///   context the second is still building from, and Docker reports `unable to
+///   prepare context: path "…" not found`. The caller's hash is not enough on
+///   its own, and on the Compose path it is not even workspace-unique, since
+///   `calculate_config_hash` hashes the build description and file content
+///   rather than the location.
+/// * Privacy. The temp dir is shared by every account. A predictable name (the
+///   hash plus a process id, before #850) let another local user pre-create the
+///   directory, or plant a symlink there, and choose the Dockerfile this build
+///   runs.
+///
+/// The discriminator stays in the name so the path remains diagnosable.
+async fn private_build_temp_dir(prefix: &str, discriminator: &str) -> Result<tempfile::TempDir> {
+    let name_prefix = format!("{prefix}-{discriminator}-");
+    tokio::task::spawn_blocking(move || {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&name_prefix);
+        // `tempfile` creates directories with the process umask applied to
+        // `0777` unless told otherwise; ask for owner-only explicitly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        builder
+            .tempdir()
+            .with_context(|| format!("Failed to create a private temp directory {name_prefix}*"))
+    })
+    .await
+    .context("Private temp directory task failed")?
 }
 
 /// What a single-container build adds on top of the base Dockerfile the
@@ -2476,17 +2476,18 @@ async fn execute_single_container_build(
         Some(image) => {
             info!("Building from image reference: {}", image);
             let workspace_hash = ContainerIdentity::new(workspace_folder, config).workspace_hash;
-            // Per-process, for the reason the Compose sibling's name carries: this
+            // Unique per run, for the reason the Compose sibling's name carries: this
             // guard deletes the directory on drop, so any two invocations sharing
             // the name race, and the loser builds from a context that has just been
             // removed. Here the hash is workspace-derived, so the collision needs
             // two concurrent builds of the SAME workspace rather than of the same
             // configuration — narrower, and the same defect.
-            let temp_dir = private_build_temp_dir("deacon-temp-build", &workspace_hash);
-            tokio::fs::create_dir_all(&temp_dir).await?;
-            // Guard cleanup against early `?` returns, panics, and unwinds. SIGKILL
-            // can't be handled in-process; the next run's `create_dir_all` is idempotent.
-            _temp_guard = Some(TempDirGuard::new(temp_dir.clone()));
+            let temp_guard = private_build_temp_dir("deacon-temp-build", &workspace_hash).await?;
+            // The `TempDir` removes the directory on early `?` returns, panics and
+            // unwinds. SIGKILL can't be handled in-process; the next run gets a
+            // fresh directory of its own anyway.
+            let temp_dir = temp_guard.path().to_path_buf();
+            _temp_guard = Some(temp_guard);
             let dockerfile_path = temp_dir.join("Dockerfile");
             // No labels and no `devcontainer.metadata` written here (#436): the
             // user's `--label`s ride the build invocation, and the metadata label
@@ -2660,10 +2661,10 @@ async fn execute_single_container_build(
             &prepared,
             syntax_directive.as_deref(),
         );
-        let staging_root = crate::commands::shared::feature_resolver::feature_staging_root(
+        let staging_root = crate::commands::shared::feature_resolver::create_feature_staging_root(
             &identity.workspace_hash,
-        );
-        tokio::fs::create_dir_all(&staging_root).await?;
+        )
+        .await?;
         let merged_path = staging_root.join("Dockerfile.extended");
         tokio::fs::write(&merged_path, merged.as_bytes()).await?;
         debug!(
@@ -3925,41 +3926,6 @@ mod tests {
     }
 
     #[test]
-    fn test_temp_dir_guard_removes_dir_on_drop() {
-        // Regression for #280: an image-reference build that fails partway (early
-        // `?` / panic) must not leave `.deacon-temp-build/` behind. The RAII guard
-        // removes the directory whenever it drops, not just on the happy path.
-        let parent = tempfile::tempdir().unwrap();
-        let temp_dir = parent.path().join(".deacon-temp-build");
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        std::fs::write(temp_dir.join("Dockerfile"), "FROM alpine:3.19\n").unwrap();
-        assert!(temp_dir.exists());
-
-        {
-            let _guard = TempDirGuard::new(temp_dir.clone());
-            // guard drops at end of this scope, simulating an early return / unwind
-        }
-
-        assert!(
-            !temp_dir.exists(),
-            "TempDirGuard must remove the temp build dir on drop"
-        );
-    }
-
-    #[test]
-    fn test_temp_dir_guard_drop_is_noop_when_already_removed() {
-        // The happy path removes the dir explicitly (async) before the guard drops;
-        // the guard's drop must then be a harmless no-op.
-        let parent = tempfile::tempdir().unwrap();
-        let temp_dir = parent.path().join(".deacon-temp-build");
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let guard = TempDirGuard::new(temp_dir.clone());
-        std::fs::remove_dir_all(&temp_dir).unwrap();
-        drop(guard); // must not panic even though the dir is already gone
-        assert!(!temp_dir.exists());
-    }
-
-    #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn test_build_config_dockerfile_parsing() {
         let mut config = DevContainerConfig::default();
@@ -4477,40 +4443,58 @@ mod tests {
     }
 
     /// A synthesized build context must be PRIVATE to the process that writes it.
-    /// `TempDirGuard` deletes the directory on drop, so a name two concurrent
-    /// builds can both derive is a use-after-free across processes — the first to
-    /// finish removes a context the second is still building from. That is not
+    /// The directory deletes itself on drop, so a name two concurrent builds can
+    /// both derive is a use-after-free across processes — the first to finish
+    /// removes a context the second is still building from. That is not
     /// hypothetical: two parity cases share one fixture, `calculate_config_hash`
     /// ignores the workspace folder, and CI reported `unable to prepare context:
     /// path "/tmp/deacon-compose-build-8da4bef2c8b1" not found`.
-    #[test]
-    fn a_synthesized_build_context_is_private_to_this_process() {
-        let mine = private_build_temp_dir("deacon-compose-build", "8da4bef2c8b1");
+    #[tokio::test]
+    async fn a_synthesized_build_context_is_unique_to_this_run() {
+        let mine = private_build_temp_dir("deacon-compose-build", "8da4bef2c8b1")
+            .await
+            .unwrap();
         let name = mine
+            .path()
             .file_name()
             .and_then(|n| n.to_str())
-            .expect("a file name");
+            .expect("a file name")
+            .to_string();
 
         // The caller's discriminator is kept — the path stays diagnosable.
         assert!(
-            name.starts_with("deacon-compose-build-8da4bef2c8b1"),
+            name.starts_with("deacon-compose-build-8da4bef2c8b1-"),
             "the hash must survive in the name; got {name}"
         );
         // …and is NOT the whole of it, which is the property under test: another
-        // process deriving the same hash must not derive the same path.
-        assert_ne!(
-            name, "deacon-compose-build-8da4bef2c8b1",
-            "a hash-only name is shared with every other process computing it"
-        );
-        assert!(
-            name.ends_with(&format!("-{}", std::process::id())),
-            "expected a per-process suffix; got {name}"
-        );
-        // Two different discriminators still separate within one process.
-        assert_ne!(
-            mine,
-            private_build_temp_dir("deacon-compose-build", "0000cafe0000")
-        );
+        // run deriving the same hash must not get the same path.
+        let again = private_build_temp_dir("deacon-compose-build", "8da4bef2c8b1")
+            .await
+            .unwrap();
+        assert_ne!(mine.path(), again.path());
+
+        // It is removed when dropped, on every path out of the build.
+        let path = mine.path().to_path_buf();
+        assert!(path.is_dir());
+        drop(mine);
+        assert!(!path.exists(), "the context must be removed on drop");
+    }
+
+    /// #850: the directory is created fresh with mode `0700`, never adopted, so
+    /// another local user can neither read the synthesized context nor have
+    /// pre-created (or symlinked) the path this build writes its Dockerfile to.
+    /// The old name, `<prefix>-<hash>-<pid>`, was predictable from outside.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_synthesized_build_context_is_private_to_this_user() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = private_build_temp_dir("deacon-temp-build", "0000cafe0000")
+            .await
+            .unwrap();
+        let meta = std::fs::symlink_metadata(dir.path()).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(meta.mode() & 0o777, 0o700, "mode {:o}", meta.mode() & 0o777);
     }
 
     /// #632: the whole nine-cell matrix, as one table. `--image-name` wins on
