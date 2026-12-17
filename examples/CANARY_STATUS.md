@@ -104,7 +104,7 @@ for workspace`). `down --all --remove` does remove it. Same on packaged
 | `build/secrets-and-ssh` | ✅ pass | 0 |  |
 | `build/unwritable-output` | ❓ not-run | 2 | Exit 2 `NOT-RUN`: running as root, where a mode-500 directory is still writable. Fixture fixed: it used to report `Expected failure but command succeeded` as a fail; it now detects uid 0. Earlier the run also left its `deacon-build:` tag. |
 | `cli/custom-container-name` | ✅ pass | 0 | Fixture fixed (README/exec.sh lockstep): exec.sh now runs every README scenario: generated `deacon-<8 hex>` name, `--container-name`, reuse without `--remove-existing-container` (same ID), recreate with `--remove-existing-container --skip-post-create` (new ID, same name), `down --remove`, and an invalid name rejected with an `error` outcome and nothing created. |
-| `cli/port-forwarding` | ✅ pass | 0 |  |
+| `cli/port-forwarding` | ✅ pass | 0 | #824: new scenario asserts `--auto-forward --forward-port HOST:80` binds the requested HOST port (it used to land on 1024). Verified 2026-12-16 with a debug build of the fix branch. |
 | `compose/multiple-compose-files` | ✅ pass | 0 |  |
 | `compose/multiservice-basic` | ✅ pass | 0 |  |
 | `compose/multiservice-down` | ✅ pass | 0 |  |

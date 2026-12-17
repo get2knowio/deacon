@@ -323,6 +323,7 @@ async fn reconcile(
         }
         let spec = ForwardSpec {
             container_port: d.port,
+            host_port: None,
             origin: ForwardOrigin::AutoDetected,
             service: None,
             attributes,
@@ -407,6 +408,7 @@ async fn start_forward(
         udf,
         &config.container_id,
         spec.container_port,
+        spec.host_port,
         &workspace,
         spec.attributes.label.as_deref(),
     )?;
@@ -432,7 +434,21 @@ async fn start_forward(
         relay_argv,
     ));
 
-    report_forward(&spec, alloc.host_port, alloc.remapped, config.ports_events);
+    if alloc.remapped && spec.host_port.is_some() {
+        warn!(
+            container_port = spec.container_port,
+            requested_host_port = alloc.preferred_port,
+            host_port = alloc.host_port,
+            "requested host port could not be used; forwarding on a different host port"
+        );
+    }
+    report_forward(
+        &spec,
+        alloc.host_port,
+        alloc.preferred_port,
+        alloc.remapped,
+        config.ports_events,
+    );
     maybe_open_browser(&spec, alloc.host_port, config, opened).await;
 
     Ok(ActiveForward {
@@ -496,22 +512,27 @@ async fn load_config(config_path: Option<&Path>) -> Option<DevContainerConfig> {
 
 /// Parse a declared port spec (`PORT`, `HOST:CONTAINER`, or `service:port`).
 fn parse_declared_spec(spec: &str, cfg: Option<&DevContainerConfig>) -> Option<ForwardSpec> {
-    let (service, container_port) = match spec.rsplit_once(':') {
+    let (service, host_port, container_port) = match spec.rsplit_once(':') {
         Some((lhs, rhs)) => {
             let port = rhs.parse::<u16>().ok()?;
-            if lhs.is_empty() || lhs.parse::<u16>().is_ok() {
-                // "PORT:" or "HOST:CONTAINER" — forward the container port.
-                (None, port)
+            if lhs.is_empty() {
+                // ":PORT" — no host port given.
+                (None, None, port)
+            } else if let Ok(host) = lhs.parse::<u16>() {
+                // "HOST:CONTAINER" — forward the container port on the
+                // requested host port (#824).
+                (None, Some(host), port)
             } else {
                 // "service:port" — compose service-qualified.
-                (Some(lhs.to_string()), port)
+                (Some(lhs.to_string()), None, port)
             }
         }
-        None => (None, spec.parse::<u16>().ok()?),
+        None => (None, None, spec.parse::<u16>().ok()?),
     };
     let attributes = resolve_attributes(cfg, container_port);
     Some(ForwardSpec {
         container_port,
+        host_port,
         origin: ForwardOrigin::Declared,
         service,
         attributes,
@@ -551,29 +572,49 @@ fn to_resolved(pa: &PortAttributes) -> ResolvedPortAttributes {
     }
 }
 
+/// The human-readable forward mapping line.
+///
+/// Names the host port actually bound. A remap is explained against the port
+/// the allocator preferred — the requested `HOST` of a `HOST:CONTAINER` spec,
+/// else the container port — so `8080:80` that lands elsewhere reports host
+/// 8080 as the cause, never the container's privileged 80 (#824).
+fn forward_line(spec: &ForwardSpec, host_port: u16, preferred_port: u16, remapped: bool) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(label) = &spec.attributes.label {
+        parts.push(label.clone());
+    }
+    if remapped {
+        parts.push(match (spec.host_port.is_some(), preferred_port < 1024) {
+            (true, true) => format!("remapped; requested host {preferred_port} is privileged"),
+            (true, false) => format!("remapped; requested host {preferred_port} in use"),
+            (false, true) => "remapped; privileged port".to_string(),
+            (false, false) => format!("remapped; host {preferred_port} in use"),
+        });
+    }
+    let suffix = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join("; "))
+    };
+    format!(
+        "Forwarding container {} -> http://127.0.0.1:{}{}",
+        spec.container_port, host_port, suffix
+    )
+}
+
 /// Print the human-readable forward mapping to stderr (unless `silent`) and,
 /// when `--ports-events` is set, emit a `PORT_EVENT:` line (FR-010, FR-020).
-fn report_forward(spec: &ForwardSpec, host_port: u16, remapped: bool, ports_events: bool) {
+fn report_forward(
+    spec: &ForwardSpec,
+    host_port: u16,
+    preferred_port: u16,
+    remapped: bool,
+    ports_events: bool,
+) {
     if spec.attributes.on_auto_forward != OnAutoForward::Silent {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(label) = &spec.attributes.label {
-            parts.push(label.clone());
-        }
-        if remapped {
-            if spec.container_port < 1024 {
-                parts.push("remapped; privileged port".to_string());
-            } else {
-                parts.push(format!("remapped; host {} in use", spec.container_port));
-            }
-        }
-        let suffix = if parts.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", parts.join("; "))
-        };
         eprintln!(
-            "Forwarding container {} -> http://127.0.0.1:{}{}",
-            spec.container_port, host_port, suffix
+            "{}",
+            forward_line(spec, host_port, preferred_port, remapped)
         );
     }
     if ports_events {
@@ -790,14 +831,19 @@ mod tests {
         assert_eq!(s.origin, ForwardOrigin::Declared);
         assert!(s.eager);
 
-        // HOST:CONTAINER → forward the container port, no service.
+        assert_eq!(s.host_port, None);
+
+        // HOST:CONTAINER → forward the container port on the requested host
+        // port, no service (#824).
         let s = parse_declared_spec("8080:80", None).unwrap();
         assert_eq!(s.container_port, 80);
+        assert_eq!(s.host_port, Some(8080));
         assert_eq!(s.service, None);
 
         // service:port → compose service-qualified.
         let s = parse_declared_spec("db:5432", None).unwrap();
         assert_eq!(s.container_port, 5432);
+        assert_eq!(s.host_port, None);
         assert_eq!(s.service.as_deref(), Some("db"));
 
         // Garbage → None.
@@ -809,5 +855,34 @@ mod tests {
         let cfg = config_with_attrs(vec![("3000", OnAutoForward::Ignore)], None);
         let spec = parse_declared_spec("3000", Some(&cfg)).unwrap();
         assert_eq!(spec.attributes.on_auto_forward, OnAutoForward::Ignore);
+    }
+
+    /// #824: the report names the host port actually bound, and a remap is
+    /// explained against the REQUESTED host port, not the container port.
+    #[test]
+    fn forward_line_names_real_host_port_and_remap_cause() {
+        let spec = parse_declared_spec("8080:80", None).unwrap();
+        // Honored: no remap note, real host port.
+        assert_eq!(
+            forward_line(&spec, 8080, 8080, false),
+            "Forwarding container 80 -> http://127.0.0.1:8080"
+        );
+        // Requested host port busy.
+        assert_eq!(
+            forward_line(&spec, 8081, 8080, true),
+            "Forwarding container 80 -> http://127.0.0.1:8081 (remapped; requested host 8080 in use)"
+        );
+        // Requested host port privileged.
+        let spec = parse_declared_spec("443:8443", None).unwrap();
+        assert_eq!(
+            forward_line(&spec, 1024, 443, true),
+            "Forwarding container 8443 -> http://127.0.0.1:1024 (remapped; requested host 443 is privileged)"
+        );
+        // No explicit host port: the container port's own number was preferred.
+        let spec = parse_declared_spec("80", None).unwrap();
+        assert_eq!(
+            forward_line(&spec, 1024, 80, true),
+            "Forwarding container 80 -> http://127.0.0.1:1024 (remapped; privileged port)"
+        );
     }
 }

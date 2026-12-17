@@ -308,6 +308,68 @@ fn auto_forward_reaches_loopback_server() {
     );
 }
 
+/// #824: `--forward-port HOST:CONTAINER --auto-forward` binds the requested
+/// HOST port, even when the container port is privileged. The forwarder used
+/// to key off the container port (80) and remap to 1024, ignoring `HOST`.
+#[test]
+fn auto_forward_honors_explicit_host_port() {
+    if !is_docker_available() {
+        eprintln!("docker unavailable; skipping");
+        return;
+    }
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join(format!("ws-{}", unique()));
+    std::fs::create_dir_all(&ws).unwrap();
+    let udf = tmp.path().join("udf");
+    std::fs::create_dir_all(&udf).unwrap();
+    // Privileged container port, NOT declared in forwardPorts: the only
+    // declaration is the CLI's `HOST:CONTAINER`.
+    write_config(&ws, &server_config(80, false));
+
+    // An unprivileged host port that is free right now. The probe listener is
+    // dropped before `up`; another process grabbing the number in between would
+    // surface as a remap, reported in the assertion message below.
+    let requested = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .expect("probe a free loopback port");
+    let spec = format!("{requested}:80");
+
+    let up = run_up(&ws, &udf, &["--auto-forward", "--forward-port", &spec]);
+    assert!(
+        up.success,
+        "up --auto-forward failed.\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        up.stdout, up.stderr
+    );
+
+    let host_port = wait_for_host_port(&udf, 80, Duration::from_secs(15));
+    let body = host_port.and_then(|p| fetch(p, Duration::from_secs(15)));
+    let log = up
+        .container_id
+        .as_deref()
+        .and_then(|id| std::fs::read_to_string(udf.join(format!("forward_daemon_{id}.log"))).ok())
+        .unwrap_or_default();
+
+    teardown(&ws, &udf, up.container_id.as_deref());
+
+    assert_eq!(
+        host_port,
+        Some(requested),
+        "forwarder must bind the requested host port {requested}; log:\n{log}"
+    );
+    let body = body.expect("requested host port should relay to container port 80");
+    assert!(
+        body.contains(SERVER_BANNER),
+        "expected banner in relayed response, got: {body:?}"
+    );
+    let line = format!("Forwarding container 80 -> http://127.0.0.1:{requested}");
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with(&line) && !l.contains("remapped")),
+        "forwarder log must report the real, un-remapped host port; log:\n{log}"
+    );
+}
+
 /// US1 (T011): without `--auto-forward`, declared ports use static `-p` and no
 /// forwarder process / marker / registry entry is created (backward compat).
 #[test]
