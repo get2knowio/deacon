@@ -360,6 +360,24 @@ Compose call fails with `Cannot connect to the Docker daemon`. Start it with
 `systemctl --user enable --now podman.socket`, or run
 `podman system service --time=0 &` for the session.
 
+**Rootless Compose on Ubuntu 26.04 may need an AppArmor fix.** Ubuntu's
+AppArmor profile for `pasta` (`/etc/apparmor.d/usr.bin.pasta`) has no `signal`
+rule. When the last container on Podman's shared rootless network stops, Podman
+cannot stop `pasta`: the kernel logs `apparmor="DENIED" operation="signal"
+profile="pasta" … signal=term peer="podman"`, Podman reports
+`rootless netns: kill network process: permission denied`, and later execs into
+Compose containers can fail with `crun: open /proc/<pid>/ns/mnt: Permission
+denied`. Measured with Podman 5.7.0 on GitHub's Ubuntu 26.04 runner
+([#853](https://github.com/get2knowio/deacon/pull/853)). This is a host
+configuration problem, not a deacon one. Until the profile is fixed upstream,
+allow the signal and reload the profile:
+
+```bash
+sudo sed -i 's|^\([[:space:]]*\)include <abstractions/pasta>|&\n\1signal (receive) set=(term) peer=podman,|' \
+  /etc/apparmor.d/usr.bin.pasta
+sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta
+```
+
 **Podman's builder is not BuildKit.** `podman buildx` is an alias for
 `podman build`, whose builder is Buildah. Several BuildKit-only `build` flags
 used to reach it and report success while Podman ignored them or did something
