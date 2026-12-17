@@ -39,6 +39,17 @@ smoke-heavy = { max-threads = 2 }
 # CLI-only smoke tests: safe to run in parallel with light throttling
 smoke-cli = { max-threads = 8 }
 
+# Compose projects under rootless Podman, one at a time (#723). Every Compose
+# project's bridge network lives in Podman's ONE shared rootless netns, and when
+# several projects start and stop at once that netns is torn down and rebuilt under
+# the others: `netavark: setns: Invalid argument`, `failed to get bridge interface:
+# No such device`, `crun: open /proc/<pid>/ns/mnt: Permission denied`. Measured on
+# main with the pasta AppArmor fix in: 1 of 4 whole-lane runs (probe 49929127494),
+# and red on #857 and #859. Unlike the smoke-lite cut above, this serializes the
+# Compose tests ACROSS binaries (smoke_down's sit in smoke-heavy, the rest in
+# smoke-lite), and only on the Podman lane: Docker's daemon has no shared netns.
+podman-compose = { max-threads = 1 }
+
 # Parity tests: Tests comparing behavior with upstream devcontainers CLI
 # Mildly throttled to allow overlap while avoiding daemon contention
 parity = { max-threads = 2 }
@@ -757,6 +768,18 @@ slow-timeout = { period = "10m", terminate-after = 1 }
 filter = 'binary(=integration_config)'
 test-group = 'fs-heavy'
 
+
+# The Podman lane: mvp-integration, with every Compose-creating test in the serial
+# `podman-compose` group (see that group for why). The default-filter is repeated,
+# not inherited, because the parity registry check reads each profile's own filter.
+[profile.podman-integration]
+inherits = "mvp-integration"
+default-filter = '(binary(#smoke_*) | (binary(#parity_*) & not (binary(=parity_differential))) | binary(=integration_exec_selection) | binary(=integration_exec_id_label) | binary(=integration_up_exec_identity) | binary(=integration_down) | binary(=integration_runtime_selection) | binary(=integration_read_configuration) | binary(=integration_read_configuration_output) | binary(=integration_config) | binary(=integration_custom_container_name) | binary(=integration_exec) | binary(=integration_exec_env) | binary(=integration_exec_pty) | binary(=integration_e2e) | binary(#integration_env_probe_*) | binary(=normalize_consistency) | binary(=raw_outputs) | binary(=observation_faults) | binary(=container_state_channel))'
+
+[[profile.podman-integration.overrides]]
+filter = 'package(deacon) & (binary(#smoke_compose_*) | test(/compose/))'
+test-group = 'podman-compose'
+slow-timeout = { period = "10m", terminate-after = 1 }
 
 [profile.parity]
 retries = 0

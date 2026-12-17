@@ -40,6 +40,10 @@ on:
         description: "Phase B: how many times to run the whole Podman lane (0 to skip)"
         required: false
         default: "3"
+      nextest_profile:
+        description: "nextest profile: podman-integration is what the Podman lane runs; mvp-integration is the unserialized control"
+        required: false
+        default: "podman-integration"
       pasta_apparmor_fix:
         description: "Add the pasta AppArmor signal rule that ci.yml adds (true), or leave the runner's profile as shipped (false)"
         required: false
@@ -145,7 +149,7 @@ jobs:
         echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
 
     - name: Build test binaries
-      run: cargo nextest run --profile mvp-integration --no-run
+      run: cargo nextest run --profile "${{ inputs.nextest_profile }}" --no-run
 
     # Phase A. The test on its own, serially, N times.
     #
@@ -163,7 +167,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/phase-a"
         pass=0; fail=0
         for i in $(seq 1 "$N"); do
-          if cargo nextest run --profile mvp-integration --ignore-default-filter \
+          if cargo nextest run --profile "${{ inputs.nextest_profile }}" --ignore-default-filter \
                -E "binary(=$TARGET_BINARY) and test(=$TARGET_TEST)" \
                > "$RUNNER_TEMP/phase-a/iter-$i.log" 2>&1; then
             pass=$((pass+1))
@@ -191,7 +195,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/phase-b"
         pass=0; fail=0
         for i in $(seq 1 "$M"); do
-          if cargo nextest run --profile mvp-integration --no-fail-fast \
+          if cargo nextest run --profile "${{ inputs.nextest_profile }}" --no-fail-fast \
                -E 'not binary(=parity_docker)' \
                > "$RUNNER_TEMP/phase-b/suite-$i.log" 2>&1; then
             pass=$((pass+1))
