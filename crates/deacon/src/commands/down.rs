@@ -858,23 +858,10 @@ async fn execute_compose_down(
 
     // Check if project is still running
     if !compose_manager.is_project_running(&project).await? {
-        // A project that is not running may still have STOPPED services and its
-        // network: a plain `down` leaves exactly that behind. `--remove`/`--force`
-        // asks for them gone, so tear the project down regardless — as the
-        // single-container path removes a container that is already stopped (#833).
-        // `compose down` on a project with nothing left is a no-op.
-        if args.remove || args.force {
-            debug!(
-                "Compose project {} is not running; removing what is left of it",
-                project.name
-            );
-            compose_down_project(&compose_manager, &project, args).await?;
-        } else {
-            debug!(
-                "Compose project {} is not running, removing from state",
-                project.name
-            );
-        }
+        debug!(
+            "Compose project {} is not running, removing from state",
+            project.name
+        );
         state_manager.remove_workspace_state(workspace_hash);
         return Ok(());
     }
