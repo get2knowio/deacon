@@ -205,7 +205,11 @@ jobs:
             sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/phase-b/suite-$i.log" \
               | grep -E '^\s+(FAIL|TRY|Summary)' || true
             echo "--- failing test output ---"
-            sed -n '/--- STDERR/,$p' "$RUNNER_TEMP/phase-b/suite-$i.log" | head -200
+            # nextest marks a failure's captured stderr with `stderr ───`;
+            # the older `--- STDERR` marker matched nothing, so this printed no
+            # failure output at all (dispatch 49929127494).
+            sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/phase-b/suite-$i.log" \
+              | sed -n '/stderr ───/,$p' | head -200
             echo "::endgroup::"
           fi
           podman rm -f -a >/dev/null 2>&1 || true
