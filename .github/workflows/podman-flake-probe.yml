@@ -40,6 +40,10 @@ on:
         description: "Phase B: how many times to run the whole Podman lane (0 to skip)"
         required: false
         default: "3"
+      repro_iterations:
+        description: "Podman-only reproduction for #857: rounds of each scenario (stopped-then-down vs running-then-down); 0 to skip"
+        required: false
+        default: "0"
       nextest_profile:
         description: "nextest profile to run (the Podman lane runs mvp-integration)"
         required: false
@@ -162,7 +166,69 @@ jobs:
         echo "podman API socket ready"
         echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
 
+    # A Podman-only reproduction, no deacon involved (#857). Hypothesis: under
+    # rootless Podman, `compose down` on a project whose containers are ALREADY
+    # STOPPED breaks the shared rootless netns, so a second project that is still
+    # running, and any project started later, loses its network. Each round runs
+    # two scenarios that differ only in that stop:
+    #   stopped: A up, B up, A stop, A down, then check B and a fresh project C
+    #   running: A up, B up,         A down, then check B and a fresh project C
+    - name: "Reproduction: compose down of a stopped project"
+      if: ${{ inputs.repro_iterations != '0' }}
+      run: |
+        set -uo pipefail
+        N='${{ inputs.repro_iterations }}'
+        work="$RUNNER_TEMP/repro"; mkdir -p "$work"
+        cat > "$work/compose.yml" <<'YAML'
+        services:
+          app:
+            image: docker.io/library/alpine:3.19
+            command: sleep infinity
+          db:
+            image: docker.io/library/alpine:3.19
+            command: sleep infinity
+        YAML
+        podman pull -q docker.io/library/alpine:3.19 >/dev/null
+        dc() { podman compose -f "$work/compose.yml" -p "$1" "${@:2}" >>"$work/log" 2>&1; }
+        check() {  # $1 = project; exec in both services and reach one from the other
+          podman exec "$1-app-1" true >>"$work/log" 2>&1 \
+            && podman exec "$1-db-1" true >>"$work/log" 2>&1 \
+            && podman exec "$1-app-1" ping -c1 -W2 db >>"$work/log" 2>&1
+        }
+        round() {  # $1 = stopped|running, $2 = round number; echoes ok or what failed
+          local a="ra-$1-$2" b="rb-$1-$2" c="rc-$1-$2" bad=""
+          dc "$a" up -d || bad="$bad A-up"
+          dc "$b" up -d || bad="$bad B-up"
+          if [ "$1" = stopped ]; then dc "$a" stop || bad="$bad A-stop"; fi
+          dc "$a" down || bad="$bad A-down"
+          check "$b" || bad="$bad B-after"
+          dc "$c" up -d || bad="$bad C-up"
+          check "$c" || bad="$bad C-after"
+          dc "$b" down || bad="$bad B-down"
+          dc "$c" down || bad="$bad C-down"
+          echo "${bad:- ok}"
+        }
+        for scen in stopped running; do
+          fails=0
+          for i in $(seq 1 "$N"); do
+            : > "$work/log"
+            r=$(round "$scen" "$i")
+            echo "$scen round $i:$r"
+            if [ "$r" != " ok" ]; then
+              fails=$((fails+1))
+              echo "::group::$scen round $i log"
+              grep -iE 'error|denied|invalid|no such' "$work/log" | head -40 || true
+              echo "::endgroup::"
+            fi
+            podman rm -f -a >/dev/null 2>&1 || true
+            podman network prune -f >/dev/null 2>&1 || true
+          done
+          echo "REPRO $scen: $fails failed / $N rounds"
+          echo "### Reproduction, $scen-then-down: $fails failed / $N rounds" >> "$GITHUB_STEP_SUMMARY"
+        done
+
     - name: Build test binaries
+      if: ${{ inputs.single_test_iterations != '0' || inputs.suite_iterations != '0' }}
       run: cargo nextest run --profile "${{ inputs.nextest_profile }}" --no-run
 
     # Phase A. The test on its own, serially, N times.
