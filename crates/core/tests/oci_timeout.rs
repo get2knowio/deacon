@@ -143,7 +143,7 @@ async fn test_manifest_fetch_timeout() {
         )
         .await;
 
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),
         "test".to_string(),
@@ -191,7 +191,7 @@ async fn test_tags_list_timeout() {
         )
         .await;
 
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),
         "test".to_string(),
@@ -249,7 +249,7 @@ async fn test_manifest_fetch_fast_response() {
         )
         .await;
 
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),
         "test".to_string(),
@@ -326,7 +326,7 @@ async fn test_pagination_timeout_accumulation() {
         }
     }
 
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),
         "test".to_string(),

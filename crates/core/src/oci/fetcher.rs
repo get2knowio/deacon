@@ -290,6 +290,17 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Where [`FeatureFetcher::new`] caches when the persistent cache directory
+/// cannot be resolved: `<temp dir>/deacon-features-cache-<user>` on Unix.
+///
+/// Per user, and checked before use, because the extracted Features cached here
+/// are executed as root by the Feature install stage: the fixed
+/// `<temp dir>/deacon-features` it replaced was shared by every account, so
+/// another user could pre-create it and plant content (#850).
+pub fn fallback_features_cache_dir() -> PathBuf {
+    crate::state::user_scoped_temp_dir("deacon-features-cache")
+}
+
 /// Feature fetcher for OCI registries
 pub struct FeatureFetcher<C: HttpClient> {
     client: C,
@@ -305,17 +316,33 @@ impl<C: HttpClient> FeatureFetcher<C> {
         self.client.auth_diagnostics()
     }
 
-    pub fn new(client: C) -> Self {
-        let cache_dir = get_features_cache_dir().unwrap_or_else(|_| {
-            // Fallback to temp directory if persistent cache fails
-            std::env::temp_dir().join("deacon-features")
-        });
-        Self {
+    /// Create a fetcher caching under the persistent Features cache, or, when
+    /// that cannot be resolved, under [`fallback_features_cache_dir`]. Fails if
+    /// the fallback is not the current user's own private directory (#850).
+    pub fn new(client: C) -> Result<Self> {
+        let cache_dir = match get_features_cache_dir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                let fallback = fallback_features_cache_dir();
+                warn!(
+                    error = %err,
+                    fallback = %fallback.display(),
+                    "Persistent Features cache unavailable; caching under the temp dir"
+                );
+                crate::state::ensure_private_temp_dir(&fallback).map_err(|e| {
+                    FeatureError::Oci {
+                        message: format!("Failed to prepare the fallback Features cache: {e}"),
+                    }
+                })?;
+                fallback
+            }
+        };
+        Ok(Self {
             client,
             cache_dir,
             retry_config: RetryConfig::network(),
             progress_tracker: Arc::new(Mutex::new(None)),
-        }
+        })
     }
 
     /// Create a new FeatureFetcher with custom cache directory
@@ -1350,7 +1377,7 @@ pub fn default_fetcher() -> Result<FeatureFetcher<ReqwestClient>> {
             message: format!("Failed to create HTTP client: {}", e),
         })?
         .with_auth_diagnostics(OciAuthDiagnostics::invocation());
-    Ok(FeatureFetcher::new(client))
+    FeatureFetcher::new(client)
 }
 
 /// Create a feature fetcher with custom timeout and retry configuration
@@ -1872,7 +1899,7 @@ mod tests {
 
         // Create a feature fetcher with a mock client
         let client = crate::oci::client::ReqwestClient::new().unwrap();
-        let fetcher = FeatureFetcher::new(client);
+        let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script and verify it fails
         let env_vars = HashMap::new();
@@ -1920,7 +1947,7 @@ mod tests {
 
         // Create a feature fetcher with a mock client
         let client = crate::oci::client::ReqwestClient::new().unwrap();
-        let fetcher = FeatureFetcher::new(client);
+        let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script and verify it succeeds
         let env_vars = HashMap::new();
@@ -1961,7 +1988,7 @@ mod tests {
 
         // Create a feature fetcher with a mock client
         let client = crate::oci::client::ReqwestClient::new().unwrap();
-        let fetcher = FeatureFetcher::new(client);
+        let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script with environment variables
         let mut env_vars = HashMap::new();
@@ -2115,7 +2142,7 @@ mod digest_known_answer_tests {
 
     #[test]
     fn cache_key_is_first_16_hex_chars_of_sha256_of_digest_string() {
-        let fetcher = FeatureFetcher::new(MockHttpClient::new());
+        let fetcher = FeatureFetcher::new(MockHttpClient::new()).unwrap();
         // sha256("sha256:abc") = 67e9bc3cfd2163c2978358dfe00d2f912cd4ee0c...
         assert_eq!(fetcher.get_cache_key("sha256:abc"), "67e9bc3cfd2163c2");
     }
