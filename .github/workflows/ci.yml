@@ -573,10 +573,7 @@ jobs:
     # them honest.
 
     - name: Run integration suite against Podman (full failure set)
-      # `podman-integration` is mvp-integration with every Compose-creating test in
-      # one serial group: concurrent Compose projects race on Podman's single shared
-      # rootless netns (#723; see the `podman-compose` group in .config/nextest.toml).
-      run: cargo nextest run --profile podman-integration --no-fail-fast -E 'not binary(=parity_docker)'
+      run: cargo nextest run --profile mvp-integration --no-fail-fast -E 'not binary(=parity_docker)'
 
     # `test_compose_override_command_lifecycle_runs` fails here intermittently with
     #   container create failed (no logs from conmon): conmon bytes ""

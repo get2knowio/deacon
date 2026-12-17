@@ -41,9 +41,13 @@ on:
         required: false
         default: "3"
       nextest_profile:
-        description: "nextest profile: podman-integration is what the Podman lane runs; mvp-integration is the unserialized control"
+        description: "nextest profile to run (the Podman lane runs mvp-integration)"
         required: false
-        default: "podman-integration"
+        default: "mvp-integration"
+      containers_init:
+        description: "Run every container with an init process (containers.conf init=true), so sleep-infinity services stop on SIGTERM instead of being SIGKILLed after 10s"
+        required: false
+        default: "false"
       pasta_apparmor_fix:
         description: "Add the pasta AppArmor signal rule that ci.yml adds (true), or leave the runner's profile as shipped (false)"
         required: false
@@ -115,6 +119,16 @@ jobs:
         # later execs on #853 (run 49817238582). The neighbourhood of the #723
         # failures always included a sibling Compose project that had just
         # exited, which is exactly such a teardown.
+        # Experiment for #723: every failing Compose test stops a `sleep infinity`
+        # service, which ignores SIGTERM as PID 1, so podman SIGKILLs it after 10 s.
+        # With an init process the service stops on SIGTERM instead.
+        if [ '${{ inputs.containers_init }}' = 'true' ]; then
+          mkdir -p ~/.config/containers
+          printf '[containers]\ninit = true\n' >> ~/.config/containers/containers.conf
+          echo "=== containers.conf: init = true ==="
+          cat ~/.config/containers/containers.conf
+        fi
+
         pasta_profile=/etc/apparmor.d/usr.bin.pasta
         echo "=== pasta AppArmor profile (fix requested: ${{ inputs.pasta_apparmor_fix }}) ==="
         if [ -f "$pasta_profile" ]; then
@@ -213,7 +227,7 @@ jobs:
             # the older `--- STDERR` marker matched nothing, so this printed no
             # failure output at all (dispatch 49929127494).
             sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/phase-b/suite-$i.log" \
-              | sed -n '/stderr ───/,$p' | head -200
+              | sed -n '/stderr ───/,$p' | head -200 || true
             echo "::endgroup::"
           fi
           podman rm -f -a >/dev/null 2>&1 || true
