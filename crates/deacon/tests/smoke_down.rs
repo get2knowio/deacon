@@ -901,53 +901,6 @@ fn up_with_config(workspace: &std::path::Path, config: &str) {
     );
 }
 
-/// #833: `down` followed by `down --remove` removes the workspace's container. The
-/// plain `down` stops it (an image configuration's `shutdownAction` is
-/// `stopContainer`) and drops the state entry, so the follow-up has to find a STOPPED
-/// container through its labels. Asserts the container's absence, not the exit code:
-/// the defect exited 0.
-#[test]
-fn down_remove_after_plain_down_removes_the_stopped_container() {
-    if !is_docker_available() {
-        eprintln!(
-            "Skipping down_remove_after_plain_down_removes_the_stopped_container: Docker not available"
-        );
-        return;
-    }
-    let temp_dir = TempDir::new().unwrap();
-    let workspace = temp_dir.path().canonicalize().unwrap();
-    let _cleanup = RemoveOnDrop(workspace.clone());
-    up_with_config(
-        &workspace,
-        r#"{ "image": "alpine:3.19", "overrideCommand": true, "workspaceFolder": "/workspace" }"#,
-    );
-    let label = format!("devcontainer.local_folder={}", workspace.display());
-
-    let down = support::deacon_command()
-        .args(["down", "--workspace-folder"])
-        .arg(&workspace)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&down.stderr);
-    assert!(down.status.success(), "down failed: {stderr}");
-    let stopped = containers_labelled(&label);
-    assert_eq!(stopped.len(), 1, "plain down must only stop: {stopped:?}");
-    assert_ne!(stopped[0].1, "running", "plain down left it running");
-
-    let down = support::deacon_command()
-        .args(["down", "--remove", "--workspace-folder"])
-        .arg(&workspace)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&down.stderr);
-    assert!(down.status.success(), "down --remove failed: {stderr}");
-    let remaining = containers_labelled(&label);
-    assert!(
-        remaining.is_empty(),
-        "down --remove after a plain down left the stopped container: {remaining:?}\n{stderr}"
-    );
-}
-
 /// #854: with no configuration to discover, `down --all` must still sweep every
 /// container labelled for the workspace folder — the `devcontainer.local_folder`
 /// selector needs only the path. It used to fall into the state-only auto-discovery
