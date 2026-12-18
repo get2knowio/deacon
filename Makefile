@@ -335,8 +335,12 @@ test-podman: ## Run Podman runtime tests via Makefile
 fmt: ## Format all code
 	cargo fmt --all
 
-clippy: ## Run clippy with warnings as errors
-	cargo clippy --all-targets -- -D warnings
+clippy: ## Run clippy with warnings as errors (same flags as CI)
+	cargo clippy --all-targets --all-features -- -D warnings
+
+.PHONY: lint-scripts
+lint-scripts: ## Lint shell scripts (shellcheck) and workflows (actionlint), as CI does
+	scripts/lint-scripts.sh
 
 coverage: ## Generate coverage report
 	# --ignore-run-fail: the live parity binaries fail without the pinned oracle

@@ -1,0 +1,39 @@
+# Editor defaults for contributors. Rust formatting itself is owned by rustfmt
+# (`cargo fmt --all`, enforced in CI); this file covers what rustfmt does not:
+# line endings, final newlines and whitespace in every other file type.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.rs]
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml,json,toml}]
+indent_style = space
+indent_size = 2
+
+# Two trailing spaces are a hard line break in Markdown.
+[*.md]
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab
+
+# PowerShell scripts are run on Windows; leave their line endings to git.
+[*.ps1]
+end_of_line = unset
+
+# Byte-exact fixtures: their bytes are the test expectations, and their hashes
+# are recorded (see .gitattributes). An editor must not normalize them.
+[parity/fixtures/**]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset

@@ -781,6 +781,8 @@ main() {
     # right as the script exits (even though installation already succeeded).
     local tmp_dir
     tmp_dir=$(mktemp -d)
+    # Expanded now on purpose: see the comment above.
+    # shellcheck disable=SC2064
     trap "rm -rf '$tmp_dir'" EXIT
 
     # Construct download URLs
