@@ -1,0 +1,4 @@
+This fixture's image must be ABSENT from the local image store when its case runs:
+case-up-image-metadata-cold-store-remote-user observes the first `up` on an unpulled
+image (#840). scripts/parity/prepull-fixture-images.sh skips every image a fixture
+holding this file names. Do not name this fixture's image in any other fixture.

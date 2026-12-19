@@ -44,6 +44,59 @@ fn test_doctor_command_json() {
 }
 
 #[test]
+fn doctor_json_includes_capability_probes_and_names_the_runtime() {
+    let mut cmd = deacon();
+    cmd.args(["--runtime", "docker", "doctor", "--json"]);
+    let output = cmd.assert().success().get_output().stdout.clone();
+    let doc: serde_json::Value = serde_json::from_slice(&output).unwrap_or_else(|err| {
+        panic!(
+            "doctor --json was not one document ({err}): {}",
+            String::from_utf8_lossy(&output)
+        );
+    });
+    assert_eq!(doc["docker_info"]["runtime"], "docker");
+    assert_eq!(doc["runtime_config"]["container_runtime"], "docker");
+    let probes = doc["probes"].as_array().expect("probes array");
+    let names: Vec<_> = probes
+        .iter()
+        .map(|probe| probe["name"].as_str().unwrap_or_default())
+        .collect();
+    for required in ["runtime", "context", "socket", "buildkit", "compose"] {
+        assert!(names.contains(&required), "missing {required} in {names:?}");
+    }
+    for probe in probes {
+        let status = probe["status"].as_str().unwrap_or("");
+        assert!(
+            matches!(status, "pass" | "fail" | "skip"),
+            "unexpected status {status}"
+        );
+    }
+}
+
+#[test]
+fn doctor_json_reports_the_selected_runtime_even_when_it_is_missing() {
+    let mut cmd = deacon();
+    cmd.args(["--runtime", "podman", "doctor", "--json"]);
+    let output = cmd.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["docker_info"]["runtime"], "podman");
+    let runtime = doc["probes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|probe| probe["name"] == "runtime")
+        .expect("runtime probe");
+    if doc["docker_info"]["installed"] == false {
+        assert_eq!(runtime["status"], "skip");
+    }
+}
+
+#[test]
 fn test_doctor_command_bundle_creation() {
     let temp_dir = TempDir::new().unwrap();
     let bundle_path = temp_dir.path().join("test-bundle.zip");

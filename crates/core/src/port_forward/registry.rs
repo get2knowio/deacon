@@ -42,10 +42,25 @@ impl Default for RegistryFile {
 pub struct Allocation {
     /// The allocated loopback host port (always >= 1024).
     pub host_port: u16,
-    /// `true` if `host_port != container_port` (drives the remap report).
+    /// The host port the allocator tried first: the explicitly requested host
+    /// port of a `HOST:CONTAINER` spec, else the container port (#824).
+    pub preferred_port: u16,
+    /// `true` if `host_port != preferred_port` (drives the remap report).
     pub remapped: bool,
     /// The reserved listener, already bound to `127.0.0.1:host_port`.
     pub listener: TcpListener,
+}
+
+/// Acquire the advisory lock guarding forwarder state (registry + markers).
+///
+/// Shared by registry mutations, marker publish/remove, and `clean`'s marker
+/// deletion so a concurrent `up` cannot have a freshly written live marker
+/// wiped by a cleanup that planned against a prior dead pid.
+///
+/// The lock auto-releases when the returned `File` is dropped (or the process
+/// dies), which is the crash-safety the multi-container requirement needs.
+pub fn lock_state(user_data_folder: Option<&Path>) -> Result<File> {
+    lock(user_data_folder)
 }
 
 /// Acquire the advisory lock guarding the allocate-and-bind critical section.
@@ -118,7 +133,7 @@ fn prune_dead(registry: &mut RegistryFile) -> bool {
 /// it. Binding **is** the atomic check-and-take — the returned listener keeps
 /// holding the port, so there is no check/use window inside the allocator.
 fn bind_loopback(port: u16) -> Option<TcpListener> {
-    TcpListener::bind(("127.0.0.1", port)).ok()
+    TcpListener::bind((super::HOST_BIND_IP, port)).ok()
 }
 
 /// Try to reserve `port`: fail if already in the registry or `bind` refuses it.
@@ -136,15 +151,21 @@ fn try_reserve(
 
 /// Allocate (and bind) a collision-free loopback host port for a forward.
 ///
-/// Prefers the same number as `container_port` when free in both the registry
-/// and an actual bind probe; otherwise the next free port. Privileged
-/// container ports (<1024) always remap to >= 1024 (FR-009a). The whole
+/// The preferred host port is `requested_host_port` — the `HOST` half of an
+/// explicit `HOST:CONTAINER` spec — when given, else the same number as
+/// `container_port` (#824: an explicit host port used to be ignored, so
+/// `8080:80` keyed off the privileged container port and landed on 1024).
+/// The preferred port is taken when it is unprivileged and free in both the
+/// registry and an actual bind probe; otherwise the allocator scans upward from
+/// it (never below 1024) and the result is reported as remapped. Privileged
+/// preferred ports (<1024) always remap to >= 1024 (FR-009a). The whole
 /// allocate-and-bind sequence runs under the advisory lock so concurrent
 /// forwarders never collide (FR-008, FR-011).
 pub fn allocate(
     user_data_folder: Option<&Path>,
     container_id: &str,
     container_port: u16,
+    requested_host_port: Option<u16>,
     workspace: &str,
     label: Option<&str>,
 ) -> Result<Allocation> {
@@ -152,6 +173,7 @@ pub fn allocate(
         user_data_folder,
         container_id,
         container_port,
+        requested_host_port,
         workspace,
         label,
         bind_loopback,
@@ -168,6 +190,7 @@ fn allocate_with(
     user_data_folder: Option<&Path>,
     container_id: &str,
     container_port: u16,
+    requested_host_port: Option<u16>,
     workspace: &str,
     label: Option<&str>,
     bind: impl Fn(u16) -> Option<TcpListener>,
@@ -176,16 +199,18 @@ fn allocate_with(
     let mut registry = load(user_data_folder)?;
     let dirty = prune_dead(&mut registry);
 
-    // Prefer the same number when unprivileged and free.
+    // Prefer the requested host port (else the container port's own number)
+    // when unprivileged and free.
+    let preferred_port = requested_host_port.unwrap_or(container_port);
     let mut chosen: Option<(u16, TcpListener)> = None;
-    if container_port >= MIN_HOST_PORT {
-        if let Some(listener) = try_reserve(&registry, container_port, &bind) {
-            chosen = Some((container_port, listener));
+    if preferred_port >= MIN_HOST_PORT {
+        if let Some(listener) = try_reserve(&registry, preferred_port, &bind) {
+            chosen = Some((preferred_port, listener));
         }
     }
     // Otherwise scan upward for the next free, bindable, unregistered port.
     if chosen.is_none() {
-        let start = container_port.max(MIN_HOST_PORT);
+        let start = preferred_port.max(MIN_HOST_PORT);
         for candidate in start..=u16::MAX {
             if candidate < MIN_HOST_PORT {
                 continue;
@@ -215,7 +240,8 @@ fn allocate_with(
 
     Ok(Allocation {
         host_port,
-        remapped: host_port != container_port,
+        preferred_port,
+        remapped: host_port != preferred_port,
         listener,
     })
 }
@@ -298,9 +324,18 @@ mod tests {
     }
 
     #[test]
+    fn host_listener_binds_loopback_only() {
+        let listener = bind_loopback(0).expect("ephemeral loopback bind");
+        let addr = listener.local_addr().expect("local addr");
+        assert!(addr.ip().is_loopback());
+        assert_eq!(addr.ip().to_string(), crate::port_forward::HOST_BIND_IP);
+    }
+
+    #[test]
     fn prefers_same_number_when_free() {
         let dir = TempDir::new().unwrap();
-        let alloc = allocate_with(udf(&dir), "c1", PORT, "/ws/a", Some("web"), all_free).unwrap();
+        let alloc =
+            allocate_with(udf(&dir), "c1", PORT, None, "/ws/a", Some("web"), all_free).unwrap();
         assert_eq!(alloc.host_port, PORT);
         assert!(!alloc.remapped);
         let entries = entries(udf(&dir)).unwrap();
@@ -316,7 +351,7 @@ mod tests {
     fn unbindable_same_number_scans_upward() {
         let dir = TempDir::new().unwrap();
         let taken = [PORT, PORT + 1];
-        let alloc = allocate_with(udf(&dir), "c1", PORT, "/ws/a", None, |p| {
+        let alloc = allocate_with(udf(&dir), "c1", PORT, None, "/ws/a", None, |p| {
             if taken.contains(&p) {
                 None
             } else {
@@ -337,12 +372,12 @@ mod tests {
     fn collision_triggers_next_free_remap() {
         let dir = TempDir::new().unwrap();
         // First container takes the natural port.
-        let a = allocate_with(udf(&dir), "c1", PORT, "/ws/a", None, all_free).unwrap();
+        let a = allocate_with(udf(&dir), "c1", PORT, None, "/ws/a", None, all_free).unwrap();
         assert_eq!(a.host_port, PORT);
         // Second container also wants it. Even though the oracle says every
         // port binds, the live registry entry owned by this (alive) pid forces
         // the remap to the next free number.
-        let b = allocate_with(udf(&dir), "c2", PORT, "/ws/b", None, all_free).unwrap();
+        let b = allocate_with(udf(&dir), "c2", PORT, None, "/ws/b", None, all_free).unwrap();
         assert_eq!(b.host_port, PORT + 1);
         assert!(b.remapped);
         assert!(b.host_port >= MIN_HOST_PORT);
@@ -358,16 +393,74 @@ mod tests {
     #[test]
     fn privileged_port_is_remapped() {
         let dir = TempDir::new().unwrap();
-        let a = allocate_with(udf(&dir), "c1", 80, "/ws/a", None, all_free).unwrap();
+        let a = allocate_with(udf(&dir), "c1", 80, None, "/ws/a", None, all_free).unwrap();
         assert!(a.host_port >= MIN_HOST_PORT); // FR-009a: never require host root
         assert_eq!(a.host_port, MIN_HOST_PORT); // scan starts at the floor
+        assert!(a.remapped);
+    }
+
+    /// #824: an explicit `HOST:CONTAINER` host port is honored even when the
+    /// container port is privileged — `8080:80` binds 8080, not 1024.
+    #[test]
+    fn requested_host_port_is_honored_for_privileged_container_port() {
+        let dir = TempDir::new().unwrap();
+        let a = allocate_with(udf(&dir), "c1", 80, Some(8080), "/ws/a", None, all_free).unwrap();
+        assert_eq!(a.host_port, 8080);
+        assert_eq!(a.preferred_port, 8080);
+        assert!(!a.remapped);
+        let entries = entries(udf(&dir)).unwrap();
+        assert_eq!(entries[0].host_port, 8080);
+        assert_eq!(entries[0].container_port, 80);
+    }
+
+    /// An explicit host port that differs from an unprivileged container port
+    /// is honored too, rather than preferring the container port's number.
+    #[test]
+    fn requested_host_port_wins_over_container_port_number() {
+        let dir = TempDir::new().unwrap();
+        let a = allocate_with(
+            udf(&dir),
+            "c1",
+            PORT,
+            Some(PORT + 7),
+            "/ws/a",
+            None,
+            all_free,
+        )
+        .unwrap();
+        assert_eq!(a.host_port, PORT + 7);
+        assert!(!a.remapped);
+    }
+
+    /// A requested host port that is taken remaps upward FROM the requested
+    /// port (not from the container port) and is reported as remapped.
+    #[test]
+    fn unbindable_requested_host_port_scans_upward_from_it() {
+        let dir = TempDir::new().unwrap();
+        let a = allocate_with(udf(&dir), "c1", 80, Some(8080), "/ws/a", None, |p| {
+            if p == 8080 { None } else { all_free(p) }
+        })
+        .unwrap();
+        assert_eq!(a.host_port, 8081);
+        assert_eq!(a.preferred_port, 8080);
+        assert!(a.remapped);
+    }
+
+    /// A privileged requested host port still never requires host root: it
+    /// remaps to the unprivileged floor and is reported as remapped (FR-009a).
+    #[test]
+    fn privileged_requested_host_port_is_remapped() {
+        let dir = TempDir::new().unwrap();
+        let a = allocate_with(udf(&dir), "c1", 8080, Some(443), "/ws/a", None, all_free).unwrap();
+        assert_eq!(a.host_port, MIN_HOST_PORT);
+        assert_eq!(a.preferred_port, 443);
         assert!(a.remapped);
     }
 
     #[test]
     fn release_removes_entries() {
         let dir = TempDir::new().unwrap();
-        let a = allocate_with(udf(&dir), "c1", PORT, "/ws/a", None, all_free).unwrap();
+        let a = allocate_with(udf(&dir), "c1", PORT, None, "/ws/a", None, all_free).unwrap();
         drop(a); // free the listener so the port is reusable
         release_container(udf(&dir), "c1").unwrap();
         assert!(entries(udf(&dir)).unwrap().is_empty());
@@ -392,7 +485,7 @@ mod tests {
         save(udf(&dir), &stale).unwrap();
         // Allocating the same container port should prune the stale entry and
         // reuse the natural port.
-        let a = allocate_with(udf(&dir), "c1", PORT, "/ws/a", None, all_free).unwrap();
+        let a = allocate_with(udf(&dir), "c1", PORT, None, "/ws/a", None, all_free).unwrap();
         assert_eq!(a.host_port, PORT);
         let entries = entries(udf(&dir)).unwrap();
         assert_eq!(entries.len(), 1);
@@ -402,7 +495,7 @@ mod tests {
     #[test]
     fn prune_drops_missing_containers() {
         let dir = TempDir::new().unwrap();
-        let a = allocate_with(udf(&dir), "alive", PORT, "/ws/a", None, all_free).unwrap();
+        let a = allocate_with(udf(&dir), "alive", PORT, None, "/ws/a", None, all_free).unwrap();
         // Prune treating the container as gone → entry removed.
         prune(udf(&dir), |_| false).unwrap();
         assert!(entries(udf(&dir)).unwrap().is_empty());

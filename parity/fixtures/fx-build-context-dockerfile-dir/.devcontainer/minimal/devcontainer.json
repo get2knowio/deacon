@@ -1,0 +1,6 @@
+{
+	"name": "BuildContextDockerfileDir",
+	"build": {
+		"dockerfile": "../app.Dockerfile"
+	}
+}

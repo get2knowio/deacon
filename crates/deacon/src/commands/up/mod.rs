@@ -38,7 +38,9 @@ mod tests;
 #[allow(unused_imports)]
 pub use args::{BuildkitMode, MountType, NormalizedMount, NormalizedUpInput, UpArgs};
 #[allow(unused_imports)]
-pub use result::{EffectiveMount, UpContainerInfo, UpError, UpResult, UpSuccess};
+pub use result::{
+    EffectiveMount, FailedWithContainer, UpContainerInfo, UpError, UpResult, UpSuccess,
+};
 
 // Re-export NormalizedRemoteEnv from shared module
 #[allow(unused_imports)]
@@ -130,7 +132,12 @@ pub async fn execute_up(args: UpArgs) -> Result<UpContainerInfo> {
     // Create runtime based on args. Goes through the shared resolver so BOTH
     // knobs reach it: `RuntimeFactory::create_runtime` takes no path, so `up`
     // used to honor `--runtime` and silently drop `--docker-path` (#692).
-    let runtime = crate::commands::shared::resolve_runtime(args.runtime, &args.docker_path).await;
+    let runtime = crate::commands::shared::resolve_runtime(
+        args.runtime,
+        &args.docker_path,
+        &args.docker_args,
+    )
+    .await;
     debug!("Using container runtime: {}", runtime.runtime_name());
 
     // Step 2: Resolve effective GPU mode if detect mode is requested
@@ -374,15 +381,14 @@ pub(crate) async fn execute_up_with_runtime(
         None
     };
     if let Some(secrets) = &secrets_collection {
+        // Publish into the process registry (shared with the logging writer).
+        // The collection's private registry is not what host logs scan.
+        // Gated on redaction being enabled so `--no-redact` still surfaces
+        // raw values for debugging.
+        if args.redaction_config.enabled {
+            secrets.register_into(&args.secret_registry);
+        }
         for (key, value) in secrets.as_env_vars() {
-            // Register the secret value in the (global) redaction registry so it
-            // doesn't leak into lifecycle command output or logs — parity with
-            // the `build` path and the reference CLI (which prints `********`).
-            // Gated on redaction being enabled so `--no-redact` still surfaces
-            // raw values for debugging.
-            if args.redaction_config.enabled {
-                args.secret_registry.add_secret(value);
-            }
             cli_remote_env
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
@@ -580,8 +586,12 @@ pub(crate) async fn execute_up_with_runtime(
     // Initialize state manager
     let mut state_manager = StateManager::new()?;
 
+    // Set by either path the moment it has a container in hand, so a failure
+    // after that point can name it in the error document (#843).
+    let mut container_in_hand: Option<String> = None;
+
     // Check if this is a compose-based configuration
-    let container_info = if config.uses_compose() {
+    let outcome = if config.uses_compose() {
         execute_compose_up(
             &config,
             &raw_config,
@@ -595,8 +605,9 @@ pub(crate) async fn execute_up_with_runtime(
             &runtime,
             &cache_folder,
             host_ca_set.as_ref(),
+            &mut container_in_hand,
         )
-        .await?
+        .await
     } else {
         execute_container_up(
             &config,
@@ -613,9 +624,14 @@ pub(crate) async fn execute_up_with_runtime(
             &build_options,
             host_ca_set.as_ref(),
             deferred_dockerfile_build.as_ref(),
+            &mut container_in_hand,
         )
-        .await?
+        .await
     };
+    let container_info = outcome.map_err(|error| match container_in_hand {
+        Some(container_id) => FailedWithContainer::wrap(error, container_id),
+        None => error,
+    })?;
 
     // Output final metrics summary in debug mode
     if let Ok(tracker_guard) = args.progress_tracker.lock() {

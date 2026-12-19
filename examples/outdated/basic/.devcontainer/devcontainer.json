@@ -1,6 +1,6 @@
 {
 	"name": "Outdated report",
-	"image": "mcr.microsoft.com/devcontainers/base:debian",
+	"image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
 	"features": {
 		"ghcr.io/devcontainers/features/git:1.0.0": {}
 	}

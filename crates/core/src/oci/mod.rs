@@ -2,7 +2,9 @@
 //!
 //! This module implements OCI registry v2 support with authentication for fetching
 //! and installing DevContainer features. It supports authentication via environment
-//! variables, Docker credential helpers, custom CA certificates, and proxy configuration.
+//! variables, Docker `config.json` `auths` entries (credential helpers and
+//! `credsStore` are not implemented), custom CA certificates, and the process
+//! proxy environment.
 //!
 //! ## Core Capabilities
 //!
@@ -43,11 +45,13 @@ mod utils;
 
 // Re-export public types
 pub use auth::{RegistryAuth, RegistryCredentials};
-pub use auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot};
+pub use auth_diagnostics::{
+    OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupBlockedReason, OciAuthLookupKind,
+};
 pub use client::{HttpClient, MockHttpClient, ReqwestClient};
 pub use fetcher::{
     FEATURE_FETCH_TIMEOUT, FeatureFetcher, default_fetcher, default_fetcher_with_config,
-    feature_fetch_retry_config,
+    fallback_features_cache_dir, feature_fetch_retry_config,
 };
 pub use types::{
     CollectionFeature, CollectionMetadata, CollectionSourceInfo, CollectionTemplate,
@@ -489,11 +493,11 @@ mod tests {
     #[test]
     fn test_feature_fetcher_uses_persistent_cache() {
         let mock_client = MockHttpClient::new();
-        let fetcher = FeatureFetcher::new(mock_client);
+        let fetcher = FeatureFetcher::new(mock_client).unwrap();
 
         // The fetcher should use the persistent cache directory
-        let expected_cache = get_features_cache_dir()
-            .unwrap_or_else(|_| std::env::temp_dir().join("deacon-features"));
+        let expected_cache =
+            get_features_cache_dir().unwrap_or_else(|_| fallback_features_cache_dir());
 
         assert_eq!(fetcher.cache_dir, expected_cache);
     }

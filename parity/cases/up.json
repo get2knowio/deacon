@@ -5662,6 +5662,507 @@
         "tempdir": true
       },
       "notes": "The `up` half of `case-build-no-buildx-compose-feature-spec`: a Compose `build:` service with a Feature, on a docker without buildx. deacon used to refuse with `BuildKit is required for feature installation`; the reference starts the container. PERTURBED by reverting the fix: exit 1 with that refusal."
+    },
+    {
+      "id": "case-docker-arg-reaches-every-invocation",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default"
+          ],
+          "fixtures": [
+            "fx-docker-arg-dockerfile"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default",
+            "cat",
+            "/tmp/docker-arg-marker"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/.devcontainer.json",
+            "--docker-arg=--context=default"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-run-user-commands",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/.devcontainer.json",
+            "--docker-arg=--context=default"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "post-create"
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run-user-commands",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-run-user-commands",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success",
+              "result": "done"
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "remoteEnv": {
+                  "FROM_CONTAINER": "from-image"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#813. `--docker-arg` (reference 0.91.0+, PR #1304) puts global Docker CLI arguments before the subcommand of EVERY Docker CLI invocation. MEASURED at oracle 0.92.0 with `--log-level trace`: every `docker` call its `up` makes on a Dockerfile configuration — the `-v` flavor probe, `version`, `buildx version`, `ps`, `inspect`, `buildx build`, `run`, `events`, `exec` — carried the arguments ahead of the subcommand. This case is the upstream test's second `it` (up, exec, set-up, run-user-commands, read-configuration on one container). Each operation can only succeed if every Docker call it makes carried the argument, so the case asserts each one: `op-read` in particular resolves `${containerEnv:DOCKER_ARG_TEST}` only by finding and probing the running container, and a dropped argument there leaves the token literal rather than failing the command. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. WATCHED TO FAIL against oracle 0.92.0: with `--docker-arg` removed from every operation's argv, `op-up` exits 1 on both sides and the run aborts at `op-set-up`, whose `${CONTAINER_ID}` no operation produced. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-docker-arg-absent-cannot-reach-docker",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-docker-arg-dockerfile"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The control for the `--docker-arg` cases, and the upstream test's first `it` ('cannot reach Docker without --docker-arg'). Same fixture, same `DOCKER_CONTEXT` naming a context that does not exist, NO `--docker-arg`: both CLIs exit 1 (measured: the reference on `docker ps`, deacon with `Docker CLI operation failed`). It exists so the positive cases cannot pass vacuously: if this one ever exits 0, the perturbation the others depend on no longer bites on the host running the suite — most likely because the runner sets `DOCKER_HOST`, which makes Docker ignore `DOCKER_CONTEXT` — and the others prove nothing until it is fixed. Only the exit code is compared: the two CLIs word the failure differently."
+    },
+    {
+      "id": "case-docker-arg-compose-plugin",
+      "behaviors": [
+        "bhv-docker-arg-forwarded-to-every-invocation"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default"
+          ],
+          "fixtures": [
+            "fx-docker-arg-compose"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-arg=--context=default",
+            "cat",
+            "/tmp/docker-arg-marker"
+          ],
+          "env": {
+            "DOCKER_CONTEXT": "deacon-parity-no-such-context"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "post-create"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#813, the upstream test's fourth `it`: the arguments reach the Docker Compose PLUGIN, placed before `compose` (`docker <args> compose …`), which is where the reference puts them — measured at 0.92.0, `docker --context … compose version --short`, `compose config`, `compose up`. The upstream `it` also runs `read-configuration --include-merged-configuration` on this shape; it is not repeated here because deacon answers that without invoking Docker at all on an image-based service (measured: exit 0 with the Docker context broken and no `--docker-arg`), so it would assert nothing about forwarding. The input is perturbed in the DATA, permanently: every operation runs with `DOCKER_CONTEXT` naming a context that does not exist, so any Docker CLI invocation that does NOT carry the forwarded `--context=default` fails with `context not found` (the CLI flag outranks the variable; measured on Docker 29.9.3). The upstream test (`src/test/cli.docker-arg.test.ts`, 0.91.0+) does the same with an unreachable `DOCKER_HOST` plus `-H <real host>`; a context is used here instead because `-H` needs the daemon's address spelled in the case, and `--context=default` resolves to whatever the runner's default is. `case-docker-arg-absent-cannot-reach-docker` is the control that proves the perturbation bites on the host running the suite. If the runner itself sets `DOCKER_HOST`, Docker ignores `DOCKER_CONTEXT` and these cases cannot fail; the control then fails instead, which is the point of having it. WATCHED TO FAIL against oracle 0.92.0, twice: with `--docker-arg` removed from the argv the case diverges on `chan-exit-code` and `chan-stdout`; with the argv intact but deacon's forwarding reverted at the one Compose spawn site (`ComposeCommand::build_command_maybe_stdin` passing no global arguments) it diverges the same way, deacon failing with `context \"deacon-parity-no-such-context\": context not found` while the reference succeeds. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-up-image-metadata-cold-store-remote-user",
+      "behaviors": [
+        "bhv-up-image-metadata-cold-store"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-image-metadata-cold-store"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "id",
+            "-un"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": "vscode\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#840, FIXED (G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). An `image:` configuration whose image is NOT yet in the local image store: deacon's `up` used to merge the image's `devcontainer.metadata` label only if `docker image inspect` found the image BEFORE `docker run` pulled it (`merge_image_metadata_after_image_ready` returned the config unchanged on `Ok(None)`), so on a cold store every metadata-contributed property was dropped. For this image the label's last entry is `{\"remoteUser\": \"vscode\"}`; deacon reported `remoteUser: root` and `exec` landed as root, while the reference pulls on a miss and runs as `vscode`. deacon now inspects, pulls on a miss, and inspects again (`merged_config::inspect_or_pull_image`). COLD BY CONSTRUCTION: the fixture carries a `.parity-cold-store` marker, which makes `scripts/parity/prepull-fixture-images.sh` (run by the nightly workflow) skip its image — before that, the prepull warmed it and the case AGREED on CI without the fix (PR #845's live run). deacon's side runs FIRST in a live differential (`oracle_type.rs`) and the parity profile has `retries = 0`, so the reference side's pull cannot warm the store for deacon. The image is used by no other fixture; do not reuse it elsewhere, or that fixture's case warms it. On a developer host that has already pulled `base:alpine3.21` the case passes without exercising the cold path; `docker rmi` it first. MEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, image removed before each run: fixed -> agree (`vscode` both sides); fix reverted -> diverge on chan-stdout (deacon `root`); fix reverted on a warm store -> agree. ENVIRONMENT-PINNED to a NON-ROOT host: as uid 0 the reference's `updateRemoteUserUID` rewrites this Alpine image's `vscode` to uid 0, so its `id -un` prints `root` while deacon's prints `vscode` — an unrelated difference (see the SPEC_STATUS row). Image pinned (V18)."
+    },
+    {
+      "id": "case-up-state-dir-not-user-scoped",
+      "behaviors": [
+        "bhv-up-state-dir-user-scoped"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-state-dir-not-user-scoped"
+          ],
+          "env": {
+            "TMPDIR": "${WORKSPACE}/tmp"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixed by #841 (G09 real-configuration evidence, docs/readiness/CONFIG_COMPATIBILITY.md). deacon used to keep its workspace-to-container state under ONE fixed path for every user of a host, `std::env::temp_dir().join(\"deacon-state\")`, created with default permissions. Once any other account had created it — a teammate on a shared box, or the same developer having run `sudo deacon` once — every later `deacon up` by a different user failed. MEASURED 2026-12-15 (deacon `e47d62d`, oracle 0.92.0) on `microsoft/vscode-remote-try-node`: `/tmp/deacon-state` owned by root 0755, `up` run as uid 1000 created and started the container, then failed with `State cache error: ... Failed to write cache file` and exit 1, leaving the container running. The reference keeps its own temp state under a per-user directory (`$TMPDIR/devcontainercli-<user>`), so the same sequence succeeds there; deacon now uses `$TMPDIR/deacon-state-<user>` (`state.rs::default_state_dir`). A parity run is uid 0 in CI, where an ownership refusal cannot be staged, so this case stands the shared directory in with a regular FILE at `$TMPDIR/deacon-state`, reached through the operation `env` channel (`TMPDIR=${WORKSPACE}/tmp`, honored by both CLIs). It asserts that `up` no longer touches the unscoped path: the reference writes `tmp/devcontainercli-<user>/` beside the file and exits 0, and so does deacon with `tmp/deacon-state-<user>/`. MEASURED 2026-12-15 on the fix branch, both CLIs as uid 1000 and as root: agrees. Perturbed by reverting `state.rs`: diverges on chan-exit-code (deacon exit 1, `Failed to create cache directory ... Not a directory`). The refusal of an unsafe per-user directory (symlink, foreign owner, group/other-writable) is deacon-only and is covered by `state.rs` unit tests, not here."
+    },
+    {
+      "id": "case-up-compose-result-reports-effective-user",
+      "behaviors": [
+        "bhv-up-compose-result-reports-effective-user"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-build-metadata-user"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success",
+              "remoteUser": "metauser",
+              "ociAuthDiagnostics": {
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"containerId\"\\s*:\\s*\"[0-9a-f]{64}\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#842. A Compose `up` reported `remoteUser` from the configuration's own `remoteUser`/`containerUser`, else `root`, ignoring the service image's `devcontainer.metadata` — and its `containerId` was the 12-character short id. The fixture's `remoteUser` lives ONLY in the label of an image Compose builds during `up` (`build:` from stock `alpine:3.19`), so the reported user can only be right if the metadata was read.\n\nMEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference reports `\"remoteUser\": \"metauser\"`, a 64-character `containerId` and the default `ociAuthDiagnostics` object; deacon before the fix reported `root`, a 12-character id and no `ociAuthDiagnostics`. That agreement is why this is a `spec-expectation`: it runs on the gating Docker lane rather than the nightly.\n\n`containerId` is asserted by SHAPE through `chan-stdout` — the value differs per run and per side, so no comparison can pin it, but its length can. The `ociAuthDiagnostics` value is the reference's `createOCIAuthDiagnostics()` default: this fixture touches no registry, so nothing could have flipped a field."
+    },
+    {
+      "id": "case-up-error-document-names-the-container",
+      "behaviors": [
+        "bhv-up-error-document-names-the-container"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-post-create-fails"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "ociAuthDiagnostics": {
+                "authLookupWouldBeBlocked": false,
+                "authLookupBlockedKinds": [],
+                "authLookupBlockedReasons": [],
+                "registryRedirectWouldPreventCredentialForwarding": false,
+                "authServerRedirect": false
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"containerId\"\\s*:\\s*\"[0-9a-f]{64}\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#843. When `up` fails AFTER the container exists, the reference's error document names it (`containerId`, set in its `up` catch whenever a container was found or created) and, like every `up` document, carries `ociAuthDiagnostics`. deacon's error document had neither: `UpResult::with_container_id` had no caller.\n\nThe failure is a `postCreateCommand` that exits 3, the shape the G09 real-configuration run met (`try-node`, `try-python`). MEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference's error document carries a 64-character `containerId` and the default `ociAuthDiagnostics`; deacon before the fix carried neither. Hence `spec-expectation`, on the gating Docker lane.\n\n`containerId` is asserted by SHAPE through `chan-stdout`, for the reason `case-up-compose-result-reports-effective-user` gives. The exit code is 1 on both sides."
     }
   ]
 }

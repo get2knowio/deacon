@@ -1,32 +1,32 @@
-version: '3.8'
+name: myapp
 
 services:
   app:
-    image: mcr.microsoft.com/devcontainers/base:ubuntu
+    image: mcr.microsoft.com/devcontainers/base:3.0.14-ubuntu26.04
     user: vscode
     working_dir: /workspace
     volumes:
-      - ..:/workspace:cached
+      - .:/workspace:cached
     command: sleep infinity
     environment:
       - ENVIRONMENT=development
     depends_on:
       - cache
-  
+
   cache:
     image: redis:7-alpine
     command: redis-server --appendonly yes
     volumes:
       - redis-data:/data
-  
+
   # Development-only services (profile: dev)
-  mailcatcher:
-    image: schickling/mailcatcher:latest
+  mailpit:
+    image: axllent/mailpit:v1.35.1
     profiles: ["dev"]
     ports:
-      - "1080:1080"
+      - "8025:8025"
       - "1025:1025"
-  
+
   # Testing services (profile: test)
   test-db:
     image: postgres:15-alpine
@@ -37,10 +37,10 @@ services:
       - POSTGRES_DB=testdb
     tmpfs:
       - /var/lib/postgresql/data
-  
+
   # Production-like services (profile: prod)
   nginx:
-    image: nginx:alpine
+    image: nginx:1.27-alpine
     profiles: ["prod"]
     ports:
       - "8080:80"

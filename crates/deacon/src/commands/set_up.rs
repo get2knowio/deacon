@@ -13,7 +13,8 @@
 //! - Image-metadata extraction from the container's `devcontainer.metadata`
 //!   label and merge with the parsed config
 //! - Variable substitution (config + merged config)
-//! - **`/etc/environment` + `/etc/profile` root patches** (PR-6c) — guarded
+//! - **`/etc/environment` + `/etc/profile` root patches** (PR-6c; the `/etc/profile` one
+//!   is the reference's own edit, shared with `up` through `shared::etc_profile`, #844) — guarded
 //!   by markers under `--container-system-data-folder` (default
 //!   `/var/devcontainer/`). Best-effort: a non-zero exit from the
 //!   patch shell emits a WARN and proceeds (spec §9 — system-level patches
@@ -94,6 +95,9 @@ pub struct SetUpArgs {
     /// [`resolve_runtime`] so a `--docker-path` override reaches the selected
     /// runtime (and, under docker, the binary it shells out to).
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Progress tracker shared with the CLI shell.
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
 }
@@ -258,7 +262,7 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would inspect/exec via docker while the
     // container lives in podman → "Dev container not found" (mirrors up/exec/down).
-    let docker = resolve_runtime(runtime, &args.docker_path)
+    let docker = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
         .await
         .cli_docker();
 
@@ -840,17 +844,14 @@ async fn apply_etc_patches<D: Docker>(
         );
     }
 
-    let profile_script = build_etc_profile_patch_script(
-        &format!("{}/.patchEtcProfileMarker", system_data_folder_str),
-        &system_data_folder_str,
-    );
-    if let Err(err) = run_root_shell(docker, &container.id, &profile_script).await {
-        warn!(
-            container_id = %container.id,
-            error = %err,
-            "Best-effort patch of /etc/profile failed; continuing without it"
-        );
-    }
+    // The reference's own `/etc/profile` edit, shared with `up` (#844): same marker, same
+    // `sed`, so a container either subcommand set up is recognized by the other.
+    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+        docker,
+        &container.id,
+        Some(system_data_folder.as_path()),
+    )
+    .await;
 }
 
 /// Collect the env pairs that should be appended to `/etc/environment`.
@@ -928,26 +929,6 @@ fn build_etc_environment_patch_script(
         marker = marker_path,
         sysdir = system_data_folder,
         lines = lines,
-    )
-}
-
-/// Build the shell script that patches `/etc/profile`.
-///
-/// Appends a one-time block that re-exports the PATH from
-/// `/etc/environment` so login shells inherit any PATH segments that
-/// `/etc/environment` adds. The marker guards against repeated execution.
-fn build_etc_profile_patch_script(marker_path: &str, system_data_folder: &str) -> String {
-    let block = format!(
-        "{begin}\n# Re-export PATH from /etc/environment so login shells inherit deacon-managed PATH segments.\nif [ -f /etc/environment ]; then\n  while IFS='=' read -r key value; do\n    case \"$key\" in\n      PATH) export PATH=\"$(printf '%s' \"$value\" | sed -e 's/^\"//' -e 's/\"$//')\" ;;\n    esac\n  done < /etc/environment\nfi\n{end}\n",
-        begin = ETC_BLOCK_BEGIN,
-        end = ETC_BLOCK_END,
-    );
-
-    format!(
-        "#!/bin/sh\nset -e\nif [ -f '{marker}' ]; then exit 0; fi\nmkdir -p '{sysdir}'\ncat >> /etc/profile <<'DEACON_ETC_PROFILE_EOF'\n{block}DEACON_ETC_PROFILE_EOF\ntouch '{marker}'\n",
-        marker = marker_path,
-        sysdir = system_data_folder,
-        block = block,
     )
 }
 
@@ -1033,6 +1014,7 @@ mod tests {
             env: HashMap::new(),
             labels,
             mounts: vec![],
+            user: None,
         }
     }
 
@@ -1052,6 +1034,7 @@ mod tests {
             user_data_folder: None,
             container_system_data_folder: None,
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             progress_tracker: empty_progress_tracker(),
         }
     }
@@ -2039,40 +2022,6 @@ mod tests {
             "expected escaped value in script, got: {}",
             script
         );
-    }
-
-    #[test]
-    fn build_etc_profile_patch_short_circuits_on_marker() {
-        let script = build_etc_profile_patch_script(
-            "/var/devcontainer/.patchEtcProfileMarker",
-            "/var/devcontainer",
-        );
-        assert!(
-            script.contains("if [ -f '/var/devcontainer/.patchEtcProfileMarker' ]; then exit 0")
-        );
-    }
-
-    #[test]
-    fn build_etc_profile_patch_reexports_path_from_environment() {
-        // The whole point of patching /etc/profile is to make login shells
-        // inherit `/etc/environment`'s PATH; if we don't re-export PATH, the
-        // patch is useless.
-        let script = build_etc_profile_patch_script(
-            "/var/devcontainer/.patchEtcProfileMarker",
-            "/var/devcontainer",
-        );
-        assert!(script.contains("export PATH="));
-        assert!(script.contains("/etc/environment"));
-    }
-
-    #[test]
-    fn build_etc_profile_patch_wraps_in_delimiters() {
-        let script = build_etc_profile_patch_script(
-            "/var/devcontainer/.patchEtcProfileMarker",
-            "/var/devcontainer",
-        );
-        assert!(script.contains(ETC_BLOCK_BEGIN));
-        assert!(script.contains(ETC_BLOCK_END));
     }
 
     #[test]

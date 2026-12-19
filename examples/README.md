@@ -20,40 +20,48 @@ so a directory stays copy-and-run self-contained.
 
 ### Status: which examples pass today
 
-Several of the newer examples are intentionally designed as **canaries** — they exercise spec-mandated behavior that deacon doesn't fully implement yet. If you run them today and they fail, it's by design.
+Every advertised example is meant to pass. An `exec.sh` that asserts an error
+(an invalid config, a refused flag) passes when deacon refuses as documented;
+nothing here is expected to fail "by design".
 
-The **single source of truth** for which examples are currently blocked on upstream deacon bugs is the tracking issue:
+The per-example result — status, date, commit and binary of the last run, and
+whether a failure is a deacon bug, a fixture defect or the environment — is
+kept in **[CANARY_STATUS.md](./CANARY_STATUS.md)**. Check it before re-running
+canaries and update the row after.
 
-➡️ **[#74 — Tracking: example scripts blocked on upstream deacon bugs](https://github.com/get2knowio/deacon/issues/74)**
+Examples that fail because of a deacon bug are tracked on
+**[#74](https://github.com/get2knowio/deacon/issues/74)** and in the example's
+own `README.md`.
 
-That issue lists each blocked example, the specific deacon bug it surfaces, and ticks them off as the underlying issues land. Each affected example's own `README.md` also links to the specific issue(s) it surfaces, as a breadcrumb back to #74.
-
-**Workaround for running examples today**: most `up`-based examples currently need `--mount-workspace-git-root false` (see [#67](https://github.com/get2knowio/deacon/issues/67)) when run from inside the deacon repo, to avoid silently picking up the repo's own `.devcontainer/`. Once #67 lands, the workaround is no longer needed.
+**Running inside this repository:** config discovery uses the
+`--workspace-folder` you pass ([#67](https://github.com/get2knowio/deacon/issues/67)
+is fixed), so an example never picks up the repo's own `.devcontainer/`. By
+default `up` still mounts the enclosing **git root** into the container, so a
+file kept next to an example's config appears under
+`examples/<area>/<name>/` inside the mounted repository rather than directly
+in the container's workspace folder. Pass `--mount-workspace-git-root false` to mount
+the example directory itself; several scripts already do.
 
 ### Index
 
 - Build: Dockerfile builds, platform targeting, build args, secrets & SSH, Compose service targeting, image reference builds, multi-tag + labels, push/export workflows, feature installation across modes, validation & error scenarios (`build/`)
 - CLI: CLI-specific features and flags including port forwarding and custom container names (`cli/`)
-- Container Lifecycle: lifecycle command execution, ordering, variables, skip flags, progress events, and redaction (`container-lifecycle/`)
 - Exec: command execution semantics covering working directory, user, TTY, and environment (`exec/`)
 - Observability: JSON logs, standardized spans, and structured fields (`observability/`)
-- Registry: authentication methods for push/pull operations (`registry/`)
 
-- Configuration (`configuration/`)
-  - `configuration/basic/` — Minimum viable config
-  - `configuration/with-variables/` — `${localEnv:VAR}` and workspace tokens
-  - `configuration/extends-chain/` — Chained `extends` across base/mid/leaf
+- Configuration (`configuration/`) — advertised canaries only
   - `configuration/extends-chain-cycle/` — Cycle detection in extends (two-file + self-extending)
-  - `configuration/nested-variables/` — Variable substitution into nested objects
   - `configuration/secrets-declarative/` — Top-level `secrets` property with description + documentationUrl
+  - `configuration/substitute/` — Variable substitution preview
+  - `configuration/workspace-trust/` — Workspace trust gate
 
 - Docker Compose (`compose/`)
   - `compose/multiservice-basic/` — App + Redis, `shutdownAction: stopCompose`
   - `compose/multiple-compose-files/` — `dockerComposeFile` as an array merging base + override
-  - `compose/port-events/` — `--ports-events` streaming
+  - `compose/port-events/` — compose up/down (`--ports-events` streams and is not held open by the canary)
 
 - Doctor (`doctor/`)
-  - `doctor/host-requirements/` — Realistic CPU/memory/storage check (passes)
+  - `doctor/host-requirements/` — `deacon doctor` text, JSON, and support bundle
   - `doctor/host-requirements-failure/` — Unmeetable requirements (text + JSON output)
   - `doctor/gpu-host-requirements/` — `hostRequirements.gpu` in all three spec shapes (`true`, `"optional"`, object)
 
@@ -61,10 +69,8 @@ That issue lists each blocked example, the specific deacon bug it surfaces, and 
   - `down/basic/` — `shutdownAction: stopContainer`, `--remove`, `--volumes`, `--force`, `--all`, idempotency
 
 - Feature System (`features/`)
-  - `features/dependencies-and-ordering/` — `dependsOn` / `installsAfter` resolution
-  - `features/parallel-install-demo/` — Parallel install levels
-  - `features/cache-reuse-hint/` — Digest-based caching
-  - `features/lockfile-demo/` — `devcontainer-lock.json` shape
+  - `features/dependencies-and-ordering/` — `dependsOn` / `installsAfter` resolution (`read-configuration`; no `features plan`)
+  - `features/lockfile-demo/` — `devcontainer-lock.json` shape (hermetic; does not contact a registry)
   - `features/override-install-order/` — `overrideFeatureInstallOrder` forces non-default order
   - `features/feature-contributed-lifecycle/` — Feature-declared `postCreate`/`postStart` merge with the user's
   - `features/feature-env-injection/` — Spec-mandated `_REMOTE_USER` / `_REMOTE_USER_HOME` / `_CONTAINER_USER` / `_CONTAINER_USER_HOME` during install
@@ -166,96 +172,6 @@ cd examples/build/basic-dockerfile
 deacon build --workspace-folder . --output type=oci,dest=app.tar
 ```
 
-Validate a configuration example:
-```sh
-cd examples/configuration/basic
-deacon config validate . --json
-```
-
-### Up Command Examples
-
-Start a basic development container:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . --include-configuration | jq '.containerId'
-```
-
-Start with prebuild mode (CI/CD workflows):
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . --prebuild --include-configuration
-# Outputs JSON with container ready for caching
-```
-
-Start with dotfiles installation:
-```sh
-cd examples/container-lifecycle/advanced
-deacon up --workspace-folder . \
-  --dotfiles-repository https://github.com/user/dotfiles \
-  --dotfiles-install-command "./install.sh"
-```
-
-Start with additional mounts and remote environment:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . \
-  --mount "type=bind,source=/tmp/cache,target=/cache" \
-  --remote-env "NODE_ENV=development" \
-  --remote-env "DEBUG=true"
-```
-
-Start with secrets file:
-```sh
-cd examples/container-lifecycle/advanced
-echo "API_KEY=secret123" > /tmp/secrets.env
-deacon up --workspace-folder . --secrets-file /tmp/secrets.env
-# Secrets are redacted from logs automatically
-```
-
-Start with BuildKit cache:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . \
-  --buildkit auto \
-  --cache-from type=registry,ref=myrepo/cache \
-  --cache-to type=registry,ref=myrepo/cache
-```
-
-Start with ID labels for reconnection:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . \
-  --id-label project=myapp \
-  --id-label environment=dev
-# Later reconnect with same labels
-deacon up --id-label project=myapp --id-label environment=dev --expect-existing-container
-```
-
-Start with skip flags for faster iteration:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . --skip-post-create
-# Defers every lifecycle hook for faster startup; run them later with
-# `deacon run-user-commands --workspace-folder .`
-```
-
-Start with included merged configuration:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . \
-  --include-configuration \
-  --include-merged-configuration | jq '.mergedConfiguration'
-```
-
-Start with custom Docker paths and data folders:
-```sh
-cd examples/container-lifecycle/basic
-deacon up --workspace-folder . \
-  --docker-path /usr/local/bin/docker \
-  --container-data-folder /workspace/.devcontainer \
-  --user-data-folder ~/.local/share/deacon
-```
-
 Start a container with custom name:
 ```sh
 cd examples/cli/custom-container-name
@@ -274,6 +190,7 @@ Apply a template with custom options:
 cd examples/template-management/templates-apply
 mkdir -p /tmp/my-project
 deacon templates apply ../template-with-options \
+  --omit-paths '["exec.sh"]' \
   --output /tmp/my-project \
   --option customName=my-app \
   --option debugMode=true
@@ -287,64 +204,6 @@ deacon doctor --workspace-folder .
 deacon doctor --workspace-folder . --json | jq '.disk_space'
 ```
 
-Test container lifecycle commands (with full up execution):
-```sh
-cd examples/container-lifecycle/basic
-# First, inspect the configuration
-deacon read-configuration --config devcontainer.json | jq '.onCreateCommand, .postCreateCommand, .postStartCommand, .postAttachCommand'
-
-# Then execute with up command to see lifecycle in action
-deacon up --workspace-folder . --include-configuration
-```
-
-Explore lifecycle execution order:
-```sh
-cd examples/container-lifecycle/execution-order
-deacon read-configuration --config devcontainer.json | jq -r '
-  "1. onCreate: " + (.onCreateCommand | tostring),
-  "2. postCreate: " + (.postCreateCommand | tostring),
-  "3. postStart: " + (.postStartCommand | tostring),
-  "4. postAttach: " + (.postAttachCommand | tostring)
-'
-```
-
-Test configuration extends chain:
-```sh
-cd examples/configuration/extends-chain/leaf
-deacon read-configuration --config devcontainer.json --include-merged-configuration | jq '.__meta.layers'
-```
-
-Test nested variable substitution:
-```sh
-cd examples/configuration/nested-variables
-deacon config substitute --config devcontainer.json --dry-run | jq '.configuration.containerEnv'
-```
-
-Test skip flags behavior:
-```sh
-cd examples/container-lifecycle/non-blocking-and-skip
-deacon read-configuration --config devcontainer.json | jq '{
-  onCreate: .onCreateCommand,
-  postCreate: .postCreateCommand,
-  postStart: .postStartCommand,
-  postAttach: .postAttachCommand
-}'
-```
-
-Analyze progress events structure:
-```sh
-cd examples/container-lifecycle/progress-events
-deacon read-configuration --config devcontainer.json | jq '.postCreateCommand'
-# Shows named commands that will generate stable command IDs
-```
-
-Verify redaction configuration:
-```sh
-cd examples/container-lifecycle/redaction
-deacon read-configuration --config devcontainer.json | jq '.containerEnv'
-# Shows environment variables (including sensitive ones that will be redacted)
-```
-
 Start a multi-service compose environment:
 ```sh
 cd examples/compose/multiservice-basic
@@ -352,10 +211,11 @@ deacon up
 deacon exec sh -lc 'echo ok'
 ```
 
-Capture port events from a compose service:
+Bring the port-events compose project up, then remove it. `--ports-events` streams until the process is interrupted, so the canary does not hold that flag open:
 ```sh
 cd examples/compose/port-events
-deacon up --ports-events 2>&1 | grep "PORT_EVENT:"
+deacon up --workspace-folder . --mount-workspace-git-root false
+deacon down --workspace-folder . --remove
 ```
 
 Test exec command semantics:
@@ -406,14 +266,12 @@ Specific build capability example directories (under `examples/build/`):
 - `unwritable-output/` – Failing fast on unwritable `--output` destination
 
 
-Container lifecycle examples demonstrate the complete DevContainer lifecycle command execution workflow as specified in the containers.dev spec Lifecycle Execution Workflow. The `up` command now has full parity with the specification including: JSON output contract, all CLI flags (workspace/config/lifecycle/mount/env/cache/buildkit/dotfiles/security), validation rules, updateContentCommand execution, prebuild mode, ID labels, secrets handling with redaction, image metadata merging, feature-driven builds, compose parity (mount conversion, profiles, remote-env), UID/security options, and data folder management. See the containers.dev spec for complete implementation status (~95% specification compliance).
+Lifecycle canaries live under `examples/up/`, including `up/lifecycle-hooks`.
 
 Doctor examples demonstrate environment diagnostics including host requirements validation (CPU, memory, storage) and real disk space checking using platform-specific APIs as specified in the containers.dev spec Host Requirements section.
 
 Exec examples demonstrate command execution semantics including working directory, user context, TTY allocation, and environment variable handling as specified in the containers.dev spec Exec Command section.
 
-Feature system examples demonstrate dependency resolution, parallel execution levels, digest-based caching, and lockfile support for reproducible builds as specified in the containers.dev spec Feature Installation Workflow, Distribution & Caching sections, and lockfile specifications.
+Feature system canaries demonstrate dependency fields via `read-configuration`, lockfile shape, and Docker-backed install order under `features/dependency-ordering`.
 
 Observability examples demonstrate JSON logging, standardized tracing spans, and structured fields as specified in the containers.dev spec Monitoring and Observability section.
-
-Registry authentication examples demonstrate multiple authentication methods (environment variables, Docker config, command-line options) for push/pull operations with proper error handling and retry logic as specified in the containers.dev spec OCI Registry Integration section.

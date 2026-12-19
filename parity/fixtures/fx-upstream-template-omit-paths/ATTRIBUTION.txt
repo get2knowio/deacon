@@ -1,0 +1,5 @@
+File list transcribed from devcontainers/cli tag v0.92.0,
+src/test/container-templates/containerTemplatesOCI.test.ts, describe('omit-path').
+The upstream test fetches ghcr.io/codspace/templates/mytemplate by digest.
+This tree is the file list that test asserts, with placeholder bytes, so the
+omit filter can be checked without a registry. It is not a copy of that blob.

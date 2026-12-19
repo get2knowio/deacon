@@ -299,6 +299,12 @@ pub struct ContainerInfo {
     pub labels: HashMap<String, String>,
     /// Container mounts (from Mounts array)
     pub mounts: Vec<Mount>,
+    /// The user the container runs as (from `Config.User`): the image's `USER`,
+    /// or what `-u`/Compose `user:` replaced it with. `None` when Docker reports
+    /// an empty string (the container runs as the image default, `root`) or when
+    /// the source does not carry it (`docker ps` output).
+    #[serde(default)]
+    pub user: Option<String>,
 }
 
 /// Image information returned by Docker operations
@@ -708,6 +714,25 @@ pub trait Docker {
         self.inspect_image(image_ref).await
     }
 
+    /// Pull `image_ref` into the local image store, failing with the runtime's
+    /// own diagnostic when it cannot.
+    ///
+    /// Unlike [`ensure_image_available`](Self::ensure_image_available), a
+    /// failure here IS an error: this is for callers that cannot proceed
+    /// without the image (#840 — `up` must read an `image:` configuration's
+    /// `devcontainer.metadata` before it creates the container). Callers
+    /// inspect first and pull only on a miss, so a local-only image is never
+    /// pulled.
+    ///
+    /// The default refuses: a runtime that cannot reach a registry must say so
+    /// rather than pretend the pull happened. Every wrapper runtime forwards it.
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        Err(DockerError::CLIError(format!(
+            "this container runtime cannot pull images (needed for '{image_ref}')"
+        ))
+        .into())
+    }
+
     /// Execute a command in a running container
     async fn exec(
         &self,
@@ -818,6 +843,14 @@ impl<T: Docker> Docker for &T {
         (*self).inspect_image(image_ref).await
     }
 
+    async fn ensure_image_available(&self, image_ref: &str) -> Result<Option<ImageInfo>> {
+        (*self).ensure_image_available(image_ref).await
+    }
+
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        (*self).pull_image(image_ref).await
+    }
+
     async fn exec(
         &self,
         container_id: &str,
@@ -856,6 +889,9 @@ pub struct CliRuntime {
     runtime_path: String,
     /// Which runtime this drives — gates podman-specific behavior.
     flavor: RuntimeFlavor,
+    /// Global CLI arguments (`--docker-arg`) placed before the subcommand of
+    /// EVERY invocation of `runtime_path`; see [`crate::runtime_cli`].
+    global_args: Vec<String>,
 }
 
 impl CliRuntime {
@@ -864,6 +900,7 @@ impl CliRuntime {
         Self {
             runtime_path: "docker".to_string(),
             flavor: RuntimeFlavor::Docker,
+            global_args: Vec::new(),
         }
     }
 
@@ -872,6 +909,7 @@ impl CliRuntime {
         Self {
             runtime_path: "podman".to_string(),
             flavor: RuntimeFlavor::Podman,
+            global_args: Vec::new(),
         }
     }
 
@@ -894,6 +932,7 @@ impl CliRuntime {
         Self {
             runtime_path,
             flavor,
+            global_args: Vec::new(),
         }
     }
 
@@ -902,6 +941,7 @@ impl CliRuntime {
         Self {
             runtime_path,
             flavor,
+            global_args: Vec::new(),
         }
     }
 
@@ -918,6 +958,30 @@ impl CliRuntime {
     /// This is an alias for `CliRuntime::with_runtime_path()` provided for backward compatibility.
     pub fn with_path(runtime_path: String) -> Self {
         Self::with_runtime_path(runtime_path)
+    }
+
+    /// Place `global_args` (`--docker-arg`) before the subcommand of every
+    /// invocation this runtime makes, in the order given.
+    #[must_use]
+    pub fn with_global_args(mut self, global_args: Vec<String>) -> Self {
+        self.global_args = global_args;
+        self
+    }
+
+    /// The global CLI arguments every invocation carries; see [`Self::with_global_args`].
+    pub fn global_args(&self) -> &[String] {
+        &self.global_args
+    }
+
+    /// A command for this runtime's binary with the global arguments in place;
+    /// the caller appends the subcommand. The ONLY way this type spawns its binary.
+    pub fn command(&self) -> Command {
+        crate::runtime_cli::command(&self.runtime_path, &self.global_args)
+    }
+
+    /// The blocking twin of [`Self::command`].
+    pub fn std_command(&self) -> std::process::Command {
+        crate::runtime_cli::std_command(&self.runtime_path, &self.global_args)
     }
 
     /// Whether this runtime is podman (gates podman-specific command construction).
@@ -977,7 +1041,8 @@ impl CliRuntime {
                 ))
             })?;
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .arg("build")
             .arg("-t")
             .arg(&tag)
@@ -1019,6 +1084,22 @@ impl CliRuntime {
             .map(|s| s.trim().to_string())
     }
 
+    /// Raw `<os>/<arch>` of the ENGINE this runtime builds on, trimmed — what
+    /// [`crate::build_platform`] turns into `BUILDPLATFORM` / `TARGETPLATFORM`.
+    ///
+    /// Docker reports it as `version`'s `Server.Os`/`Server.Arch`; podman's
+    /// `version` has no `Server` for a local engine (the template fails), so it is
+    /// read from `info`'s `Host`, which on a podman machine is the VM. Both are Go's
+    /// `GOOS`/`GOARCH` spelling (`linux/amd64`), as BuildKit uses.
+    pub async fn engine_platform_output(&self) -> Result<String> {
+        let args: &[&str] = if self.is_podman() {
+            &["info", "--format", "{{.Host.OS}}/{{.Host.Arch}}"]
+        } else {
+            &["version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"]
+        };
+        self.version_probe(args).await.map(|s| s.trim().to_string())
+    }
+
     /// Raw stdout of `<runtime> buildx version` — the reference's
     /// `getBuildKitVersion` probe (podman answers it with its buildah version).
     pub async fn buildx_version_output(&self) -> Result<String> {
@@ -1026,17 +1107,13 @@ impl CliRuntime {
     }
 
     async fn version_probe(&self, args: &[&str]) -> Result<String> {
-        let output = Command::new(&self.runtime_path)
-            .args(args)
-            .output()
-            .await
-            .map_err(|e| {
-                DockerError::CLIError(format!(
-                    "Failed to run `{} {}`: {e}",
-                    self.runtime_path,
-                    args.join(" ")
-                ))
-            })?;
+        let output = self.command().args(args).output().await.map_err(|e| {
+            DockerError::CLIError(format!(
+                "Failed to run `{} {}`: {e}",
+                self.runtime_path,
+                args.join(" ")
+            ))
+        })?;
         if !output.status.success() {
             return Err(DockerError::CLIError(format!(
                 "`{} {}` failed: {}",
@@ -1116,7 +1193,7 @@ impl CliRuntime {
     /// purpose-built check). Docker lacks `image exists`, but this is only
     /// called on the podman path.
     async fn image_exists_local(&self, image_ref: &str) -> bool {
-        Command::new(&self.runtime_path)
+        self.command()
             .args(["image", "exists", image_ref])
             .output()
             .await
@@ -1305,9 +1382,7 @@ impl CliRuntime {
             self.runtime_path
         );
 
-        let output = std::process::Command::new(&self.runtime_path)
-            .arg("--version")
-            .output();
+        let output = self.std_command().arg("--version").output();
 
         match output {
             Ok(output) => {
@@ -1345,7 +1420,7 @@ impl CliRuntime {
         if self.is_podman() {
             return crate::gpu::HostGpuCapability::unavailable();
         }
-        crate::gpu::detect_gpu_capability(&self.runtime_path).await
+        crate::gpu::detect_gpu_capability(&self.runtime_path, &self.global_args).await
     }
 
     /// Execute container runtime command and return stdout
@@ -1358,12 +1433,9 @@ impl CliRuntime {
             args.join(" ")
         );
 
-        let output = std::process::Command::new(&self.runtime_path)
-            .args(args)
-            .output()
-            .map_err(|e| {
-                DockerError::CLIError(format!("Failed to execute runtime command: {}", e))
-            })?;
+        let output = self.std_command().args(args).output().map_err(|e| {
+            DockerError::CLIError(format!("Failed to execute runtime command: {}", e))
+        })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1439,6 +1511,7 @@ impl CliRuntime {
                 env: HashMap::new(),    // Not available in list format (requires inspect)
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
+                user: None,             // Not available in list format (requires inspect)
             };
             result.push(container_info);
         }
@@ -1450,6 +1523,16 @@ impl CliRuntime {
     pub fn is_tty() -> bool {
         use std::io::IsTerminal;
         std::io::stdin().is_terminal()
+    }
+
+    /// `Config.User` of an inspected container, `None` when empty or absent.
+    fn parse_config_user(container: &serde_json::Value) -> Option<String> {
+        container
+            .get("Config")
+            .and_then(|config| config.get("User"))
+            .and_then(|v| v.as_str())
+            .filter(|user| !user.is_empty())
+            .map(str::to_string)
     }
 
     /// Parse environment variables from KEY=VALUE format
@@ -1591,6 +1674,7 @@ impl CliRuntime {
             env,
             labels,
             mounts,
+            user: Self::parse_config_user(container),
         };
 
         Ok(Some(container_info))
@@ -1599,6 +1683,52 @@ impl CliRuntime {
 
 /// Build the `exec` CLI argument vector from an [`ExecConfig`]. Shared by the
 /// plain `exec` path and the line-prefixed streaming path.
+/// Debug view of a runtime argv that does not include secret values.
+///
+/// `-e` / `--env` / `--build-arg` / `--secret` carry assignments or BuildKit
+/// secret specs. Logging those values writes secrets to the host log whenever
+/// the value was not registered with the redaction layer.
+fn sanitize_runtime_args(args: &[String]) -> Vec<String> {
+    let mut safe = Vec::with_capacity(args.len());
+    let mut hide_next = false;
+    for arg in args {
+        if hide_next {
+            safe.push(redact_assignment_value(arg));
+            hide_next = false;
+            continue;
+        }
+        if matches!(arg.as_str(), "-e" | "--env" | "--build-arg" | "--secret") {
+            safe.push(arg.clone());
+            hide_next = true;
+            continue;
+        }
+        if let Some((flag, _)) = arg.split_once('=') {
+            if matches!(flag, "--build-arg" | "--secret" | "--env") {
+                safe.push(format!("{flag}=<redacted>"));
+                continue;
+            }
+        }
+        safe.push(arg.clone());
+    }
+    safe
+}
+
+fn redact_assignment_value(arg: &str) -> String {
+    match arg.split_once('=') {
+        Some((key, _)) if !key.is_empty() => format!("{key}=<redacted>"),
+        _ => "<redacted>".to_string(),
+    }
+}
+
+/// Env key names only, for span fields. Values stay off the span: an
+/// unregistered secret in `ExecConfig::env` would otherwise be recorded at
+/// span creation and again at close.
+fn span_env_keys(env: &HashMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<String> = env.keys().cloned().collect();
+    keys.sort_unstable();
+    keys
+}
+
 fn build_exec_args(container_id: &str, command: &[String], config: &ExecConfig) -> Vec<String> {
     let mut args = vec!["exec".to_string()];
 
@@ -1633,6 +1763,40 @@ fn build_exec_args(container_id: &str, command: &[String], config: &ExecConfig) 
     args
 }
 
+/// Forward `reader` to deacon's stderr, redacting each line.
+///
+/// Lifecycle commands set `stdout_to_stderr` so their output stays off the
+/// result-JSON stdout. Both the child's stdout and stderr take this path;
+/// an inherited stderr would skip redaction.
+fn spawn_redacting_stderr_forwarder<R>(reader: R) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let cfg = crate::redaction::RedactionConfig::default();
+        let mut reader = BufReader::new(reader);
+        let mut stderr = tokio::io::stderr();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // read_until keeps the trailing '\n' (and emits a final
+            // unterminated line as-is on EOF).
+            match reader.read_until(b'\n', &mut line).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    let text = String::from_utf8_lossy(&line);
+                    let redacted = crate::redaction::redact_if_enabled(&text, &cfg);
+                    if stderr.write_all(redacted.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = stderr.flush().await;
+                }
+            }
+        }
+    })
+}
+
 /// Spawn a task that reads `reader` line-by-line and writes each line to
 /// deacon's stderr prefixed with `prefix` (e.g. `[build] `). One `write_all`
 /// per line keeps each prefixed line intact when multiple forwarders interleave.
@@ -1644,10 +1808,15 @@ where
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let mut lines = BufReader::new(reader).lines();
         let mut err = tokio::io::stderr();
+        let cfg = crate::redaction::RedactionConfig::default();
         while let Ok(Some(line)) = lines.next_line().await {
-            let mut buf = Vec::with_capacity(prefix.len() + line.len() + 1);
+            // Parallel lifecycle output bypasses the tracing writer. Redact
+            // here so a secrets-file value echoed by one branch does not land
+            // on the host stderr in the clear.
+            let redacted = crate::redaction::redact_if_enabled(&line, &cfg);
+            let mut buf = Vec::with_capacity(prefix.len() + redacted.len() + 1);
             buf.extend_from_slice(prefix.as_bytes());
-            buf.extend_from_slice(line.as_bytes());
+            buf.extend_from_slice(redacted.as_bytes());
             buf.push(b'\n');
             let _ = err.write_all(&buf).await;
         }
@@ -1659,7 +1828,8 @@ impl Docker for CliRuntime {
     async fn ping(&self) -> Result<()> {
         debug!("Pinging container runtime daemon");
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["version", "--format", "json"])
             .output()
             .await;
@@ -1718,7 +1888,8 @@ impl Docker for CliRuntime {
             }
         }
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(&args)
             .output()
             .await
@@ -1789,6 +1960,7 @@ impl Docker for CliRuntime {
                 env: HashMap::new(),    // Not available in list format (requires inspect)
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
+                user: None,             // Not available in list format (requires inspect)
             };
             containers.push(container_info);
         }
@@ -1800,7 +1972,8 @@ impl Docker for CliRuntime {
     async fn inspect_container(&self, id: &str) -> Result<Option<ContainerInfo>> {
         debug!("Inspecting container: {}", id);
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["inspect", id])
             .output()
             .await
@@ -1941,6 +2114,7 @@ impl Docker for CliRuntime {
                 env,
                 labels,
                 mounts,
+                user: Self::parse_config_user(container),
             };
 
             Ok(Some(container_info))
@@ -1961,7 +2135,8 @@ impl Docker for CliRuntime {
         // image, which the array parser below would reject; this surfaced
         // when image-metadata merging started actually consuming the
         // labels (#70).
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["image", "inspect", &qualified])
             .output()
             .await
@@ -2065,27 +2240,44 @@ impl Docker for CliRuntime {
         }
 
         debug!("Image '{}' not present locally; pulling", image_ref);
-        let qualified = self.qualify_image_ref(image_ref).await;
-        let output = Command::new(&self.runtime_path)
-            .args(["pull", &qualified])
-            .output()
-            .await
-            .map_err(|e| DockerError::CLIError(format!("Failed to run image pull: {}", e)))?;
-
-        if !output.status.success() {
+        if let Err(e) = self.pull_image(image_ref).await {
             // Best-effort: fall through to the inspect below rather than
             // failing. See the trait docs for why a pull failure is not fatal.
-            tracing::warn!(
-                "Failed to pull image '{}': {}",
-                image_ref,
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            tracing::warn!("{}", e);
         }
 
         self.inspect_image(image_ref).await
     }
 
     #[instrument(skip(self))]
+    async fn pull_image(&self, image_ref: &str) -> Result<()> {
+        let qualified = self.qualify_image_ref(image_ref).await;
+        let output = self
+            .command()
+            .args(["pull", &qualified])
+            .output()
+            .await
+            .map_err(|e| DockerError::CLIError(format!("Failed to run image pull: {}", e)))?;
+
+        if !output.status.success() {
+            return Err(DockerError::CLIError(format!(
+                "Failed to pull image '{}': {}",
+                image_ref,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+            .into());
+        }
+        Ok(())
+    }
+
+    // `command` and `config` carry the argv and env values. Recording them
+    // on the span writes unregistered secrets into the tracing event at
+    // creation and close. Env key names are safe; values are redacted in the
+    // `sanitize_runtime_args` debug line below.
+    #[instrument(
+        skip(self, command, config),
+        fields(env_keys = ?span_env_keys(&config.env))
+    )]
     async fn exec(
         &self,
         container_id: &str,
@@ -2096,9 +2288,9 @@ impl Docker for CliRuntime {
 
         let args = build_exec_args(container_id, command, &config);
 
-        debug!("Runtime exec args: {:?}", args);
+        debug!("Runtime exec args: {:?}", sanitize_runtime_args(&args));
 
-        let mut cmd = tokio::process::Command::new(&self.runtime_path);
+        let mut cmd = self.command();
         cmd.args(&args);
 
         #[cfg(unix)]
@@ -2165,6 +2357,10 @@ impl Docker for CliRuntime {
             // final result JSON stays the sole stdout content. #113.
             if config.stdout_to_stderr {
                 cmd.stdout(std::process::Stdio::piped());
+                // stderr is a separate stream when there is no PTY. Leaving it
+                // inherited prints secret-bearing command output straight to
+                // the host, past the stdout redactor below.
+                cmd.stderr(std::process::Stdio::piped());
             }
             let mut child = cmd.spawn().map_err(|e| {
                 // Detect PTY-specific errors when PTY was requested
@@ -2189,31 +2385,13 @@ impl Docker for CliRuntime {
             // `--secrets-file`) don't leak in command output — matching the
             // reference CLI's `********`. With no secrets registered (or
             // `--no-redact`) redaction is a no-op, leaving output unchanged.
+            let mut forwarders = Vec::new();
             if config.stdout_to_stderr {
                 if let Some(stdout) = child.stdout.take() {
-                    tokio::spawn(async move {
-                        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-                        let cfg = crate::redaction::RedactionConfig::default();
-                        let mut reader = BufReader::new(stdout);
-                        let mut stderr = tokio::io::stderr();
-                        let mut line = Vec::new();
-                        loop {
-                            line.clear();
-                            // read_until keeps the trailing '\n' (and emits a
-                            // final unterminated line as-is on EOF).
-                            match reader.read_until(b'\n', &mut line).await {
-                                Ok(0) | Err(_) => break,
-                                Ok(_) => {
-                                    let text = String::from_utf8_lossy(&line);
-                                    let redacted = crate::redaction::redact_if_enabled(&text, &cfg);
-                                    if stderr.write_all(redacted.as_bytes()).await.is_err() {
-                                        break;
-                                    }
-                                    let _ = stderr.flush().await;
-                                }
-                            }
-                        }
-                    });
+                    forwarders.push(spawn_redacting_stderr_forwarder(stdout));
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    forwarders.push(spawn_redacting_stderr_forwarder(stderr));
                 }
             }
 
@@ -2232,6 +2410,10 @@ impl Docker for CliRuntime {
                 }
                 DockerError::CLIError(format!("Failed to wait for runtime exec: {}", e))
             })?;
+
+            for forwarder in forwarders {
+                let _ = forwarder.await;
+            }
 
             let exit_code = resolve_exit_code(exit_status);
             let success = exit_status.success();
@@ -2261,9 +2443,12 @@ impl Docker for CliRuntime {
         let mut config = config.clone();
         config.interactive = true;
         let args = build_exec_args(container_id, command, &config);
-        debug!("Runtime exec_with_stdin args: {:?}", args);
+        debug!(
+            "Runtime exec_with_stdin args: {:?}",
+            sanitize_runtime_args(&args)
+        );
 
-        let mut cmd = tokio::process::Command::new(&self.runtime_path);
+        let mut cmd = self.command();
         cmd.args(&args);
         cmd.stdin(std::process::Stdio::piped());
         cmd.stdout(std::process::Stdio::piped());
@@ -2313,7 +2498,10 @@ impl Docker for CliRuntime {
         })
     }
 
-    #[instrument(skip(self, line_prefix))]
+    #[instrument(
+        skip(self, command, config, line_prefix),
+        fields(env_keys = ?span_env_keys(&config.env))
+    )]
     async fn exec_with_line_prefix(
         &self,
         container_id: &str,
@@ -2328,9 +2516,12 @@ impl Docker for CliRuntime {
         }
 
         let args = build_exec_args(container_id, command, &config);
-        debug!("Runtime exec (line-prefixed) args: {:?}", args);
+        debug!(
+            "Runtime exec (line-prefixed) args: {:?}",
+            sanitize_runtime_args(&args)
+        );
 
-        let mut cmd = tokio::process::Command::new(&self.runtime_path);
+        let mut cmd = self.command();
         cmd.args(&args);
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
@@ -2378,7 +2569,8 @@ impl Docker for CliRuntime {
 
         args.push(container_id.to_string());
 
-        let output = tokio::process::Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(&args)
             .output()
             .await
@@ -2668,7 +2860,8 @@ impl ContainerOps for CliRuntime {
         }
 
         // Execute container create command
-        let output = tokio::process::Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(&args)
             .output()
             .await
@@ -2694,7 +2887,8 @@ impl ContainerOps for CliRuntime {
     async fn start_container(&self, container_id: &str) -> Result<()> {
         debug!("Starting container: {}", container_id);
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["start", container_id])
             .output()
             .await
@@ -2719,7 +2913,8 @@ impl ContainerOps for CliRuntime {
     async fn get_container_image(&self, container_id: &str) -> Result<String> {
         debug!("Getting image for container: {}", container_id);
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["inspect", "--format", "{{.Image}}", container_id])
             .output()
             .await
@@ -2746,7 +2941,8 @@ impl ContainerOps for CliRuntime {
             container_id, image_tag
         );
 
-        let output = Command::new(&self.runtime_path)
+        let output = self
+            .command()
             .args(["commit", container_id, image_tag])
             .output()
             .await
@@ -2844,6 +3040,7 @@ impl DockerLifecycle for CliRuntime {
         // its own idiom for the case where it has one (`dockerUtils.ts:188`).
         let start_watch = StartEventWatch::open_or_warn(
             &self.runtime_path,
+            &self.global_args,
             self.is_podman(),
             StartEventFilter::for_container(container_id.clone()),
             "devcontainer",
@@ -2910,16 +3107,28 @@ impl CliRuntime {
     /// an error string nobody has seen is how you get a matcher that silently
     /// matches nothing. Measure it, then widen this.
     async fn run_removal(&self, args: &[&str], container_id: &str) -> Result<()> {
-        // Matches the reference's attempt count.
+        // Matches the reference's attempt count and its 1s delay.
         const ATTEMPTS: usize = 7;
         const INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+        self.run_removal_with_interval(args, container_id, ATTEMPTS, INTERVAL)
+            .await
+    }
 
-        for attempt in 1..=ATTEMPTS {
-            let output = Command::new(&self.runtime_path)
-                .args(args)
-                .output()
-                .await
-                .map_err(|e| DockerError::CLIError(format!("Failed to remove container: {}", e)))?;
+    /// `interval` is the wait between attempts. Production uses 1s, matching
+    /// the reference's `delay(1000)`. Tests pass a shorter interval; the
+    /// attempt count stays 7 either way.
+    async fn run_removal_with_interval(
+        &self,
+        args: &[&str],
+        container_id: &str,
+        attempts: usize,
+        interval: std::time::Duration,
+    ) -> Result<()> {
+        for attempt in 1..=attempts {
+            let output =
+                self.command().args(args).output().await.map_err(|e| {
+                    DockerError::CLIError(format!("Failed to remove container: {}", e))
+                })?;
 
             if output.status.success() {
                 return Ok(());
@@ -2935,11 +3144,24 @@ impl CliRuntime {
                 );
             }
 
-            if attempt == ATTEMPTS {
+            if attempt == attempts {
+                // The reference throws on the last `already in progress`. deacon
+                // does too when the container is still there. A removal that
+                // finished in the gap — `rm` reported the race, then the
+                // container was gone — is the absence the teardown asked for
+                // (#785). Confirming absence is an inspect, not another retry
+                // and not a longer wait.
+                if self.container_confirmed_absent(container_id).await {
+                    debug!(
+                        container_id = %container_id,
+                        "Concurrent removal finished; container is absent"
+                    );
+                    return Ok(());
+                }
                 return Err(DockerError::CLIError(format!(
                     "Remove command failed after {} attempts waiting for a concurrent removal \
                      of container {} to finish: {}",
-                    ATTEMPTS, container_id, stderr
+                    attempts, container_id, stderr
                 ))
                 .into());
             }
@@ -2949,11 +3171,34 @@ impl CliRuntime {
                 attempt,
                 "Another removal is in progress; waiting for it to finish"
             );
-            tokio::time::sleep(INTERVAL).await;
+            tokio::time::sleep(interval).await;
         }
 
-        // The loop either returns or sleeps; `ATTEMPTS` is a non-zero constant.
+        // The loop either returns or sleeps; `attempts` is non-zero at the call.
         unreachable!("removal loop always returns on its final attempt")
+    }
+
+    /// True only when the daemon says this container does not exist.
+    ///
+    /// Any other inspect failure (daemon down, a different error) is NOT
+    /// absence: treating it as success would hide a teardown that did not happen.
+    async fn container_confirmed_absent(&self, container_id: &str) -> bool {
+        let output = match self
+            .command()
+            .args(["inspect", "--type", "container", container_id])
+            .output()
+            .await
+        {
+            Ok(output) => output,
+            Err(_) => return false,
+        };
+        if output.status.success() {
+            return false;
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+        let stdout = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+        let msg = format!("{stderr}{stdout}");
+        msg.contains("no such container") || msg.contains("no such object")
     }
 
     /// Build an image using docker buildx (BuildKit)
@@ -2975,14 +3220,24 @@ impl CliRuntime {
     ///
     /// # Returns
     ///
-    /// Returns the image ID on success
-    #[instrument(skip(self, io))]
+    /// Returns the image ID on success.
+    ///
+    /// Raw `args` are skipped: `--build-arg` and `--secret` values are
+    /// secrets. The span records [`sanitize_runtime_args`] instead, which is
+    /// the same view the debug line below prints.
+    #[instrument(
+        skip(self, io, args),
+        fields(sanitized_args = ?sanitize_runtime_args(args))
+    )]
     pub async fn build_image(
         &self,
         args: &[String],
         io: crate::docker_retry::BuildIo<'_>,
     ) -> Result<String> {
-        debug!("Building image with BuildKit: {:?}", args);
+        debug!(
+            "Building image with BuildKit: {:?}",
+            sanitize_runtime_args(args)
+        );
 
         // Retrieve the built image ID via `--iidfile` rather than scraping
         // BuildKit's progress output (which varies by version and is destined
@@ -2997,6 +3252,7 @@ impl CliRuntime {
 
         let _output = crate::docker_retry::run_build_with_retry(
             std::path::Path::new(&self.runtime_path),
+            &self.global_args,
             &args,
             io,
         )
@@ -3248,6 +3504,7 @@ pub mod mock {
                 env: container.env.clone(),
                 labels: container.labels.clone(),
                 mounts: vec![], // Not implemented for mock
+                user: None,
             }
         }
 
@@ -3385,7 +3642,7 @@ pub mod mock {
             }))
         }
 
-        #[instrument(skip(self, config))]
+        #[instrument(skip(self, command, config))]
         async fn exec(
             &self,
             container_id: &str,
@@ -3753,6 +4010,126 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sanitize_runtime_args_hides_env_and_secret_values() {
+        let args = vec![
+            "exec".to_string(),
+            "-e".to_string(),
+            "MY_SECRET=topsecret_marker".to_string(),
+            "--build-arg=TOKEN=abcdefghij".to_string(),
+            "container".to_string(),
+            "echo".to_string(),
+            "hi".to_string(),
+        ];
+        let joined = sanitize_runtime_args(&args).join(" ");
+        assert!(!joined.contains("topsecret_marker"), "{joined}");
+        assert!(!joined.contains("abcdefghij"), "{joined}");
+        assert!(joined.contains("MY_SECRET=<redacted>"), "{joined}");
+        assert!(joined.contains("--build-arg=<redacted>"), "{joined}");
+        assert!(joined.contains("echo"), "{joined}");
+    }
+
+    /// Span creation and close must not record an unregistered secret that
+    /// lives in exec env or build args. The sanitized debug lines stay.
+    #[test]
+    fn exec_and_build_spans_omit_unregistered_secret_values() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        let secret = "UNREG_SPAN_SECRET_z9Q4mK2p";
+        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let writer_buffer = Arc::clone(&buffer);
+
+        struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl Write for SharedWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("trace buffer poisoned")
+                    .extend_from_slice(data);
+                Ok(data.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_span_events(
+                tracing_subscriber::fmt::format::FmtSpan::NEW
+                    | tracing_subscriber::fmt::format::FmtSpan::CLOSE,
+            )
+            .with_writer(move || SharedWriter(Arc::clone(&writer_buffer)))
+            .finish();
+
+        let runtime = CliRuntime::with_runtime_path("/nonexistent/deacon-runtime-bin".to_string());
+        let mut env = HashMap::new();
+        env.insert("SPAN_PROBE_KEY".to_string(), secret.to_string());
+        let config = ExecConfig {
+            user: None,
+            working_dir: None,
+            env,
+            tty: false,
+            interactive: false,
+            detach: false,
+            silent: true,
+            stdout_to_stderr: false,
+            terminal_size: None,
+        };
+        let build_args = vec![
+            "build".to_string(),
+            "--build-arg".to_string(),
+            format!("TOKEN={secret}"),
+            "--secret".to_string(),
+            format!("id=tok,env={secret}"),
+        ];
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            rt.block_on(async {
+                let _ = runtime
+                    .exec("cid", &["true".to_string()], config.clone())
+                    .await;
+                let _ = runtime
+                    .exec_with_line_prefix("cid", &["true".to_string()], config, "prefix")
+                    .await;
+                let _ = runtime
+                    .build_image(&build_args, crate::docker_retry::BuildIo::Captured(None))
+                    .await;
+            });
+        });
+
+        let captured = String::from_utf8(buffer.lock().expect("trace buffer poisoned").clone())
+            .expect("span trace is utf-8");
+        assert!(
+            !captured.contains(secret),
+            "unregistered secret appeared in span fields or logs:\n{captured}"
+        );
+        assert!(
+            captured.contains("SPAN_PROBE_KEY=<redacted>"),
+            "sanitize_runtime_args debug line missing:\n{captured}"
+        );
+        assert!(
+            captured.contains("TOKEN=<redacted>"),
+            "sanitized build args missing:\n{captured}"
+        );
+        assert!(
+            captured.contains("env_keys"),
+            "exec span did not record env key names:\n{captured}"
+        );
+        assert!(
+            captured.contains("sanitized_args"),
+            "build span did not record sanitized args:\n{captured}"
+        );
+    }
+
+    #[test]
     fn test_cli_docker_new() {
         let docker = CliDocker::new();
         assert_eq!(docker.runtime_path, "docker");
@@ -4049,6 +4426,21 @@ mod tests {
     }
 
     #[test]
+    fn config_user_is_read_from_an_inspect_and_empty_means_none() {
+        // #842: `up` reports the container's own user when neither the
+        // configuration nor the image metadata names one. Docker reports an
+        // image with no `USER` as an empty string, which must not read as a user.
+        let with_user = serde_json::json!({"Config": {"User": "node"}});
+        assert_eq!(
+            CliRuntime::parse_config_user(&with_user).as_deref(),
+            Some("node")
+        );
+        let empty = serde_json::json!({"Config": {"User": ""}});
+        assert_eq!(CliRuntime::parse_config_user(&empty), None);
+        assert_eq!(CliRuntime::parse_config_user(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn test_container_info_serialization() {
         let container = ContainerInfo {
             id: "abc123".to_string(),
@@ -4061,6 +4453,7 @@ mod tests {
             env: HashMap::new(),
             labels: HashMap::new(),
             mounts: vec![],
+            user: None,
         };
 
         let serialized = serde_json::to_string(&container).unwrap();
@@ -5170,5 +5563,110 @@ mod tests {
         // And the PATH prefix that keeps `sleep`/`tail` resolvable after a feature
         // rewrites PATH (exit 127 → container dies before any lifecycle command).
         assert!(keepalive.starts_with("export PATH="));
+    }
+
+    /// #785: after the reference's 7 `already in progress` answers, absence is
+    /// success and a container that is still present is still an error.
+    ///
+    /// The fake runtime never sleeps out a real second — the interval is the
+    /// production constant's stand-in, not a second retry budget.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn removal_of_a_gone_container_succeeds_and_a_present_one_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log");
+        let script = dir.path().join("fake-runtime");
+        let mode = dir.path().join("mode");
+        std::fs::write(&mode, "absent").unwrap();
+        let script_body = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> {log}
+mode=$(cat {mode})
+case "$1" in
+  rm)
+    echo "Error response from daemon: removal of container $4 is already in progress" >&2
+    exit 1
+    ;;
+  inspect)
+    if [ "$mode" = "absent" ]; then
+      echo "Error: No such container: $4" >&2
+      exit 1
+    fi
+    if [ "$mode" = "object" ]; then
+      echo "Error: No such object: $4" >&2
+      exit 1
+    fi
+    if [ "$mode" = "down" ]; then
+      echo "Cannot connect to the Docker daemon" >&2
+      exit 1
+    fi
+    printf '%s\n' '[{{"Id":"abc123"}}]'
+    exit 0
+    ;;
+  *)
+    echo "unexpected: $*" >&2
+    exit 2
+    ;;
+esac
+"#,
+            log = log.display(),
+            mode = mode.display(),
+        );
+        std::fs::write(&script, script_body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+
+        let runtime = CliRuntime::with_runtime_path(script.display().to_string());
+        let interval = std::time::Duration::from_millis(1);
+
+        runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect("confirmed absence after the race is success");
+
+        // Docker's newer wording is "No such object", not "No such container".
+        std::fs::write(&mode, "object").unwrap();
+        runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect("no such object is absence too");
+
+        // A failed inspect that does not say the container is gone is not success.
+        // Treating every inspect error as absence would hide a teardown that did
+        // not happen (daemon down, a permission error, an unexpected message).
+        std::fs::write(&mode, "down").unwrap();
+        let down = runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect_err("an inspect failure other than absence must still fail");
+        assert!(
+            down.to_string().contains("after 7 attempts"),
+            "expected the exhausted-wait error, got {down}"
+        );
+
+        std::fs::write(&mode, "present").unwrap();
+        let err = runtime
+            .run_removal_with_interval(&["rm", "-f", "abc123"], "abc123", 7, interval)
+            .await
+            .expect_err("a container that is still present must still fail");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("after 7 attempts"),
+            "expected the exhausted-wait error, got {msg}"
+        );
+        assert!(
+            msg.contains("already in progress"),
+            "expected the daemon phrase, got {msg}"
+        );
+
+        let logged = std::fs::read_to_string(&log).unwrap();
+        let rm_lines = logged.lines().filter(|l| l.starts_with("rm ")).count();
+        assert_eq!(
+            rm_lines, 28,
+            "seven attempts, four times, not a longer retry: {logged}"
+        );
     }
 }

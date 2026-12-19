@@ -1,0 +1,116 @@
+[01:43:41] try-dotnet: ref rc rc=0 (0s)
+[01:43:41] try-dotnet: deacon rc rc=0 (0s)
+[01:44:02] try-dotnet: deacon up rc=0 (21s)
+[01:44:03] try-dotnet: deacon exec rc=0 (0s)
+[01:44:04] try-dotnet: deacon exec_env rc=0 (1s)
+[01:44:04] try-dotnet: deacon down rc=0 (0s)
+[01:44:17] try-dotnet: ref up rc=0 (13s)
+[01:44:18] try-dotnet: ref exec rc=0 (1s)
+[01:44:18] try-dotnet: ref exec_env rc=0 (0s)
+[01:44:20] try-dotnet: deacon_warm up rc=0 (1s)
+[01:44:21] try-dotnet: deacon_warm exec rc=0 (1s)
+[01:44:21] try-dotnet: deacon_warm down rc=0 (0s)
+[01:44:21] try-dotnet: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon_warm up       exit=0
+deacon_warm exec     exit=0
+deacon_warm down     exit=0
+deacon_warm whoami: vscode
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .containerId
+      ref:    "a3546cbd70f3029642ec5022094ccc956a58e51ea423d1777b7187af25602786"
+      deacon: "3f20d077d09f588bb7bc441560c59c639a2b5d97c1016a9cc2c04fb690e72b86"
+   .remoteUser
+      ref:    "vscode"
+      deacon: "root"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: DIFFERENT
+   ref:
+      vscode
+      1000
+      /workspaces/try-dotnet
+      10.0.404
+
+   deacon:
+      root
+      0
+      /workspaces/try-dotnet
+      10.0.404
+
+== exec env: 12 diff(s)
+   .HOME
+      ref:    "/home/vscode"
+      deacon: "/root"
+   .LESSCLOSE
+      ref:    "/usr/bin/lesspipe %s %s"
+      deacon: "<absent>"
+   .LESSOPEN
+      ref:    "| /usr/bin/lesspipe %s"
+      deacon: "<absent>"
+   .NVM_CD_FLAGS
+      ref:    ""
+      deacon: "-q"
+   .PATH
+      ref:    "/usr/local/share/nvm/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.dotnet:/home/vscode/.dotnet/tools:/home/vscode/.local/bin"
+      deacon: "/usr/local/share/nvm/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.dotnet:/home/vscode/.dotnet/tools:/root/.local/bin"
+   .PROMPT_DIRTRIM
+      ref:    "4"
+      deacon: "<absent>"
+   .USER
+      ref:    "vscode"
+      deacon: "root"
+   .LESS
+      ref:    "<absent>"
+      deacon: "-R"
+   .LOGNAME
+      ref:    "<absent>"
+      deacon: "root"
+   .LSCOLORS
+      ref:    "<absent>"
+      deacon: "Gxfxcxdxbxegedabagacad"
+   .PAGER
+      ref:    "<absent>"
+      deacon: "less"
+   .ZSH
+      ref:    "<absent>"
+      deacon: "/root/.oh-my-zsh"
+== container inspect (subset): 8 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "1bac1a28"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "C# (.NET)"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "C# (.NET)"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "f0fbb24b"
+   .metadata
+      ref:    [{"id": "ghcr.io/devcontainers/features/common-utils:2"}, {"id": "ghcr.io/devcontainers/features/git:1", "customizations": {"vscode": {"settings": {"github.copilot.chat.codeGeneration.instructions": [{"text": "This dev container includes an up-to-date version of Git, built from source as needed, pre
+      deacon: [{"customizations": {"vscode": {"settings": {}, "extensions": ["streetsidesoftware.code-spell-checker"]}}, "portsAttributes": {"5001": {"protocol": "https"}, "5000": {"label": "Hello Remote World", "onAutoForward": "notify"}}}]
+   .ImageName
+      ref:    "vsc-try-dotnet-9fc0bbfc347f8720b645542f3d6f9c5d8022db5be98becdf11d30108fb266b2c-uid"
+      deacon: "mcr.microsoft.com/devcontainers/dotnet:2-10.0-noble"
+removed vsc-try-dotnet-9fc0bbfc347f8720b645542f3d6f9c5d8022db5be98becdf11d30108fb266b2c-uid:latest
+removed mcr.microsoft.com/devcontainers/dotnet:2-10.0-noble
+--- remaining since baseline:
+/dev/vda        252G   36G   34G  51% /

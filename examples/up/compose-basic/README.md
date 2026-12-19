@@ -82,13 +82,19 @@ deacon up --workspace-folder . \
 
 ## Cleanup
 
+deacon names the Compose project itself and reports it as `composeProjectName`
+in the `up` result, so pass that name to Compose:
+
 ```bash
 # Remove containers
-docker compose down
+docker compose -p <composeProjectName> down
 
 # Remove containers and volumes
-docker compose down -v
+docker compose -p <composeProjectName> down -v
 ```
+
+`exec.sh` does this, asserts `app` and `db` were running, and asserts nothing
+labelled with the project remains.
 
 ## Related Examples
 

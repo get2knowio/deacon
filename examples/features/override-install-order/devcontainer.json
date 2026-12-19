@@ -1,6 +1,6 @@
 {
 	"name": "overrideFeatureInstallOrder",
-	"image": "mcr.microsoft.com/devcontainers/base:alpine",
+	"image": "mcr.microsoft.com/devcontainers/base:4.0.11-alpine3.23",
 	"features": {
 		"./.devcontainer/feature-alpha": {},
 		"./.devcontainer/feature-bravo": {},

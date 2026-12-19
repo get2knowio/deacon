@@ -40,6 +40,18 @@ on:
         description: "Phase B: how many times to run the whole Podman lane (0 to skip)"
         required: false
         default: "3"
+      nextest_profile:
+        description: "nextest profile to run (the Podman lane runs mvp-integration)"
+        required: false
+        default: "mvp-integration"
+      containers_init:
+        description: "Run every container with an init process (containers.conf init=true), so sleep-infinity services stop on SIGTERM instead of being SIGKILLed after 10s"
+        required: false
+        default: "false"
+      pasta_apparmor_fix:
+        description: "Add the pasta AppArmor signal rule that ci.yml adds (true), or leave the runner's profile as shipped (false)"
+        required: false
+        default: "true"
 
 permissions:
   contents: read
@@ -100,6 +112,38 @@ jobs:
         nproc --all | sed 's/^/  cpus: /'
         free -m | sed -n '2p' | sed 's/^/  mem: /'
 
+        # The pasta AppArmor fix from ci.yml's Podman setup, behind an input so
+        # one dispatch with it and one without measure whether it is what #723
+        # needs. Ubuntu's usr.bin.pasta profile has no `signal` rule, so podman
+        # cannot SIGTERM pasta when a rootless netns is torn down; that broke
+        # later execs on #853 (run 49817238582). The neighbourhood of the #723
+        # failures always included a sibling Compose project that had just
+        # exited, which is exactly such a teardown.
+        # Experiment for #723: every failing Compose test stops a `sleep infinity`
+        # service, which ignores SIGTERM as PID 1, so podman SIGKILLs it after 10 s.
+        # With an init process the service stops on SIGTERM instead.
+        if [ '${{ inputs.containers_init }}' = 'true' ]; then
+          mkdir -p ~/.config/containers
+          printf '[containers]\ninit = true\n' >> ~/.config/containers/containers.conf
+          echo "=== containers.conf: init = true ==="
+          cat ~/.config/containers/containers.conf
+        fi
+
+        pasta_profile=/etc/apparmor.d/usr.bin.pasta
+        echo "=== pasta AppArmor profile (fix requested: ${{ inputs.pasta_apparmor_fix }}) ==="
+        if [ -f "$pasta_profile" ]; then
+          if [ '${{ inputs.pasta_apparmor_fix }}' = 'true' ] && ! grep -q 'signal' "$pasta_profile"; then
+            sudo sed -i 's|^\([[:space:]]*\)include <abstractions/pasta>|&\n\1signal (receive) set=(term) peer=podman,|' "$pasta_profile"
+            grep -q 'signal (receive) set=(term) peer=podman,' "$pasta_profile" \
+              || { echo "could not add the signal rule to $pasta_profile"; exit 1; }
+            sudo apparmor_parser -r "$pasta_profile"
+            echo "  signal rule added and profile reloaded"
+          fi
+          grep -n 'signal' "$pasta_profile" || echo "  no signal rule in the profile"
+        else
+          echo "  no $pasta_profile on this runner"
+        fi
+
         # Compose is a shim that execs an external provider against podman's API
         # socket; nothing socket-activates it without systemd.
         export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
@@ -119,7 +163,7 @@ jobs:
         echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
 
     - name: Build test binaries
-      run: cargo nextest run --profile mvp-integration --no-run
+      run: cargo nextest run --profile "${{ inputs.nextest_profile }}" --no-run
 
     # Phase A. The test on its own, serially, N times.
     #
@@ -137,7 +181,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/phase-a"
         pass=0; fail=0
         for i in $(seq 1 "$N"); do
-          if cargo nextest run --profile mvp-integration --ignore-default-filter \
+          if cargo nextest run --profile "${{ inputs.nextest_profile }}" --ignore-default-filter \
                -E "binary(=$TARGET_BINARY) and test(=$TARGET_TEST)" \
                > "$RUNNER_TEMP/phase-a/iter-$i.log" 2>&1; then
             pass=$((pass+1))
@@ -165,7 +209,7 @@ jobs:
         mkdir -p "$RUNNER_TEMP/phase-b"
         pass=0; fail=0
         for i in $(seq 1 "$M"); do
-          if cargo nextest run --profile mvp-integration --no-fail-fast \
+          if cargo nextest run --profile "${{ inputs.nextest_profile }}" --no-fail-fast \
                -E 'not binary(=parity_docker)' \
                > "$RUNNER_TEMP/phase-b/suite-$i.log" 2>&1; then
             pass=$((pass+1))
@@ -179,7 +223,11 @@ jobs:
             sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/phase-b/suite-$i.log" \
               | grep -E '^\s+(FAIL|TRY|Summary)' || true
             echo "--- failing test output ---"
-            sed -n '/--- STDERR/,$p' "$RUNNER_TEMP/phase-b/suite-$i.log" | head -200
+            # nextest marks a failure's captured stderr with `stderr ───`;
+            # the older `--- STDERR` marker matched nothing, so this printed no
+            # failure output at all (dispatch 49929127494).
+            sed -E 's/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/phase-b/suite-$i.log" \
+              | sed -n '/stderr ───/,$p' | head -200 || true
             echo "::endgroup::"
           fi
           podman rm -f -a >/dev/null 2>&1 || true
@@ -196,5 +244,9 @@ jobs:
         podman ps -a --format '{{.Names}} {{.Status}}' || true
         echo "=== podman service log (tail) ==="
         tail -50 "$RUNNER_TEMP/podman-service.log" || true
+        echo "=== AppArmor signal denials of pasta ==="
+        denials=$(sudo dmesg 2>/dev/null | grep -c 'apparmor="DENIED" operation="signal".*profile="pasta"' || true)
+        echo "  $denials"
+        echo "### pasta AppArmor fix: ${{ inputs.pasta_apparmor_fix }}; signal denials of pasta: $denials" >> "$GITHUB_STEP_SUMMARY"
         echo "=== kernel ring buffer, for an OOM kill ==="
         sudo dmesg 2>/dev/null | tail -40 || echo "  dmesg unavailable"

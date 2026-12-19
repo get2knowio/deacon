@@ -2,14 +2,14 @@
 
 use bytes::Bytes;
 
-use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot};
+use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupKind};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use super::auth::{RegistryAuth, RegistryCredentials};
 use super::types::HttpResponse;
@@ -103,6 +103,12 @@ pub trait HttpClient: Send + Sync {
     fn auth_diagnostics(&self) -> OciAuthDiagnosticsSnapshot {
         OciAuthDiagnosticsSnapshot::default()
     }
+
+    /// Set the lookup kind recorded on the next blocked-realm observation.
+    ///
+    /// Defaulted to a no-op so mocks need no change. [`ReqwestClient`] records
+    /// into its shared accumulator.
+    fn set_auth_lookup_kind(&self, _kind: OciAuthLookupKind) {}
 }
 
 /// Default HTTP client implementation using reqwest
@@ -165,14 +171,23 @@ impl ReqwestClient {
         Self::with_timeout(None)
     }
 
-    /// Parse WWW-Authenticate header and exchange for token
+    /// Parse a `Bearer` challenge from `WWW-Authenticate` and exchange it for a token.
     ///
-    /// Implements OCI Distribution Spec token authentication for anonymous access.
-    /// Parses the Bearer challenge from WWW-Authenticate header and exchanges for a token.
+    /// Implements the Distribution token flow the way the reference CLI does
+    /// (`fetchRegistryBearerToken`, oracle 0.92.0): a `GET` on the challenge's realm
+    /// with `service` and `scope`, carrying the registry's configured credentials as
+    /// `Authorization: Basic …` when there are username/password credentials for it. If
+    /// the token service answers 401 or 403 to those credentials, the request is retried
+    /// once anonymously, so stale credentials do not break a public pull (#821).
+    ///
+    /// A `Bearer` credential (`DEACON_REGISTRY_TOKEN`) is a token FOR the registry, not
+    /// a login for its token service, and is never forwarded here; with one, or with no
+    /// credentials, the exchange is anonymous.
     async fn exchange_token(
         &self,
         www_authenticate: &str,
         registry: &str,
+        credentials: &RegistryCredentials,
     ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
         // Parse Bearer challenge: Bearer realm="...",service="...",scope="..."
         let mut realm = None;
@@ -217,16 +232,38 @@ impl ReqwestClient {
             token_url.push_str(&params.join("&"));
         }
 
-        debug!("Exchanging for anonymous token at: {}", token_url);
+        let basic_auth = match credentials {
+            RegistryCredentials::Basic { .. } => credentials.to_auth_header(),
+            RegistryCredentials::None | RegistryCredentials::Bearer { .. } => None,
+        };
 
-        // Make token request (anonymous - no credentials)
-        let response = self.client.get(&token_url).send().await?;
-
-        // Was the token request redirected? `Response::url()` is the FINAL url after
-        // reqwest followed redirects, so a difference from what we asked for is the
-        // faithful stand-in for the reference's `response.redirected`.
-        self.auth_diagnostics
-            .observe_token_request(&token_url, response.url().as_str());
+        let response = match basic_auth {
+            Some(authorization) => {
+                debug!("Requesting bearer token with credentials at: {}", token_url);
+                let response = self
+                    .client
+                    .get(&token_url)
+                    .header("Authorization", authorization)
+                    .send()
+                    .await?;
+                self.auth_diagnostics
+                    .observe_token_request(&token_url, response.url().as_str());
+                let status = response.status();
+                if status == reqwest::StatusCode::UNAUTHORIZED
+                    || status == reqwest::StatusCode::FORBIDDEN
+                {
+                    warn!(
+                        "{}: credentials for '{}' were refused by its token service and may be expired; retrying anonymously",
+                        status.as_u16(),
+                        registry
+                    );
+                    self.anonymous_token_request(&token_url).await?
+                } else {
+                    response
+                }
+            }
+            None => self.anonymous_token_request(&token_url).await?,
+        };
 
         if !response.status().is_success() {
             return Err(format!("Token exchange failed with status: {}", response.status()).into());
@@ -242,8 +279,23 @@ impl ReqwestClient {
             .ok_or("Token not found in response")?
             .to_string();
 
-        debug!("Successfully obtained anonymous access token");
+        debug!("Obtained bearer token for registry '{}'", registry);
         Ok(token)
+    }
+
+    /// One token request with no credentials.
+    async fn anonymous_token_request(
+        &self,
+        token_url: &str,
+    ) -> std::result::Result<reqwest::Response, Box<dyn std::error::Error + Send + Sync>> {
+        debug!("Requesting anonymous bearer token at: {}", token_url);
+        let response = self.client.get(token_url).send().await?;
+        // Was the token request redirected? `Response::url()` is the FINAL url after
+        // reqwest followed redirects, so a difference from what we asked for is the
+        // faithful stand-in for the reference's `response.redirected`.
+        self.auth_diagnostics
+            .observe_token_request(token_url, response.url().as_str());
+        Ok(response)
     }
 
     /// Create a new ReqwestClient with custom timeout configuration
@@ -324,6 +376,17 @@ impl ReqwestClient {
         })
     }
 
+    /// Report into `diagnostics` instead of this client's own accumulator.
+    ///
+    /// [`crate::oci::default_fetcher`] and its siblings attach the
+    /// per-invocation accumulator ([`OciAuthDiagnostics::invocation`]) so that a
+    /// subcommand's result document can report what every fetch it made observed,
+    /// however deep in the command the fetcher was built.
+    pub fn with_auth_diagnostics(mut self, diagnostics: Arc<OciAuthDiagnostics>) -> Self {
+        self.auth_diagnostics = diagnostics;
+        self
+    }
+
     /// Get credentials for a specific registry URL
     fn get_credentials_for_url(&self, url: &str) -> &RegistryCredentials {
         // Extract hostname from URL
@@ -352,6 +415,10 @@ impl ReqwestClient {
 impl HttpClient for ReqwestClient {
     fn auth_diagnostics(&self) -> OciAuthDiagnosticsSnapshot {
         self.auth_diagnostics.snapshot()
+    }
+
+    fn set_auth_lookup_kind(&self, kind: OciAuthLookupKind) {
+        self.auth_diagnostics.set_lookup_kind(kind);
     }
 
     async fn get(
@@ -407,8 +474,13 @@ impl HttpClient for ReqwestClient {
                     if www_auth_str.starts_with("Bearer ") {
                         debug!("Got 401 with Bearer challenge, attempting token exchange");
 
-                        // Attempt token exchange for anonymous access
-                        if let Ok(token) = self.exchange_token(www_auth_str, &registry).await {
+                        // Exchange the challenge for a token, with this registry's
+                        // configured credentials when it has username/password ones.
+                        let credentials = self.get_credentials_for_url(url);
+                        if let Ok(token) = self
+                            .exchange_token(www_auth_str, &registry, credentials)
+                            .await
+                        {
                             // Retry request with the obtained token
                             let mut retry_headers = headers.clone();
                             retry_headers
@@ -487,8 +559,13 @@ impl HttpClient for ReqwestClient {
                     if www_auth_str.starts_with("Bearer ") {
                         debug!("Got 401 with Bearer challenge, attempting token exchange");
 
-                        // Attempt token exchange for anonymous access
-                        if let Ok(token) = self.exchange_token(www_auth_str, &registry).await {
+                        // Exchange the challenge for a token, with this registry's
+                        // configured credentials when it has username/password ones.
+                        let credentials = self.get_credentials_for_url(url);
+                        if let Ok(token) = self
+                            .exchange_token(www_auth_str, &registry, credentials)
+                            .await
+                        {
                             // Retry request with the obtained token
                             let mut retry_headers = headers.clone();
                             retry_headers
@@ -786,9 +863,269 @@ mod auth_diagnostics_wiring_tests {
             snapshot.auth_lookup_would_be_blocked,
             "a realm on another authority must be recorded as blocked-under-hardening"
         );
+        assert_eq!(
+            snapshot.auth_lookup_blocked_kinds,
+            vec![crate::oci::OciAuthLookupKind::Feature]
+        );
+        assert!(
+            !snapshot.auth_lookup_blocked_reasons.is_empty(),
+            "a blocked realm must record at least one reason: {snapshot:?}"
+        );
         assert!(
             !snapshot.registry_redirect_would_prevent_credential_forwarding,
             "the challenge came from the registry itself, so this one must stay false: {snapshot:?}"
         );
+    }
+}
+
+/// #821: on a `Bearer` challenge, the configured credentials must reach the token
+/// service, as the reference CLI sends them (`fetchRegistryBearerToken`: a GET on the
+/// realm carrying `Authorization: Basic …`, retried anonymously on a 401/403).
+///
+/// Hermetic: one `wiremock` server plays both the registry and its token service, the
+/// way ghcr.io serves `/token` from its own origin. Addressed as `localhost` so the
+/// request is plain HTTP and the credentials key is the bare host, which is what
+/// `get_credentials_for_url` looks up.
+#[cfg(test)]
+mod bearer_token_exchange_tests {
+    use super::*;
+    use base64::Engine;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const MANIFEST: &str = "/v2/acme/private/manifests/1";
+
+    fn basic(user: &str, pass: &str) -> String {
+        let raw = format!("{user}:{pass}");
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(raw)
+        )
+    }
+
+    fn client_with(credentials: RegistryCredentials, per_registry: bool) -> ReqwestClient {
+        let mut auth = RegistryAuth::new();
+        if per_registry {
+            auth.set_credentials("localhost".to_string(), credentials);
+        } else {
+            auth.set_default_credentials(credentials);
+        }
+        ReqwestClient::with_auth_config(auth).expect("client")
+    }
+
+    /// A registry whose manifest answers only to `Bearer <token>`, and challenges
+    /// everything else with a realm on its own origin.
+    async fn registry_requiring(server: &MockServer, token: &str) {
+        let port = server.address().port();
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .and(header("authorization", format!("Bearer {token}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string("private-manifest"))
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .respond_with(ResponseTemplate::new(401).insert_header(
+                "www-authenticate",
+                format!(
+                    r#"Bearer realm="http://localhost:{port}/token",service="localhost",scope="repository:acme/private:pull""#
+                )
+                .as_str(),
+            ))
+            .with_priority(5)
+            .mount(server)
+            .await;
+    }
+
+    fn manifest_url(server: &MockServer) -> String {
+        format!("http://localhost:{}{MANIFEST}", server.address().port())
+    }
+
+    /// The `Authorization` headers the token service received, in order. `None`
+    /// is an anonymous request.
+    async fn token_request_auth(server: &MockServer) -> Vec<Option<String>> {
+        server
+            .received_requests()
+            .await
+            .expect("request recording is on")
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .map(|r| {
+                r.headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn configured_basic_credentials_are_sent_to_the_token_service() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-from-creds").await;
+        // The private repository grants a token only to the right user.
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(header("authorization", basic("alice", "s3cret").as_str()))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-from-creds"}"#),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::Basic {
+                username: "alice".into(),
+                password: "s3cret".into(),
+            },
+            true,
+        );
+        let url = manifest_url(&server);
+
+        let body = client.get(&url).await.expect("get with credentials");
+        assert_eq!(body.as_ref(), b"private-manifest");
+
+        // The other request path (manifest fetches that need response headers) goes
+        // through the same exchange and must succeed the same way.
+        let response = client
+            .get_with_headers_and_response(&url, HashMap::new())
+            .await
+            .expect("get_with_headers_and_response with credentials");
+        assert_eq!(response.body.as_ref(), b"private-manifest");
+
+        assert_eq!(
+            token_request_auth(&server).await,
+            vec![
+                Some(basic("alice", "s3cret")),
+                Some(basic("alice", "s3cret"))
+            ],
+            "each token request must carry the configured credentials"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_default_basic_credential_is_sent_to_the_token_service_too() {
+        // `DEACON_REGISTRY_USER`/`_PASS` land as the default, not per-registry.
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-default").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(header("authorization", basic("ci", "pat").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-default"}"#))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::Basic {
+                username: "ci".into(),
+                password: "pat".into(),
+            },
+            false,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("get with default credentials");
+        assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    #[tokio::test]
+    async fn rejected_credentials_fall_back_to_an_anonymous_token() {
+        // Stale credentials must not break a PUBLIC pull: the reference retries the
+        // token request anonymously on a 401/403 ("Credentials ... may be expired").
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(header("authorization", basic("alice", "expired").as_str()))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::Basic {
+                username: "alice".into(),
+                password: "expired".into(),
+            },
+            true,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous fallback");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(
+            token_request_auth(&server).await,
+            vec![Some(basic("alice", "expired")), None],
+            "credentials first, then one anonymous retry"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_credentials_the_token_request_is_anonymous() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+
+        let client = ReqwestClient::with_auth_config(RegistryAuth::new()).expect("client");
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous pull");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(token_request_auth(&server).await, vec![None]);
+    }
+
+    #[tokio::test]
+    async fn a_bearer_credential_is_not_forwarded_to_the_token_service() {
+        // `DEACON_REGISTRY_TOKEN` is a token FOR the registry. The token service is
+        // a different endpoint, and the reference has no equivalent of this knob to
+        // copy, so deacon does not hand it on: the exchange stays anonymous.
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::Bearer {
+                token: "registry-token".into(),
+            },
+            false,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("pull after an anonymous exchange");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(token_request_auth(&server).await, vec![None]);
     }
 }

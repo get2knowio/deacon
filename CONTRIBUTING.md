@@ -3,7 +3,7 @@
 Welcome! This guide covers the development workflow for the Rust DevContainer CLI implementation.
 
 ## Prerequisites
-- Rust toolchain (stable) - install via https://rustup.rs
+- Rust toolchain (stable; MSRV **1.95**, edition 2024, from the workspace `Cargo.toml`) - install via https://rustup.rs
 - Git
 - Docker (for eventual container integration testing)
 
@@ -28,9 +28,10 @@ make dev-fast
 # Run the fast test suite via cargo-nextest (excludes docker/smoke tests)
 make test-nextest-fast
 
-# Format and lint
+# Format and lint (the same commands CI runs)
 cargo fmt --all
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
+make lint-scripts   # shellcheck + actionlint; needs both installed
 ```
 
 `cargo-nextest` is the standard test runner — install it once with
@@ -43,8 +44,8 @@ cargo clippy --all-targets -- -D warnings
 2. **Clone your fork locally**
 3. **Create a feature branch**: `git checkout -b feature/your-feature`
 4. **Make changes** following the coding guidelines below
-5. **Test your changes**: `cargo test` and manual testing
-6. **Format and lint**: `cargo fmt --all && cargo clippy --all-targets -- -D warnings`
+5. **Test your changes**: `make test-nextest-fast` and manual testing
+6. **Format and lint**: `cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings`, plus `make lint-scripts` if you touched shell scripts or workflows
 7. **Commit with clear messages** (preferably following [Conventional Commits](https://conventionalcommits.org/))
 8. **Push to your fork**: `git push origin feature/your-feature`
 9. **Open a Pull Request** with a clear description
@@ -74,10 +75,12 @@ docs/
 | Full quality gate (fmt + clippy + test + build) | `make release-check` |
 | View test group assignments | `make test-nextest-audit` |
 | Format code | `cargo fmt --all` |
-| Lint (clippy) | `cargo clippy --all-targets -- -D warnings` |
+| Lint (clippy) | `cargo clippy --all-targets --all-features -- -D warnings` |
+| Lint shell scripts + workflows | `make lint-scripts` |
 | Update dependencies | `cargo update` |
 | Clean build | `cargo clean` |
 | Coverage report | `make coverage` |
+| Regenerate CLI reference | `make docs-cli-reference` |
 
 Test groups live in `.config/nextest.toml` (`docker-exclusive`,
 `docker-shared`, `docker-slow-shared`, `env-probe`, `fs-heavy`,
@@ -132,6 +135,10 @@ opted out of the fast loop.
 
 ## Coding Standards
 - **Follow `rustfmt` defaults** - run `cargo fmt --all` before committing
+- **Editor settings** - `.editorconfig` sets line endings, final newlines and
+  whitespace for every other file type; most editors pick it up automatically
+- **Shell scripts** - must pass `shellcheck --severity=warning`. Mark a deliberate
+  exception inline with `# shellcheck disable=SCxxxx` and a one-line reason
 - **Use `clippy` lints** - fix all warnings flagged by `cargo clippy`
 - **No `unsafe` code** - the workspace forbids unsafe blocks
 - **Error handling**: Use `anyhow::Result` at binary boundaries, domain errors for libraries
@@ -153,6 +160,8 @@ RUST_LOG=debug cargo run -- --help
 ## CI/CD
 - **GitHub Actions** runs on every PR and push to main:
   - **Lint** (`.github/workflows/ci.yml`): rustfmt check + clippy (zero warnings)
+  - **Lint (shell + workflows)**: shellcheck on the repository's shell scripts and
+    actionlint on `.github/workflows/`, at warning severity (`scripts/lint-scripts.sh`)
   - **Test (MVP fast)** on Ubuntu + macOS: `make test-nextest-fast`
   - **Test (MVP integration)** on Ubuntu: full integration suite
   - **Security (cargo-deny)**: advisories + bans + licenses + sources;

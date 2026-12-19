@@ -8,12 +8,13 @@ use tempfile::TempDir;
 
 /// Process-global isolated temp home, created once per test process.
 ///
-/// deacon's workspace-state cache lives at `std::env::temp_dir()/deacon-state/`
-/// — a path shared across every process. Its on-disk `index.json` is a single
+/// deacon's workspace-state cache lives at
+/// `std::env::temp_dir()/deacon-state-<user>/` — a path shared across every
+/// process the same user runs. Its on-disk `index.json` is a single
 /// read-modify-write file, so two concurrent `deacon` invocations (e.g. two
 /// parallel `up`/`down` tests) can clobber each other's index entry
 /// (last-writer-wins), making a later `down` "lose" the state its `up` saved.
-/// See `crates/core/src/state.rs::default_cache_dir`.
+/// See `crates/core/src/state.rs::default_state_dir`.
 static ISOLATED_TMP: OnceLock<TempDir> = OnceLock::new();
 
 fn isolated_tmp_home() -> &'static std::path::Path {

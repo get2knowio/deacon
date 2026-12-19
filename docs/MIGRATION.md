@@ -1,0 +1,154 @@
+# Migrating from `@devcontainers/cli` to Deacon
+
+Deacon is a consumer-side implementation of the [Development Containers](https://containers.dev) CLI. You can point it at an existing `devcontainer.json` without rewriting the file. Keep the reference CLI installed until you are confident.
+
+This guide is not a support promise. Platform tiers are in [readiness/SUPPORT_TIERS.md](readiness/SUPPORT_TIERS.md) and the evidence grid is [readiness/PLATFORM_MATRIX.md](readiness/PLATFORM_MATRIX.md). No combination is called Primary on current evidence.
+
+## Side-by-side install
+
+Install Deacon without removing the reference CLI:
+
+```bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
+```
+
+That installs the latest stable release (versioned archives for `v0.6.0` are linked from the README). From source:
+
+```bash
+git clone https://github.com/get2knowio/deacon.git
+cd deacon
+cargo build --release
+./target/release/deacon --help
+```
+
+The reference CLI stays on `PATH` as `devcontainer`:
+
+```bash
+npm install -g @devcontainers/cli@0.92.0
+```
+
+`0.92.0` is the oracle pin in `parity/oracle.json`. Use a different tag only if you mean to.
+
+## Config reuse
+
+Deacon reads the same config the reference CLI reads:
+
+- `.devcontainer/devcontainer.json`
+- `.devcontainer.json` at the workspace root
+- `.devcontainer/<name>/devcontainer.json`
+
+A file named `devcontainer.json` sitting directly in the workspace root is **not** a discovery location. Pass it with `--config` if that is where yours lives.
+
+`extends` chains are resolved. Unknown top-level keys are kept. A value with the wrong JSON type (for example `forwardPorts` as a string) is rejected up front instead of being echoed.
+
+## Command map
+
+Checked against the commands `@devcontainers/cli@0.92.0` registers and the cases in
+[`parity/cases/`](../parity/cases/).
+
+| Reference | Deacon |
+|---|---|
+| `devcontainer up` | `deacon up` |
+| `devcontainer set-up` | `deacon set-up` |
+| `devcontainer build` | `deacon build` |
+| `devcontainer exec` | `deacon exec` |
+| `devcontainer read-configuration` | `deacon read-configuration` |
+| `devcontainer run-user-commands` | `deacon run-user-commands` |
+| `devcontainer outdated` | `deacon outdated` |
+| `devcontainer upgrade` | `deacon upgrade` |
+| `devcontainer templates apply` | `deacon templates apply` |
+| `devcontainer features test` / `package` / `publish` / `info` / `resolve-dependencies` / `generate-docs` | not implemented (feature authoring is out of scope) |
+| `devcontainer templates publish` / `metadata` / `generate-docs` | not implemented |
+| — | `deacon templates pull` |
+| — | `deacon config substitute` |
+| — | `deacon down` |
+| — | `deacon doctor` |
+| — | `deacon trust` |
+| — | `deacon settings` |
+| — | `deacon clean` |
+
+`set-up`, `outdated` and `upgrade` exist on both sides and have live-differential cases in
+`parity/cases/set-up.json`, `outdated.json` and `upgrade.json`. The rows marked `—` have no
+reference counterpart, so there is nothing to compare them against.
+
+The generated flag list is [CLI_REFERENCE.md](CLI_REFERENCE.md).
+
+## Flags and identity
+
+Workspace folder, config path, and user come from the same places as the reference CLI, with Deacon's global flags:
+
+- `--workspace-folder` / `DEACON_WORKSPACE_FOLDER`
+- `--config` / `DEACON_CONFIG`
+- `--merge-config` appends fragments in order (`DEACON_MERGE_CONFIG`)
+- `--override-config` replaces the base config (`DEACON_OVERRIDE_CONFIG`)
+- `--id-label` selects a container (`name=value`, repeatable)
+
+Deacon labels containers with `devcontainer.local_folder` and `devcontainer.config_file`, the same identity keys the reference CLI and the VS Code extension use. Paths in those labels are normalized the way the reference normalizes them. `--id-label` values you pass yourself are not rewritten.
+
+`deacon exec` takes the command after `--` so flags such as `--version` go to your program: `deacon exec -- node --version`.
+
+## Lockfiles
+
+`up` and `build` write a feature lockfile beside the config. The name follows the config's leading dot: `devcontainer.json` → `devcontainer-lock.json`, `.devcontainer.json` → `.devcontainer-lock.json`.
+
+- `deacon upgrade` regenerates the lockfile from the registry. `--dry-run` prints JSON and does not write.
+- `deacon outdated` reports drift.
+- `--frozen-lockfile` on `up` refuses to proceed when the lockfile does not match.
+
+A canary that should leave the tree clean deletes the lockfile it generated. A lockfile you authored is the one you commit.
+
+## Trust and CI
+
+`initializeCommand` runs on the host, before the container exists. Deacon never prompts. If your config has an `initializeCommand`, `up` refuses to run it (`WorkspaceUntrusted`) until the workspace is trusted. The reference CLI just runs it, so this is the difference a migrating CI job hits first.
+
+- `--trust-workspace` trusts this run only. Use it in CI.
+- `--trust-workspace-persist` trusts this run and records the workspace. Run it once locally.
+- With neither flag, only a workspace already recorded in the trust store passes.
+- `DEACON_NO_PROMPT=1` makes the refusal unconditional: the store is ignored and an untrusted `initializeCommand` is denied. It does not grant trust. Do not set it in CI unless you want that refusal (a `--trust-workspace` flag still wins).
+
+Dotfiles install runs inside the container, not on the host, so it does not go through this gate.
+
+Trust is stored in `{user data}/trusted_workspaces.json` (default `~/.deacon/`). Inspect or revoke it with `deacon trust list` and `deacon trust revoke`. The gate is Deacon-specific. The containers.dev spec does not require it.
+
+Registry credentials are a second gotcha: Deacon reads only `DEACON_REGISTRY_*` and `auths` entries in `~/.docker/config.json`, not credential helpers, `DEVCONTAINERS_OCI_AUTH` or the `GITHUB_TOKEN` fallback the reference CLI supports. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md).
+
+Other non-interactive knobs: `DEACON_FORCE=true` for the installer, and clap's flag-over-env rules in [CLI_REFERENCE.md](CLI_REFERENCE.md#precedence).
+
+## Automation
+
+JSON commands print one JSON document on stdout. Logs go to stderr. The contract, including failure documents, is [automation-output.md](../specs/023-cli-agent-polish/contracts/automation-output.md).
+
+`deacon exec` does not wrap the command in a JSON envelope. Its exit status is the command's status (or `128` plus the signal when the runtime reports a signal and no code).
+
+## Intentional differences
+
+Deacon fails fast on malformed config where the reference CLI's `read-configuration` echoes what it could parse. That is deliberate. The write-up is [DIFFERENTIATORS.md](DIFFERENTIATORS.md). Rows in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) marked as intentional divergences are the case-by-case list.
+
+Do not treat a green `deacon` JSON `outcome` as proof the reference CLI would do the same thing. The parity nightly compares them.
+
+The following differences were measured on real public configurations. Each was run unmodified through both CLIs (deacon `e47d62d`, `@devcontainers/cli` 0.92.0). The method and the full table are in [readiness/CONFIG_COMPATIBILITY.md](readiness/CONFIG_COMPATIBILITY.md).
+
+- **`deacon build` prints text by default.** The reference's `build` always prints a JSON result document on stdout, and it has no flag to change that. A script that parses `devcontainer build` stdout must pass `--output-format json` to `deacon build`.
+- **`build.context` defaults to the Dockerfile's folder, as in the reference, and deacon warns when that is not the folder holding `devcontainer.json`.** The spec text says the context is "relative to `devcontainer.json` … Defaults to `"."`". The reference instead uses the Dockerfile's own directory when `build.context` is unset, and real configurations rely on that, so deacon does the same (maintainer ruling, 2026-12-15). The two only differ when `build.dockerfile` (or the legacy `dockerFile`) points outside the config's folder, for example `"../Dockerfile"` from `.devcontainer/<name>/`. Such a config now builds the same way under both CLIs. deacon also prints one warning line on stderr that names both directories. To silence it, and to make the config mean the same thing to any tool that follows the spec text, set `build.context` explicitly. For `../Dockerfile` that is `".."`. Measured on `withastro/astro`'s `.devcontainer/minimal/devcontainer.json`, and recorded as a `documented choice` in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) (`build` area).
+
+The same run also found defects that were not intentional. All of them are fixed (see [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md)):
+
+- The first `up` on an image that was not pulled yet used to ignore the image's metadata (`remoteUser` and the rest). `up` now pulls the image before it reads the metadata, as the reference does.
+- The state directory is per-user now: `$TMPDIR/deacon-state-<user>` instead of one `$TMPDIR/deacon-state` for every account, so a second user's `up` no longer fails on a host where someone else ran deacon first. deacon creates it readable only by you and refuses one owned by another user or replaced by a symlink. State in the old directory is not carried over, and it does not need to be: when `down` has no state for the workspace it finds the container by its labels, so a plain `down` still stops a container an earlier deacon started.
+- Feature build files are per-user too (#850). The staging tree moved from `$TMPDIR/deacon-features-<workspace hash>` to `$TMPDIR/deacon-features-<user>/<workspace hash>`, and its per-user parent gets the same `0700` and ownership checks as the state directory. The synthesized build contexts (`deacon-temp-build-*`, `deacon-compose-build-*`) are now created fresh with a random suffix and mode `0700`, and the temp-dir fallback for the Features cache is `$TMPDIR/deacon-features-cache-<user>`. Two accounts building the same workspace path no longer share a directory, and another user can no longer plant content in one. `read-configuration` reports the new `featuresConfiguration.dstFolder`. Old `$TMPDIR/deacon-features-*` directories are no longer used and are safe to delete.
+- A non-root user on a Debian base no longer loses the `sbin` directories from `PATH`: `up` patches `/etc/profile` once per container, as the reference does.
+- A Compose `up` result reports the user the container actually runs as and the full container id, and `up`'s error document names the container it created.
+
+## Switching back
+
+Configs Deacon did not rewrite still work with the reference CLI. Point your scripts at `devcontainer` again:
+
+```bash
+devcontainer up --workspace-folder .
+```
+
+Remove a Deacon-generated lockfile if you do not want the reference CLI to see it. Persisted trust and `settings.json` live under `~/.deacon/` and are ignored by the reference CLI.
+
+## What this guide does not claim
+
+No benchmark numbers. No Remo announcement. No statement that a platform in the support table is Primary. If the matrix and this file disagree, the matrix wins.

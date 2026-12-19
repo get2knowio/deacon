@@ -20,7 +20,7 @@ use deacon_core::control_manifest::ControlManifestSource;
 use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::{
     DockerfileConfig, DockerfileGenerator, FeatureInstallEnv, HOST_CA_BUILD_CONTEXT,
-    HOST_CA_MOUNT_TARGET,
+    HOST_CA_MOUNT_TARGET, cache_to_values_from_argv, push_inline_cache_build_arg,
 };
 use deacon_core::errors::DeaconError;
 use deacon_core::feature_ref::canonicalize_user_feature_id;
@@ -644,7 +644,8 @@ pub(crate) async fn drop_feature_content_image(
     tag: Option<&str>,
 ) {
     let Some(tag) = tag else { return };
-    match tokio::process::Command::new(cli.runtime_path())
+    match cli
+        .command()
         .args(["image", "rm", "-f", tag])
         .output()
         .await
@@ -682,6 +683,9 @@ pub(crate) struct DockerfileFeatureBuild {
 /// (`base_stage_for_features` / `ensure_dockerfile_has_final_stage_name`), and
 /// `declared_build_args` are the `ARG` values the build will really pass, so a
 /// `FROM $ARG` or `USER $ARG` resolves against them rather than against a guess.
+/// `target_platform` is the build's `--platform`, when it has one: with the
+/// engine's own platform it sets BuildKit's `TARGETARCH` & co., which a
+/// `FROM base-${TARGETARCH}` needs to name a stage at all (#812).
 #[allow(clippy::too_many_arguments)]
 #[instrument(
     skip(config, identity, base_dockerfile_content, declared_build_args),
@@ -707,6 +711,7 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     control_manifest: Option<&ControlManifestSource>,
     content_image_builder: Option<&deacon_core::docker::CliDocker>,
     omit_syntax_directive: bool,
+    target_platform: Option<&str>,
 ) -> Result<DockerfileFeatureBuild> {
     info!(
         "Preparing feature layer on top of user-authored Dockerfile (stage={})",
@@ -728,10 +733,15 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     // Dockerfile derives from, resolved from the document itself — the
     // reference's `findBaseImage`. Resolved up front because its environment
     // also participates in `USER ${NAME}` resolution just below (#686).
+    let global_buildx_args =
+        deacon_core::build_platform::resolve_global_buildx_args(cli, target_platform)
+            .await
+            .context("Failed to resolve the build platform for the Dockerfile's FROM and USER")?;
     let base_image_ref = deacon_core::dockerfile_utils::resolve_base_image(
         base_dockerfile_content,
         declared_build_args,
         target,
+        &global_buildx_args,
     );
     let base_image_env = match &base_image_ref {
         Some(image) => match cli.ensure_image_available(image).await {
@@ -758,6 +768,7 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         base_dockerfile_content,
         declared_build_args,
         &base_image_env,
+        &global_buildx_args,
         target,
     );
     let feature_install_env = FeatureInstallEnv::resolve(
@@ -923,6 +934,7 @@ pub(crate) async fn build_image_with_features_from_dockerfile(
         // The classic builder has no build contexts: stage the content as an image.
         classic_option_args.is_some().then_some(cli),
         build_options.is_some_and(|o| o.omit_syntax_directive),
+        build_options.and_then(|o| o.platform.as_deref()),
     )
     .await?;
     let DockerfileFeatureBuild {
@@ -1008,6 +1020,19 @@ async fn run_dockerfile_feature_build(
                     args.extend(opts.to_docker_args());
                 }
             }
+            // Before `extra_build_args` (the configuration's own `--build-arg`s
+            // and `build.options`), so an authored `BUILDKIT_INLINE_CACHE`
+            // overrides this default. Scan `build.options` for `--cache-to`
+            // too: BuildKit rejects combining an inline exporter with the
+            // default build-arg. The classic arm below does not: the reference
+            // adds the arg only on its `buildx build` branch.
+            let option_cache_tos = cache_to_values_from_argv(extra_build_args);
+            let cache_tos: Vec<&str> = build_options
+                .and_then(|opts| opts.cache_to.as_deref())
+                .into_iter()
+                .chain(option_cache_tos)
+                .collect();
+            push_inline_cache_build_arg(&mut args, cache_tos);
             args
         }
         Some(option_args) => {
@@ -1720,9 +1745,12 @@ async fn resolve_and_stage_features(
     // Create temporary directory for features and Dockerfile. The path is derived
     // by the same helper `read-configuration` reports as `dstFolder`, so the two
     // commands can never name different directories.
-    let temp_dir =
-        crate::commands::shared::feature_resolver::feature_staging_root(&identity.workspace_hash);
-    tokio::fs::create_dir_all(&temp_dir).await?;
+    // Created through the per-user, private-parent helper (#850): this tree is
+    // the content the Feature install stage runs as root.
+    let temp_dir = crate::commands::shared::feature_resolver::create_feature_staging_root(
+        &identity.workspace_hash,
+    )
+    .await?;
 
     // Create features directory structure for BuildKit context
     let features_dir = crate::commands::shared::feature_resolver::feature_staging_dst_folder(

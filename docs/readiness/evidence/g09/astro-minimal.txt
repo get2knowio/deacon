@@ -1,0 +1,51 @@
+[01:49:31] astro-minimal: ref rc rc=0 (0s)
+[01:49:31] astro-minimal: deacon rc rc=0 (0s)
+[01:49:32] astro-minimal: deacon up rc=1 (1s)
+[01:49:33] astro-minimal: deacon exec rc=1 (1s)
+[01:49:33] astro-minimal: deacon exec_env rc=1 (0s)
+[01:49:33] astro-minimal: deacon down rc=0 (0s)
+[01:50:57] astro-minimal: ref up rc=1 (84s)
+[01:50:58] astro-minimal: ref exec rc=1 (1s)
+[01:50:58] astro-minimal: ref exec_env rc=1 (0s)
+[01:50:58] astro-minimal: deacon build rc=1 (0s)
+[01:52:10] astro-minimal: ref build rc=1 (72s)
+[01:52:10] astro-minimal: done
+ref    rc       exit=0
+ref    up       exit=1
+ref    exec     exit=1
+ref    exec_env exit=1
+ref    build    exit=1
+deacon rc       exit=0
+deacon up       exit=1
+deacon exec     exit=1
+deacon exec_env exit=1
+deacon down     exit=0
+deacon build    exit=1
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .message
+      ref:    "Command failed: docker buildx build --load --build-arg BUILDKIT_INLINE_CACHE=1 -f <G>/tmp/devcontainercli-ubuntu/container-features/0.92.0-1797299380683/Dockerfile-with-features -t vsc-astro-ffe72752fac90d041fba196445b1374c6a24d4c4a7aad31d2a0aadc94dcd81ec --target dev_containers_target
+      deacon: "Docker CLI operation failed"
+   .description
+      ref:    "An error occurred building the image."
+      deacon: "Image build failed: #0 building with \"default\" instance using docker driver\n\n#1 [internal] load build definition from examples.Dockerfile\n#1 transferring dockerfile: 244B done\n#1 DONE 0.0s\n\n#2 [internal] load metadata for mcr.microsoft.com/devcontainers/javascript-node:5-22\n#2 DONE 0.9s\n\
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: IDENTICAL
+== build result: 1 diff(s)
+
+      ref:    {"outcome": "error", "message": "Command failed: docker buildx build --load --build-arg BUILDKIT_INLINE_CACHE=1 -f <G>/tmp/devcontainercli-ubuntu/container-features/0.92.0-1797299459039/Dockerfile-with-features -t g09-ref-astro-minimal:latest --target dev_containers_target_stage --build
+      deacon: null
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:cd275c65a4b27a7790de915909be221d585fe645cf976cb1113b1ea9f62610d3 mcr.microsoft.com/devcontainers/javascript-node:5-22
+/dev/vda        252G   46G   23G  67% /

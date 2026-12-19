@@ -15,6 +15,7 @@ use crate::commands::shared::{ConfigLoadArgs, TerminalDimensions, load_config};
 use crate::commands::up::features_build::buildkit_disabled;
 use anyhow::{Context, Result, anyhow};
 use deacon_core::config::DevContainerConfig;
+use deacon_core::dockerfile_generator::{cache_to_values_from_argv, push_inline_cache_build_arg};
 use deacon_core::errors::{DeaconError, DockerError};
 use deacon_core::features::{FeatureMergeConfig, FeatureMerger, ResolvedFeature};
 use deacon_core::host_ca::{CorporateCaSet, discover_corporate_set};
@@ -68,6 +69,9 @@ pub struct BuildArgs {
     pub env_file: Vec<PathBuf>,
     #[allow(dead_code)] // Future: Will be used for custom docker executable path
     pub docker_path: String,
+    /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
+    /// of every runtime invocation; see `deacon_core::runtime_cli`.
+    pub docker_args: Vec<String>,
     /// Optional terminal dimension hint for output formatting
     #[allow(dead_code)] // Future: Will be used for terminal output formatting
     pub terminal_dimensions: Option<TerminalDimensions>,
@@ -146,6 +150,7 @@ impl Default for BuildArgs {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             env_file: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
             terminal_dimensions: None,
             image_names: Vec::new(),
             label: Vec::new(),
@@ -898,9 +903,10 @@ async fn execute_build_inner(
     //
     // Resolved before the flag validation below, because what a flag needs
     // depends on which builder will run it (#775).
-    let cli = crate::commands::shared::resolve_runtime(runtime, &args.docker_path)
-        .await
-        .cli_docker();
+    let cli =
+        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+            .await
+            .cli_docker();
 
     // WHICH BUILDER runs the primary invocation, decided once: the flag
     // validation below and the build itself must agree on it. A docker without
@@ -1041,8 +1047,16 @@ async fn execute_build_inner(
     let build_config = extract_build_config(&config, &config_path)?;
     debug!("Build config: {:?}", build_config);
 
-    // Calculate configuration hash for caching
-    let config_hash = calculate_config_hash(&build_config, &workspace_folder)?;
+    // Calculate configuration hash for caching. The feature-set digest is part
+    // of the identity so two feature sets do not share a tag. The cache lookup
+    // below still skips feature builds: the digest covers the authored JSON,
+    // not local `install.sh` bytes or OCI blobs.
+    let feature_digest = feature_set_digest_value(config.features());
+    let config_hash = calculate_config_hash_with_feature_digest(
+        &build_config,
+        &workspace_folder,
+        feature_digest.as_deref(),
+    )?;
     debug!("Configuration hash: {}", config_hash);
 
     // Feature installation during build.
@@ -1075,11 +1089,11 @@ async fn execute_build_inner(
     ensure_lockfile_usable(lockfile_policy, &config_path, config.features()).await?;
 
     // Check cache if not forced (skip cache if pushing or exporting).
-    // When features are present we deliberately skip the cache check: the
-    // current `config_hash` does not include feature digests, so a cached
-    // hit would point at a base image without the feature layers.
-    // Re-running keeps correctness; a future refinement can fold the
-    // feature digests into the hash for proper caching.
+    // Feature builds stay uncached. `config_hash` now includes
+    // [`feature_set_digest_value`], which is enough to keep tags apart, but
+    // that digest is the authored features JSON — a local feature's
+    // `install.sh` or a replaced OCI blob would still hit. Re-running is the
+    // correct answer until the digest covers those bytes.
     if !args.force && !args.push && args.output.is_none() && !features_present {
         if let Some(cached) = check_build_cache(
             &cli,
@@ -1282,6 +1296,7 @@ async fn execute_build_inner(
         &args.image_names,
         args.user_data_folder.as_deref(),
         &workspace_hash,
+        feature_digest.clone(),
     )
     .await?;
 
@@ -1346,6 +1361,7 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
     }
 
     if let Some(resolved) = resolve_devcontainer_build_config(config, config_path)? {
+        resolved.warn_on_defaulted_context();
         return Ok(BuildConfig {
             dockerfile: resolved.dockerfile,
             dockerfile_path: resolved.dockerfile_path,
@@ -1384,7 +1400,18 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
 }
 
 /// Calculate configuration hash for caching
-fn calculate_config_hash(build_config: &BuildConfig, _workspace_folder: &Path) -> Result<String> {
+/// Test helper: hash a build with no feature set. Production passes the digest
+/// through [`calculate_config_hash_with_feature_digest`].
+#[cfg(test)]
+fn calculate_config_hash(build_config: &BuildConfig, workspace_folder: &Path) -> Result<String> {
+    calculate_config_hash_with_feature_digest(build_config, workspace_folder, None)
+}
+
+fn calculate_config_hash_with_feature_digest(
+    build_config: &BuildConfig,
+    _workspace_folder: &Path,
+    feature_set_digest: Option<&str>,
+) -> Result<String> {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
@@ -1408,6 +1435,13 @@ fn calculate_config_hash(build_config: &BuildConfig, _workspace_folder: &Path) -
     // elements, so reordering them is a different build.
     for option in &build_config.options {
         hasher.update(option.as_bytes());
+    }
+
+    // Authored feature set. Absent and `{}` both hash as nothing, matching
+    // [`feature_set_digest_value`].
+    if let Some(digest) = feature_set_digest {
+        hasher.update(b"\0feature_set_digest\0");
+        hasher.update(digest.as_bytes());
     }
 
     // Hash dockerfile content
@@ -1684,6 +1718,7 @@ async fn cache_build_result(
     requested_image_names: &[String],
     user_data_folder: Option<&Path>,
     workspace_hash: &str,
+    feature_set_digest: Option<String>,
 ) -> Result<()> {
     let cache_dir = match get_build_cache_dir(user_data_folder, workspace_hash) {
         Ok(d) => d,
@@ -1700,7 +1735,7 @@ async fn cache_build_result(
     }
 
     // Create build inputs for metadata
-    let inputs = create_build_inputs(result)?;
+    let inputs = create_build_inputs(result, feature_set_digest)?;
 
     let metadata = BuildMetadata {
         config_hash: result.config_hash.clone(),
@@ -1757,8 +1792,32 @@ fn get_build_cache_path(
     )
 }
 
+/// SHA-256 of the authored `features` object.
+///
+/// The reference CLI's build JSON has no `featureSetDigest` field (source
+/// search of `devcontainers/cli` at v0.92.0). This value is deacon's cache
+/// metadata, not a result-document field. `None` when the object is absent or
+/// empty. The encoding is the compact JSON `serde_json` emits for the value
+/// deacon holds after feature merging, so two parses of the same object agree.
+fn feature_set_digest_value(features: &serde_json::Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+
+    let object = features.as_object()?;
+    if object.is_empty() {
+        return None;
+    }
+    let canonical = serde_json::to_string(features).ok()?;
+    let mut hasher = Sha256::new();
+    hasher.update(canonical.as_bytes());
+    let hash = hasher.finalize();
+    Some(hash.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Create build inputs for cache metadata
-fn create_build_inputs(result: &BuildResult) -> Result<BuildInputs> {
+fn create_build_inputs(
+    result: &BuildResult,
+    feature_set_digest: Option<String>,
+) -> Result<BuildInputs> {
     // For now, create a simplified version - full implementation would track more details
     let dockerfile_hash = result.config_hash.clone(); // Simplified
     let context_files = Vec::new(); // Would be populated from actual context scanning
@@ -1766,7 +1825,7 @@ fn create_build_inputs(result: &BuildResult) -> Result<BuildInputs> {
     Ok(BuildInputs {
         dockerfile_hash,
         context_files,
-        feature_set_digest: None, // TODO: Implement when features are integrated
+        feature_set_digest,
         build_config: BuildConfig {
             dockerfile: "Dockerfile".to_string(), // Would be extracted from actual config
             dockerfile_path: PathBuf::from("Dockerfile"),
@@ -1783,7 +1842,8 @@ fn create_build_inputs(result: &BuildResult) -> Result<BuildInputs> {
 async fn is_image_available(cli: &deacon_core::docker::CliDocker, image_id: &str) -> Result<bool> {
     // The RESOLVED runtime, never a literal (#708): a cache hit is only a hit if
     // the image is in the store the build will actually run against.
-    let output = tokio::process::Command::new(cli.runtime_path())
+    let output = cli
+        .command()
         .args(["inspect", "--type=image", image_id])
         .output()
         .await;
@@ -1891,7 +1951,7 @@ async fn execute_compose_build(
     //
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0` on the invocation
     // (`with_classic_builder`); it used to be parsed and then ignored here.
-    let compose_manager = ComposeManager::with_docker_path(cli.runtime_path().to_string())
+    let compose_manager = ComposeManager::for_runtime(cli)
         .with_classic_builder(buildkit_disabled(args.buildkit.as_ref()).is_some());
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
     let project = compose_manager
@@ -1930,7 +1990,9 @@ async fn execute_compose_build(
     // Features are declared on this path, so the entries are the base image's own
     // plus the config pick.
     let docker = cli;
-    let base_image = resolve_compose_base_image(&plan, &project, config_path).await;
+    let base_image =
+        resolve_compose_base_image(cli, &plan, &project, config_path, args.platform.as_deref())
+            .await?;
     let metadata_label = compose_metadata_label(docker, base_image.as_deref(), raw_config).await;
 
     // A service with no `build:` builds nothing, so there is nothing for the label
@@ -1940,28 +2002,31 @@ async fn execute_compose_build(
     // Outside the workspace, like the single-container path's own temp context:
     // the workspace may be read-only, and it is not deacon's to write into.
     //
-    // The process id is part of the name and is LOAD-BEARING, not decoration.
-    // `calculate_config_hash` deliberately ignores the workspace folder — it
+    // The unique suffix `private_build_temp_dir` adds is LOAD-BEARING, not
+    // decoration. `calculate_config_hash` deliberately ignores the workspace folder — it
     // hashes the build description and the files' CONTENT — so two `deacon build`
     // processes running the same configuration from different directories derive
     // the SAME hash and would name the same directory. This guard removes its
     // directory on drop, so the first to finish deleted a context the second was
     // still building from: `unable to prepare context: path "…" not found`. Two
-    // parity cases share one fixture and found it in CI. A per-process suffix
-    // keeps the path unique while leaving the guard's cleanup exactly as narrow.
-    let synth_dir = TempDirGuard::new(private_build_temp_dir("deacon-compose-build", short_hash));
+    // parity cases share one fixture and found it in CI. A unique, freshly
+    // created directory keeps the path private to this run (and, #850, to this
+    // user) while leaving the cleanup exactly as narrow. Created only when a
+    // context is actually synthesized.
+    let mut synth_dir = None;
     let deterministic_tag = format!("deacon-build:{}", short_hash);
     let synthesized = match (&plan.build, &plan.image) {
         (None, Some(image)) => {
-            tokio::fs::create_dir_all(&synth_dir.path).await?;
+            let synth_dir =
+                synth_dir.insert(private_build_temp_dir("deacon-compose-build", short_hash).await?);
             tokio::fs::write(
-                synth_dir.path.join("Dockerfile"),
+                synth_dir.path().join("Dockerfile"),
                 format!("FROM {}\n", image).as_bytes(),
             )
             .await?;
             Some(SynthesizedServiceBuild {
                 image_name: &deterministic_tag,
-                context_dir: &synth_dir.path,
+                context_dir: synth_dir.path(),
                 dockerfile: "Dockerfile",
             })
         }
@@ -2059,13 +2124,19 @@ async fn execute_compose_build(
 /// the Dockerfile cannot be read or names no resolvable base — the label is then
 /// built from the configuration alone, which is strictly better than failing a
 /// build over a diagnostic detail.
+///
+/// The one error is an engine that cannot report its platform: a `FROM
+/// base-${TARGETARCH}` cannot be resolved without it (#812), and resolving it
+/// anyway would name a stage that does not exist.
 async fn resolve_compose_base_image(
+    cli: &deacon_core::docker::CliRuntime,
     plan: &deacon_core::compose::ServiceBuildPlan,
     project: &deacon_core::compose::ComposeProject,
     config_path: &Path,
-) -> Option<String> {
+    target_platform: Option<&str>,
+) -> Result<Option<String>> {
     let Some(build) = &plan.build else {
-        return plan.image.clone();
+        return Ok(plan.image.clone());
     };
 
     // Compose resolves `build.context` and `build.dockerfile` relative to the
@@ -2092,11 +2163,20 @@ async fn resolve_compose_base_image(
     };
 
     match tokio::fs::read_to_string(&dockerfile_path).await {
-        Ok(content) => deacon_core::dockerfile_utils::resolve_base_image(
-            &content,
-            &HashMap::new(),
-            build.target.as_deref(),
-        ),
+        Ok(content) => {
+            let global_buildx_args =
+                deacon_core::build_platform::resolve_global_buildx_args(cli, target_platform)
+                    .await
+                    .context(
+                        "Failed to resolve the build platform for the Compose service's FROM",
+                    )?;
+            Ok(deacon_core::dockerfile_utils::resolve_base_image(
+                &content,
+                &HashMap::new(),
+                build.target.as_deref(),
+                &global_buildx_args,
+            ))
+        }
         Err(e) => {
             debug!(
                 "Could not read '{}' to resolve the Compose service's base image ({}); \
@@ -2104,7 +2184,7 @@ async fn resolve_compose_base_image(
                 dockerfile_path.display(),
                 e
             );
-            None
+            Ok(None)
         }
     }
 }
@@ -2180,8 +2260,8 @@ async fn execute_compose_build_with_features(
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0`, and the Feature
     // layer is then staged for the classic builder (`resolve_compose_feature_image`).
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager = ComposeManager::with_docker_path(cli.runtime_path().to_string())
-        .with_classic_builder(buildkit_off.is_some());
+    let compose_manager =
+        ComposeManager::for_runtime(cli).with_classic_builder(buildkit_off.is_some());
     // Compose files resolve relative to the config dir (spec parity). `--env-file` is
     // threaded for the same reason as `execute_compose_build` above: it participates in
     // resolving an authored `name: ${VAR}`, so ignoring it here would put `build` on a
@@ -2282,48 +2362,45 @@ async fn execute_compose_build_with_features(
     })
 }
 
-/// A private temp directory for one build's synthesized context, named so that no
-/// two concurrent `deacon build` processes can pick the same path.
+/// A private temp directory for one build's synthesized context, created
+/// fresh and removed when the returned [`tempfile::TempDir`] drops.
 ///
-/// [`TempDirGuard`] deletes the directory it names on drop, which makes a SHARED
-/// name a use-after-free across processes: the first invocation to finish removes
-/// a context the second is still building from, and Docker reports `unable to
-/// prepare context: path "…" not found`. The discriminator therefore has to be
-/// per-process — the caller's hash is not enough on its own, and on the Compose
-/// path it is not even workspace-unique, since `calculate_config_hash` hashes the
-/// build description and file content rather than the location.
-fn private_build_temp_dir(prefix: &str, discriminator: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "{}-{}-{}",
-        prefix,
-        discriminator,
-        std::process::id()
-    ))
-}
-
-/// RAII guard that removes a temporary directory on drop.
+/// The name is `<prefix>-<discriminator>-<random>`, created by `tempfile`,
+/// which makes the directory atomically and retries rather than reuse anything
+/// already at the path; on Unix it is created with mode `0700` (#850). Both halves
+/// matter:
 ///
-/// Covers the error/early-return (`?`), panic, and unwind paths that an explicit
-/// end-of-function cleanup would miss, so deacon does not leave a
-/// `.deacon-temp-build/` directory behind in the user's workspace when a build
-/// fails partway through (issue #280).
-struct TempDirGuard {
-    path: PathBuf,
-}
-
-impl TempDirGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        // Best-effort synchronous cleanup: the directory holds a single small
-        // Dockerfile, so the blocking remove is negligible, and it is a no-op
-        // when the happy-path async cleanup already removed it.
-        let _ = std::fs::remove_dir_all(&self.path);
-    }
+/// * Uniqueness. The directory is deleted on drop, which makes a SHARED name a
+///   use-after-free across processes: the first invocation to finish removes a
+///   context the second is still building from, and Docker reports `unable to
+///   prepare context: path "…" not found`. The caller's hash is not enough on
+///   its own, and on the Compose path it is not even workspace-unique, since
+///   `calculate_config_hash` hashes the build description and file content
+///   rather than the location.
+/// * Privacy. The temp dir is shared by every account. A predictable name (the
+///   hash plus a process id, before #850) let another local user pre-create the
+///   directory, or plant a symlink there, and choose the Dockerfile this build
+///   runs.
+///
+/// The discriminator stays in the name so the path remains diagnosable.
+async fn private_build_temp_dir(prefix: &str, discriminator: &str) -> Result<tempfile::TempDir> {
+    let name_prefix = format!("{prefix}-{discriminator}-");
+    tokio::task::spawn_blocking(move || {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&name_prefix);
+        // `tempfile` creates directories with the process umask applied to
+        // `0777` unless told otherwise; ask for owner-only explicitly.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        builder
+            .tempdir()
+            .with_context(|| format!("Failed to create a private temp directory {name_prefix}*"))
+    })
+    .await
+    .context("Private temp directory task failed")?
 }
 
 /// What a single-container build adds on top of the base Dockerfile the
@@ -2399,22 +2476,27 @@ async fn execute_single_container_build(
         Some(image) => {
             info!("Building from image reference: {}", image);
             let workspace_hash = ContainerIdentity::new(workspace_folder, config).workspace_hash;
-            // Per-process, for the reason the Compose sibling's name carries: this
+            // Unique per run, for the reason the Compose sibling's name carries: this
             // guard deletes the directory on drop, so any two invocations sharing
             // the name race, and the loser builds from a context that has just been
             // removed. Here the hash is workspace-derived, so the collision needs
             // two concurrent builds of the SAME workspace rather than of the same
             // configuration — narrower, and the same defect.
-            let temp_dir = private_build_temp_dir("deacon-temp-build", &workspace_hash);
-            tokio::fs::create_dir_all(&temp_dir).await?;
-            // Guard cleanup against early `?` returns, panics, and unwinds. SIGKILL
-            // can't be handled in-process; the next run's `create_dir_all` is idempotent.
-            _temp_guard = Some(TempDirGuard::new(temp_dir.clone()));
+            let temp_guard = private_build_temp_dir("deacon-temp-build", &workspace_hash).await?;
+            // The `TempDir` removes the directory on early `?` returns, panics and
+            // unwinds. SIGKILL can't be handled in-process; the next run gets a
+            // fresh directory of its own anyway.
+            let temp_dir = temp_guard.path().to_path_buf();
+            _temp_guard = Some(temp_guard);
             let dockerfile_path = temp_dir.join("Dockerfile");
             // No labels and no `devcontainer.metadata` written here (#436): the
             // user's `--label`s ride the build invocation, and the metadata label
             // is computed below from the entries this base image already carries.
             tokio::fs::write(&dockerfile_path, format!("FROM {}\n", image)).await?;
+            // Keep the feature-aware `config_hash` for the deterministic tag and
+            // `org.deacon.configHash` label. Replacing it with `image-ref-<image>`
+            // made two Feature sets of the same base share one tag while the
+            // cache metadata recorded different hashes.
             (
                 BuildConfig {
                     dockerfile: "Dockerfile".to_string(),
@@ -2425,7 +2507,7 @@ async fn execute_single_container_build(
                     build_args: HashMap::new(),
                     options: Vec::new(),
                 },
-                format!("image-ref-{}", image.replace([':', '/'], "-")),
+                config_hash.to_string(),
             )
         }
         None => {
@@ -2448,12 +2530,28 @@ async fn execute_single_container_build(
     // defaults to. For an image-reference configuration it is the reference
     // itself; for a Dockerfile it is whatever its target stage ultimately
     // `FROM`s, which is exactly what the reference resolves (`findBaseImage`).
+    //
+    // BuildKit's platform args (`TARGETARCH` & co.) take part in both that and
+    // the `USER` lookup below, so a `FROM base-${TARGETARCH}` names its stage
+    // (#812). Read once from the engine, with `--platform` as the target; an
+    // image-reference configuration resolves nothing and reads nothing.
+    let global_buildx_args = match &config.image {
+        Some(_) => HashMap::new(),
+        None => {
+            deacon_core::build_platform::resolve_global_buildx_args(cli, args.platform.as_deref())
+                .await
+                .context(
+                    "Failed to resolve the build platform for the Dockerfile's FROM and USER",
+                )?
+        }
+    };
     let base_image_ref = match &config.image {
         Some(image) => Some(image.clone()),
         None => resolve_base_image(
             &base_content,
             &effective.build_args,
             effective.target.as_deref(),
+            &global_buildx_args,
         ),
     };
 
@@ -2508,6 +2606,7 @@ async fn execute_single_container_build(
             &base_content,
             &effective.build_args,
             &base_image_env,
+            &global_buildx_args,
             effective.target.as_deref(),
         );
         let feature_install_env = match &base_image_ref {
@@ -2562,10 +2661,10 @@ async fn execute_single_container_build(
             &prepared,
             syntax_directive.as_deref(),
         );
-        let staging_root = crate::commands::shared::feature_resolver::feature_staging_root(
+        let staging_root = crate::commands::shared::feature_resolver::create_feature_staging_root(
             &identity.workspace_hash,
-        );
-        tokio::fs::create_dir_all(&staging_root).await?;
+        )
+        .await?;
         let merged_path = staging_root.join("Dockerfile.extended");
         tokio::fs::write(&merged_path, merged.as_bytes()).await?;
         debug!(
@@ -2701,10 +2800,7 @@ fn run_private_tag() -> String {
 /// already produced (and possibly exported or pushed) its image because an
 /// untag failed would be a worse outcome than leaving one dangling tag behind.
 async fn drop_run_private_tag(cli: &deacon_core::docker::CliDocker, tag: &str) {
-    let removed = tokio::process::Command::new(cli.runtime_path())
-        .args(["image", "rm", tag])
-        .output()
-        .await;
+    let removed = cli.command().args(["image", "rm", tag]).output().await;
     match removed {
         Ok(out) if out.status.success() => debug!(tag = %tag, "Dropped the run-private build tag"),
         Ok(out) => debug!(
@@ -2728,7 +2824,8 @@ async fn retag_image(
     source: &str,
     target: &str,
 ) -> Result<()> {
-    let output = tokio::process::Command::new(cli.runtime_path())
+    let output = cli
+        .command()
         .args(["tag", source, target])
         .output()
         .await
@@ -2803,7 +2900,8 @@ async fn push_built_image(cli: &deacon_core::docker::CliDocker, targets: &[Strin
 
     for target in targets {
         info!("Pushing '{}'", target);
-        let mut child = tokio::process::Command::new(cli.runtime_path())
+        let mut child = cli
+            .command()
             .args(["push", target])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit())
@@ -2940,6 +3038,22 @@ async fn execute_docker_build(
         if let Some(target) = overlay.target.as_ref().or(build_config.target.as_ref()) {
             build_args.push("--target".to_string());
             build_args.push(target.clone());
+        }
+
+        // Before the configuration's and the CLI's `--build-arg`s, so an
+        // authored `BUILDKIT_INLINE_CACHE` overrides this default. Only the
+        // `buildx build` invocation: the reference's classic `build` branch
+        // does not set it, and a `type=inline` `--cache-to` cannot be combined
+        // with it — including one that arrives via `build.options`.
+        if use_buildx {
+            let option_cache_tos = cache_to_values_from_argv(&build_config.options);
+            let cache_tos: Vec<&str> = args
+                .cache_to
+                .iter()
+                .map(String::as_str)
+                .chain(option_cache_tos)
+                .collect();
+            push_inline_cache_build_arg(&mut build_args, cache_tos);
         }
 
         // Add build args from config
@@ -3132,7 +3246,7 @@ async fn execute_docker_build(
         }
 
         // Set DOCKER_BUILDKIT environment variable if needed
-        let mut cmd = tokio::process::Command::new(docker.runtime_path());
+        let mut cmd = docker.command();
         if use_buildkit {
             cmd.env("DOCKER_BUILDKIT", "1");
         } else if args.buildkit == Some(BuildKitOption::Never) {
@@ -3360,7 +3474,8 @@ async fn extract_image_metadata(
 ) -> Result<HashMap<String, String>> {
     debug!("Extracting metadata for image: {}", image_id);
 
-    let output = tokio::process::Command::new(cli.runtime_path())
+    let output = cli
+        .command()
         .args(["inspect", "--format={{json .Config.Labels}}", image_id])
         .output()
         .await
@@ -3467,6 +3582,11 @@ fn output_result(
                 }
                 _ => result::BuildSuccess::new_multiple(display_tags),
             };
+
+            // Always present on success, as in the reference (#843).
+            success_result = success_result.with_oci_auth_diagnostics(
+                deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+            );
 
             // Add push status if --push was used
             if pushed {
@@ -3806,41 +3926,6 @@ mod tests {
     }
 
     #[test]
-    fn test_temp_dir_guard_removes_dir_on_drop() {
-        // Regression for #280: an image-reference build that fails partway (early
-        // `?` / panic) must not leave `.deacon-temp-build/` behind. The RAII guard
-        // removes the directory whenever it drops, not just on the happy path.
-        let parent = tempfile::tempdir().unwrap();
-        let temp_dir = parent.path().join(".deacon-temp-build");
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        std::fs::write(temp_dir.join("Dockerfile"), "FROM alpine:3.19\n").unwrap();
-        assert!(temp_dir.exists());
-
-        {
-            let _guard = TempDirGuard::new(temp_dir.clone());
-            // guard drops at end of this scope, simulating an early return / unwind
-        }
-
-        assert!(
-            !temp_dir.exists(),
-            "TempDirGuard must remove the temp build dir on drop"
-        );
-    }
-
-    #[test]
-    fn test_temp_dir_guard_drop_is_noop_when_already_removed() {
-        // The happy path removes the dir explicitly (async) before the guard drops;
-        // the guard's drop must then be a harmless no-op.
-        let parent = tempfile::tempdir().unwrap();
-        let temp_dir = parent.path().join(".deacon-temp-build");
-        std::fs::create_dir_all(&temp_dir).unwrap();
-        let guard = TempDirGuard::new(temp_dir.clone());
-        std::fs::remove_dir_all(&temp_dir).unwrap();
-        drop(guard); // must not panic even though the dir is already gone
-        assert!(!temp_dir.exists());
-    }
-
-    #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn test_build_config_dockerfile_parsing() {
         let mut config = DevContainerConfig::default();
@@ -3990,6 +4075,129 @@ mod tests {
 
         let hash3 = calculate_config_hash(&build_config2, temp_dir.path()).unwrap();
         assert_ne!(hash1, hash3);
+
+        // A feature-set digest is part of the identity. Absent and empty stay
+        // on the no-digest hash; a real digest must move it.
+        let hashed = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some("abc123"),
+        )
+        .unwrap();
+        assert_ne!(hash1, hashed);
+        let again = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some("abc123"),
+        )
+        .unwrap();
+        assert_eq!(hashed, again);
+    }
+
+    #[test]
+    fn feature_set_digest_is_none_for_an_empty_object_and_tracks_contents() {
+        assert!(feature_set_digest_value(&serde_json::Value::Null).is_none());
+        assert!(feature_set_digest_value(&serde_json::json!({})).is_none());
+        let a = feature_set_digest_value(
+            &serde_json::json!({"ghcr.io/devcontainers/features/git": "1"}),
+        )
+        .unwrap();
+        let b = feature_set_digest_value(
+            &serde_json::json!({"ghcr.io/devcontainers/features/git": "2"}),
+        )
+        .unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 64);
+        assert_eq!(
+            a,
+            feature_set_digest_value(
+                &serde_json::json!({"ghcr.io/devcontainers/features/git": "1"})
+            )
+            .unwrap()
+        );
+    }
+
+    /// Image-reference builds must keep the feature-aware config hash for `-t`
+    /// and `org.deacon.configHash`. Varying only Feature options must change
+    /// both, and they must agree — never the old `image-ref-<image>` stand-in.
+    #[test]
+    fn image_reference_tags_and_labels_track_feature_options() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let dockerfile_path = temp_dir.path().join("Dockerfile");
+        std::fs::write(&dockerfile_path, "FROM alpine:3.19\n").unwrap();
+        let build_config = BuildConfig {
+            dockerfile: "Dockerfile".to_string(),
+            dockerfile_path,
+            context: ".".to_string(),
+            context_folder: temp_dir.path().to_path_buf(),
+            target: None,
+            build_args: HashMap::new(),
+            options: Vec::new(),
+        };
+
+        let digest_a = feature_set_digest_value(&serde_json::json!({
+            "ghcr.io/devcontainers/features/node": { "version": "18" }
+        }))
+        .unwrap();
+        let digest_b = feature_set_digest_value(&serde_json::json!({
+            "ghcr.io/devcontainers/features/node": { "version": "20" }
+        }))
+        .unwrap();
+        let hash_a = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some(&digest_a),
+        )
+        .unwrap();
+        let hash_b = calculate_config_hash_with_feature_digest(
+            &build_config,
+            temp_dir.path(),
+            Some(&digest_b),
+        )
+        .unwrap();
+        assert_ne!(hash_a, hash_b);
+
+        // What `execute_single_container_build` now passes through for an image
+        // config: the computed hash itself (not `image-ref-…`).
+        let tag_and_label = |hash: &str| {
+            (
+                format!("deacon-build:{}", &hash[..12.min(hash.len())]),
+                format!("org.deacon.configHash={}", hash),
+            )
+        };
+        let (tag_a, label_a) = tag_and_label(&hash_a);
+        let (tag_b, label_b) = tag_and_label(&hash_b);
+        assert_ne!(tag_a, tag_b);
+        assert_ne!(label_a, label_b);
+        assert!(label_a.ends_with(&hash_a));
+        assert!(label_b.ends_with(&hash_b));
+        assert!(!tag_a.contains("image-ref"));
+        assert!(!tag_b.contains("image-ref"));
+    }
+
+    #[test]
+    fn build_options_inline_cache_suppresses_default_build_arg() {
+        use deacon_core::dockerfile_generator::{
+            cache_to_values_from_argv, push_inline_cache_build_arg,
+        };
+
+        for options in [
+            vec![
+                "--cache-to".to_string(),
+                "type=inline".to_string(),
+                "--label".to_string(),
+                "x=y".to_string(),
+            ],
+            vec!["--cache-to=type=inline".to_string()],
+        ] {
+            let mut argv = Vec::new();
+            let cache_tos = cache_to_values_from_argv(&options);
+            push_inline_cache_build_arg(&mut argv, cache_tos);
+            assert!(
+                argv.is_empty(),
+                "build.options {options:?} must suppress BUILDKIT_INLINE_CACHE: {argv:?}"
+            );
+        }
     }
 
     #[test]
@@ -4235,40 +4443,58 @@ mod tests {
     }
 
     /// A synthesized build context must be PRIVATE to the process that writes it.
-    /// `TempDirGuard` deletes the directory on drop, so a name two concurrent
-    /// builds can both derive is a use-after-free across processes — the first to
-    /// finish removes a context the second is still building from. That is not
+    /// The directory deletes itself on drop, so a name two concurrent builds can
+    /// both derive is a use-after-free across processes — the first to finish
+    /// removes a context the second is still building from. That is not
     /// hypothetical: two parity cases share one fixture, `calculate_config_hash`
     /// ignores the workspace folder, and CI reported `unable to prepare context:
     /// path "/tmp/deacon-compose-build-8da4bef2c8b1" not found`.
-    #[test]
-    fn a_synthesized_build_context_is_private_to_this_process() {
-        let mine = private_build_temp_dir("deacon-compose-build", "8da4bef2c8b1");
+    #[tokio::test]
+    async fn a_synthesized_build_context_is_unique_to_this_run() {
+        let mine = private_build_temp_dir("deacon-compose-build", "8da4bef2c8b1")
+            .await
+            .unwrap();
         let name = mine
+            .path()
             .file_name()
             .and_then(|n| n.to_str())
-            .expect("a file name");
+            .expect("a file name")
+            .to_string();
 
         // The caller's discriminator is kept — the path stays diagnosable.
         assert!(
-            name.starts_with("deacon-compose-build-8da4bef2c8b1"),
+            name.starts_with("deacon-compose-build-8da4bef2c8b1-"),
             "the hash must survive in the name; got {name}"
         );
         // …and is NOT the whole of it, which is the property under test: another
-        // process deriving the same hash must not derive the same path.
-        assert_ne!(
-            name, "deacon-compose-build-8da4bef2c8b1",
-            "a hash-only name is shared with every other process computing it"
-        );
-        assert!(
-            name.ends_with(&format!("-{}", std::process::id())),
-            "expected a per-process suffix; got {name}"
-        );
-        // Two different discriminators still separate within one process.
-        assert_ne!(
-            mine,
-            private_build_temp_dir("deacon-compose-build", "0000cafe0000")
-        );
+        // run deriving the same hash must not get the same path.
+        let again = private_build_temp_dir("deacon-compose-build", "8da4bef2c8b1")
+            .await
+            .unwrap();
+        assert_ne!(mine.path(), again.path());
+
+        // It is removed when dropped, on every path out of the build.
+        let path = mine.path().to_path_buf();
+        assert!(path.is_dir());
+        drop(mine);
+        assert!(!path.exists(), "the context must be removed on drop");
+    }
+
+    /// #850: the directory is created fresh with mode `0700`, never adopted, so
+    /// another local user can neither read the synthesized context nor have
+    /// pre-created (or symlinked) the path this build writes its Dockerfile to.
+    /// The old name, `<prefix>-<hash>-<pid>`, was predictable from outside.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_synthesized_build_context_is_private_to_this_user() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = private_build_temp_dir("deacon-temp-build", "0000cafe0000")
+            .await
+            .unwrap();
+        let meta = std::fs::symlink_metadata(dir.path()).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(meta.mode() & 0o777, 0o700, "mode {:o}", meta.mode() & 0o777);
     }
 
     /// #632: the whole nine-cell matrix, as one table. `--image-name` wins on

@@ -92,6 +92,22 @@ pub fn browser_command(browser: Option<&str>, url: &str) -> (String, Vec<String>
     }
 }
 
+/// Whether the OS-default or configured browser should be launched.
+///
+/// `browser_configured` means the machine owner named a program (env or
+/// settings), which is an explicit opt-in and is honored even when stderr is
+/// not a terminal — that is how a headless test forces a fake opener, and how
+/// an owner who set `browser` asks for it. The OS-default opener is suppressed
+/// when `ci` is set or stderr is not a TTY. `browser: "none"` never reaches
+/// this function; the caller treats [`ResolvedBrowser::Disabled`] as off
+/// unconditionally.
+pub fn should_auto_open(browser_configured: bool, ci: bool, stderr_is_tty: bool) -> bool {
+    if browser_configured {
+        return true;
+    }
+    !ci && stderr_is_tty
+}
+
 /// Fire-and-forget browser launch (async, for the daemon). Spawns and **drops**
 /// the child without awaiting it — the opener (xdg-open/open/start) returns
 /// promptly. Best-effort: returns the spawn error for the caller to log at
@@ -182,6 +198,17 @@ mod tests {
             ResolvedBrowser::Program("firefox".to_string())
         );
         assert_eq!(resolve_browser(None, None), ResolvedBrowser::OsDefault);
+    }
+
+    #[test]
+    fn auto_open_suppresses_os_default_in_ci_and_without_a_tty() {
+        assert!(!should_auto_open(false, true, true));
+        assert!(!should_auto_open(false, false, false));
+        assert!(!should_auto_open(false, true, false));
+        assert!(should_auto_open(false, false, true));
+        // An explicit program is the machine-owner opt-in.
+        assert!(should_auto_open(true, true, false));
+        assert!(should_auto_open(true, false, false));
     }
 
     #[test]

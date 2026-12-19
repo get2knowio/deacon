@@ -59,25 +59,29 @@ echo "== Run test script via --container-id (README: step 4) ==" >&2
 run "$DEACON_BIN" exec --container-id "$CID" bash /workspace/test-script.sh
 
 echo "== Check environment variables (README: step 5) ==" >&2
-# `--container-id` on its own is a low-level escape hatch: it names a container,
-# not a workspace, so deacon loads NO devcontainer.json and applies none of its
-# config — including `remoteEnv`. The container's own environment is what you
-# get. Assert that positively rather than grepping for a `remoteEnv` key that
-# this targeting mode does not promise.
+# `--container-id` names a container, not a workspace, so deacon loads no
+# devcontainer.json. It recovers the configuration from the container's own
+# `devcontainer.metadata` label instead, which `up` writes (#322) — the same
+# source the reference CLI reads. So the config's `remoteEnv` and `remoteUser`
+# apply on this path too.
 container_env="$(run "$DEACON_BIN" exec --container-id "$CID" env)"
 if ! printf '%s' "$container_env" | grep -q '^PATH='; then
-	echo "FAIL: expected the container's own environment via --container-id" >&2
+	echo "FAIL: expected the container's environment via --container-id" >&2
 	exit 1
 fi
-if printf '%s' "$container_env" | grep -q '^CONTAINER_ENV_VAR='; then
-	echo "FAIL: --container-id applied config remoteEnv; see the note below." >&2
+if ! printf '%s' "$container_env" | grep -q '^CONTAINER_ENV_VAR=set-by-config$'; then
+	echo "FAIL: --container-id did not recover remoteEnv from the devcontainer.metadata label" >&2
 	exit 1
 fi
-echo "  ok: container env present, config remoteEnv correctly NOT applied" >&2
+container_user="$(run "$DEACON_BIN" exec --container-id "$CID" whoami | tr -d '[:space:]')"
+if [ "$container_user" != "vscode" ]; then
+	echo "FAIL: --container-id ran as '$container_user', want remoteUser 'vscode' from the metadata label" >&2
+	exit 1
+fi
+echo "  ok: remoteEnv and remoteUser recovered from devcontainer.metadata" >&2
 
-echo "== remoteEnv DOES apply when the config is named (README: step 6) ==" >&2
-# Naming the workspace gives deacon a config to resolve, so `remoteEnv` applies.
-# This is the contrast that makes the targeting modes legible.
+echo "== remoteEnv also applies when the config is named (README: step 6) ==" >&2
+# Naming the workspace gives deacon the devcontainer.json itself to resolve.
 workspace_env="$(run "$DEACON_BIN" exec --workspace-folder "$SCRIPT_DIR" \
 	--mount-workspace-git-root false env)"
 if ! printf '%s' "$workspace_env" | grep -q '^CONTAINER_ENV_VAR=set-by-config'; then

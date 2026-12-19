@@ -1,0 +1,6 @@
+services:
+  app:
+    image: alpine:3.19
+    command: sleep infinity
+    volumes:
+      - ..:/workspace:cached

@@ -18,7 +18,7 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
   <a href="https://coveralls.io/github/get2knowio/deacon?branch=main">
     <img alt="Coverage" src="https://img.shields.io/coverallsCoverage/github/get2knowio/deacon?branch=main" />
   </a>
-  <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.82-blue.svg" />
+  <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.95-blue.svg" />
   <a href="https://github.com/get2knowio/deacon/security/policy">
     <img alt="Security Policy" src="https://img.shields.io/badge/security-policy-blue.svg" />
   </a>
@@ -33,32 +33,43 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
 ```
 
-While only pre-release builds are published, install the latest pre-release with:
-
-```bash
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
-```
+The default install is the latest stable release. `--prerelease` is optional and installs the newest release including pre-releases.
 
 <details>
 <summary>Other installation methods</summary>
 
-### macOS (Homebrew) - Coming Soon
-```bash
-brew install get2knowio/tap/deacon
+### macOS and Linux (Homebrew)
+
+A formula for the published `v0.5.0` archives is in
+`specs/021-release-integrity/contracts/homebrew-deacon.rb`, ready to copy to
+`Formula/deacon.rb` in `get2knowio/homebrew-tap`. It is unpublished until that
+tap pull request is merged with owner approval. `brew install` from the tap
+will not succeed before then.
+
+### Windows (PowerShell)
+
+`scripts/install.ps1` uses the same checksum, path, and attestation rules as
+`install.sh`. GitHub Pages publishes it next to `install.sh` when this tree
+is deployed:
+
+```powershell
+irm https://get2knowio.github.io/deacon/install.ps1 | iex
 ```
+
+WinGet and Scoop packages were evaluated and were not submitted.
 
 ### Manual Download
 Download from [releases](https://github.com/get2knowio/deacon/releases/latest):
 
 | Platform | Architecture | Download |
 |----------|--------------|----------|
-| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-aarch64-unknown-linux-gnu.tar.gz) |
-| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-unknown-linux-musl.tar.gz) |
-| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-apple-darwin.tar.gz) |
-| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-aarch64-apple-darwin.tar.gz) |
-| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-x86_64-pc-windows-msvc.zip) |
-| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/latest/download/deacon-v0.2.0-aarch64-pc-windows-msvc.zip) |
+| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-unknown-linux-gnu.tar.gz) |
+| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-unknown-linux-gnu.tar.gz) |
+| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-unknown-linux-musl.tar.gz) |
+| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-apple-darwin.tar.gz) |
+| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-apple-darwin.tar.gz) |
+| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-pc-windows-msvc.zip) |
+| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-pc-windows-msvc.zip) |
 
 ### From Source
 ```bash
@@ -73,11 +84,15 @@ The install script supports a `--prerelease` flag and these environment variable
 - `--prerelease` (or `DEACON_PRERELEASE=true`) — Install the latest release including pre-releases
 - `DEACON_VERSION` — Specific version (default: latest stable)
 - `DEACON_INSTALL_DIR` — Install directory (default: `~/.local/bin`)
-- `DEACON_FORCE=true` — Overwrite existing binary without prompt
+- `DEACON_FORCE=true` — Overwrite an existing binary without a prompt. With no terminal and without this variable, the installer exits instead of waiting.
+- `DEACON_REQUIRE_ATTESTATION=true` — Fail unless `gh attestation verify` succeeds for the archive against `get2knowio/deacon` and `.github/workflows/release.yml`
+- `DEACON_SKIP_ATTESTATION=true` — Skip the optional attestation check. Ignored when require is set. Checksum verification still runs.
+
+Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing (or `Get-FileHash` in PowerShell), the installer exits non-zero and does not write a binary. A digest mismatch does the same and leaves a previous binary in place. The installer does not clear the macOS quarantine attribute. Current releases are not Apple-notarized and not Authenticode-signed; see `SECURITY.md`.
 
 ```bash
 # Install a specific version
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.2.0 bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.6.0 bash
 
 # Install the latest pre-release
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
@@ -97,6 +112,12 @@ deacon exec -- npm install
 # Stop and remove the container
 deacon down
 ```
+
+Coming from `@devcontainers/cli`: [docs/MIGRATION.md](docs/MIGRATION.md).
+Command and flag reference (generated from clap): [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md).
+What this tree may call supported: [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md)
+and [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md).
+The readiness record is [docs/readiness/LEDGER.md](docs/readiness/LEDGER.md). Historical Notion notes are not that record.
 
 Verify installation:
 ```bash
@@ -187,8 +208,10 @@ see SECURITY.md for the manual `ARG`/`COPY` convention.
 
 Profiles are named, mutually-exclusive startup configurations kept in the
 **machine-owner's** `~/.deacon/settings.json` — never in a project. A repo cannot
-define or select a profile. The file is **read-only** here (hand-edit it; a
-`deacon settings` write command is tracked as [#198](https://github.com/get2knowio/deacon/issues/198)).
+define or select a profile. `deacon settings set|get|list|reset` edits the
+top-level keys (`hostCa`, `browser`, `mergeConfig`, `defaultProfile`) with
+validated, locked, atomic writes; the `profiles` map itself is edited by hand
+(`deacon settings list` shows it). See [CLI_REFERENCE.md](docs/CLI_REFERENCE.md#settings).
 
 Select one with the global `--profile <NAME>` flag (or `DEACON_PROFILE` env var),
 honored by `up`, `read-configuration`, `build`, and `outdated` (not `set-up`).
@@ -260,7 +283,7 @@ unchanged.
 
 | Limitation | Notes |
 |---|---|
-| **Podman runtime** | **Supported.** A required CI lane runs the integration suite against rootless Podman, and `up`/`exec`/`down`/`run-user-commands`/`set-up` handle Podman's image-ref qualification, `ps`-JSON shape, SELinux `label=disable`, and rootless `--userns=keep-id`. Remaining gaps: **GPU passthrough is not wired for Podman** (`--gpu detect` cleanly reports no GPU; CDI/`--device` support is a follow-up); `build` refuses the BuildKit-only shapes Podman's Buildah builder cannot honour (`--output` other than `type=local`/`type=tar`, a multi-platform `--platform`, `--cache-to`/`--cache-from type=…`) before building, rather than reporting a success Podman did not deliver; and Compose configurations need a Podman API socket (see [Runtime Selection](#runtime-selection)). Windows + Podman is not yet verified in CI ([#239](https://github.com/get2knowio/deacon/issues/239)). See [#30](https://github.com/get2knowio/deacon/issues/30). |
+| **Podman runtime** | **Not a packaged support claim.** Linux rootless Podman is an intended primary runtime: a required CI lane runs the integration suite against it with a cargo-built binary, and `up`/`exec`/`down`/`run-user-commands`/`set-up` handle Podman's image-ref qualification, `ps`-JSON shape, SELinux `label=disable`, and rootless `--userns=keep-id`. That CI job does not qualify the release archive. Dated cells are in [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md); the tiers this tree may state are in [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md). Limitations that stay even after a future pass: **GPU passthrough is not wired for Podman** (`--gpu detect` reports no GPU; CDI/`--device` support is a follow-up); `build` refuses the BuildKit-only shapes Podman's Buildah builder cannot honour (`--output` other than `type=local`/`type=tar`, a multi-platform `--platform`, `--cache-to`/`--cache-from type=…`) before building, rather than reporting a success Podman did not deliver; and Compose configurations need a Podman API socket (see [Runtime Selection](#runtime-selection)). Windows + Podman is **preview** only: the non-required [windows-podman-smoke](.github/workflows/windows-podman-smoke.yml) workflow runs a cargo debug binary through an image `up`/`exec`/`down` ([#239](https://github.com/get2knowio/deacon/issues/239)). It is not full support. [#773](https://github.com/get2knowio/deacon/issues/773) (orphaned `podman events`) is closed by [#781](https://github.com/get2knowio/deacon/pull/781); [#774](https://github.com/get2knowio/deacon/issues/774) (cgroupfs) is closed by [#786](https://github.com/get2knowio/deacon/pull/786). See [#30](https://github.com/get2knowio/deacon/issues/30). |
 | **`build` on Compose configs** | Features install during `build` for every configuration shape — Dockerfile, image reference, and Compose. A Compose configuration does not accept `--push`, `--output`, `--cache-to` or `--platform`, and `build` fails fast when one is given. |
 
 For the full 1.0 roadmap, see [docs/ROADMAP_TO_1.0.md](docs/ROADMAP_TO_1.0.md). Post-1.0 hardening landed in May 2026 — redaction wiring into the tracing pipeline, a [workspace-trust gate](#workspace-trust) for host-side lifecycle hooks, async I/O conversion across `crates/core`, typed errors throughout `crates/core`, and the `json5`→`jsonc-parser` migration (see closed [#52](https://github.com/get2knowio/deacon/issues/52)).
@@ -269,7 +292,7 @@ For the full 1.0 roadmap, see [docs/ROADMAP_TO_1.0.md](docs/ROADMAP_TO_1.0.md). 
 
 deacon is a reimplementation, so "is it correct?" is really two questions: does it
 match the pinned [containers.dev spec](https://containers.dev), and does it match the
-pinned reference CLI (`@devcontainers/cli` v0.89.0)? Those can disagree — and
+pinned reference CLI (`@devcontainers/cli` v0.92.0)? Those can disagree — and
 sometimes deacon differs from both on purpose.
 
 The instrument is one sentence: run both CLIs over the same scenarios, normalize
@@ -304,22 +327,27 @@ reference CLI, and a `.gitignore` snippet), see
 
 Self-contained categorized examples live under [`examples/`](examples/README.md):
 
-- Configuration: variable substitution, lifecycle commands basics (`examples/configuration/`)
-- Container Lifecycle: lifecycle command execution, ordering, and variables (`examples/container-lifecycle/`)
-- Feature System: dependencies, parallelism, caching, and lockfile support (`examples/features/`)
+- Feature System: dependencies, caching, and lockfile support (`examples/features/`)
 - Template Management: template application with options (`examples/template-management/`)
 
 See the full details and additional commands in `examples/README.md`.
 
 ## Runtime Selection
 
-Deacon supports **Docker** (default) and **Podman**. Podman is exercised by a
-required CI lane that runs the integration suite against rootless Podman, and
-the consumer commands handle Podman's specifics automatically: local image-ref
+Deacon runs on **Docker** (default) and **Podman**. Linux Docker Engine and
+Linux rootless Podman are the intended primary runtimes. "Intended" is not a
+current support claim: every combination's allowed-now tier is Unverified or
+stricter until a packaged binary passes on that OS and runtime. A required CI lane
+runs the integration suite against rootless Podman with a cargo-built binary,
+and the consumer commands handle Podman's specifics automatically: local image-ref
 qualification (`localhost/…`), the `podman ps` JSON shape, SELinux relabeling
 (`--security-opt label=disable`), and rootless UID mapping (`--userns=keep-id`
-for non-root users). The main functional gap is GPU passthrough, which is not yet
-wired for Podman (tracked in [#30](https://github.com/get2knowio/deacon/issues/30)).
+for non-root users). That lane is not a packaged-binary qualification. Tiers
+and dated cells: [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md),
+[docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md).
+GPU passthrough is not wired for Podman (`--gpu detect` reports no GPU;
+[#30](https://github.com/get2knowio/deacon/issues/30)). Windows + Podman is
+preview, not full support (see the limitations table).
 
 `--docker-path podman` selects Podman too: with no explicit `--runtime`, deacon
 detects the flavor from the binary, which is also how it recognizes a
@@ -331,6 +359,24 @@ work to a Compose provider (such as `docker-compose`), which talks to Podman ove
 Compose call fails with `Cannot connect to the Docker daemon`. Start it with
 `systemctl --user enable --now podman.socket`, or run
 `podman system service --time=0 &` for the session.
+
+**Rootless Compose on Ubuntu 26.04 may need an AppArmor fix.** Ubuntu's
+AppArmor profile for `pasta` (`/etc/apparmor.d/usr.bin.pasta`) has no `signal`
+rule. When the last container on Podman's shared rootless network stops, Podman
+cannot stop `pasta`: the kernel logs `apparmor="DENIED" operation="signal"
+profile="pasta" … signal=term peer="podman"`, Podman reports
+`rootless netns: kill network process: permission denied`, and later execs into
+Compose containers can fail with `crun: open /proc/<pid>/ns/mnt: Permission
+denied`. Measured with Podman 5.7.0 on GitHub's Ubuntu 26.04 runner
+([#853](https://github.com/get2knowio/deacon/pull/853)). This is a host
+configuration problem, not a deacon one. Until the profile is fixed upstream,
+allow the signal and reload the profile:
+
+```bash
+sudo sed -i 's|^\([[:space:]]*\)include <abstractions/pasta>|&\n\1signal (receive) set=(term) peer=podman,|' \
+  /etc/apparmor.d/usr.bin.pasta
+sudo apparmor_parser -r /etc/apparmor.d/usr.bin.pasta
+```
 
 **Podman's builder is not BuildKit.** `podman buildx` is an alias for
 `podman build`, whose builder is Buildah. Several BuildKit-only `build` flags
@@ -519,7 +565,7 @@ All Docker functionality is available when Docker is installed and running. If t
 
 ## Workspace Trust
 
-`deacon up` runs `initializeCommand` and any custom dotfiles install command on the **host** — outside the container sandbox. To prevent arbitrary host-side execution when cloning hostile repos, deacon gates these hooks behind a workspace-trust check that fails closed by default.
+`deacon up` runs `initializeCommand` on the **host** — outside the container sandbox. Dotfiles installation runs **inside the container**, not as a host shell. To prevent arbitrary host-side execution when cloning hostile repos, deacon gates `initializeCommand` behind a workspace-trust check that fails closed by default.
 
 ```bash
 # Untrusted workspaces error out:
@@ -530,14 +576,18 @@ Error: workspace is not trusted: /path/to/workspace
 # Opt in for this run only:
 deacon --trust-workspace up
 
-# Opt in and remember (persisted to ~/.local/share/deacon/trusted_workspaces.json):
+# Opt in and remember (persisted to ~/.deacon/trusted_workspaces.json):
 deacon --trust-workspace-persist up
+
+# See what is persisted, and forget one workspace:
+deacon trust list
+deacon trust revoke /path/to/workspace
 
 # CI fail-closed mode — never auto-trust, error immediately on first untrusted run:
 DEACON_NO_PROMPT=1 deacon up
 ```
 
-The check only fires when host-side hooks are actually configured. Containers without `initializeCommand` or a host-side dotfiles install are unaffected. See [SECURITY.md](./SECURITY.md#workspace-trust-model-host-side-lifecycle-hooks) for the full threat model.
+The check only fires when a host-side `initializeCommand` is configured. Trusting a workspace authorizes that host hook only; it is not a sandbox against privileged mounts, capabilities, or third-party Features. See [SECURITY.md](./SECURITY.md#workspace-trust-model-host-side-lifecycle-hooks) for the full threat model.
 
 ### Refusing Features
 
@@ -806,28 +856,46 @@ See the [containers.dev specification](https://containers.dev) and the [referenc
 
 ### Binary Authenticity & Code Signing
 
-Current release artifacts (tar.gz / zip) are **not yet code signed**. Integrity is provided via `SHA256SUMS` published with every release. You should always:
+Release archives (tar.gz / zip) are **not** Apple-notarized and **not** Windows
+Authenticode-signed (macOS binaries carry only an ad-hoc `codesign -s -` signature so arm64
+will execute them). Every release publishes a per-archive `.sha256`, an aggregate
+`SHA256SUMS`, SPDX SBOMs (`sbom-<version>-<target>.spdx.json`), and a GitHub build
+provenance attestation (SLSA) covering every archive and `SHA256SUMS`. Verify before you run:
 
 ```bash
-# Download archive and checksum listing
-curl -LO https://github.com/get2knowio/deacon/releases/download/<version>/SHA256SUMS
-grep '<archive-filename>' SHA256SUMS | sha256sum -c -
+VERSION=v0.6.0
+ARCHIVE="deacon-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+BASE="https://github.com/get2knowio/deacon/releases/download/${VERSION}"
+curl -fLO "${BASE}/${ARCHIVE}"
+curl -fLO "${BASE}/SHA256SUMS"
+
+# Match the exact basename, not a substring. No match fails the check.
+grep "  ${ARCHIVE}\$" SHA256SUMS | sha256sum -c -
+# Equivalent: sha256sum -c --ignore-missing SHA256SUMS
+
+# Provenance: archive digest, this repository, and the release workflow.
+gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
+  --signer-workflow get2knowio/deacon/.github/workflows/release.yml
 ```
 
-Planned enhancements (no tracking issue yet — file one if you need any of these prioritized):
-- GPG detached signature for `SHA256SUMS` (`SHA256SUMS.asc`)
-- macOS codesign + notarization
-- Windows Authenticode signature
-- Supply chain provenance (SLSA build attestation)
+The installers always verify the checksum, and run the attestation check when `gh` is on `PATH` (see the installer options above). Not yet in place,
+and not tracked by an issue (open one if you need them prioritized): a GPG signature for
+`SHA256SUMS`, macOS Developer ID + notarization, and Windows Authenticode. The decision record
+is [`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).
 
-Until signatures are in place, rely on checksum verification and the GitHub release provenance. If you need reproducible build parity, the workflow captures the exact `rustc -Vv` used in each release (`RUSTC_VERSION.txt` asset). Deterministic builds for comparison can be performed via:
+For a comparison build, each release records the `rustc -Vv` it used. `v0.5.0` ships one
+`RUSTC_VERSION.txt`; releases after it ship one note per target,
+`RUSTC_VERSION-<target>.txt`. Both contain the `release:` line:
 
 ```bash
-rustup toolchain install $(grep '^release:' RUSTC_VERSION.txt | cut -d':' -f2 | xargs)
-cargo build --release --locked --all-features
+TARGET=x86_64-unknown-linux-gnu
+NOTE="RUSTC_VERSION-${TARGET}.txt"
+curl -fLO "${BASE}/${NOTE}" || { NOTE=RUSTC_VERSION.txt; curl -fLO "${BASE}/${NOTE}"; }
+rustup toolchain install "$(awk '/^release:/ {print $2}' "${NOTE}")"
+# in a clone of this repository:
+git checkout "${VERSION}"
+cargo build --release --locked --target "${TARGET}"
 ```
-
-If you have requirements around signed binaries and would like to help accelerate this, comment on the tracking issue once it is opened.
 
 ## Contributing
 
@@ -841,7 +909,7 @@ CI runs via GitHub Actions and uses the Makefile + cargo-nextest:
 - Test (Ubuntu): `make test-nextest-fast` with Docker available
 - Smoke (Ubuntu): `make test-smoke` (serial, Docker required)
 - Nextest CI (Ubuntu/macOS): `make test-nextest-ci` with timing artifact `artifacts/nextest/ci-timing.json`
-- Other OS (macOS/Windows): runs unit + non‑smoke integration tests and separate smoke tests; macOS uses Colima for Docker
+- Other OS (macOS/Windows): `Test (MVP fast)` runs `cargo nextest --profile dev-fast` on `macos-15` and `windows-latest`. That profile does not start Docker. macOS does not use Colima in this workflow. Windows container behavior is not covered there. Linux rootless Podman is the separate required `Test (Podman)` job. Windows + Podman is the non-required `windows-podman-smoke.yml` preview, not a support claim.
 
 Notes:
 - Networked integration tests run only in selected jobs (smoke and nextest-ci) via `DEACON_NETWORK_TESTS=1` to keep the fast test job hermetic.

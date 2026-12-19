@@ -11,7 +11,11 @@ set -euo pipefail
 #   1. up                  creates the container; postCreate writes a marker
 #   2. exec                resolves it by --workspace-folder, reads the marker
 #   3. run-user-commands   resolves the same container (shared identity path)
-#   4. down                resolves and removes it by --workspace-folder
+#   4. down --remove       resolves it by --workspace-folder and removes it; the
+#                          canary asserts nothing labelled with this folder
+#                          remains. Plain `down` would only STOP it (the default
+#                          shutdownAction for an image config is stopContainer)
+#                          and leave an exited container behind.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEACON_BIN="${DEACON_BIN:-deacon}"
@@ -39,8 +43,23 @@ run() {
 	"$@"
 }
 
+# Containers `up` labels with this workspace. Used to prove `down --remove`
+# left nothing behind, and as a last-resort sweep on an early exit.
+labelled_containers() {
+	docker ps -aq --filter "label=devcontainer.local_folder=${SCRIPT_DIR}"
+}
+
 cleanup() {
-	"$DEACON_BIN" down "${WS_ARGS[@]}" >/dev/null 2>&1 || true
+	# Plain `down` only stops (shutdownAction: stopContainer). `--remove` is
+	# what deletes the container; the label sweep catches anything an earlier
+	# failure left behind.
+	"$DEACON_BIN" down "${WS_ARGS[@]}" --remove >/dev/null 2>&1 || true
+	local ids
+	ids="$(labelled_containers 2>/dev/null || true)"
+	if [ -n "$ids" ]; then
+		# shellcheck disable=SC2086
+		docker rm -f $ids >/dev/null 2>&1 || true
+	fi
 }
 
 # Runtime artifacts `deacon up` / `deacon build` may write into this example's
@@ -80,9 +99,14 @@ echo "== run-user-commands: same identity resolution path ==" >&2
 run "$DEACON_BIN" run-user-commands "${WS_ARGS[@]}" >/dev/null
 echo "run-user-commands resolved the same container ✓" >&2
 
-echo "== down: resolve and remove by --workspace-folder ==" >&2
-run "$DEACON_BIN" down "${WS_ARGS[@]}" >/dev/null
-echo "down removed the container ✓" >&2
+echo "== down --remove: resolve and remove by --workspace-folder ==" >&2
+run "$DEACON_BIN" down "${WS_ARGS[@]}" --remove >/dev/null
+left="$(labelled_containers)"
+if [ -n "$left" ]; then
+	echo "FAIL: containers labelled devcontainer.local_folder=${SCRIPT_DIR} remain after down --remove: ${left}" >&2
+	exit 1
+fi
+echo "down --remove left no container labelled with this folder ✓" >&2
 
 trap clean_workspace_artifacts EXIT
 echo "up-exec-down canary passed ✓" >&2

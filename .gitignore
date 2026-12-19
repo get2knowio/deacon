@@ -22,6 +22,15 @@ target
 
 # Additional Rust patterns
 release/
+# `release/` matches every directory of that name, including the release-engineering
+# scripts. Those are source, not Cargo output.
+!scripts/release/
+!scripts/release/**
+!scripts/tests/release/
+!scripts/tests/release/**
+# The release test un-ignore above would otherwise track bytecode caches.
+scripts/tests/release/__pycache__/
+**/__pycache__/
 *.rlib
 *.prof*
 .idea/
@@ -52,6 +61,14 @@ artifacts/nextest/full-timing.json
 .claude/worktrees/
 /.devcontainer-state
 /.deacon
+
+# Generated coverage report (CI writes coverage/lcov.info and uploads it).
+/coverage/
+
+# Local agent plans, checkpoints, runway, and the workspace pointer.
+# Audited in spec 024; not product source.
+.maverick/
+.maverick-workspace.json
 
 # DevContainer runtime artifacts. As of #280 deacon writes lifecycle markers,
 # the build cache, feature entrypoint wrappers, and the transient build context

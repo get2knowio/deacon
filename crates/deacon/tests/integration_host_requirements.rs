@@ -55,6 +55,7 @@ async fn test_host_requirements_validation_passes_with_reasonable_requirements()
         skip_non_blocking_commands: true,
         mount_workspace_git_root: false,
         docker_path: NO_RUNTIME.to_string(),
+        docker_args: Vec::new(),
         workspace_folder: Some(temp_dir.path().to_path_buf()),
         ..Default::default()
     };
@@ -100,6 +101,7 @@ async fn test_host_requirements_unmet_warns_and_proceeds() {
         skip_non_blocking_commands: true,
         mount_workspace_git_root: false,
         docker_path: NO_RUNTIME.to_string(),
+        docker_args: Vec::new(),
         workspace_folder: Some(temp_dir.path().to_path_buf()),
         ..Default::default()
     };
@@ -144,6 +146,7 @@ async fn test_host_requirements_ignored_with_flag() {
         skip_non_blocking_commands: true,
         mount_workspace_git_root: false,
         docker_path: NO_RUNTIME.to_string(),
+        docker_args: Vec::new(),
         workspace_folder: Some(temp_dir.path().to_path_buf()),
         ignore_host_requirements: true,
         ..Default::default()

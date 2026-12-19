@@ -24,10 +24,30 @@ jobs:
     - name: Install cargo-deny
       uses: taiki-e/install-action@v2
       with:
-        tool: cargo-deny
+        # Pin deliberately; bump in lockstep with release.yml verify.
+        tool: cargo-deny@0.22.3
 
     - name: Run cargo deny
       run: cargo deny check
+
+  lint-scripts:
+    name: Lint (shell + workflows)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install actionlint
+      # Pinned; shellcheck comes with the runner image.
+      run: |
+        bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7 "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+    - name: Lint shell scripts and workflows
+      run: |
+        shellcheck --version | head -2
+        scripts/lint-scripts.sh
 
   lint:
     name: Lint (fmt + clippy)
@@ -65,6 +85,9 @@ jobs:
 
     - name: Run clippy
       run: cargo clippy --all-targets --all-features -- -D warnings
+
+    - name: Release integrity script tests
+      run: bash scripts/tests/install/run.sh
 
     - name: Run doctests
       run: cargo test --doc --workspace
@@ -144,6 +167,7 @@ jobs:
     # Pin to the declared MSRV (rust-version in [workspace.package]). If this
     # job fails, either fix the offending code or bump rust-version in lockstep.
     - name: Install MSRV toolchain (1.95)
+      id: msrv
       uses: dtolnay/rust-toolchain@1.95
 
     - name: Cache cargo registry and target
@@ -158,8 +182,12 @@ jobs:
           ${{ runner.os }}-cargo-msrv-
           ${{ runner.os }}-cargo-
 
+    # `+<toolchain>` names the MSRV explicitly. rust-toolchain.toml selects
+    # `stable`, and a toolchain file outranks the `rustup default` the action
+    # sets, so a plain `cargo check` here silently ran on stable (the job log
+    # said "overridden by rust-toolchain.toml").
     - name: Check on MSRV
-      run: cargo check --workspace --all-targets --all-features --locked
+      run: cargo +${{ steps.msrv.outputs.name }} check --workspace --all-targets --all-features --locked
 
   test-fast:
     name: Test (MVP fast) (${{ matrix.os }})
@@ -217,6 +245,11 @@ jobs:
       # first (matters most for the Windows lane, where we want the complete
       # cross-platform failure set, not just the earliest).
       run: cargo nextest run --profile dev-fast --no-fail-fast
+
+    - name: PowerShell installer hermetic tests (Windows)
+      if: matrix.os == 'windows'
+      shell: pwsh
+      run: pwsh -NoProfile -File scripts/tests/install/run.ps1
 
     # `parity_hermetic` is selected by `dev-fast` on every leg of this matrix (#441 removed
     # its Linux gate), so this lane also owes its evidence on failure (#474).
@@ -456,6 +489,37 @@ jobs:
         done
         ls -la /usr/local/lib/podman 2>&1 || echo "  /usr/local/lib/podman ABSENT"
 
+        # Ubuntu's AppArmor profile for pasta has no `signal` rule, so pasta may not
+        # RECEIVE a signal from podman. Rootless podman 5 runs one pasta for the
+        # shared network namespace that every bridge-network (Compose) container
+        # joins, and SIGTERMs it when the last of them stops. MEASURED on run
+        # 49817238582 (#853): every such teardown was refused,
+        #   apparmor="DENIED" operation="signal" profile="pasta" signal=term
+        #   requested_mask="receive" peer="podman"
+        # surfacing as `rootless netns: kill network process: permission denied`.
+        # It also left podman's user namespace split, with new pause processes, so
+        # every later `podman exec` into a Compose container failed with
+        # `crun: open /proc/<pid>/ns/mnt: Permission denied`. That is a defect in
+        # the host's policy, not in deacon. A suite that happens to stop the last
+        # Compose project early hits it on any Ubuntu host. This adds the one
+        # missing rule. It is a no-op once the profile grows one of its own, and
+        # on an image without the profile.
+        pasta_profile=/etc/apparmor.d/usr.bin.pasta
+        if [ -f "$pasta_profile" ] && command -v apparmor_parser >/dev/null; then
+          if ! grep -q 'signal' "$pasta_profile"; then
+            sudo sed -i 's|^\([[:space:]]*\)include <abstractions/pasta>|&\n\1signal (receive) set=(term) peer=podman,|' "$pasta_profile"
+            grep -q 'signal (receive) set=(term) peer=podman,' "$pasta_profile" \
+              || { echo "could not add the signal rule to $pasta_profile"; exit 1; }
+            sudo apparmor_parser -r "$pasta_profile"
+            echo "pasta AppArmor profile: allowed SIGTERM from podman"
+          else
+            echo "pasta AppArmor profile already has a signal rule:"
+            grep -n 'signal' "$pasta_profile"
+          fi
+        else
+          echo "no pasta AppArmor profile to adjust"
+        fi
+
         # deacon's PodmanRuntime drives the `podman` CLI directly, and for every
         # subcommand except compose that is the whole story.
         # Sanity-check rootless pull + run before the suite. This doubles as the
@@ -576,6 +640,14 @@ jobs:
         podman ps -a --format '{{.ID}} {{.Status}} {{.Names}}' || true
         echo "=== kernel ring buffer, for an OOM kill ==="
         sudo dmesg 2>/dev/null | tail -40 || echo "  dmesg unavailable"
+        # Every AppArmor denial since boot, not just the last 40 lines: Ubuntu
+        # ships a `pasta` profile with no `signal` rule, and a denied signal or
+        # ptrace from podman to pasta reads as a bare EPERM in the test output
+        # (`rootless netns: kill network process: permission denied`).
+        echo "=== AppArmor denials since boot ==="
+        sudo dmesg 2>/dev/null | grep -E 'apparmor="(DENIED|AUDIT)"' | tail -60 || echo "  none"
+        echo "=== AppArmor profiles in force for the rootless helpers ==="
+        sudo aa-status 2>/dev/null | grep -iE 'pasta|passt|podman|crun|conmon|catatonit|netavark|aardvark|unconfined' | head -30 || echo "  aa-status unavailable"
 
     # `deacon build` on podman, which nothing exercised until now (#30).
     #
@@ -664,9 +736,41 @@ jobs:
     # with `COPY --from=` whenever build contexts are unavailable, which is the
     # reference's own fallback. MEASURED against real rootless podman 4.9.3: 7 of 7,
     # up from 4 of 7.
+    #
+    # SERIAL (`--test-threads 1`) because of a podman bug, not a deacon one (#835).
+    # Builds here intermittently failed with
+    #   checking if cached image exists from a previous build: getting top layer info: layer not known
+    # buildah's layer-cache lookup (`intermediateImageExists`, buildah v1.42.0 — what
+    # this runner's podman 5.7.0 vendors) lists EVERY image in the store, then reads
+    # each one's top layer and aborts the build if any of them is gone. So ANY image
+    # deleted between those two reads fails ANY concurrent cache-enabled build —
+    # whatever either image contains. The hypothesis first filed on #835 (siblings
+    # with near-identical Dockerfiles picking each other as cache candidates) is
+    # REFUTED: reproduced with no deacon at all, a build of one Dockerfile against a
+    # loop that `podman import`s and `rmi`s a one-file image sharing no content
+    # with it failed 61 of 150 builds on a large store, and 1 of 100 on a small one.
+    # Making each test's input unique therefore cannot help.
+    #
+    # Nor can scoping test cleanup. The deletions in this step are not only the
+    # tests' own `rmi -f`/`compose down --rmi`: deacon itself removes its throwaway
+    # `deacon-feature-content:*` image after every classic-builder Feature build
+    # (`drop_feature_content_image`) — every Compose Feature build on podman, whose
+    # provider runs with `DOCKER_BUILDKIT=0`, and every `--buildkit never` one — so
+    # those tests delete images mid-step whatever their own cleanup does. The race
+    # is between concurrency and a shared store, and serializing is the only lever
+    # this job has on it. Measured locally (rootful podman 4.9.3, whose buildah
+    # 1.33.7 has the same loop): this step as it was failed exactly this way in 1
+    # of 23 runs, on `build_compose_without_features_tags_every_image_name`; with
+    # one test at a time no podman build can overlap a deletion at all.
+    #
+    # Fixed upstream in buildah v1.44.0 ("ignore ErrLayerUnknown in cache lookup"),
+    # first shipped in podman 6.0.0. When the runner image's podman reaches 6, this
+    # can go back to parallel. Costs ~2 minutes: the step's tests sum to ~190s and
+    # ran in ~56s wall in parallel.
     - name: Run build tests against Podman (#30)
       run: |
         cargo nextest run --profile mvp-integration --no-fail-fast \
+          --test-threads 1 \
           --ignore-default-filter \
           -E '(binary(=integration_build) | binary(=integration_build_output)
                | binary(=integration_compose_features_build))

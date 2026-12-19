@@ -131,13 +131,10 @@ pub(crate) fn resolve_browser_choice(browser_setting: Option<&str>) -> ResolvedB
 /// UNLESS a browser is explicitly configured — an explicit machine-owner choice
 /// signals intent (and is the lever hermetic tests use to force-enable).
 pub(crate) fn auto_open_enabled(browser_configured: bool) -> bool {
-    if browser_configured {
-        return true;
-    }
     let ci = std::env::var("CI").is_ok()
         || std::env::var("GITHUB_ACTIONS").is_ok()
         || std::env::var("CONTINUOUS_INTEGRATION").is_ok();
-    !ci && std::io::stderr().is_terminal()
+    deacon_core::browser::should_auto_open(browser_configured, ci, std::io::stderr().is_terminal())
 }
 
 /// Read a live forwarder pid from the marker, if present and alive.
@@ -166,6 +163,11 @@ fn spawn_daemon(
 
     // Global flags first so they bind to the top-level parser.
     cmd.arg("--docker-path").arg(&args.docker_path);
+    // `=`-joined: a value is usually hyphen-led (`-H`), and clap reads a
+    // separate hyphen-led token as a flag, exactly as the reference does.
+    for docker_arg in &args.docker_args {
+        cmd.arg(format!("--docker-arg={docker_arg}"));
+    }
     if let Some(udf) = &args.user_data_folder {
         cmd.arg("--user-data-folder").arg(udf);
     }

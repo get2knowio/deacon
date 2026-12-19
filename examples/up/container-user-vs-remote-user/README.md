@@ -15,7 +15,7 @@ So with `containerUser: "root"` and `remoteUser: "vscode"`:
 - `docker exec <cid>` (raw) shows the container PID 1 as **root**.
 - `deacon exec` and lifecycle hooks show the process running as **vscode**.
 
-The base image used here (`mcr.microsoft.com/devcontainers/base:debian`)
+The base image used here (`mcr.microsoft.com/devcontainers/base:2.2.7-debian13`)
 ships with both users available, which is what makes the demonstration
 work cleanly.
 

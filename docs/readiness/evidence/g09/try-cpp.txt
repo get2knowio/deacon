@@ -1,0 +1,92 @@
+[01:45:05] try-cpp: ref rc rc=0 (0s)
+[01:45:05] try-cpp: deacon rc rc=0 (0s)
+[01:45:47] try-cpp: deacon up rc=0 (42s)
+[01:45:47] try-cpp: deacon exec rc=0 (0s)
+[01:45:48] try-cpp: deacon exec_env rc=0 (1s)
+[01:45:48] try-cpp: deacon down rc=0 (0s)
+[01:45:51] try-cpp: ref up rc=0 (3s)
+[01:45:51] try-cpp: ref exec rc=0 (0s)
+[01:45:52] try-cpp: ref exec_env rc=0 (1s)
+[01:45:53] try-cpp: deacon build rc=0 (1s)
+[01:45:53] try-cpp: ref build rc=0 (0s)
+[01:45:54] try-cpp: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+ref    build    exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon build    exit=0
+== read-configuration: IDENTICAL
+== up result: 2 diff(s)
+   .containerId
+      ref:    "839109801ae8643f29f52bb3cce376182f5ff038db6d0cad28b3e6de2cd7b2ff"
+      deacon: "5dc26ff83dda979727d6179c47011b1c4eb2a9318be113d054d1538f96523e4c"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: IDENTICAL
+== exec env: 1 diff(s)
+   .PATH
+      ref:    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/vcpkg:/home/vscode/.local/bin"
+      deacon: "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games:/home/vscode/.local/bin:/usr/local/vcpkg"
+== container inspect (subset): 7 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "f56cfefa"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "C++"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "C++"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "977a90fc"
+   .ImageName
+      ref:    "vsc-try-cpp-7e7d1e07803bab5c277de813d1a8f749dc1f942c6c04137556d9a7f8f72f8f30-uid"
+      deacon: "deacon-build:90324875380d"
+== build image (subset): 1 diff(s)
+   .Labels.org.deacon.configHash
+      ref:    "<absent>"
+      deacon: "d67f3679b2ffd466"
+== build result: 4 diff(s)
+   .outcome
+      ref:    "success"
+      deacon: "<absent>"
+   .imageName
+      ref:    ["g09-ref-try-cpp:latest"]
+      deacon: "<absent>"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+   .__unparsed__
+      ref:    "<absent>"
+      deacon: "anguage and CMake tools extensions for C/C++ development.\"}]},\"extensions\":[\"ms-vscode.cpptools\",\"ms-vscode.cmake-tools\"]}},\"capAdd\":[\"SYS_PTRACE\"],\"securityOpt\":[\"seccomp=unconfined\"],\"remoteUser\":\"vscode\"},{\"customizations\":{\"vscode\":{\"settings\":{},\"extensions\":[\"stree
+removed vsc-try-cpp-7e7d1e07803bab5c277de813d1a8f749dc1f942c6c04137556d9a7f8f72f8f30-uid:latest
+removed g09-deacon-try-cpp:latest
+removed vsc-try-cpp-7e7d1e07803bab5c277de813d1a8f749dc1f942c6c04137556d9a7f8f72f8f30:latest
+removed g09-ref-try-cpp:latest
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+sha256:90324875380ddf3b735ea20c24622cb3e17ecd2d0c2c8bbad531fe17dbdf404f deacon-build:90324875380d
+sha256:cb5774d0208e82906ce614e97eb02aa03ce33cf3832bd3acd23a9e0cea6a9a44 deacon-build:d67f3679b2ff
+sha256:e95259385e0cb302208edc8d59c75ced7d264056535988a9b465d9d1e9ae074b mcr.microsoft.com/devcontainers/cpp:2-debian-13
+/dev/vda        252G   46G   24G  67% /

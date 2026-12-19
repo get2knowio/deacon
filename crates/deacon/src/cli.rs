@@ -1,7 +1,7 @@
 use crate::commands::shared::TerminalDimensions;
 use crate::ui::spinner::{PlainSpinner, SpinnerEmitter};
 use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use deacon_core::container_env_probe::ContainerProbeMode;
 
 /// CLI-facing probe enum (value_enum for clap) to map into core probe mode
@@ -241,6 +241,24 @@ pub struct CliContext {
     pub runtime: Option<deacon_core::runtime::RuntimeKind>,
 }
 
+/// `--docker-arg`, declared on each subcommand that forwards it (#813).
+///
+/// Not a `global` arg, deliberately. clap does not merge a global `Vec` across
+/// levels: `deacon --docker-arg=-H up --docker-arg=x` keeps only the values given
+/// after the subcommand, and drops the rest without a word. So the top-level
+/// [`Cli::docker_arg`] (before the subcommand) and this one (after it) are
+/// separate args, concatenated in argv order by the dispatcher — which is also
+/// how the reference's parser treats them. And a subcommand that does not declare
+/// it rejects it at parse time, as the reference's strict parser does.
+#[derive(Debug, Clone, Default, Args)]
+pub struct DockerArgOpts {
+    /// Global argument for the Docker CLI, inserted before the subcommand of every
+    /// Docker CLI invocation (including the Docker Compose plugin). Repeat
+    /// --docker-arg=VALUE for each argument.
+    #[arg(long = "docker-arg", value_name = "VALUE")]
+    pub docker_arg: Vec<String>,
+}
+
 /// DevContainer CLI subcommands
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)]
@@ -434,6 +452,8 @@ pub enum Commands {
         /// Environment file(s) to pass to docker compose (can be repeated)
         #[arg(long)]
         env_file: Vec<PathBuf>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Build development container image
@@ -530,6 +550,8 @@ pub enum Commands {
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
         omit_syntax_directive: bool,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Execute a command inside a running container.
@@ -595,6 +617,8 @@ pub enum Commands {
         /// the command name is opaque.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Read and display configuration
@@ -638,6 +662,8 @@ pub enum Commands {
         /// User data folder (accepted but not used by this subcommand)
         #[arg(long)]
         user_data_folder: Option<PathBuf>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Configuration management commands
@@ -681,6 +707,8 @@ pub enum Commands {
         // the long `--target-version` form.
         #[arg(long, hide = true)]
         target_version: Option<String>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Convert an already-running container into a DevContainer by applying
@@ -730,6 +758,8 @@ pub enum Commands {
         /// (default `/var/devcontainer`). Spec §6.
         #[arg(long)]
         container_system_data_folder: Option<PathBuf>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     /// Run user-defined lifecycle commands
@@ -757,15 +787,24 @@ pub enum Commands {
         /// Identify container by labels (KEY=VALUE format, can be specified multiple times)
         #[arg(long, action = clap::ArgAction::Append)]
         id_label: Vec<String>,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
     },
 
     // PR-6a SetUp variant moved earlier in this file with PR-6b dotfiles flags.
     /// Stop and optionally remove development container or compose project
+    ///
+    /// Acts on the workspace's one devcontainer: the container or Compose project
+    /// recorded when `up` ran or, when that record is gone (it lives in the temp
+    /// directory), the container deacon labelled for this workspace and
+    /// configuration file. `--all` sweeps every container labelled for the
+    /// workspace folder instead.
     Down {
         /// Remove containers after stopping them
         #[arg(long)]
         remove: bool,
-        /// Include all containers matching labels (stale containers)
+        /// Include all containers labelled for the workspace folder (stale
+        /// containers, other configurations), not only its devcontainer
         #[arg(long)]
         all: bool,
         /// Remove associated anonymous volumes
@@ -777,6 +816,71 @@ pub enum Commands {
         /// Timeout in seconds for stopping containers (default: 30)
         #[arg(long)]
         timeout: Option<u32>,
+        /// Output format. `json` writes one `{"outcome":...}` document to stdout
+        /// on both success and failure. Logs stay on stderr.
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
+    },
+
+    /// Inspect and revoke persisted workspace trust
+    ///
+    /// Reads and writes `{user_data_folder}/trusted_workspaces.json` (default
+    /// `~/.deacon/trusted_workspaces.json`). Does not run host hooks.
+    Trust {
+        #[command(subcommand)]
+        command: TrustCommands,
+    },
+
+    /// Read and write machine-owner settings (`{user_data_folder}/settings.json`).
+    ///
+    /// Never writes into the workspace. Valid keys: `hostCa`, `browser`,
+    /// `mergeConfig`, `defaultProfile`. Nested `profiles.*` editing is deferred;
+    /// `list` still shows profiles.
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommands,
+    },
+
+    /// Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state.
+    ///
+    /// With no delete selector this is a dry run. It does not remove containers,
+    /// images, volumes, `settings.json`, or `trusted_workspaces.json`.
+    ///
+    /// The cache is the directory deacon writes it to: `DEACON_CACHE_DIR` if set,
+    /// else `~/.deacon/cache`. `--user-data-folder` does not move the cache; it
+    /// scopes forwarder state and lifecycle markers only.
+    Clean {
+        /// Report only, even when a delete selector is set.
+        #[arg(long)]
+        dry_run: bool,
+        /// Delete the OCI/feature disk cache: `DEACON_CACHE_DIR`, else
+        /// `~/.deacon/cache`. Not affected by `--user-data-folder`.
+        #[arg(long)]
+        cache: bool,
+        /// Drop dead forwarder registry rows and stale pid markers.
+        #[arg(long)]
+        forwarder_state: bool,
+        /// Delete lifecycle markers for `--workspace-folder`.
+        #[arg(long)]
+        lifecycle_markers: bool,
+        /// Delete cache and forwarder state. Does not include lifecycle markers.
+        #[arg(long)]
+        all_machine: bool,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
     },
 
     /// Environment diagnostics and support bundle creation
@@ -858,6 +962,104 @@ pub enum Commands {
         /// Suppress browser auto-open (parent decided headless/CI/no-TTY).
         #[arg(long)]
         no_auto_open: bool,
+        #[command(flatten)]
+        docker_arg_opts: DockerArgOpts,
+    },
+}
+
+/// `deacon trust` subcommands. Operate on the persisted allowlist only.
+#[derive(Debug, Clone, Subcommand)]
+pub enum TrustCommands {
+    /// List canonical workspace paths persisted as trusted.
+    List {
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Remove a workspace from the trust store.
+    ///
+    /// The path is canonicalized before matching. Exit 0 when an entry was
+    /// removed; non-zero when the path is absent or the store is corrupt.
+    Revoke {
+        /// Workspace path to forget. Spelling may differ; the canonical path is matched.
+        path: PathBuf,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Report whether host hooks would be allowed for a workspace. No mutation.
+    ///
+    /// Uses the same policy as `up`: explicit `--trust-workspace*` flags,
+    /// `DEACON_NO_PROMPT`, then the allowlist. Exit 0 when trusted, non-zero
+    /// when denied.
+    Check {
+        /// Workspace path (default: current directory).
+        path: Option<PathBuf>,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+}
+
+/// `deacon settings` subcommands.
+#[derive(Subcommand, Debug)]
+pub enum SettingsCommands {
+    /// List authored settings, profiles, and unknown preserved keys.
+    List {
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Print one settings key. Exit 1 when it is unset or unknown.
+    Get {
+        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        key: String,
+        /// Output format (text or json).
+        #[arg(
+            long,
+            visible_alias = "output-format",
+            value_enum,
+            default_value = "text"
+        )]
+        output: OutputFormat,
+    },
+    /// Validate and store one settings key.
+    Set {
+        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        key: String,
+        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them.
+        value: String,
+    },
+    /// Remove one key, or replace the file with `--all --yes`.
+    Reset {
+        /// Key to remove. Omit when passing `--all`.
+        key: Option<String>,
+        /// Replace the settings file with an empty document.
+        #[arg(long)]
+        all: bool,
+        /// Required with `--all`.
+        #[arg(long)]
+        yes: bool,
     },
 }
 
@@ -880,6 +1082,12 @@ pub enum TemplateCommands {
         /// Dry run mode - preview operations without making changes
         #[arg(long)]
         dry_run: bool,
+        /// Paths inside the template to skip, as a JSON array.
+        ///
+        /// Same shape as the reference CLI: `[".github/*", "file.ts"]`. A
+        /// trailing `/*` omits a directory; any other entry is an exact path.
+        #[arg(long, value_name = "JSON")]
+        omit_paths: Option<String>,
     },
     /// Pull templates from registry
     Pull {
@@ -1067,6 +1275,12 @@ pub struct Cli {
     )]
     pub docker_compose_path: String,
 
+    /// `--docker-arg` given BEFORE the subcommand. Hidden: the documented place is
+    /// after it, where each subcommand that honors the flag declares it
+    /// ([`DockerArgOpts`]). See [`DockerArgOpts`] for why this is not `global`.
+    #[arg(long = "docker-arg", value_name = "VALUE", hide = true)]
+    pub docker_arg: Vec<String>,
+
     /// Container-side data folder for user state inside the container
     #[arg(long, global = true)]
     pub container_data_folder: Option<PathBuf>,
@@ -1130,11 +1344,12 @@ pub struct Cli {
 
     /// Trust the current workspace for this invocation only.
     ///
-    /// Gates host-side lifecycle hooks (`initializeCommand`, dotfiles
-    /// installs) behind explicit user opt-in. Without this flag (or
-    /// --trust-workspace-persist) the workspace must have been previously
-    /// persisted to the trust store; otherwise the host-side hook is
-    /// refused with a clear error.
+    /// Gates the host-side `initializeCommand` (it runs on this machine,
+    /// outside any container) behind explicit user opt-in. Without this flag
+    /// (or --trust-workspace-persist) the workspace must have been previously
+    /// persisted to the trust store; otherwise `initializeCommand` is refused
+    /// with a clear error. Dotfiles (`--dotfiles-*`) install inside the
+    /// container and are not gated.
     ///
     /// Conflicts with --trust-workspace-persist.
     #[arg(long, global = true, conflicts_with = "trust_workspace_persist")]
@@ -1144,6 +1359,9 @@ pub struct Cli {
     /// `{user_data_folder}/trusted_workspaces.json`. Future invocations
     /// against the same canonicalized workspace path will pass the gate
     /// automatically.
+    ///
+    /// The gate covers the host-side `initializeCommand` only; dotfiles
+    /// install inside the container and are not gated.
     ///
     /// Conflicts with --trust-workspace.
     #[arg(long, global = true, conflicts_with = "trust_workspace")]
@@ -1233,6 +1451,33 @@ fn resolve_host_ca_activation_cli(
     resolve_host_ca_activation(flag.as_deref(), env.as_deref(), &settings)
 }
 
+/// One JSON failure document on stdout. Logs stay on stderr via the returned error.
+fn print_automation_json_error(err: &anyhow::Error) {
+    let causes: Vec<String> = err.chain().skip(1).map(|cause| cause.to_string()).collect();
+    let message = err.to_string();
+    let description = if causes.is_empty() {
+        message.clone()
+    } else {
+        causes.join(": ")
+    };
+    let body = serde_json::json!({
+        "outcome": "error",
+        "message": message,
+        "description": description,
+    });
+    if let Ok(json) = serde_json::to_string(&body) {
+        println!("{json}");
+    }
+}
+
+/// Emit one failure document when `json` is set, then return `err`.
+fn fail_if_json(json: bool, err: anyhow::Error) -> Result<()> {
+    if json {
+        print_automation_json_error(&err);
+    }
+    Err(err)
+}
+
 impl Cli {
     fn normalized_terminal_dimensions(&self) -> Result<Option<TerminalDimensions>> {
         TerminalDimensions::new(self.terminal_columns, self.terminal_rows)
@@ -1254,6 +1499,46 @@ impl Cli {
     /// let cli = deacon::cli::Cli::parse_from(&["deacon"]);
     /// assert!(cli.validate().is_ok());
     /// ```
+    /// Absolutize every configuration-FILE path the invocation named, against the
+    /// current directory, before any subcommand sees it (#847).
+    ///
+    /// A relative `--config` is written relative to where the user ran deacon, and
+    /// the reference CLI resolves it there (`path.resolve(process.cwd(), …)`). Kept
+    /// relative, everything DERIVED from it — the config directory, a Dockerfile and
+    /// build context beside it, a `dockerComposeFile` — stays relative too, and is then
+    /// read by a process that runs from somewhere else: `build` runs `docker buildx
+    /// build` from the workspace folder, so `--workspace-folder rel --config
+    /// rel/.devcontainer/devcontainer.json` handed it a context of
+    /// `rel/.devcontainer/.` that no longer existed from there. Resolving once, here,
+    /// gives every consumer the absolute form, so a relative path behaves exactly like
+    /// its absolute spelling. Lexical, like the workspace path (#665): symlinks the user
+    /// named are preserved.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use clap::Parser;
+    /// let mut cli = deacon::cli::Cli::parse_from(["deacon", "--config", "a/devcontainer.json"]);
+    /// cli.absolutize_config_paths();
+    /// assert!(cli.config.unwrap().is_absolute());
+    /// ```
+    pub fn absolutize_config_paths(&mut self) {
+        use deacon_core::workspace::absolutize;
+        let absolutize_opt = |p: &mut Option<PathBuf>| {
+            if let Some(path) = p.as_mut() {
+                *path = absolutize(path);
+            }
+        };
+        absolutize_opt(&mut self.config);
+        absolutize_opt(&mut self.override_config);
+        for path in &mut self.merge_config {
+            *path = absolutize(path);
+        }
+        if let Some(Commands::SetUp { config, .. }) = self.command.as_mut() {
+            absolutize_opt(config);
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn validate(&self) -> Result<()> {
         self.normalized_terminal_dimensions()?;
@@ -1303,6 +1588,73 @@ impl Cli {
         }
     }
 
+    /// Copy `--secrets-file` values into the process redaction registry.
+    ///
+    /// `up` also registers after it loads config. `build`, `exec`, and
+    /// `run-user-commands` substitute the same files and can log or stream the
+    /// values. Registering here, before the command runs, covers those host
+    /// logs. A load failure is left for the command itself so `up`'s JSON
+    /// error envelope still owns the report. `--no-redact` skips registration:
+    /// the lifecycle stream redacts only what was registered, which is how the
+    /// debug escape hatch surfaces values. `read-configuration` does not call
+    /// this: it echoes substituted values on stdout by contract.
+    fn publish_secrets_for_redaction(&self, registry: &deacon_core::redaction::SecretRegistry) {
+        if self.no_redact || self.secrets_file.is_empty() {
+            return;
+        }
+        match deacon_core::secrets::SecretsCollection::load_from_files(&self.secrets_file) {
+            Ok(secrets) => secrets.register_into(registry),
+            Err(e) => {
+                tracing::debug!("secrets file not registered for redaction: {e}");
+            }
+        }
+    }
+
+    /// The error for a `--docker-arg` given BEFORE a subcommand that would drop it.
+    ///
+    /// The reference declares `--docker-arg` on exactly the commands that declare
+    /// `--docker-path` — `up`, `set-up`, `build`, `run-user-commands`,
+    /// `read-configuration`, `exec` and `upgrade` — and its strict parser refuses
+    /// it anywhere else ("Unknown arguments: docker-arg", measured at 0.92.0 on
+    /// `outdated` and `templates apply`). deacon declares it on those seven plus
+    /// `down` ([`DockerArgOpts`]), so after any other subcommand clap refuses it.
+    /// Before the subcommand it lands on the top-level [`Cli::docker_arg`], which
+    /// clap accepts whatever follows — so the refusal for that position is here.
+    /// `doctor` is refused: it probes the default runtime and takes no
+    /// `--docker-path` either. `upgrade` runs no container CLI at all; it accepts
+    /// the flag for the reference's surface, as it accepts `--docker-path`.
+    fn docker_arg_refusal(&self) -> Option<String> {
+        if self.docker_arg.is_empty() {
+            return None;
+        }
+        let subcommand = match &self.command {
+            Some(Commands::Config { .. }) => "config",
+            Some(Commands::Templates { .. }) => "templates",
+            Some(Commands::Trust { .. }) => "trust",
+            Some(Commands::Settings { .. }) => "settings",
+            Some(Commands::Clean { .. }) => "clean",
+            Some(Commands::Doctor { .. }) => "doctor",
+            Some(Commands::Outdated { .. }) => "outdated",
+            Some(
+                Commands::Up { .. }
+                | Commands::Build { .. }
+                | Commands::Exec { .. }
+                | Commands::ReadConfiguration { .. }
+                | Commands::Upgrade { .. }
+                | Commands::SetUp { .. }
+                | Commands::RunUserCommands { .. }
+                | Commands::Down { .. }
+                | Commands::ForwardDaemon { .. },
+            )
+            | None => return None,
+        };
+        Some(format!(
+            "--docker-arg is not supported by `deacon {subcommand}`: it runs no Docker CLI \
+             invocation that could carry the argument. Use it with up, set-up, build, exec, \
+             run-user-commands, read-configuration or down."
+        ))
+    }
+
     /// Dispatches the CLI subcommand represented by this `Cli` instance.
     ///
     /// Initializes logging and progress tracking according to the CLI options, then
@@ -1324,7 +1676,17 @@ impl Cli {
     /// // Execute the dispatcher in a tokio runtime:
     /// // Runtime::new().unwrap().block_on(cli.dispatch()).unwrap();
     /// ```
-    pub async fn dispatch(self) -> Result<()> {
+    pub async fn dispatch(mut self) -> Result<()> {
+        // Config-file paths are resolved against the cwd ONCE, at ingress (#847).
+        self.absolutize_config_paths();
+
+        // `--docker-arg` may sit before the subcommand, as it can in the reference.
+        // A subcommand that never forwards it must refuse it there rather than
+        // accept and drop it — see `docker_arg_refusal`.
+        if let Some(refusal) = self.docker_arg_refusal() {
+            anyhow::bail!(refusal);
+        }
+
         // Normalize terminal dimensions once for downstream consumers
         let terminal_dimensions = self.normalized_terminal_dimensions()?;
 
@@ -1412,11 +1774,28 @@ impl Cli {
         // Get global secret registry
         let secret_registry = deacon_core::redaction::global_registry();
 
-        // Initialize progress tracking
+        // Before any subcommand logs substituted config. `read-configuration`
+        // and `config` echo those values on stdout by contract, so they opt out.
+        if !matches!(
+            &self.command,
+            Some(Commands::ReadConfiguration { .. } | Commands::Config { .. })
+        ) {
+            self.publish_secrets_for_redaction(secret_registry);
+        }
+
+        // Initialize progress tracking.
+        //
+        // `clean` never emits progress events, and creating a tracker always
+        // materializes `<cache>/audit.jsonl` via `get_cache_dir`.
+        // Skip init entirely so `clean --dry-run` cannot create the state it
+        // is supposed to only report.
         let progress_format: deacon_core::progress::ProgressFormat = self.progress.clone().into();
+        let skip_progress = matches!(self.command, Some(Commands::Clean { .. }));
 
         // Prefer spinner emitter in eligible sessions; otherwise fall back to core helper
-        let progress_tracker = if spinner_eligible {
+        let progress_tracker = if skip_progress {
+            None
+        } else if spinner_eligible {
             // Build a tracker with SpinnerEmitter
             use deacon_core::progress::ProgressTracker;
             use deacon_core::progress::get_cache_dir;
@@ -1443,6 +1822,7 @@ impl Cli {
 
         match self.command {
             Some(Commands::Up {
+                docker_arg_opts,
                 id_label,
                 remove_existing_container,
                 expect_existing_container,
@@ -1491,15 +1871,25 @@ impl Cli {
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
                 if no_lockfile && frozen_lockfile {
-                    anyhow::bail!("--no-lockfile and --frozen-lockfile are mutually exclusive.");
+                    return fail_if_json(
+                        true,
+                        anyhow::anyhow!(
+                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
+                        ),
+                    );
                 }
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
-                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
-                    self.user_data_folder.as_deref(),
-                    self.profile.as_deref(),
-                )?;
+                // `up` is always JSON, including this preflight.
+                let resolved_profile =
+                    match crate::commands::shared::profile::resolve_active_profile(
+                        self.user_data_folder.as_deref(),
+                        self.profile.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return fail_if_json(true, err),
+                    };
 
                 // Machine-owner-only activation: flag > env > (profile-else-root)
                 // settings (FR-015, FR-013).
@@ -1561,6 +1951,7 @@ impl Cli {
                     secrets_files: self.secrets_file.clone(),
                     env_file,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                     container_data_folder: self.container_data_folder.clone(),
                     container_system_data_folder: self.container_system_data_folder.clone(),
@@ -1628,18 +2019,31 @@ impl Cli {
                         result =
                             result.with_injected_ca_subjects(container_info.injected_ca_subjects);
 
-                        // Emit JSON to stdout
-                        let json = serde_json::to_string_pretty(&result)?;
-                        println!("{}", json);
+                        // Always present, success or error, as in the reference (#843).
+                        result = result.with_oci_auth_diagnostics(
+                            deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+                        );
+
+                        // Emit JSON to stdout. Redact the value tree before
+                        // serialization so a secret containing quotes,
+                        // backslashes, or newlines is not hidden by JSON
+                        // escaping and then recovered by a parser.
+                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        println!("{json}");
                         Ok(())
                     }
                     Err(e) => {
-                        // Map error to standardized JSON result
-                        let result = crate::commands::UpResult::from_error(e);
+                        // Map error to standardized JSON result. It names the
+                        // container when one existed (#843) and carries the
+                        // invocation's OCI auth diagnostics like the success one.
+                        let result = crate::commands::UpResult::from_error(e)
+                            .with_oci_auth_diagnostics(
+                                deacon_core::oci::OciAuthDiagnostics::invocation_snapshot(),
+                            );
 
-                        // Emit JSON to stdout
-                        let json = serde_json::to_string_pretty(&result)?;
-                        println!("{}", json);
+                        // Same value-tree redaction as the success path.
+                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        println!("{json}");
 
                         // Extract message and description for exit error
                         let error_text = if let crate::commands::UpResult::Error(ref err) = result {
@@ -1652,12 +2056,18 @@ impl Cli {
                             "Unknown error".to_string()
                         };
 
-                        // Return error to trigger exit code 1
+                        // Return error to trigger exit code 1. The process error
+                        // printer is not the tracing redactor, so scrub here too.
+                        let error_text = deacon_core::redaction::redact_if_enabled(
+                            &error_text,
+                            &redaction_config,
+                        );
                         Err(anyhow::anyhow!(error_text))
                     }
                 }
             }
             Some(Commands::Build {
+                docker_arg_opts,
                 no_cache,
                 platform,
                 build_arg,
@@ -1692,16 +2102,26 @@ impl Cli {
                 warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
+                let json_output = matches!(output_format, OutputFormat::Json);
                 if no_lockfile && frozen_lockfile {
-                    anyhow::bail!("--no-lockfile and --frozen-lockfile are mutually exclusive.");
+                    return fail_if_json(
+                        json_output,
+                        anyhow::anyhow!(
+                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
+                        ),
+                    );
                 }
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
-                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
-                    self.user_data_folder.as_deref(),
-                    self.profile.as_deref(),
-                )?;
+                let resolved_profile =
+                    match crate::commands::shared::profile::resolve_active_profile(
+                        self.user_data_folder.as_deref(),
+                        self.profile.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return fail_if_json(json_output, err),
+                    };
 
                 // Machine-owner-only activation: flag > env > (profile-else-root)
                 // settings (FR-015, FR-013).
@@ -1741,6 +2161,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                     env_file,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     terminal_dimensions,
                     image_names,
                     label,
@@ -1758,6 +2179,7 @@ impl Cli {
                 Ok(())
             }
             Some(Commands::Exec {
+                docker_arg_opts,
                 user,
                 no_tty,
                 remote_env,
@@ -1799,6 +2221,7 @@ impl Cli {
                     cli_merge_paths: self.merge_config,
                     secrets_files: self.secrets_file.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                     // Thread global options. JSON log format auto-forces PTY allocation
                     // (BEAD-11) so streamed exec output remains coherent for JSON consumers.
@@ -1812,6 +2235,7 @@ impl Cli {
                 execute_exec(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::ReadConfiguration {
+                docker_arg_opts,
                 include_merged_configuration,
                 include_features_configuration,
                 container_id,
@@ -1835,6 +2259,11 @@ impl Cli {
                 // to layer beneath any `--override-config`. The subcommand-local
                 // `--user-data-folder` (a compat shim) is honored, else the
                 // global one. Fails fast on an unknown/dangling profile.
+                // Failures keep empty stdout (stderr diagnostics only): the
+                // reference CLI's `read-configuration` error path does not emit
+                // a synthetic `{"outcome":"error"}` document, and live
+                // differential cases compare structured output. Success remains
+                // one JSON configuration document.
                 let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
                     user_data_folder
                         .as_deref()
@@ -1852,6 +2281,7 @@ impl Cli {
                     additional_features,
                     ignore_additional_features,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                     user_data_folder,
                     terminal_columns,
@@ -1866,8 +2296,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                 };
 
-                execute_read_configuration(args, self.runtime.map(|r| r.into())).await?;
-                Ok(())
+                execute_read_configuration(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::Config { command }) => {
                 use crate::commands::config::{ConfigArgs, execute_config};
@@ -1896,6 +2325,9 @@ impl Cli {
                 execute_templates(args).await
             }
             Some(Commands::Upgrade {
+                // Accepted for the reference's surface; `upgrade` runs no container
+                // CLI, so there is nothing to forward it to.
+                docker_arg_opts: _,
                 dry_run,
                 docker_path,
                 docker_compose_path,
@@ -1927,6 +2359,7 @@ impl Cli {
                 execute_upgrade(args).await
             }
             Some(Commands::RunUserCommands {
+                docker_arg_opts,
                 skip_post_create,
                 skip_post_attach,
                 skip_non_blocking_commands,
@@ -1954,6 +2387,7 @@ impl Cli {
                     secrets_files: self.secrets_file,
                     progress_tracker: progress_tracker.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     container_data_folder: self.container_data_folder.clone(),
                     user_data_folder: self.user_data_folder.clone(),
                 };
@@ -1961,6 +2395,7 @@ impl Cli {
                 execute_run_user_commands(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::SetUp {
+                docker_arg_opts,
                 container_id,
                 config,
                 skip_post_create,
@@ -1993,6 +2428,7 @@ impl Cli {
                         .or_else(|| self.container_data_folder.clone()),
                     container_system_data_folder,
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     progress_tracker: progress_tracker.clone(),
                     user_data_folder: self.user_data_folder.clone(),
                 };
@@ -2000,11 +2436,13 @@ impl Cli {
                 execute_set_up(args, self.runtime.map(|r| r.into())).await
             }
             Some(Commands::Down {
+                docker_arg_opts,
                 remove,
                 all,
                 volumes,
                 force,
                 timeout,
+                output,
             }) => {
                 use crate::commands::down::{DownArgs, execute_down};
 
@@ -2018,30 +2456,41 @@ impl Cli {
                     config_path: self.config,
                     user_data_folder: self.user_data_folder.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     docker_compose_path: self.docker_compose_path.clone(),
                 };
                 let down_runtime = self.runtime.map(|r| r.into());
+                let json = matches!(output, OutputFormat::Json);
 
                 // If spinner is eligible, wrap the down execution with a plain spinner
-                if spinner_eligible {
+                let result = if spinner_eligible {
                     if stderr_is_tty {
                         let sp = PlainSpinner::start("Stopping environment…");
                         let res = execute_down(args, down_runtime).await;
-                        match res {
-                            Ok(()) => {
-                                sp.finish_with_message("Shutdown completed");
-                                Ok(())
-                            }
-                            Err(e) => {
-                                sp.fail_with_message("Shutdown failed");
-                                Err(e)
-                            }
+                        match &res {
+                            Ok(()) => sp.finish_with_message("Shutdown completed"),
+                            Err(_) => sp.fail_with_message("Shutdown failed"),
                         }
+                        res
                     } else {
                         execute_down(args, down_runtime).await
                     }
                 } else {
                     execute_down(args, down_runtime).await
+                };
+                match result {
+                    Ok(()) => {
+                        if json {
+                            println!(r#"{{"outcome":"success"}}"#);
+                        }
+                        Ok(())
+                    }
+                    Err(err) => {
+                        if json {
+                            print_automation_json_error(&err);
+                        }
+                        Err(err)
+                    }
                 }
             }
             Some(Commands::Outdated {
@@ -2051,12 +2500,17 @@ impl Cli {
             }) => {
                 use crate::commands::outdated::{OutdatedArgs, run as run_outdated};
 
+                let json = matches!(output, OutputFormat::Json);
                 // Resolve the selected profile (017): ordered override fragments
                 // to layer beneath any `--override-config`.
-                let resolved_profile = crate::commands::shared::profile::resolve_active_profile(
-                    self.user_data_folder.as_deref(),
-                    self.profile.as_deref(),
-                )?;
+                let resolved_profile =
+                    match crate::commands::shared::profile::resolve_active_profile(
+                        self.user_data_folder.as_deref(),
+                        self.profile.as_deref(),
+                    ) {
+                        Ok(resolved) => resolved,
+                        Err(err) => return fail_if_json(json, err),
+                    };
 
                 // Determine workspace folder precedence: explicit flag -> global flag -> current_dir
                 let wf = if let Some(wf) = workspace_folder {
@@ -2064,7 +2518,10 @@ impl Cli {
                 } else if let Some(global_wf) = self.workspace_folder.clone() {
                     global_wf
                 } else {
-                    std::env::current_dir()?
+                    match std::env::current_dir() {
+                        Ok(dir) => dir,
+                        Err(err) => return fail_if_json(json, err.into()),
+                    }
                 };
 
                 let args = OutdatedArgs {
@@ -2077,9 +2534,48 @@ impl Cli {
                     fail_on_outdated,
                 };
 
-                run_outdated(args).await
+                match run_outdated(args).await {
+                    Ok(()) => Ok(()),
+                    Err(err) => fail_if_json(json, err),
+                }
             }
 
+            Some(Commands::Trust { command }) => {
+                crate::commands::trust::run(crate::commands::trust::TrustRunArgs {
+                    command,
+                    user_data_folder: self.user_data_folder.clone(),
+                    trust_workspace: self.trust_workspace,
+                    trust_workspace_persist: self.trust_workspace_persist,
+                })
+                .await
+            }
+            Some(Commands::Settings { command }) => {
+                crate::commands::settings::run(crate::commands::settings::SettingsRunArgs {
+                    command,
+                    user_data_folder: self.user_data_folder.clone(),
+                })
+                .await
+            }
+            Some(Commands::Clean {
+                dry_run,
+                cache,
+                forwarder_state,
+                lifecycle_markers,
+                all_machine,
+                output,
+            }) => {
+                crate::commands::clean::run(crate::commands::clean::CleanArgs {
+                    user_data_folder: self.user_data_folder.clone(),
+                    workspace_folder: self.workspace_folder.clone(),
+                    dry_run,
+                    cache,
+                    forwarder_state,
+                    lifecycle_markers,
+                    all_machine,
+                    output,
+                })
+                .await
+            }
             Some(Commands::Doctor { json, bundle }) => {
                 // Create a DoctorContext for doctor command
                 let context = deacon_core::doctor::DoctorContext {
@@ -2089,6 +2585,7 @@ impl Cli {
                     // DEACON_CONTAINER_RUNTIME by clap) selects which runtime
                     // doctor probes — same threading as up/exec/down (#516).
                     runtime: self.runtime.map(|r| r.into()),
+                    user_data_folder: self.user_data_folder.clone(),
                 };
 
                 // Execute doctor command with redaction config
@@ -2099,6 +2596,7 @@ impl Cli {
                 }
             }
             Some(Commands::ForwardDaemon {
+                docker_arg_opts,
                 container_id,
                 workspace,
                 declared_port,
@@ -2115,6 +2613,7 @@ impl Cli {
                         config_path: self.config.clone(),
                         ports_events,
                         docker_path: self.docker_path.clone(),
+                        docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                         browser,
                         auto_open: !no_auto_open,
                     },
@@ -2810,6 +3309,136 @@ mod tests {
             let cli = Cli::parse_from(["deacon"]);
             assert_eq!(cli.docker_compose_path, "/opt/compose");
         });
+    }
+
+    /// The effective `--docker-arg` values of a parsed command line: before the
+    /// subcommand, then after it — what the dispatcher hands each command.
+    fn effective_docker_args(cli: &Cli) -> Vec<String> {
+        let after = match &cli.command {
+            Some(
+                Commands::Up {
+                    docker_arg_opts, ..
+                }
+                | Commands::Build {
+                    docker_arg_opts, ..
+                }
+                | Commands::Exec {
+                    docker_arg_opts, ..
+                }
+                | Commands::ReadConfiguration {
+                    docker_arg_opts, ..
+                }
+                | Commands::Upgrade {
+                    docker_arg_opts, ..
+                }
+                | Commands::SetUp {
+                    docker_arg_opts, ..
+                }
+                | Commands::RunUserCommands {
+                    docker_arg_opts, ..
+                }
+                | Commands::Down {
+                    docker_arg_opts, ..
+                }
+                | Commands::ForwardDaemon {
+                    docker_arg_opts, ..
+                },
+            ) => docker_arg_opts.docker_arg.clone(),
+            _ => Vec::new(),
+        };
+        [cli.docker_arg.clone(), after].concat()
+    }
+
+    /// `--docker-arg` is repeatable, keeps its order, takes hyphen-led values in the
+    /// `=` form, and is accepted before AND after the subcommand in one invocation
+    /// without either half being dropped (#813) — the case a clap `global` Vec gets
+    /// wrong, which is why the flag is not one.
+    #[test]
+    fn docker_arg_is_repeatable_and_ordered_in_either_position() {
+        let cli = Cli::parse_from([
+            "deacon",
+            "--docker-arg=-H",
+            "up",
+            "--docker-arg",
+            "unix:///tmp/other.sock",
+            "--docker-arg=--log-level=debug",
+        ]);
+        assert_eq!(
+            effective_docker_args(&cli),
+            ["-H", "unix:///tmp/other.sock", "--log-level=debug"]
+        );
+        let after_only = Cli::parse_from([
+            "deacon",
+            "exec",
+            "--docker-arg=-H",
+            "--docker-arg=x",
+            "true",
+        ]);
+        assert_eq!(effective_docker_args(&after_only), ["-H", "x"]);
+        assert!(effective_docker_args(&Cli::parse_from(["deacon", "up"])).is_empty());
+    }
+
+    /// A hyphen-led value in the SPACE form is not swallowed as the value: it is
+    /// refused, as the reference refuses it ("Not enough arguments following:
+    /// docker-arg", measured at 0.92.0), rather than silently eating a real flag.
+    #[test]
+    fn docker_arg_space_form_does_not_swallow_a_short_flag() {
+        assert!(Cli::try_parse_from(["deacon", "up", "--docker-arg", "-H", "x"]).is_err());
+    }
+
+    /// `--docker-arg` has no environment variable: the reference has none, and
+    /// none is invented here.
+    #[test]
+    fn docker_arg_reads_no_environment_variable() {
+        temp_env::with_var("DEACON_DOCKER_ARG", Some("-H"), || {
+            assert!(effective_docker_args(&Cli::parse_from(["deacon", "up"])).is_empty());
+        });
+    }
+
+    /// Every subcommand that runs the container CLI accepts `--docker-arg` in
+    /// either position; every other one refuses it in either position instead of
+    /// accepting and dropping it — after the subcommand at parse time, as the
+    /// reference does, and before it at dispatch.
+    #[test]
+    fn docker_arg_is_refused_where_it_would_be_dropped() {
+        for honored in [
+            vec!["up"],
+            vec!["build"],
+            vec!["exec", "true"],
+            vec!["read-configuration"],
+            vec!["run-user-commands"],
+            vec!["set-up", "--container-id", "abc"],
+            vec!["down"],
+            vec!["upgrade"],
+        ] {
+            let mut before = vec!["deacon", "--docker-arg=-H"];
+            before.extend(honored.iter().copied());
+            assert_eq!(
+                Cli::parse_from(before).docker_arg_refusal(),
+                None,
+                "{honored:?}"
+            );
+
+            let mut after = vec!["deacon", honored[0], "--docker-arg=-H"];
+            after.extend(honored[1..].iter().copied());
+            let cli = Cli::try_parse_from(&after)
+                .unwrap_or_else(|e| panic!("{after:?} must accept --docker-arg: {e}"));
+            assert_eq!(effective_docker_args(&cli), ["-H"], "{after:?}");
+        }
+        for name in ["doctor", "outdated", "clean"] {
+            let refusal = Cli::parse_from(["deacon", "--docker-arg=-H", name])
+                .docker_arg_refusal()
+                .unwrap_or_else(|| panic!("`{name}` must refuse --docker-arg"));
+            assert!(refusal.contains(&format!("`deacon {name}`")), "{refusal}");
+            assert!(
+                Cli::try_parse_from(["deacon", name, "--docker-arg=-H"]).is_err(),
+                "`{name} --docker-arg` must be a parse error"
+            );
+        }
+        assert_eq!(
+            Cli::parse_from(["deacon", "doctor"]).docker_arg_refusal(),
+            None
+        );
     }
 
     #[test]

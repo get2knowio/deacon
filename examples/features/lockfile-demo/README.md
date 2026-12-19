@@ -17,20 +17,49 @@ Each feature in the lockfile contains:
 - `version`: Semantic version of the feature (e.g., "1.5.0")
 - `resolved`: Full OCI reference with digest for integrity verification
 - `integrity`: SHA256 digest for additional integrity checking
-- `depends_on` (optional): List of feature dependencies
+- `dependsOn` (optional): List of feature dependencies
+
+`version`, `resolved` and `integrity` are required: deacon refuses to read a
+lockfile whose entry lacks one (``missing field `integrity` ``).
 
 ## Usage
 
-The lockfile is automatically read by the `deacon` CLI when building containers to ensure consistent feature versions across builds and environments.
+The lockfile is read by `deacon` when building containers so feature versions stay pinned.
 
-To generate or update a lockfile, use the `upgrade` command (when implemented):
+`deacon upgrade` regenerates it from the registry (`--dry-run` prints JSON instead of writing). `deacon outdated` reports drift. Both need a registry.
+
 ```bash
-deacon upgrade
+deacon read-configuration --workspace-folder . --config devcontainer.json
+deacon upgrade --dry-run --workspace-folder . --config devcontainer.json
 ```
 
-To check for outdated features, use the `outdated` command (when implemented):
+The `resolved`/`integrity` digests in the committed lockfile are placeholders,
+so a real `build` or `up` of this example refuses when it tries to fetch a
+Feature at its pinned digest. That is the lockfile doing its job; the example
+exists to show the file and how deacon checks it.
+
+## What `exec.sh` Checks
+
+No registry, no container runtime, no network. Every lockfile scenario runs
+`deacon build --frozen-lockfile` against the committed `devcontainer-lock.json`
+in a scratch copy (deleted on exit; the example itself is never modified). The
+frozen-lockfile check runs before any registry or daemon work, and each
+scenario is built to be refused there. `DEACON_CACHE_DIR` points into the same
+scratch directory, so nothing is written to `~/.deacon/cache`.
+
+1. **deacon reads every committed entry**: with `git:1` swapped for
+   `python:1` in the config, the refusal reads `Lockfile does not match.` and
+   names exactly `python:1` (missing from the lockfile) and `git:1` (not
+   declared). `node:1` and `docker-in-docker:2` are matched from the file and
+   not named.
+2. **Required fields** (1b): removing `version`, `resolved` or `integrity`
+   from one entry makes deacon refuse to read the lockfile
+   (`Failed to read lockfile …: missing field`).
+3. **Config**: `read-configuration` accepts `devcontainer.json`.
+
 ```bash
-deacon outdated
+# Scenario 1 by hand: edit a copy of devcontainer.json, then
+deacon build --workspace-folder . --config devcontainer.json --frozen-lockfile
 ```
 
 ## Path Derivation

@@ -247,14 +247,65 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
     Ok(plan.features)
 }
 
+/// Name prefix of the per-user directory that holds every workspace's Feature
+/// staging tree: `${TMPDIR}/deacon-features-<user>` on Unix.
+const FEATURE_STAGING_PREFIX: &str = "deacon-features";
+
 /// Root of the host tree `up`/`build` stage feature content into, deterministic
-/// in the workspace hash: `${TMPDIR}/deacon-features-<workspace_hash>`.
+/// in the user and the workspace hash:
+/// `${TMPDIR}/deacon-features-<user>/<workspace_hash>`.
+///
+/// The per-user parent is what keeps this safe (#850). The staged content is
+/// executed as root by the Feature install stage, and the temp dir is shared
+/// by every account: a name derived from the workspace hash alone collided
+/// between two users building the same path, and another user could
+/// pre-create it or plant a symlink and put content into the build.
+/// [`create_feature_staging_root`] refuses a parent that is not the current
+/// user's own private directory.
 ///
 /// Deriving the path does NOT create it. `read-configuration` builds nothing and
 /// must be able to report where a build *would* stage without leaving a
 /// directory behind; the staging pass creates the tree itself.
 pub(crate) fn feature_staging_root(workspace_hash: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("deacon-features-{}", workspace_hash))
+    deacon_core::state::user_scoped_temp_dir(FEATURE_STAGING_PREFIX).join(workspace_hash)
+}
+
+/// Create [`feature_staging_root`] for writing: the per-user parent is created
+/// `0700` (or refused if it is a symlink, not a directory, owned by another
+/// user, or writable by others, exactly as the state directory is, #841), and
+/// the workspace directory is created inside it.
+pub(crate) async fn create_feature_staging_root(
+    workspace_hash: &str,
+) -> std::result::Result<PathBuf, deacon_core::errors::DeaconError> {
+    let root = feature_staging_root(workspace_hash);
+    let task_root = root.clone();
+    tokio::task::spawn_blocking(move || create_staging_root_at(&task_root))
+        .await
+        .map_err(|e| {
+            deacon_core::errors::DeaconError::Runtime(format!(
+                "Feature staging directory task failed: {e}"
+            ))
+        })??;
+    Ok(root)
+}
+
+/// [`create_feature_staging_root`]'s body against an explicit path, so the
+/// refusals are testable without touching the real temp dir.
+fn create_staging_root_at(
+    root: &Path,
+) -> std::result::Result<(), deacon_core::errors::DeaconError> {
+    let parent = root.parent().ok_or_else(|| {
+        deacon_core::errors::DeaconError::Runtime(format!(
+            "Feature staging directory {} has no parent",
+            root.display()
+        ))
+    })?;
+    deacon_core::state::ensure_private_temp_dir(parent)?;
+    std::fs::create_dir_all(root).map_err(|source| deacon_core::errors::StateError::Io {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    Ok(())
 }
 
 /// The folder that directly contains the staged per-feature directories
@@ -572,5 +623,115 @@ mod tests {
                 .contains("must be a child of the .devcontainer/ folder"),
             "unexpected error: {err}"
         );
+    }
+
+    /// #850: the staging root is scoped to the user, not just the workspace —
+    /// two accounts building the same path must not share one tree.
+    #[test]
+    fn the_staging_root_sits_in_a_per_user_directory() {
+        let root = feature_staging_root("abc123");
+        assert_eq!(root.file_name().and_then(|n| n.to_str()), Some("abc123"));
+        let parent = root.parent().expect("a per-user parent");
+        assert_eq!(parent.parent(), Some(std::env::temp_dir().as_path()));
+        assert_eq!(
+            parent,
+            deacon_core::state::user_scoped_temp_dir(FEATURE_STAGING_PREFIX)
+        );
+        #[cfg(unix)]
+        {
+            let name = parent.file_name().and_then(|n| n.to_str()).unwrap();
+            assert!(
+                name.starts_with("deacon-features-") && name != "deacon-features-",
+                "the Unix staging parent must name the user, got {name}"
+            );
+        }
+        assert_eq!(
+            feature_staging_dst_folder("abc123"),
+            root.join("features"),
+            "read-configuration's dstFolder must stay under the same root"
+        );
+    }
+
+    #[cfg(unix)]
+    mod private_staging_root {
+        use super::super::*;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        fn refusal(err: deacon_core::errors::DeaconError) -> String {
+            match err {
+                deacon_core::errors::DeaconError::State(
+                    deacon_core::errors::StateError::UnsafeStateDir { reason, .. },
+                ) => reason,
+                other => panic!("expected an unsafe-directory refusal, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_missing_parent_is_created_owner_only() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("deacon-features-me").join("abc123");
+            create_staging_root_at(&root).unwrap();
+            let parent = std::fs::symlink_metadata(root.parent().unwrap()).unwrap();
+            assert!(parent.is_dir());
+            assert_eq!(parent.mode() & 0o077, 0, "mode {:o}", parent.mode() & 0o777);
+            assert!(root.is_dir());
+            // Reused by the next build of the same workspace.
+            create_staging_root_at(&root).unwrap();
+        }
+
+        #[test]
+        fn a_symlinked_parent_is_refused_not_followed() {
+            let tmp = tempfile::tempdir().unwrap();
+            let target = tmp.path().join("planted");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let parent = tmp.path().join("deacon-features-me");
+            std::os::unix::fs::symlink(&target, &parent).unwrap();
+            let reason = refusal(create_staging_root_at(&parent.join("abc123")).unwrap_err());
+            assert!(reason.contains("symbolic link"), "{reason}");
+            assert!(
+                !target.join("abc123").exists(),
+                "nothing may be staged through the planted link"
+            );
+        }
+
+        #[test]
+        fn a_parent_writable_by_others_is_refused() {
+            let tmp = tempfile::tempdir().unwrap();
+            let parent = tmp.path().join("deacon-features-me");
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o777)).unwrap();
+            let reason = refusal(create_staging_root_at(&parent.join("abc123")).unwrap_err());
+            assert!(reason.contains("writable by other users"), "{reason}");
+            assert!(!parent.join("abc123").exists());
+        }
+
+        #[test]
+        fn a_parent_that_is_a_file_is_refused() {
+            let tmp = tempfile::tempdir().unwrap();
+            let parent = tmp.path().join("deacon-features-me");
+            std::fs::write(&parent, "not a directory").unwrap();
+            let reason = refusal(create_staging_root_at(&parent.join("abc123")).unwrap_err());
+            assert!(reason.contains("not a directory"), "{reason}");
+        }
+
+        /// A parent another account pre-created is refused. Running as root the
+        /// test hands its own directory to `nobody`; otherwise it cannot, and
+        /// uses `/`, which root owns, as the foreign parent instead.
+        #[test]
+        fn a_parent_owned_by_another_user_is_refused() {
+            let tmp = tempfile::tempdir().unwrap();
+            let mine = tmp.path().join("deacon-features-me");
+            std::fs::create_dir(&mine).unwrap();
+            std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let parent = match std::os::unix::fs::chown(&mine, Some(65534), Some(65534)) {
+                Ok(()) => mine,
+                Err(_) => std::path::PathBuf::from("/"),
+            };
+            let root = parent.join("deacon-850-staging-test");
+            let reason = refusal(create_staging_root_at(&root).unwrap_err());
+            assert!(reason.contains("owned by uid"), "{reason}");
+            assert!(!root.exists());
+        }
     }
 }

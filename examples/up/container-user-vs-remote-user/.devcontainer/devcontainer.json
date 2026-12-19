@@ -1,6 +1,6 @@
 {
 	"name": "containerUser vs remoteUser",
-	"image": "mcr.microsoft.com/devcontainers/base:debian",
+	"image": "mcr.microsoft.com/devcontainers/base:2.2.7-debian13",
 	"workspaceFolder": "/workspace",
 	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
 	"containerUser": "root",

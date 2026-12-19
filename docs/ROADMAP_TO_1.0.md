@@ -3,7 +3,7 @@
 **Prepared:** 2026-05-25
 **Reconciled against the code:** 2026-10-27 (`main` at `8e3895c`). Items that have since landed are struck through or marked **done** in place; the rest of the body is the May 2026 analysis. For behavior-level status the authority is [`parity/SPEC_STATUS.md`](../parity/SPEC_STATUS.md), not this document.
 **Scope:** Consumer-side devcontainer CLI in Rust. Feature/template *authoring* remains permanently out of scope (per Constitution v1.13.0 §2).
-**Inputs:** Codebase audit, upstream `@devcontainers/cli` (HEAD ≈ v0.87.0, May 2026), `containers.dev` spec (HEAD `c95ffee`, May 2026), Rust ecosystem scan (May 2026).
+**Inputs:** Codebase audit, upstream `@devcontainers/cli` (HEAD ≈ v0.87.0, May 2026 — historical; the live oracle pin is `0.92.0` in `parity/oracle.json`), `containers.dev` spec (HEAD `c95ffee`, May 2026), Rust ecosystem scan (May 2026). This roadmap is design history, not release-gate evidence.
 
 ---
 
@@ -12,7 +12,7 @@
 Deacon is in much better shape than the issue tracker suggests. The **spec itself has had zero substantive changes since the Aug 2025 pin (`113500f4`)** — everything new is in the reference CLI's surface, the Rust ecosystem, or our own deferred work. The path to 1.0 is bounded and visible:
 
 - ~~**One real spec-parity bug** (issue #1: features installed in running container instead of during image build).~~ **Done**: issue #1 is closed, and Features install during the image build (see §3.E).
-- **CLI-surface gaps added upstream since our pin** that consumers will expect. Most have landed since (§3.B). Still open: BuildKit inline-cache hints and buildx platform envvars (syntax-directive injection landed with #732).
+- **CLI-surface gaps added upstream since our pin** that consumers will expect. Most have landed since (§3.B). Feature builds now pass `BUILDKIT_INLINE_CACHE=1` unless `--cache-to` is already `type=inline` (spec 020). Still open: buildx platform envvars when resolving the base image and user (callers still pass an empty map). Syntax-directive injection landed with #732.
 - ~~**Two unmaintained dependencies** (`serde_yaml`, `json5`) and one critical CVE we need to audit (`async-tar`/`tokio-tar` TARmageddon).~~ **Done**: the dependency graph has no YAML crate and no `json5`, and `jsonc-parser` parses `devcontainer.json` (see §4).
 - ~~**Two specced-but-not-implemented subcommands** (`set-up`, `upgrade`) the reference CLI exposes as consumer-side.~~ **Done**: both ship (`commands/set_up.rs`, `commands/upgrade.rs`) with parity scenarios (`parity/cases/set-up.json`, `parity/cases/upgrade.json`); see §3.A.
 - ~~**Distribution story missing**: no `CHANGELOG.md`, no release artifacts (`cargo-dist`), no security gates (`cargo-audit`/`cargo-deny`) in CI.~~ **Done**: `CHANGELOG.md` exists. The tag-triggered `release.yml` publishes 8 targets with SHA256s, SPDX SBOMs and build provenance, built with `cross` rather than `cargo-dist`. CI runs `cargo deny check`, which includes advisories.
@@ -28,13 +28,13 @@ Deacon is in much better shape than the issue tracker suggests. The **spec itsel
 | Command | Status | Notes |
 |---|---|---|
 | `up` | Implemented | Lockfile flags (`--no-lockfile`/`--frozen-lockfile`) have landed. Per-behavior status is in `parity/SPEC_STATUS.md`; the `up/GAP.md` this row used to cite no longer exists |
-| `build` | Implemented | Features install for Dockerfile, image-reference and Compose configs. The `devcontainer.metadata` label carries one entry per Feature plus the config pick (§3.B.2). Compose configs reject `--push`/`--output`/`--cache-to`/`--platform`. `feature_set_digest` is still a placeholder (`build/mod.rs:1630`) |
+| `build` | Implemented | Features install for Dockerfile, image-reference and Compose configs. The `devcontainer.metadata` label carries one entry per Feature plus the config pick (§3.B.2). Compose configs reject `--push`/`--output`/`--cache-to`/`--platform`. `feature_set_digest` is the SHA-256 of the authored features object, stored on build-cache metadata and folded into `config_hash` (spec 020). The reference build JSON has no such field. Feature builds stay uncached because the digest does not cover local feature file bytes |
 | `exec` | Implemented | Recent signal-exit and home-fallback fixes landed |
 | `down` | Implemented | Not in upstream CLI — Deacon-original |
 | `read-configuration` | Implemented | Container-based reading done (`--container-id`/`--id-label`; reads `devcontainer.metadata` off the container) |
 | `run-user-commands` | Implemented | Container selection is wired: `--container-id` / `--id-label`, with the configuration read from the container's `devcontainer.metadata` label when no `--config` is given |
 | `config substitute` | Implemented | Deacon-original utility surface. `substitute` is the only `config` subcommand, and there are no `config merge-*` subcommands: merging is done with the `--override-config` / `--merge-config` flags (#286) |
-| `templates apply` / `pull` | Implemented | `--omit-paths` missing |
+| `templates apply` / `pull` | Implemented | `--omit-paths` takes a JSON array in the reference shape (`[".github/*", "file.ts"]`) |
 | `outdated` | Implemented | Spec at "Phase 2"; works against feature lockfile concept |
 | `doctor` | Implemented | Not present in reference CLI — Deacon-original |
 | `set-up` | Implemented | Adopts an existing container (`--container-id`) as a dev container. 6 parity cases in `parity/cases/set-up.json`; rows under `set-up` in `SPEC_STATUS.md` |
@@ -61,7 +61,7 @@ As of 2026-10-27, 16 markers remain (19 before #777 removed the three `#270` not
 | ~~`read_configuration.rs:33`~~ | ~~Container-based config reading~~ — **done** (`--container-id`/`--id-label` + `devcontainer.metadata` read) |
 | ~~`read_configuration.rs:467,507`~~ | ~~Feature metadata caching; `metadata.init` field~~ — markers gone |
 | ~~`run_user_commands.rs:32,36,158`~~ | ~~Container selection wiring; collect lifecycle commands from extends/features~~ — **done**, markers gone |
-| `build/mod.rs:1630` | `feature_set_digest` placeholder. The Feature-integration TODO is gone, since Features now install in `build` |
+| `build/mod.rs` `feature_set_digest` | **done** (spec 020) — SHA-256 of the authored features object on cache metadata; the stale "features are not integrated" TODO is gone |
 | `core/src/lifecycle.rs:1199` | Timeout enforcement on lifecycle commands |
 | `core/src/compose.rs:451` | Feature-derived options in validation |
 
@@ -97,21 +97,21 @@ As of 2026-10-27, 16 markers remain (19 before #777 removed the three `#270` not
 | B.4 | ~~Default `--workspace-folder` to CWD when omitted~~ — **done** on every subcommand: `up` by issue #610 and `read-configuration` by issue #615, the last one out of step; `exec`, `build`, `down` and `run-user-commands` already did. On `read-configuration` the default applies only when no other selector is given — `--config` alone still anchors at the config file's directory and `--container-id`/`--id-label` alone still mean container-only mode | Medium — UX | v0.82.0, [PR #1104](https://github.com/devcontainers/cli/pull/1104) |
 | B.5 | ~~Windows drive-letter lowercase normalization for id-labels (parity with VS Code)~~ — **done** (`label_path`, #682) | Low — Windows-only | v0.86.0 |
 | B.6 | ~~Skip injecting `# syntax=docker/dockerfile:1.4` when Docker Engine ≥ 23.0.0; hidden `--omit-syntax-directive` flag~~ — **done** by issue #732: the reference's four-way prefix rule is ported, including the injection itself on engines older than 23.0.0 and the hidden flag on `up` and `build` | Low | v0.80.3, [PR #1118](https://github.com/devcontainers/cli/pull/1118) |
-| B.7 | `BUILDKIT_INLINE_CACHE=1` on Feature build path for cache reuse | Low — perf | v0.83.0, [PR #1135](https://github.com/devcontainers/cli/pull/1135) |
-| B.8 | Buildx platform envvars inlined when resolving base image/user. Still open: `dockerfile_utils` accepts them, but no caller supplies them yet | Low | v0.85.0, [PR #1169](https://github.com/devcontainers/cli/pull/1169) |
+| B.7 | ~~`BUILDKIT_INLINE_CACHE=1` on Feature build path for cache reuse~~ — **done** (spec 020): `DockerfileGenerator::generate_build_args` adds the build-arg unless `--cache-to` matches `type=inline`, which is the reference's `isBuildxCacheToInline` | Low — perf | v0.83.0, [PR #1135](https://github.com/devcontainers/cli/pull/1135) |
+| B.8 | Buildx platform envvars inlined when resolving base image/user. Still open: `dockerfile_utils` accepts `global_buildx_args`, but `base_image` / `user_statement` still pass an empty map. The reference fills it from the daemon's build and target platform (`imageMetadata.ts`), not from `std::env::consts` | Low | v0.85.0, [PR #1169](https://github.com/devcontainers/cli/pull/1169) |
 
 ### C. Long-standing reference flags worth a parity audit
-As of 2026-10-27, `--help` lists every flag below except `--omit-paths`:
+As of spec 020, `--help` lists every flag below, including `--omit-paths`:
 - ~~`--container-session-data-folder` (distinct from `--container-data-folder`; specifically for userEnvProbe caching)~~ — accepted (global flag).
 - ~~`--stop-for-personalization` on `run-user-commands`~~ — accepted; `SPEC_STATUS.md` records it as matching the reference.
-- `--omit-paths` on `templates apply` ([PR #868](https://github.com/devcontainers/cli/pull/868), 2024-08) — **still missing**.
+- `--omit-paths` on `templates apply` ([PR #868](https://github.com/devcontainers/cli/pull/868), 2024-08) — **done** (spec 020). JSON array; a trailing `/*` omits a directory prefix.
 - ~~`--secrets-file` (JSON of lifecycle-only secrets, never persisted to metadata) and `--omit-config-remote-env-from-metadata` (hidden)~~ — both accepted: `--secrets-file` globally, the other on `up`.
 - ~~`--workspace-mount-consistency {consistent|cached|delegated}` (macOS bind-mount perf)~~ — accepted on `up`.
 - ~~`--gpu-availability {all|detect|none}` — Deacon has a flag; verify default is `detect` to match~~ — verified: the default is `detect`.
 - ~~`--update-remote-user-uid-default {never|on|off}` and `--default-user-env-probe {none|loginInteractiveShell|interactiveShell|loginShell}`~~ — both accepted; `--default-user-env-probe` defaults to `loginInteractiveShell`.
 
 ### D. Podman parity
-**Decided: supported.** A required CI lane (`ci.yml`) runs the integration suite against rootless Podman, and deacon handles the items below behind `CliRuntime::is_podman()`. The remaining gaps are GPU passthrough and an unverified Windows + Podman combination (#239), tracked on #30; see the README's Known limitations. The May 2026 analysis follows.
+**Allowed-now: Unverified.** Linux rootless Podman is an intended primary runtime in [docs/readiness/SUPPORT_TIERS.md](readiness/SUPPORT_TIERS.md). A required CI lane (`ci.yml`) runs the integration suite against it with a cargo-built binary, and deacon handles the items below behind `CliRuntime::is_podman()`. That lane is not a packaged-binary qualification, so this file does not call Podman supported. GPU passthrough is unsupported. Windows + Podman is preview. The May 2026 analysis follows.
 
 The constitution listed Podman as "in development." Upstream made Podman a first-class peer over the last year:
 - `label=disable` SELinux mount option instead of `:z` for rootless ([PR #1045](https://github.com/devcontainers/cli/pull/1045), v0.80.0).
@@ -119,7 +119,7 @@ The constitution listed Podman as "in development." Upstream made Podman a first
 - Omit `--userns=keep-id` for root user.
 - Rootless Docker support landed 2026-03.
 
-Decide for 1.0: **Either** ship Podman as supported (and own the parity items above) **or** mark it explicitly experimental in `--help` and docs. The current "in development" middle ground is the worst of both.
+The 1.0 wording is the Allowed-now column in `SUPPORT_TIERS.md`, not a separate "supported" decision here.
 
 ### E. Open bug already filed
 **Closed.** Issue #1 is resolved: Features install during the image build for Dockerfile, image-reference and Compose configurations, on both `up` and `build`. The original note follows.
@@ -178,12 +178,14 @@ Constitution principle 9 mandates "Executable & Self-Verifying Examples" (every 
 
 Per-canary run status is in `examples/CANARY_STATUS.md`.
 
-**Action:** Either complete each example or delete the directory. Half-finished example dirs in `examples/` violate "no half-finished implementations" (system instructions).
+**Progress (2026-12-14, spec 024):** the same 24 directories were dispositioned in `docs/readiness/EXAMPLE_INVENTORY.md`. Consumer demos gained `exec.sh`. The configuration, container-lifecycle, `features/parallel-install-demo`, `features/cache-reuse-hint` and `registry/authentication` fixtures were deleted. The two template directories carry no `exec.sh` of their own (it would be copied into users' projects); `template-management/templates-apply` covers them. This roadmap is not the gate; `docs/readiness/LEDGER.md` task 27 is.
+
+**Action:** Complete each example or delete the directory. Half-finished example dirs must not be kept without `exec.sh`.
 
 ### Missing release artifacts
 All four have been addressed since May 2026:
 - ~~**No `CHANGELOG.md`**~~ — `CHANGELOG.md` exists (keepachangelog layout, `[Unreleased]` section).
-- ~~**No release notes**~~ — tagged GitHub releases exist (`v0.2.0` through `v0.4.0`), published by `release.yml`.
+- ~~**No release notes**~~ — tagged GitHub releases exist (stable `v0.2.0` through `v0.5.0`, the Latest; `v0.5.0` published 2026-11-28), published by `release.yml`.
 - ~~**No `SECURITY.md`**~~ — `SECURITY.md` exists at the repository root.
 - ~~**No `CONTRIBUTING.md`** at top level~~ — `CONTRIBUTING.md` exists at the repository root.
 
@@ -224,14 +226,14 @@ implementation (`@devcontainers/cli`).
 10. ~~**Add `cargo-audit` + `cargo-deny` to CI**.~~ **Done**: `cargo deny check` in `ci.yml`.
 11. ~~**Resolve `run-user-commands` container-selection wiring** (`run_user_commands.rs:32,36`).~~ **Done**: `--container-id` / `--id-label`, with the configuration read from the container's metadata label.
 12. ~~**Resolve `read-configuration` from-running-container path**.~~ **Done** — `read-configuration` accepts `--container-id`/`--id-label`, resolves the container, and reads the `devcontainer.metadata` label (`getImageMetadataFromContainer` parity).
-13. ~~**Pick a Podman story**: either ship supported (own the items in §3.D) or explicitly mark experimental in help text + docs.~~ **Done**: supported, with a required CI lane (§3.D). Follow-ups are on #30.
+13. ~~**Pick a Podman story**: either ship supported (own the items in §3.D) or explicitly mark experimental in help text + docs.~~ **Done as a tier, not a support claim**: intended primary, Allowed-now Unverified (§3.D, `SUPPORT_TIERS.md`). Follow-ups are on #30.
 14. ~~**Add `CHANGELOG.md`** and start filling it (1.0.0-rc.1, 1.0.0-rc.2, … entries).~~ **Done**: `CHANGELOG.md` exists.
 
 ### Tier 2 — Strongly recommended
 
 15. ~~CLI parity §B.3–B.5: `--mount-git-worktree-common-dir`, default `--workspace-folder = CWD` (issues #610 and #615), Windows drive-letter normalization.~~ **Done** (#664, #610/#615, #682).
 16. ~~`--container-session-data-folder` flag (parity with reference probe-cache plumbing).~~ **Done**: global flag.
-17. `--omit-paths` on `templates apply`. **Still open.**
+17. ~~`--omit-paths` on `templates apply`.~~ **Done** (spec 020).
 18. ~~`--stop-for-personalization` on `run-user-commands`.~~ **Done**.
 19. ~~Adopt `cargo-dist` for release artifacts (Linux x86_64/aarch64 musl, macOS arm64/x86_64, Windows x86_64); switch cross-compile to `cargo-zigbuild`.~~ **Superseded**: `release.yml` builds 8 targets (Linux gnu/musl × x86_64/aarch64, macOS × 2, Windows × 2) with `cross` for the musl targets, and publishes SHA256s, SBOMs and provenance.
 20. ~~Add snapshot tests (`insta`) for JSON output contracts (tech-debt issue #3).~~ **Declined**: #3 was closed as not planned.
@@ -242,7 +244,7 @@ implementation (`@devcontainers/cli`).
 
 ### Tier 3 — Nice-to-have for 1.0; otherwise post-1.0
 
-25. CLI parity §B.7–B.8 (BuildKit cache hints, buildx platform envvars). **Still open** (B.6 done by #732).
+25. CLI parity §B.7–B.8. **B.7 done** (spec 020): feature `buildx` builds pass `--build-arg BUILDKIT_INLINE_CACHE=1` unless `--cache-to` is `type=inline`. **B.8 still open** (platform envvars; see the B.8 row). B.6 done by #732.
 26. ~~`--secrets-file` and `--omit-config-remote-env-from-metadata`.~~ **Done**: both accepted.
 27. ~~`--workspace-mount-consistency` on macOS.~~ **Done**: accepted on `up`.
 28. Lifecycle command timeout enforcement (`core/src/lifecycle.rs:1199`). **Still open.**
@@ -272,14 +274,14 @@ If the punchlist sequences well, a possible cadence:
 | **`1.1.0`** | Tier 3 items 25–30 |
 | **`1.2.0`** | Edition 2024, `oci-client`, `bollard` evaluation |
 
-*Status 2026-10-27:* releases so far are `0.x` (latest tag `v0.4.0`; the crate version on `main` is `0.5.0`), not the `1.0.0-rc.N` train above. Tier 1 is complete. In Tier 2, items 17 (`--omit-paths`), 21 (partly) and 22 remain open.
+*Status 2026-12-14:* releases so far are `0.x` (latest tag `v0.5.0`; the crate version on `main` is `0.6.0`, pending the `v0.6.0` tag), not the `1.0.0-rc.N` train above. Tier 1 is complete. In Tier 2, item 17 (`--omit-paths`) is done; items 21 (partly) and 22 remain open.
 
 ---
 
 ## 8. Risks & Open Questions
 
 - **Lockfile semantics** (Tier 1 #4): the upstream graduation in v0.87.0 changed default behavior — existing Deacon users may be surprised by automatic `.devcontainer-lock.json` writes. Consider a one-time deprecation notice or opt-in flag for the 1.0-rc cycle.
-- **Podman commitment** (*resolved: supported*, §3.D): if we ship 1.0 with Podman marked supported, we own the bug surface (rootless, `userns`, SELinux). If we mark experimental, we leave a chunk of the dev-on-Linux market underserved. This is a product call, not an engineering one.
+- **Podman commitment** (Allowed-now Unverified; intended tier is primary, §3.D and `SUPPORT_TIERS.md`): a future qualifying pass would own the rootless, `userns`, and SELinux surface. Calling the combination supported before that pass contradicts the matrix.
 - **`doctor` subcommand**: not in upstream CLI. We should decide whether this is a stable contract in 1.0 or whether we mark it `--unstable`. If stable, document its contract in the CLI `--help` and README (it is a deacon-specific extension, so the official spec doesn't cover it).
 - **`down` subcommand**: same — Deacon-original, no upstream contract to follow. Document the schema clearly so it's stable.
 - ~~**Issue #1 root cause**~~ (*resolved*: issue #1 closed): needs investigation before we can scope a fix. May touch `up/compose` install-into-build-shape work (already merged for compose; verify Dockerfile path).
@@ -289,7 +291,7 @@ If the punchlist sequences well, a possible cadence:
 ## Appendix A — Sources
 
 - Reference CLI: `devcontainers/cli` HEAD ≈ v0.87.0 (May 2026). Subcommand surface in `src/spec-node/devContainersSpecCLI.ts`.
-- Spec pin at the time: `devcontainers/spec@113500f4` (Aug 2025). Current HEAD `c95ffee` (May 2026) — doc-only deltas. The pin has since moved to `c95ffeed` (§2), and the pinned reference oracle is `@devcontainers/cli` 0.89.0 (`parity/oracle.json`).
+- Spec pin at the time: `devcontainers/spec@113500f4` (Aug 2025). Current HEAD `c95ffee` (May 2026) — doc-only deltas. The pin has since moved to `c95ffeed` (§2), and the pinned reference oracle is `@devcontainers/cli` 0.92.0 (`parity/oracle.json`).
 - Reconciliation (2026-10-27): `deacon --help` and per-subcommand `--help`, `parity/SPEC_STATUS.md`, `parity/cases/*.json`, `Cargo.toml` / `Cargo.lock`, `.github/workflows/{ci,release}.yml`, `deny.toml`, `examples/`, and the GitHub issue states cited above.
 - Rust ecosystem scan (May 2026): see embedded references for `serde_yaml` deprecation, RUSTSEC-2025-0120 (`json5`), CVE-2025-62518 (TARmageddon), Rust 2024 edition (1.85), `cargo-dist` v0.31, `cargo-zigbuild`, `oci-client`, `bollard`, `tokio` LTS lines.
 - Local audit: `crates/deacon/src/commands/*`, `crates/core/src/*`, `.github/`, `examples/`.

@@ -1,0 +1,121 @@
+[01:44:22] try-rust: ref rc rc=0 (0s)
+[01:44:22] try-rust: deacon rc rc=0 (0s)
+[01:44:48] try-rust: deacon up rc=0 (26s)
+[01:44:49] try-rust: deacon exec rc=0 (1s)
+[01:44:49] try-rust: deacon exec_env rc=0 (0s)
+[01:44:49] try-rust: deacon down rc=0 (0s)
+[01:45:01] try-rust: ref up rc=0 (12s)
+[01:45:02] try-rust: ref exec rc=0 (1s)
+[01:45:02] try-rust: ref exec_env rc=0 (0s)
+[01:45:04] try-rust: deacon_warm up rc=0 (2s)
+[01:45:04] try-rust: deacon_warm exec rc=0 (0s)
+[01:45:04] try-rust: deacon_warm down rc=0 (0s)
+[01:45:04] try-rust: done
+ref    rc       exit=0
+ref    up       exit=0
+ref    exec     exit=0
+ref    exec_env exit=0
+deacon rc       exit=0
+deacon up       exit=0
+deacon exec     exit=0
+deacon exec_env exit=0
+deacon down     exit=0
+deacon_warm up       exit=0
+deacon_warm exec     exit=0
+deacon_warm down     exit=0
+deacon_warm whoami: vscode
+== read-configuration: IDENTICAL
+== up result: 3 diff(s)
+   .containerId
+      ref:    "d83dc56ea5ceb2a5c0eea9cb8625fd5c297e7b8c8376e6c253847901d3e29724"
+      deacon: "2f58cbb8a6e154b79fdbc7a6f4ccc54c721c650c59a191f71dc866e49b30d544"
+   .remoteUser
+      ref:    "vscode"
+      deacon: "root"
+   .ociAuthDiagnostics
+      ref:    {"authLookupWouldBeBlocked": false, "authLookupBlockedKinds": [], "authLookupBlockedReasons": [], "registryRedirectWouldPreventCredentialForwarding": false, "authServerRedirect": false}
+      deacon: "<absent>"
+== exec stdout: DIFFERENT
+   ref:
+      vscode
+      1000
+      /workspaces/try-rust
+      cargo 1.100.0 (3acc79c0c 2026-11-05)
+
+   deacon:
+      root
+      0
+      /workspaces/try-rust
+      cargo 1.100.0 (3acc79c0c 2026-11-05)
+
+== exec env: 9 diff(s)
+   .HOME
+      ref:    "/home/vscode"
+      deacon: "/root"
+   .PATH
+      ref:    "/usr/local/cargo/bin:/usr/local/cargo/bin:/usr/local/cargo/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/vscode/.local/bin"
+      deacon: "/usr/local/cargo/bin:/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.local/bin"
+   .PROMPT_DIRTRIM
+      ref:    "4"
+      deacon: "<absent>"
+   .USER
+      ref:    "vscode"
+      deacon: "root"
+   .LESS
+      ref:    "<absent>"
+      deacon: "-R"
+   .LOGNAME
+      ref:    "<absent>"
+      deacon: "root"
+   .LSCOLORS
+      ref:    "<absent>"
+      deacon: "Gxfxcxdxbxegedabagacad"
+   .PAGER
+      ref:    "<absent>"
+      deacon: "less"
+   .ZSH
+      ref:    "<absent>"
+      deacon: "/root/.oh-my-zsh"
+== container inspect (subset): 10 diff(s)
+   .Cmd
+      ref:    ["-c", "echo Container started\ntrap \"exit 0\" 15\n\nexec \"$@\"\nwhile sleep 1 & wait $!; do :; done", "-"]
+      deacon: ["-c", "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; trap \"exit 0\" TERM INT; (sleep infinity || tail -f /dev/null) & wait $!"]
+   .Labels(non-metadata).devcontainer.configHash
+      ref:    "<absent>"
+      deacon: "60433ab2"
+   .Labels(non-metadata).devcontainer.config_name
+      ref:    "<absent>"
+      deacon: "Rust"
+   .Labels(non-metadata).devcontainer.name
+      ref:    "<absent>"
+      deacon: "Rust"
+   .Labels(non-metadata).devcontainer.source
+      ref:    "<absent>"
+      deacon: "deacon"
+   .Labels(non-metadata).devcontainer.workspaceHash
+      ref:    "<absent>"
+      deacon: "a50c19a0"
+   .metadata
+      ref:    [{"id": "ghcr.io/devcontainers/features/common-utils:2"}, {"id": "ghcr.io/devcontainers/features/git:1", "customizations": {"vscode": {"settings": {"github.copilot.chat.codeGeneration.instructions": [{"text": "This dev container includes an up-to-date version of Git, built from source as needed, pre
+      deacon: [{"customizations": {"vscode": {"settings": {}, "extensions": ["streetsidesoftware.code-spell-checker"]}}}]
+   .CapAdd
+      ref:    ["CAP_SYS_PTRACE"]
+      deacon: null
+   .SecurityOpt
+      ref:    ["seccomp=unconfined"]
+      deacon: null
+   .ImageName
+      ref:    "vsc-try-rust-9787fc1baf0d0e4fb5265181c54754704eb8714bc96850c318c90882585a6e69-uid"
+      deacon: "mcr.microsoft.com/devcontainers/rust:2-1-trixie"
+removed vsc-try-rust-9787fc1baf0d0e4fb5265181c54754704eb8714bc96850c318c90882585a6e69-uid:latest
+removed mcr.microsoft.com/devcontainers/rust:2-1-trixie
+--- remaining since baseline:
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 mirror.gcr.io/library/postgres:18-alpine
+sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58 postgres:18-alpine
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mariadb:10.4
+sha256:22edfe1c78349f8cae88bbb5c2873b7e6c515be767c91c691308ce57445806f3 mirror.gcr.io/library/mariadb:10.4
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e mirror.gcr.io/library/postgres:latest
+sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e postgres:latest
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e mirror.gcr.io/library/node:26-alpine
+sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e node:26-alpine
+/dev/vda        252G   41G   29G  59% /

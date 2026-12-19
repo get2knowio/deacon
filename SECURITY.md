@@ -6,7 +6,20 @@
 |---------|-----------|
 | `main`  | ✅ (active development) |
 | `1.0.x` | ✅ (once cut) |
-| `< 1.0` | ❌ |
+| Latest published `0.x` release (until `1.0.0`) | ✅ urgent security fixes only (patch release on the same minor line) |
+| Older, non-Latest `0.x` releases | ❌ upgrade to the Latest release |
+| Any `0.x` after `1.0.0` is published | ❌ upgrade to a supported `1.0.x` (or later) line |
+
+"Latest" `0.x` means the newest non-prerelease GitHub Release whose tag is in
+the `0.x` line (see <https://github.com/get2knowio/deacon/releases>), **while
+no `1.0.0` (or later) release exists**. This table is which *releases* receive
+security fixes. It is not a platform support claim. OS and runtime tiers are
+[docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md); no
+combination there is Primary on current evidence. A `0.x` release stops receiving
+security fixes when either (a) a newer `0.x` release is published, or (b) the
+first stable `1.0.0` is published — whichever comes first. Pre-1.0 is not a
+long-term support line; after `1.0.0`, security response moves to the `1.0.x`
+row (and later major lines as they are cut).
 
 ## Reporting a vulnerability
 
@@ -59,29 +72,63 @@ The following are **out of scope**:
 
 ## Workspace-trust model (host-side lifecycle hooks)
 
-`initializeCommand` (and any other host-side hook that runs unsandboxed
-shell on the developer's machine, e.g. a workspace-sourced dotfiles
-install command) is gated by a workspace-trust check. The threat the
-gate addresses: `git clone <hostile-repo> && deacon up` would otherwise
-execute arbitrary shell from `devcontainer.json` on the host before any
-container sandboxing.
+`initializeCommand` — host-side shell that runs on the developer's machine
+before any container sandboxing — is gated by a workspace-trust check.
+Dotfiles installation runs **inside the container** (`docker exec`); it is
+not a host-shell trust vector on the shipped CLI. The threat the gate
+addresses: `git clone <hostile-repo> && deacon up` would otherwise execute
+arbitrary shell from `devcontainer.json` on the host before any container
+sandboxing.
+
+**Consent is not a sandbox.** Trusting a workspace authorizes that host
+hook only. A trusted `devcontainer.json` may still request privileged
+runtime settings (`privileged`, `capAdd`, `securityOpt`), bind mounts, and
+third-party Features whose `install.sh` runs with the privileges of the
+container. Those are the developer's responsibility once the workspace is
+trusted. The gate is not isolation against a hostile repository.
 
 **Policy resolution** (see `crates/core/src/trust.rs`):
 
-- `--trust-workspace` — one-shot trust for the current invocation.
+- `--trust-workspace` — one-shot trust for the current invocation. This
+  flag wins over `DEACON_NO_PROMPT`.
 - `--trust-workspace-persist` — one-shot trust plus appends the
   canonicalized workspace path to
-  `{user_data_folder}/trusted_workspaces.json` so future invocations
-  pass the gate without a flag.
-- `DEACON_NO_PROMPT=1` — switches the default from "allowlist-then-fail"
-  to a hard `Deny`. Set this in CI so untrusted workspaces fail loudly
-  instead of silently looking like a normal run failure.
+  `{user_data_folder}/trusted_workspaces.json` (default
+  `~/.deacon/trusted_workspaces.json`) so future invocations pass the gate
+  without a flag. Also wins over `DEACON_NO_PROMPT`.
+- `deacon trust list` — print each persisted canonical path and
+  last-trusted timestamp. Does not run host hooks.
+- `deacon trust revoke <path>` — remove the canonicalized workspace from
+  the store. A missing path or a corrupt store is a non-zero exit and does
+  not rewrite a corrupt file into an allow-all.
+- `deacon trust check [path]` — report whether the current policy would
+  allow host hooks. No mutation.
+- `DEACON_NO_PROMPT=1` — env-only (no flag). Switches the default from
+  "allowlist-then-fail" to a hard `Deny` unless a trust flag is also set.
+  `doctor` reports whether the variable is set. Set this in CI so untrusted
+  workspaces fail loudly.
 - Default (no flag, no env) — consult the persisted allowlist; if the
   current canonical workspace path is present, allow; otherwise refuse.
 
-The trust file is written atomically (write-temp-then-rename) so a
-mid-write crash leaves either the previous file or the new file on
-disk, never a partial one.
+An `initializeCommand` that comes from an owner-authored profile fragment
+inside the user-data folder (FR-020a) is not workspace content. That hook
+bypasses the gate, including under `DEACON_NO_PROMPT`. Workspace config,
+`--override-config`, and CLI `--merge-config` stay gated.
+
+The trust file is written under an advisory file lock. The writer loads the
+store, mutates it in memory, and writes a unique temp file in the same
+directory. On Unix, `rename` replaces the existing file in one step, so a
+crash leaves either the previous file or the new file. On Windows, `rename`
+cannot replace an existing file. The writer moves the current file to a
+unique `.bak` sibling, renames the temp into place, then deletes the `.bak`.
+If that publish rename fails, the `.bak` is moved back, so the previous
+store stays readable. A crash in the short window after the aside and before
+the publish rename leaves the previous bytes in the `.bak` sibling and no
+file at the store path; readers fail closed rather than seeing a partial
+file. The previous file is not deleted before the new one is published.
+Concurrent persist and revoke writers do not share a temp path. A corrupt
+store fails closed (deny); it is never treated as allow-all. `doctor`
+reports the store path and entry count and does not add trust.
 
 This trust check is **deacon-specific**: the upstream
 [containers.dev spec](https://containers.dev) does not mandate it.
@@ -167,9 +214,11 @@ sources above; adding a workspace-sourced input there is a security regression
 and must be rejected in review.
 
 **Degraded paths never silent.** Unsupported distro / non-root → warn + the
-six CA env vars still point at the written bundle (env-var-only). Unreadable or
-non-PEM explicit bundle → fail fast naming the path. Zero corporate certs
-discovered → log and proceed without injection.
+six CA env vars still point at the written bundle (env-var-only). A non-absolute
+explicit bundle path is rejected before the read. Unreadable or non-PEM
+explicit bundle → fail fast naming the path. Zero corporate certs discovered →
+log and proceed without injection. TLS verification is not weakened to make a
+corporate or private registry succeed.
 
 **User-authored Dockerfiles are not rewritten.** deacon never edits a
 user-authored `Dockerfile`. If your own Dockerfile needs the CA at build time,
@@ -183,8 +232,55 @@ RUN --mount=type=bind,from=corp_ca,target=/tmp/corp \
     && update-ca-certificates
 ```
 
-The settings file is **read-only** in this release; a `deacon settings get/set`
-command to manage it is tracked in issue #198.
+`deacon settings get|set|list|reset` writes `{user_data_folder}/settings.json`
+only (advisory lock, temp file, `rename`). It does not read or write the
+workspace. Unknown keys and relative `hostCa` / `mergeConfig` paths are
+rejected. Nested `profiles.*` editing is not on this CLI; `list` shows
+profiles and unknown keys are preserved on read-modify-write. `settings reset
+--all` requires `--yes` and is the only path that replaces a corrupt file.
+
+`deacon clean` deletes only paths it has classified as deacon-owned: the
+user-data `cache/` directory, dead forwarder registry rows and
+`forward_daemon_*.pid` markers, and lifecycle markers for an explicit
+`--workspace-folder`. It does not remove containers, images, volumes,
+`settings.json`, or `trusted_workspaces.json`. A cache directory that is a
+symlink pointing outside the user-data folder is refused. A forwarder whose
+pid is still alive (including a pid reused by an unrelated process) is left
+in place.
+
+## Release artifacts and platform trust
+
+Published Deacon binaries are **not** Apple-notarized and **not** Windows
+Authenticode-signed. The project does not remove the macOS quarantine
+attribute, and the PowerShell installer does not clear Mark-of-the-Web.
+Gatekeeper and SmartScreen may warn. That warning is the platform behaving
+as designed.
+
+Verify a download before you run it:
+
+1. Check the archive against `SHA256SUMS` from the same GitHub release
+   (`sha256sum -c SHA256SUMS`, or `Get-FileHash` on Windows). The installers
+   do this themselves and exit non-zero if `sha256sum` / `shasum` /
+   `Get-FileHash` is missing or the digest does not match. They will not
+   install an unverified binary.
+2. Optionally confirm GitHub's build attestation for this repository:
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml
+   ```
+
+   The installers run that check when `gh` is on `PATH`. Set
+   `DEACON_REQUIRE_ATTESTATION=true` to make a failed or skipped check fatal.
+   `DEACON_SKIP_ATTESTATION=true` skips only the optional check; it never
+   skips the checksum. `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
+
+The macOS release job may run `codesign --sign -` after stripping. That is an
+ad-hoc signature so arm64 macOS will execute the file. It is not a Developer
+ID and it is not notarization.
+
+Developer ID notarization and Windows Authenticode need owner-held
+certificates and CI secrets. They are not configured. See
+`specs/021-release-integrity/contracts/signing-decision.md`.
 
 ## Security-relevant CI gates
 

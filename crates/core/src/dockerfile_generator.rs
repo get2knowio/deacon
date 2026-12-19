@@ -761,6 +761,16 @@ impl DockerfileGenerator {
             }
         }
 
+        // BuildKit feature builds request an inline cache layer. The classic
+        // builder never reaches this function, so it does not get the arg.
+        // An authored `BUILDKIT_INLINE_CACHE` is not forwarded here; the
+        // Dockerfile and Compose builders push this default before the user's
+        // own `--build-arg`s so the authored value wins.
+        push_inline_cache_build_arg(
+            &mut args,
+            build_options.and_then(|opts| opts.cache_to.as_deref()),
+        );
+
         // Build-time host-CA build context (016): provides the bundle + install
         // script the generated RUN step mounts. Only present when injection is on.
         if let Some(ref ca_dir) = self.config.host_ca_build_context {
@@ -803,6 +813,74 @@ impl DockerfileGenerator {
 
         args
     }
+}
+
+/// The reference's `isBuildxCacheToInline`: `/type\s*=\s*inline/i`.
+pub(crate) fn cache_to_is_inline(cache_to: Option<&str>) -> bool {
+    let Some(cache_to) = cache_to else {
+        return false;
+    };
+    let lower = cache_to.to_ascii_lowercase();
+    lower.match_indices("type").any(|(idx, _)| {
+        let rest = lower[idx + "type".len()..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            return false;
+        };
+        rest.trim_start().starts_with("inline")
+    })
+}
+
+/// Pull `--cache-to` values out of a docker argv fragment such as `build.options`.
+///
+/// Accepts both the split form (`--cache-to`, `type=inline`) and the joined
+/// form (`--cache-to=type=inline`). Other flags are ignored.
+pub fn cache_to_values_from_argv(argv: &[String]) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if let Some(rest) = arg.strip_prefix("--cache-to=") {
+            out.push(rest);
+            i += 1;
+        } else if arg == "--cache-to" {
+            if let Some(value) = argv.get(i + 1) {
+                out.push(value.as_str());
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Append `--build-arg BUILDKIT_INLINE_CACHE=1` unless any `--cache-to` is
+/// `type=inline`.
+///
+/// The reference adds that build-arg on every BuildKit invocation that builds
+/// a dev container (`containerFeatures.ts` `extendImage`, `singleContainer.ts`
+/// `buildAndExtendImage`, and `dockerCompose.ts` when `buildKitVersion` is
+/// set) and skips it when `isBuildxCacheToInline` matches, because BuildKit
+/// rejects the combination. Callers on the classic `docker build` branch must
+/// not call this. Callers that also forward the user's `--build-arg`s must
+/// call this first: Docker keeps the last value for a repeated build-arg.
+/// Callers that forward authored `build.options` must include those
+/// `--cache-to` values in `cache_to` as well — BuildKit v0.24+ rejects a
+/// duplicate inline export.
+pub fn push_inline_cache_build_arg<'a>(
+    args: &mut Vec<String>,
+    cache_to: impl IntoIterator<Item = &'a str>,
+) {
+    if cache_to
+        .into_iter()
+        .any(|value| cache_to_is_inline(Some(value)))
+    {
+        return;
+    }
+    args.push("--build-arg".to_string());
+    args.push("BUILDKIT_INLINE_CACHE=1".to_string());
 }
 
 #[cfg(test)]
@@ -1541,6 +1619,88 @@ mod tests {
         // No cache arguments when build_options is None
         assert!(!args.contains(&"--cache-from".to_string()));
         assert!(!args.contains(&"--cache-to".to_string()));
+        // The reference still requests an inline cache layer when nothing else
+        // exported one.
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--build-arg", "BUILDKIT_INLINE_CACHE=1"])
+        );
+    }
+
+    #[test]
+    fn inline_cache_build_arg_is_omitted_when_cache_to_is_inline() {
+        let config = DockerfileConfig {
+            base_image: "ubuntu:22.04".to_string(),
+            target_stage: "dev_containers_target_stage".to_string(),
+            features_source_dir: "/tmp/features".to_string(),
+            ..Default::default()
+        };
+        let inline = BuildOptions {
+            cache_to: Some("type=inline".to_string()),
+            ..Default::default()
+        };
+        let generator = DockerfileGenerator::new(config);
+        let args = generator.generate_build_args(
+            Path::new("/tmp/Dockerfile.extended"),
+            "test:latest",
+            Some(&inline),
+            &[],
+        );
+        assert!(args.windows(2).any(|w| w == ["--cache-to", "type=inline"]));
+        assert!(
+            !args
+                .windows(2)
+                .any(|w| w == ["--build-arg", "BUILDKIT_INLINE_CACHE=1"])
+        );
+
+        assert!(cache_to_is_inline(Some("type = INLINE")));
+        assert!(cache_to_is_inline(Some(
+            "mode=max,type=inline,compression=zstd"
+        )));
+        assert!(!cache_to_is_inline(Some("type=registry,ref=example")));
+        assert!(!cache_to_is_inline(Some("inline")));
+        assert!(!cache_to_is_inline(None));
+
+        // `build.options` may carry `--cache-to` in either argv shape.
+        let split = vec![
+            "--label".to_string(),
+            "x=y".to_string(),
+            "--cache-to".to_string(),
+            "type=inline".to_string(),
+        ];
+        assert_eq!(cache_to_values_from_argv(&split), vec!["type=inline"]);
+        let joined = vec!["--cache-to=type=inline".to_string()];
+        assert_eq!(cache_to_values_from_argv(&joined), vec!["type=inline"]);
+        let mut from_options = Vec::new();
+        push_inline_cache_build_arg(&mut from_options, cache_to_values_from_argv(&split));
+        assert!(
+            from_options.is_empty(),
+            "an inline export in build.options must suppress the default: {from_options:?}"
+        );
+        let mut from_joined = Vec::new();
+        push_inline_cache_build_arg(&mut from_joined, cache_to_values_from_argv(&joined));
+        assert!(from_joined.is_empty());
+
+        // Any one inline export suppresses the arg, including a later
+        // `--cache-to`. A registry export does not.
+        let mut suppressed = Vec::new();
+        push_inline_cache_build_arg(
+            &mut suppressed,
+            ["type=registry,ref=example", "mode=max,type=inline"],
+        );
+        assert!(
+            suppressed.is_empty(),
+            "an inline export among several cache-to values must suppress the arg: {suppressed:?}"
+        );
+        let mut kept = Vec::new();
+        push_inline_cache_build_arg(&mut kept, ["type=registry,ref=example"]);
+        assert_eq!(
+            kept,
+            [
+                "--build-arg".to_string(),
+                "BUILDKIT_INLINE_CACHE=1".to_string()
+            ]
+        );
     }
 
     #[test]

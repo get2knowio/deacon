@@ -40,6 +40,7 @@ Before running these examples:
 1. The Deacon CLI tool is installed and available in your PATH
 2. The `template-with-options` template exists in the repository (we'll reference it)
 3. No Docker or internet connection required - this is purely local file operations
+4. `exec.sh` in this directory is the canary for these examples and for `../minimal-template`. The template directories hold no canary of their own, so applying them copies only template content (everything except `devcontainer-template.json`).
 
 ## Example 1: Basic Template Application
 
@@ -169,23 +170,24 @@ Preview template application without making changes:
 ```sh
 cd examples/template-management/templates-apply
 
-# Dry run to see what would happen
+# The output directory must already exist. A missing path is an error,
+# including with --dry-run.
+mkdir -p /tmp/test-project-3
 deacon templates apply ../template-with-options \
   --output /tmp/test-project-3 \
   --option customName=preview-only \
   --dry-run
 
-# Verify directory was NOT created
-ls /tmp/test-project-3 2>&1
+# The directory stays empty.
+find /tmp/test-project-3 -type f
 ```
 
 ### Expected Behavior
 
 In dry-run mode:
-1. No files are created or modified
-2. Shows what operations would be performed
-3. Reports with "DRY RUN: Would process X files"
-4. Output directory is not created
+1. No files are created or modified inside the output directory
+2. A missing output directory is an error (`Invalid workspace path`), not an implicit mkdir
+3. The canary (`exec.sh`) asserts the directory stays empty. It does not assert log wording
 
 Example output:
 ```
@@ -205,21 +207,15 @@ ls -R /tmp/test-project-1/
 
 ### 2. Verify Variable Substitution
 ```sh
-# Check that template variables were replaced
-cat /tmp/test-project-1/README.md | grep -E "customName|debugMode|version"
-# Should show actual values, not ${templateOption:...} placeholders
+# The template's config/app.conf carries ${templateOption:...} placeholders
+grep -E "^(name|debug)=" /tmp/test-project-1/config/app.conf
+# Should show actual values (my-project / false by default), not placeholders
 ```
 
-### 3. Verify Option Types
+### 3. Verify Invalid Options Are Rejected
 ```sh
-# Boolean should render as "true"/"false" (not "True"/"False")
-grep -i "debug.*true\|false" /tmp/test-project-1/config/app.conf
-
-# String values should be substituted correctly
-grep "customName" /tmp/test-project-1/README.md
-
-# Enum values should match allowed values
-grep -E "version.*(latest|stable|beta)" /tmp/test-project-1/README.md
+deacon templates apply ../template-with-options --output /tmp/test-invalid --option version=invalid-version
+echo $?   # non-zero; the output directory must already exist and stays empty
 ```
 
 ## Testing Strategies
@@ -253,7 +249,7 @@ for name in app-dev app-staging app-prod; do
 done
 
 # Compare generated files
-diff /tmp/app-dev/README.md /tmp/app-prod/README.md
+diff /tmp/app-dev/config/app.conf /tmp/app-prod/config/app.conf
 ```
 
 ## Key Observations

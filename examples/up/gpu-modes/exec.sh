@@ -41,7 +41,14 @@ clean_workspace_artifacts() {
 		"${SCRIPT_DIR}/.devcontainer/devcontainer-lock.json" \
 		"${SCRIPT_DIR}/.devcontainer/.devcontainer-lock.json"
 }
-trap clean_workspace_artifacts EXIT
+# `--gpu-mode all` on a host without GPUs fails after the container is
+# created, and each scenario's own `docker rm` only covers the container ID
+# that `up` printed. Sweep everything labelled with this folder on exit.
+cleanup() {
+	docker ps -aq --filter "label=devcontainer.local_folder=${SCRIPT_DIR}" 2>/dev/null |
+		xargs -r docker rm -f >/dev/null 2>&1 || true
+}
+trap 'cleanup; clean_workspace_artifacts' EXIT
 
 cd "$SCRIPT_DIR"
 

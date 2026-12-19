@@ -3,7 +3,7 @@
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tar::Archive;
@@ -15,6 +15,7 @@ use crate::features::parse_feature_metadata;
 use crate::progress::{ProgressEvent, ProgressTracker};
 use crate::retry::{RetryConfig, retry_async};
 
+use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthLookupKind};
 use super::client::{HttpClient, ReqwestClient};
 use super::types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, Manifest, TagList, TemplateRef,
@@ -100,6 +101,206 @@ fn publish_cache_entry(staging: &Path, dest: &Path, marker: &str, cache_dir: &Pa
     }
 }
 
+/// True when an archive member name is absolute, root-relative, or contains `..`.
+///
+/// OCI layer entry names must stay inside the staging directory. `tar` 0.4
+/// skips these rather than rejecting them; deacon refuses the layer instead
+/// of installing a partial tree. `is_absolute` is not enough on Windows: a
+/// root-relative `\Windows\...` path is not absolute there, and a symlink
+/// target is not stripped the way a file name is.
+fn entry_path_escapes(path: &Path) -> bool {
+    path.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    })
+}
+
+fn path_is_rooted(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::RootDir | Component::Prefix(_)))
+}
+
+/// Walk `target` starting at `depth` directories under the archive root.
+/// A `..` that would climb past the root escapes.
+fn relative_target_escapes(mut depth: usize, target: &Path) -> bool {
+    if path_is_rooted(target) {
+        return true;
+    }
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
+}
+
+/// Symlink targets are resolved against the link's parent directory.
+///
+/// `./bin/tool` and `lib/tool -> ../bin/tool` stay. `/etc/passwd`,
+/// `\Windows\System32`, and a `..` chain that climbs out of the archive do not.
+fn symlink_target_escapes(entry_path: &Path, target: &Path) -> bool {
+    if entry_path_escapes(entry_path) || path_is_rooted(target) {
+        return true;
+    }
+    let mut depth = 0usize;
+    for component in entry_path.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => return true,
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    // The link node is not part of the directory the kernel resolves against.
+    depth = depth.saturating_sub(1);
+    relative_target_escapes(depth, target)
+}
+
+/// Hard-link targets are joined onto the archive root, matching `tar`'s
+/// `unpack_in`, not onto the link's directory.
+fn hardlink_target_escapes(target: &Path) -> bool {
+    relative_target_escapes(0, target)
+}
+
+/// Unpack one already-checked archive member into `dest`.
+///
+/// `unpack_in` returns `Ok(false)` when it skips a `..` member instead of
+/// failing. A skip we did not already reject would install a partial tree.
+fn unpack_member(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path) -> Result<()> {
+    let display = entry
+        .path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "<invalid path>".to_string());
+    let unpacked = entry
+        .unpack_in(dest)
+        .map_err(|e| FeatureError::Extraction {
+            message: format!("Failed to extract tar archive entry `{display}`: {e}"),
+        })?;
+    if !unpacked {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "Refusing to extract OCI layer entry `{display}`: path escapes the destination"
+            ),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Unpack an OCI layer tar into `dest`, refusing entries that escape it.
+///
+/// Covers feature and template layers (both go through [`FeatureFetcher::extract_layer`]).
+/// Symlink targets that are absolute, root-relative, or climb out of the archive
+/// with `..` are refused. A relative target that stays inside (`./bin/tool`,
+/// or `../bin/tool` from a nested directory) is kept.
+///
+/// Directory entries are buffered and unpacked after every other member,
+/// children before parents — the same order as `tar::Archive::unpack`. Applying
+/// a directory mode such as `0555` at the moment the directory header is seen
+/// makes a later file create inside it fail for a non-root extractor.
+fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest).map_err(|e| FeatureError::Extraction {
+        message: format!("Failed to create extraction directory: {}", e),
+    })?;
+
+    let cursor = std::io::Cursor::new(layer_data);
+    let mut archive = Archive::new(cursor);
+    let entries = archive.entries().map_err(|e| FeatureError::Extraction {
+        message: format!("Failed to read OCI layer archive: {e}"),
+    })?;
+
+    // Held until the iterator finishes so directory modes land after the files
+    // that need to be created inside them.
+    let mut directories = Vec::new();
+    for entry in entries {
+        let mut entry = entry.map_err(|e| FeatureError::Extraction {
+            message: format!("Failed to read OCI layer entry: {e}"),
+        })?;
+        let path = entry
+            .path()
+            .map_err(|e| FeatureError::Extraction {
+                message: format!("Invalid path in OCI layer entry: {e}"),
+            })?
+            .into_owned();
+        let link_target = match entry.link_name() {
+            Ok(Some(link)) => Some(link.into_owned()),
+            Ok(None) => None,
+            Err(e) => {
+                return Err(FeatureError::Extraction {
+                    message: format!(
+                        "Invalid link target in OCI layer entry `{}`: {e}",
+                        path.display()
+                    ),
+                }
+                .into());
+            }
+        };
+        let kind = entry.header().entry_type();
+        if entry_path_escapes(&path) {
+            return Err(FeatureError::Extraction {
+                message: format!(
+                    "Refusing to extract OCI layer entry `{}`: path escapes the destination",
+                    path.display()
+                ),
+            }
+            .into());
+        }
+        if let Some(link) = &link_target {
+            let escapes = if kind.is_symlink() {
+                symlink_target_escapes(&path, link)
+            } else if kind.is_hard_link() {
+                hardlink_target_escapes(link)
+            } else {
+                false
+            };
+            if escapes {
+                return Err(FeatureError::Extraction {
+                    message: format!(
+                        "Refusing to extract OCI layer symlink `{}` -> `{}`: target escapes the destination",
+                        path.display(),
+                        link.display()
+                    ),
+                }
+                .into());
+            }
+        }
+        if kind.is_dir() {
+            directories.push(entry);
+            continue;
+        }
+        unpack_member(&mut entry, dest)?;
+    }
+
+    // Descending path order puts children before parents, matching tar-rs:
+    // a parent mode of `0555` applied first would block creating the child.
+    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
+    for mut entry in directories {
+        unpack_member(&mut entry, dest)?;
+    }
+    Ok(())
+}
+
+/// Where [`FeatureFetcher::new`] caches when the persistent cache directory
+/// cannot be resolved: `<temp dir>/deacon-features-cache-<user>` on Unix.
+///
+/// Per user, and checked before use, because the extracted Features cached here
+/// are executed as root by the Feature install stage: the fixed
+/// `<temp dir>/deacon-features` it replaced was shared by every account, so
+/// another user could pre-create it and plant content (#850).
+pub fn fallback_features_cache_dir() -> PathBuf {
+    crate::state::user_scoped_temp_dir("deacon-features-cache")
+}
+
 /// Feature fetcher for OCI registries
 pub struct FeatureFetcher<C: HttpClient> {
     client: C,
@@ -115,17 +316,33 @@ impl<C: HttpClient> FeatureFetcher<C> {
         self.client.auth_diagnostics()
     }
 
-    pub fn new(client: C) -> Self {
-        let cache_dir = get_features_cache_dir().unwrap_or_else(|_| {
-            // Fallback to temp directory if persistent cache fails
-            std::env::temp_dir().join("deacon-features")
-        });
-        Self {
+    /// Create a fetcher caching under the persistent Features cache, or, when
+    /// that cannot be resolved, under [`fallback_features_cache_dir`]. Fails if
+    /// the fallback is not the current user's own private directory (#850).
+    pub fn new(client: C) -> Result<Self> {
+        let cache_dir = match get_features_cache_dir() {
+            Ok(dir) => dir,
+            Err(err) => {
+                let fallback = fallback_features_cache_dir();
+                warn!(
+                    error = %err,
+                    fallback = %fallback.display(),
+                    "Persistent Features cache unavailable; caching under the temp dir"
+                );
+                crate::state::ensure_private_temp_dir(&fallback).map_err(|e| {
+                    FeatureError::Oci {
+                        message: format!("Failed to prepare the fallback Features cache: {e}"),
+                    }
+                })?;
+                fallback
+            }
+        };
+        Ok(Self {
             client,
             cache_dir,
             retry_config: RetryConfig::network(),
             progress_tracker: Arc::new(Mutex::new(None)),
-        }
+        })
     }
 
     /// Create a new FeatureFetcher with custom cache directory
@@ -194,6 +411,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
         feature_ref: &FeatureRef,
         pin: Option<&str>,
     ) -> Result<DownloadedFeature> {
+        self.client.set_auth_lookup_kind(OciAuthLookupKind::Feature);
         let start_time = Instant::now();
         let event_id =
             crate::progress::EVENT_ID_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -508,6 +726,8 @@ impl<C: HttpClient> FeatureFetcher<C> {
     /// Fetch a template from an OCI registry  
     #[instrument(level = "info", skip(self))]
     pub async fn fetch_template(&self, template_ref: &TemplateRef) -> Result<DownloadedTemplate> {
+        self.client
+            .set_auth_lookup_kind(OciAuthLookupKind::Template);
         info!("Fetching template: {}", template_ref.reference());
 
         // Get the manifest
@@ -774,20 +994,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
                     .as_nanos(),
             ));
 
-            let unpack = (|| -> Result<()> {
-                std::fs::create_dir_all(&staging).map_err(|e| FeatureError::Extraction {
-                    message: format!("Failed to create extraction directory: {}", e),
-                })?;
-
-                let cursor = std::io::Cursor::new(layer_data);
-                let mut archive = Archive::new(cursor);
-                archive
-                    .unpack(&staging)
-                    .map_err(|e| FeatureError::Extraction {
-                        message: format!("Failed to extract tar archive: {}", e),
-                    })?;
-                Ok(())
-            })();
+            let unpack = unpack_oci_layer(&layer_data, &staging);
 
             if let Err(e) = unpack {
                 // Publish nothing on a failed extraction: the destination must
@@ -1165,10 +1372,12 @@ pub fn feature_fetch_retry_config() -> RetryConfig {
 
 /// Convenience function to create a default feature fetcher
 pub fn default_fetcher() -> Result<FeatureFetcher<ReqwestClient>> {
-    let client = ReqwestClient::new().map_err(|e| FeatureError::Authentication {
-        message: format!("Failed to create HTTP client: {}", e),
-    })?;
-    Ok(FeatureFetcher::new(client))
+    let client = ReqwestClient::new()
+        .map_err(|e| FeatureError::Authentication {
+            message: format!("Failed to create HTTP client: {}", e),
+        })?
+        .with_auth_diagnostics(OciAuthDiagnostics::invocation());
+    FeatureFetcher::new(client)
 }
 
 /// Create a feature fetcher with custom timeout and retry configuration
@@ -1197,10 +1406,11 @@ pub fn default_fetcher_with_config(
     timeout: Option<std::time::Duration>,
     retry_config: RetryConfig,
 ) -> Result<FeatureFetcher<ReqwestClient>> {
-    let client =
-        ReqwestClient::with_timeout(timeout).map_err(|e| FeatureError::Authentication {
+    let client = ReqwestClient::with_timeout(timeout)
+        .map_err(|e| FeatureError::Authentication {
             message: format!("Failed to create HTTP client with timeout: {}", e),
-        })?;
+        })?
+        .with_auth_diagnostics(OciAuthDiagnostics::invocation());
 
     let cache_dir = get_features_cache_dir()?;
     Ok(FeatureFetcher::with_retry_config(
@@ -1482,6 +1692,176 @@ mod cache_publish_tests {
             "the stale tree must be gone, not merged with ours"
         );
     }
+
+    /// A `..` entry and an absolute or escaping symlink target must fail the
+    /// extract and must not write outside the staging directory. A normal file
+    /// and a relative symlink that stays inside the archive still extract.
+    #[test]
+    fn oci_layer_rejects_path_traversal() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("stage");
+        let outside = tmp.path().join("escaped.txt");
+
+        let hostile = ustar_file("../escaped.txt", b"pwned");
+        let err = unpack_oci_layer(&hostile, &dest).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("escapes"), "{msg}");
+        assert!(
+            !outside.exists(),
+            "parent-dir entry wrote outside the staging directory"
+        );
+
+        let safe = ustar_file("ok.txt", b"fine");
+        unpack_oci_layer(&safe, &dest).unwrap();
+        assert_eq!(std::fs::read(dest.join("ok.txt")).unwrap(), b"fine");
+
+        let relative = ustar_symlink("tool", "./bin/helper");
+        let rel_dest = tmp.path().join("stage-rel");
+        unpack_oci_layer(&relative, &rel_dest).unwrap();
+        assert_eq!(
+            std::fs::read_link(rel_dest.join("tool")).unwrap(),
+            std::path::Path::new("./bin/helper"),
+            "a relative symlink that stays inside the archive must be kept"
+        );
+
+        // `lib/tool -> ../bin/tool` normalizes to `bin/tool` inside the archive.
+        let nested = ustar_symlink("lib/tool", "../bin/tool");
+        let nested_dest = tmp.path().join("stage-nested");
+        unpack_oci_layer(&nested, &nested_dest).unwrap();
+        assert_eq!(
+            std::fs::read_link(nested_dest.join("lib/tool")).unwrap(),
+            std::path::Path::new("../bin/tool")
+        );
+
+        let link = ustar_symlink("tool", "/etc/passwd");
+        let err = unpack_oci_layer(&link, &tmp.path().join("stage-link")).unwrap_err();
+        assert!(err.to_string().contains("escapes"), "{err}");
+        assert!(!tmp.path().join("etc").exists());
+
+        let climb = ustar_symlink("tool", "../escaped.txt");
+        let err = unpack_oci_layer(&climb, &tmp.path().join("stage-climb")).unwrap_err();
+        assert!(err.to_string().contains("escapes"), "{err}");
+        assert!(!outside.exists(), "symlink .. wrote outside staging");
+
+        let deep = ustar_symlink("sub/link", "../../escaped.txt");
+        let err = unpack_oci_layer(&deep, &tmp.path().join("stage-deep")).unwrap_err();
+        assert!(err.to_string().contains("escapes"), "{err}");
+        assert!(!outside.exists());
+    }
+
+    /// A read-only directory header listed before the file inside it must not
+    /// block extraction. `tar::Archive::unpack` defers directory modes for this
+    /// reason; applying `0555` immediately makes the file create fail for a
+    /// user that honors the directory write bit. The empty child directory is
+    /// listed after its parent so the final pass has to apply children first.
+    #[cfg(unix)]
+    #[test]
+    fn oci_layer_unpacks_file_inside_readonly_directory_listed_first() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let probe = TempDir::new().unwrap();
+        let probe_dir = probe.path().join("ro");
+        std::fs::create_dir(&probe_dir).unwrap();
+        let mut probe_perms = std::fs::metadata(&probe_dir).unwrap().permissions();
+        probe_perms.set_mode(0o555);
+        std::fs::set_permissions(&probe_dir, probe_perms).unwrap();
+        let honors_write_bit = std::fs::File::create(probe_dir.join("child")).is_err();
+        let mut restore = std::fs::metadata(&probe_dir).unwrap().permissions();
+        restore.set_mode(0o755);
+        std::fs::set_permissions(&probe_dir, restore).unwrap();
+        assert!(
+            honors_write_bit,
+            "mode 0555 did not block file creation; this regression is invisible to a caller that bypasses directory write checks"
+        );
+
+        let mut builder = tar::Builder::new(Vec::new());
+        append_tar_dir(&mut builder, "rodir", 0o555);
+        append_tar_dir(&mut builder, "rodir/child", 0o700);
+        let contents = b"inside-readonly-dir";
+        let mut file = tar::Header::new_gnu();
+        file.set_mode(0o644);
+        file.set_size(contents.len() as u64);
+        file.set_cksum();
+        builder
+            .append_data(&mut file, "rodir/file.txt", &contents[..])
+            .unwrap();
+        let archive = builder.into_inner().unwrap();
+
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("stage");
+        unpack_oci_layer(&archive, &dest).unwrap();
+
+        assert_eq!(
+            std::fs::read(dest.join("rodir/file.txt")).unwrap(),
+            contents
+        );
+        assert_eq!(unix_mode(&dest.join("rodir")), 0o555);
+        assert_eq!(unix_mode(&dest.join("rodir/child")), 0o700);
+    }
+
+    #[cfg(unix)]
+    fn append_tar_dir(builder: &mut tar::Builder<Vec<u8>>, path: &str, mode: u32) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Directory);
+        header.set_mode(mode);
+        header.set_size(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, path, std::io::empty())
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn unix_mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn ustar_file(name: &str, contents: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", contents.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        let checksum = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum.as_bytes());
+        let mut out = header.to_vec();
+        out.extend_from_slice(contents);
+        let pad = (512 - (contents.len() % 512)) % 512;
+        out.extend(std::iter::repeat_n(0, pad));
+        out.extend(std::iter::repeat_n(0, 1024));
+        out
+    }
+
+    fn ustar_symlink(name: &str, target: &str) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000777\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(b"00000000000\0");
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'2';
+        let target_bytes = target.as_bytes();
+        header[157..157 + target_bytes.len()].copy_from_slice(target_bytes);
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        let checksum = format!("{sum:06o}\0 ");
+        header[148..156].copy_from_slice(checksum.as_bytes());
+        let mut out = header.to_vec();
+        out.extend(std::iter::repeat_n(0, 1024));
+        out
+    }
 }
 
 #[cfg(test)]
@@ -1519,7 +1899,7 @@ mod tests {
 
         // Create a feature fetcher with a mock client
         let client = crate::oci::client::ReqwestClient::new().unwrap();
-        let fetcher = FeatureFetcher::new(client);
+        let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script and verify it fails
         let env_vars = HashMap::new();
@@ -1567,7 +1947,7 @@ mod tests {
 
         // Create a feature fetcher with a mock client
         let client = crate::oci::client::ReqwestClient::new().unwrap();
-        let fetcher = FeatureFetcher::new(client);
+        let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script and verify it succeeds
         let env_vars = HashMap::new();
@@ -1608,7 +1988,7 @@ mod tests {
 
         // Create a feature fetcher with a mock client
         let client = crate::oci::client::ReqwestClient::new().unwrap();
-        let fetcher = FeatureFetcher::new(client);
+        let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script with environment variables
         let mut env_vars = HashMap::new();
@@ -1762,7 +2142,7 @@ mod digest_known_answer_tests {
 
     #[test]
     fn cache_key_is_first_16_hex_chars_of_sha256_of_digest_string() {
-        let fetcher = FeatureFetcher::new(MockHttpClient::new());
+        let fetcher = FeatureFetcher::new(MockHttpClient::new()).unwrap();
         // sha256("sha256:abc") = 67e9bc3cfd2163c2978358dfe00d2f912cd4ee0c...
         assert_eq!(fetcher.get_cache_key("sha256:abc"), "67e9bc3cfd2163c2");
     }

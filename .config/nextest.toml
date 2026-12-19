@@ -222,7 +222,7 @@ test-group = 'fs-heavy'
 slow-timeout = "5m"
 
 [[profile.default.overrides]]
-filter = 'binary(=integration_trust)'
+filter = 'binary(=integration_trust) | binary(=integration_settings) | binary(=integration_clean) | binary(=integration_automation)'
 test-group = 'fs-heavy'
 slow-timeout = "2m"
 
@@ -359,7 +359,7 @@ filter = 'binary(=integration_config) | binary(=integration_layered_merge) | bin
 test-group = 'fs-heavy'
 
 [[profile.dev-fast.overrides]]
-filter = 'binary(=integration_trust)'
+filter = 'binary(=integration_trust) | binary(=integration_settings) | binary(=integration_clean) | binary(=integration_automation)'
 test-group = 'fs-heavy'
 slow-timeout = "2m"
 
@@ -525,7 +525,7 @@ test-group = 'docker-shared'
 slow-timeout = { period = "10m", terminate-after = 1 }
 
 [[profile.docker.overrides]]
-filter = 'binary(=integration_trust)'
+filter = 'binary(=integration_trust) | binary(=integration_settings) | binary(=integration_clean) | binary(=integration_automation)'
 test-group = 'fs-heavy'
 slow-timeout = "2m"
 
@@ -604,7 +604,7 @@ filter = 'binary(=integration_config) | binary(=integration_layered_merge) | bin
 test-group = 'fs-heavy'
 
 [[profile.full.overrides]]
-filter = 'binary(=integration_trust)'
+filter = 'binary(=integration_trust) | binary(=integration_settings) | binary(=integration_clean) | binary(=integration_automation)'
 test-group = 'fs-heavy'
 slow-timeout = "2m"
 
@@ -703,7 +703,7 @@ test-group = 'fs-heavy'
 threads-required = 1
 
 [[profile.ci.overrides]]
-filter = 'binary(=integration_trust)'
+filter = 'binary(=integration_trust) | binary(=integration_settings) | binary(=integration_clean) | binary(=integration_automation)'
 test-group = 'fs-heavy'
 slow-timeout = "2m"
 

@@ -20,23 +20,33 @@
   <pre><code>curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash</code></pre>
 
   <h2>Install Options</h2>
-  <pre><code># Install the latest pre-release
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
+  <p>The quick install above is the latest stable release (<code>v0.6.0</code> as of the current stable tag). Pre-release installs are optional.</p>
+  <pre><code># Install a specific stable version
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.6.0 bash
 
-# Install a specific version
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.2.0-rc.2 bash
+# Optional: install the latest release, including pre-releases
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
 
 # Install to a custom directory
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_INSTALL_DIR=~/.local/bin bash
 
-# Force overwrite without prompt
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_FORCE=true bash</code></pre>
+# Force overwrite without a prompt (required when there is no terminal)
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_FORCE=true bash
+
+# Require a GitHub artifact attestation (fails if gh is missing or verify fails)
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_REQUIRE_ATTESTATION=true bash</code></pre>
+  <p>Checksum verification is mandatory. The installer exits if <code>sha256sum</code> and <code>shasum</code> are both missing, or if the digest does not match. It does not remove the macOS quarantine attribute. Releases are not Apple-notarized and not Windows Authenticode-signed. Verify with <code>SHA256SUMS</code> and, optionally, <code>gh attestation verify --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml</code>.</p>
+
+  <h2>Windows (PowerShell)</h2>
+  <pre><code>irm https://get2knowio.github.io/deacon/install.ps1 | iex</code></pre>
+  <p>Same checksum and attestation rules as the shell installer. WinGet and Scoop packages are not published.</p>
 
   <h2>Links</h2>
   <ul>
     <li><a href="https://github.com/get2knowio/deacon">GitHub Repository</a></li>
     <li><a href="https://github.com/get2knowio/deacon/releases">Releases</a></li>
     <li><a href="./install.sh">install.sh</a> (direct link)</li>
+    <li><a href="./install.ps1">install.ps1</a> (direct link)</li>
   </ul>
 </body>
 </html>

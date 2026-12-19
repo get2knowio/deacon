@@ -54,6 +54,9 @@ help: ## Show this help
 	@echo "Code Quality:"
 	@grep -E '^(fmt|clippy|coverage):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
 	@echo ""
+	@echo "Docs:"
+	@grep -E '^(docs-cli-reference|docs-check):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
+	@echo ""
 	@echo "Release Management:"
 	@grep -E '^(release-check|release-run|release-assets|macos-artifact):.*?##' $(MAKEFILE_LIST) | sed -E 's/:.*?##/\t- /'
 	@echo ""
@@ -106,6 +109,17 @@ test-nextest-fast: install-nextest ## Run fast tests with cargo-nextest (exclude
 		echo "✗ Tests failed after $${duration}s. Timing data: artifacts/nextest/dev-fast-timing.json"; \
 		exit $$exit_code; \
 	fi
+
+.PHONY: docs-cli-reference docs-check
+docs-cli-reference: ## Regenerate docs/CLI_REFERENCE.md from clap
+	bash scripts/docs/generate-cli-reference.sh
+
+docs-check: ## Fail if docs/CLI_REFERENCE.md drifted from clap
+	bash scripts/docs/generate-cli-reference.sh --check
+
+.PHONY: test-install-scripts
+test-install-scripts: ## Hermetic installer, checksum, and release-workflow tests
+	bash scripts/tests/install/run.sh
 
 test-nextest-unit: install-nextest ## Run only unit tests with nextest (super fast)
 	cargo nextest run --profile unit
@@ -321,8 +335,12 @@ test-podman: ## Run Podman runtime tests via Makefile
 fmt: ## Format all code
 	cargo fmt --all
 
-clippy: ## Run clippy with warnings as errors
-	cargo clippy --all-targets -- -D warnings
+clippy: ## Run clippy with warnings as errors (same flags as CI)
+	cargo clippy --all-targets --all-features -- -D warnings
+
+.PHONY: lint-scripts
+lint-scripts: ## Lint shell scripts (shellcheck) and workflows (actionlint), as CI does
+	scripts/lint-scripts.sh
 
 coverage: ## Generate coverage report
 	# --ignore-run-fail: the live parity binaries fail without the pinned oracle

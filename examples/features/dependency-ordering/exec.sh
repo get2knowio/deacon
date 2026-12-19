@@ -17,7 +17,14 @@ cleanup() {
 	local cid
 	cid="$(container_id || true)"
 	if [ -n "${cid:-}" ]; then
+		local image
+		image="$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)"
 		docker rm -f "$cid" >/dev/null 2>&1 || true
+		# `up` built a Feature-extended image for this container. Remove it too,
+		# but only when it is the helper-named image this container ran.
+		case "$image" in
+		deacon-devcontainer-features:*) docker rmi "$image" >/dev/null 2>&1 || true ;;
+		esac
 	fi
 	rm -f "$SCRIPT_DIR/devcontainer-lock.json"
 }

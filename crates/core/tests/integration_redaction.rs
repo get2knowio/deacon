@@ -774,6 +774,7 @@ fn test_doctor_output_redaction() {
         workspace_folder: Some(workspace_path),
         config: None,
         runtime: None,
+        user_data_folder: None,
     };
 
     // Add some secrets to test redaction
@@ -1251,7 +1252,7 @@ async fn test_oci_install_env_secret_not_in_logs() {
     };
 
     let client = ReqwestClient::new().unwrap();
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
 
     // Capture all formatted tracing output through the same RedactingWriter pipeline
     // that the production fmt layer uses.

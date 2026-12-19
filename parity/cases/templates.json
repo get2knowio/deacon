@@ -401,6 +401,204 @@
         "tempdir": true
       },
       "notes": "FR-040 unsupported class: an option name the template does not declare. The invocation is well-formed and the template is real; the option simply has nowhere to be substituted. deacon refuses rather than silently falling back to the declared default — the fallback would leave a user who mistyped an option with a successful run and the wrong configuration."
+    },
+    {
+      "id": "case-templates-apply-omit-paths-keeps-the-tree",
+      "behaviors": [
+        "bhv-templates-apply-scaffolds-options"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "${WORKSPACE}/template",
+            "--output",
+            "${WORKSPACE}/applied"
+          ],
+          "fixtures": [
+            "fx-upstream-template-omit-paths"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/c1.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/example-projects/exampleA/a1.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/example-projects/exampleA/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/example-projects/exampleB/.github/dependabot.yml"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/c1.ts",
+        "applied/.github/dependabot.yml",
+        "applied/example-projects/exampleA/a1.ts",
+        "applied/example-projects/exampleA/.github/dependabot.yml",
+        "applied/example-projects/exampleB/.github/dependabot.yml"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Perturbation of case-templates-apply-omit-paths: the same fixture with the flag absent. Those three paths must exist, or the omit case's absences would pass on a template that never contained them. File list transcribed from devcontainers/cli v0.92.0 src/test/container-templates/containerTemplatesOCI.test.ts (omit-path / Omit nothing)."
+    },
+    {
+      "id": "case-templates-apply-omit-paths",
+      "behaviors": [
+        "bhv-templates-apply-scaffolds-options"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "${WORKSPACE}/template",
+            "--output",
+            "${WORKSPACE}/applied",
+            "--omit-paths",
+            "[\"c1.ts\",\".github/*\",\"example-projects/exampleA/*\"]"
+          ],
+          "fixtures": [
+            "fx-upstream-template-omit-paths"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/c1.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/example-projects/exampleA/a1.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/example-projects/exampleA/subFolderA/a2.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/example-projects/exampleA/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/c2.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/example-projects/exampleB/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/example-projects/exampleB/b1.ts"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/.devcontainer/devcontainer.json"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/devcontainer-template.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/c1.ts",
+        "applied/c2.ts",
+        "applied/.github/dependabot.yml",
+        "applied/example-projects/exampleA/a1.ts",
+        "applied/example-projects/exampleA/.github/dependabot.yml",
+        "applied/example-projects/exampleA/subFolderA/a2.ts",
+        "applied/example-projects/exampleB/b1.ts",
+        "applied/example-projects/exampleB/.github/dependabot.yml",
+        "applied/.devcontainer/devcontainer.json",
+        "applied/devcontainer-template.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Consumer --omit-paths, transcribed from devcontainers/cli v0.92.0 src/test/container-templates/containerTemplatesOCI.test.ts it('Omit single file, root folder, and nested folder'). The reference passes a JSON array; a trailing /* omits a directory prefix and any other entry is an exact path (containerCollectionsOCI.ts getBlob). The upstream test fetches an OCI template; this fixture is that test's file list with placeholder bytes so the filter is hermetic. Dropping --omit-paths is case-templates-apply-omit-paths-keeps-the-tree, which is what makes these absences mean the flag."
     }
   ]
 }

@@ -51,7 +51,23 @@ clean_workspace_artifacts() {
 		"${SCRIPT_DIR}/.devcontainer/devcontainer-lock.json" \
 		"${SCRIPT_DIR}/.devcontainer/.devcontainer-lock.json"
 }
-trap clean_workspace_artifacts EXIT
+# On any exit, remove every container labelled with this folder and the
+# helper-named images (`deacon-build:*`, `deacon-devcontainer-features:*`)
+# they ran, so a scenario that fails part-way leaves nothing behind.
+sweep_folder() {
+	local cid image images=""
+	for cid in $(docker ps -aq --filter "label=devcontainer.local_folder=${SCRIPT_DIR}" 2>/dev/null); do
+		image="$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)"
+		case "$image" in
+		deacon-build:* | deacon-devcontainer-features:*) images="$images $image" ;;
+		esac
+		docker rm -f "$cid" >/dev/null 2>&1 || true
+	done
+	for image in $images; do
+		docker rmi "$image" >/dev/null 2>&1 || true
+	done
+}
+trap 'sweep_folder; clean_workspace_artifacts' EXIT
 
 cd "$SCRIPT_DIR"
 
@@ -69,6 +85,8 @@ out_custom_install="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --re
 cleanup_container "$(extract_container_id "$out_custom_install")"
 
 echo "== Custom Target Path ==" >&2
+# The literal ~ is deliberate: deacon expands it inside the container.
+# shellcheck disable=SC2088
 out_custom_target="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --remove-existing-container \
 	--dotfiles-repository "https://github.com/holman/dotfiles" \
 	--dotfiles-target-path "~/.config/dotfiles-custom" \
@@ -76,6 +94,8 @@ out_custom_target="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --rem
 cleanup_container "$(extract_container_id "$out_custom_target")"
 
 echo "== All Options Combined ==" >&2
+# The literal ~ is deliberate: deacon expands it inside the container.
+# shellcheck disable=SC2088
 out_all="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --remove-existing-container \
 	--dotfiles-repository "https://github.com/holman/dotfiles" \
 	--dotfiles-install-command "echo 'custom install command executed'" \

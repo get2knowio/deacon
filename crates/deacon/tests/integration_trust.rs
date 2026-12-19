@@ -220,3 +220,315 @@ fn trust_workspace_persist_remembers_for_next_run() {
         store_path.display()
     );
 }
+
+fn deacon() -> Command {
+    Command::cargo_bin("deacon").unwrap()
+}
+
+#[test]
+fn trust_list_empty_store_exits_zero_with_empty_stdout() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    let output = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "list"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "empty trust list must succeed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "empty store stdout must stay parse-friendly, got {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn trust_list_and_revoke_round_trip() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    fs::create_dir_all(&user_data).unwrap();
+    let workspace = tmp.path().join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let canon = fs::canonicalize(&workspace).unwrap();
+
+    let store = serde_json::json!({
+        "workspaces": [{
+            "path": canon,
+            "lastTrustedAt": "2026-12-12T21:00:00Z"
+        }]
+    });
+    fs::write(
+        user_data.join("trusted_workspaces.json"),
+        serde_json::to_string_pretty(&store).unwrap() + "\n",
+    )
+    .unwrap();
+
+    let listed = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "list", "--output", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(std::str::from_utf8(&listed.stdout).unwrap().trim()).unwrap();
+    assert_eq!(
+        json["workspaces"][0]["path"],
+        canon.to_string_lossy().as_ref()
+    );
+
+    let text = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "list"])
+        .output()
+        .unwrap();
+    let text_out = String::from_utf8_lossy(&text.stdout);
+    assert!(
+        text_out.contains(&canon.to_string_lossy().to_string()),
+        "{text_out}"
+    );
+    assert!(text_out.contains("2026-12-12T21:00:00Z"), "{text_out}");
+
+    let revoked = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "revoke"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        revoked.status.success(),
+        "revoke should succeed: {}",
+        String::from_utf8_lossy(&revoked.stderr)
+    );
+
+    let after = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "list", "--output", "json"])
+        .output()
+        .unwrap();
+    let after_json: serde_json::Value =
+        serde_json::from_str(std::str::from_utf8(&after.stdout).unwrap().trim()).unwrap();
+    assert_eq!(after_json["workspaces"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn trust_revoke_missing_is_nonzero_and_preserves_store() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    fs::create_dir_all(&user_data).unwrap();
+    let kept = tmp.path().join("kept");
+    fs::create_dir_all(&kept).unwrap();
+    let canon = fs::canonicalize(&kept).unwrap();
+    let store = serde_json::json!({
+        "workspaces": [{
+            "path": canon,
+            "lastTrustedAt": "2026-12-12T21:00:00Z"
+        }]
+    });
+    let store_path = user_data.join("trusted_workspaces.json");
+    fs::write(&store_path, serde_json::to_string(&store).unwrap()).unwrap();
+    let before = fs::read(&store_path).unwrap();
+
+    let missing = tmp.path().join("not-trusted");
+    let output = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "revoke"])
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "revoke of an unknown path must be non-zero"
+    );
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(err.contains("not in the trust store"), "{err}");
+    assert_eq!(fs::read(&store_path).unwrap(), before);
+}
+
+#[test]
+fn trust_check_honors_allowlist_and_no_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    fs::create_dir_all(&user_data).unwrap();
+    let workspace = tmp.path().join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let canon = fs::canonicalize(&workspace).unwrap();
+    fs::write(
+        user_data.join("trusted_workspaces.json"),
+        serde_json::to_string(&serde_json::json!({
+            "workspaces": [{
+                "path": canon,
+                "lastTrustedAt": "2026-12-12T21:00:00Z"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let allowed = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "check", "--output", "json"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(std::str::from_utf8(&allowed.stdout).unwrap().trim()).unwrap();
+    assert_eq!(body["trusted"], true);
+
+    let denied = deacon()
+        .env("DEACON_NO_PROMPT", "1")
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "check"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        !denied.status.success(),
+        "DEACON_NO_PROMPT must deny even a persisted workspace"
+    );
+
+    let flagged = deacon()
+        .env("DEACON_NO_PROMPT", "1")
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("--trust-workspace")
+        .args(["trust", "check"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        flagged.status.success(),
+        "--trust-workspace must override DEACON_NO_PROMPT: {}",
+        String::from_utf8_lossy(&flagged.stderr)
+    );
+}
+
+/// After `trust revoke`, a later `up` without a trust flag must not run
+/// `initializeCommand`.
+#[cfg(unix)]
+#[test]
+fn trust_revoke_then_up_denies_initialize_command() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    let workspace = tmp.path().join("ws");
+    fs::create_dir_all(&workspace).unwrap();
+    let marker = workspace.join("ran.txt");
+    write_devcontainer_with_init(&workspace, &format!("echo x > {}", marker.display()));
+
+    let _ = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("--trust-workspace-persist")
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(marker.exists(), "persist run should have executed the hook");
+    fs::remove_file(&marker).unwrap();
+
+    let revoked = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["trust", "revoke"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        revoked.status.success(),
+        "revoke should succeed: {}",
+        String::from_utf8_lossy(&revoked.stderr)
+    );
+
+    let output = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "up after revoke must be denied");
+    assert!(
+        !marker.exists(),
+        "initializeCommand must not run after revoke"
+    );
+}
+
+/// Repointing a trusted symlink at a different tree must not carry the trust.
+///
+/// FR-020a (owner-authored profile fragments) bypasses the gate entirely, so
+/// `DEACON_NO_PROMPT` does not deny those hooks. Explicit `--trust-workspace*`
+/// flags also beat `DEACON_NO_PROMPT` (`resolve_policy`). This test covers the
+/// symlink half; the flag-vs-env order is `trust_check_honors_allowlist_and_no_prompt`.
+#[cfg(unix)]
+#[test]
+fn symlink_repoint_does_not_keep_persisted_trust() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    let target_a = tmp.path().join("target-a");
+    let target_b = tmp.path().join("target-b");
+    fs::create_dir_all(&target_a).unwrap();
+    fs::create_dir_all(&target_b).unwrap();
+    let marker_b = target_b.join("ran.txt");
+    write_devcontainer_with_init(&target_a, "true");
+    write_devcontainer_with_init(&target_b, &format!("echo x > {}", marker_b.display()));
+
+    let link = tmp.path().join("link");
+    std::os::unix::fs::symlink(&target_a, &link).unwrap();
+
+    let _ = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("--trust-workspace-persist")
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(&link)
+        .output()
+        .unwrap();
+
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target_b, &link).unwrap();
+
+    let output = deacon()
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(&link)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success(),
+        "repointed symlink must be denied: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        !marker_b.exists(),
+        "initializeCommand on the new target must not have run"
+    );
+}

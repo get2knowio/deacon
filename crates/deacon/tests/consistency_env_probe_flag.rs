@@ -36,6 +36,7 @@ async fn exec_honors_default_user_env_probe_login_shell() {
         cli_merge_paths: Vec::new(),
         secrets_files: Vec::new(),
         docker_path: "docker".to_string(),
+        docker_args: Vec::new(),
         docker_compose_path: "docker-compose".to_string(),
         env_file: Vec::new(),
         force_tty_if_json: false,

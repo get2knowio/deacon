@@ -21,6 +21,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// IPv4 address every host-side forwarder listener binds.
+///
+/// Loopback only. Binding `0.0.0.0` / a LAN address is deferred (#191).
+pub const HOST_BIND_IP: &str = "127.0.0.1";
+
 use crate::config::OnAutoForward;
 
 pub mod daemon;
@@ -162,6 +167,10 @@ impl Default for ResolvedPortAttributes {
 pub struct ForwardSpec {
     /// Source port inside the container.
     pub container_port: u16,
+    /// Explicit host port from a declared `HOST:CONTAINER` spec. The forwarder
+    /// binds this port when it is unprivileged and free, and reports a remap
+    /// otherwise (#824). `None` ⇒ prefer the container port's own number.
+    pub host_port: Option<u16>,
     /// Declared vs auto-detected.
     pub origin: ForwardOrigin,
     /// For compose `"service:port"` declared ports; `None` = primary service.

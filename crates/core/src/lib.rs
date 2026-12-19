@@ -5,7 +5,9 @@
 
 pub mod browser;
 pub mod build;
+pub mod build_platform;
 pub mod cache;
+pub mod cleanup;
 pub mod compose;
 pub mod config;
 pub mod container;
@@ -49,6 +51,7 @@ pub mod redaction;
 pub mod registry_parser;
 pub mod retry;
 pub mod runtime;
+pub mod runtime_cli;
 pub mod secrets;
 pub mod security;
 pub mod semver_utils;

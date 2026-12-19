@@ -29,7 +29,7 @@ must do. It is pinned at commit `c95ffeed`, so "the spec" means one exact docume
 than a moving target.
 
 **The reference.** [`@devcontainers/cli`](https://github.com/devcontainers/cli), pinned at
-`0.87.0`. It matters independently of the spec, because users compare deacon against *it*,
+`0.92.0` (`parity/oracle.json`). It matters independently of the spec, because users compare deacon against *it*,
 not against a document.
 
 The two disagree sometimes, and the direction of disagreement is the most important
@@ -323,7 +323,7 @@ Docker works in the dev container and the pinned oracle installs cleanly, so ver
 changes for real rather than reasoning about them:
 
 ```bash
-npm install -g @devcontainers/cli@0.87.0
+npm install -g @devcontainers/cli@0.92.0
 cargo nextest run --profile parity
 ```
 
