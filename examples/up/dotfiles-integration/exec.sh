@@ -85,6 +85,8 @@ out_custom_install="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --re
 cleanup_container "$(extract_container_id "$out_custom_install")"
 
 echo "== Custom Target Path ==" >&2
+# The literal ~ is deliberate: deacon expands it inside the container.
+# shellcheck disable=SC2088
 out_custom_target="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --remove-existing-container \
 	--dotfiles-repository "https://github.com/holman/dotfiles" \
 	--dotfiles-target-path "~/.config/dotfiles-custom" \
@@ -92,6 +94,8 @@ out_custom_target="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --rem
 cleanup_container "$(extract_container_id "$out_custom_target")"
 
 echo "== All Options Combined ==" >&2
+# The literal ~ is deliberate: deacon expands it inside the container.
+# shellcheck disable=SC2088
 out_all="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --remove-existing-container \
 	--dotfiles-repository "https://github.com/holman/dotfiles" \
 	--dotfiles-install-command "echo 'custom install command executed'" \

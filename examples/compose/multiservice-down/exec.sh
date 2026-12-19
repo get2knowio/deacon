@@ -48,6 +48,8 @@ trap 'cleanup; clean_workspace_artifacts' EXIT
 
 cd "$SCRIPT_DIR"
 
+# Forwards optional extra flags; most calls pass none.
+# shellcheck disable=SC2120
 up() {
 	run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" "$@" >/dev/null
 }
