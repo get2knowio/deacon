@@ -5,11 +5,11 @@ These instructions guide AI assistance (e.g. GitHub Copilot / Chat) when proposi
 ## Prime Directives
 1. Respect the official [containers.dev specification](https://containers.dev) and the reference implementation (`@devcontainers/cli`) as the source of truth for architecture, workflow semantics, data shapes, and command behavior. If user requests conflict with the spec, explicitly call out the discrepancy and request clarification before generating code.
 2. Prefer incremental, small, reviewable changes. Avoid large refactors unless explicitly requested.
-3. Maintain idiomatic, modern Rust (Edition 2021) with clear module boundaries and test coverage for new logic.
+3. Maintain idiomatic, modern Rust (Edition 2024, MSRV 1.95 — `rust-version` in the root `Cargo.toml`) with clear module boundaries and test coverage for new logic.
 4. Avoid introducing unsafe code. If absolutely necessary, justify with a comment explaining safety invariants.
 5. **CRITICAL: Keep build green** - ALL code changes MUST pass the complete CI pipeline locally before submission. **Run checks after EVERY code change, not just before committing**:
    - `cargo build --quiet` (must compile successfully)
-   - `cargo test --quiet -- --test-threads=1` (all tests must pass)
+   - `make test-nextest-fast` (all fast tests must pass; cargo-nextest is the test executor)
    - `cargo fmt --all --quiet` (format code immediately after changes)
    - `cargo fmt --all --quiet -- --check` (verify no formatting changes needed)
    - `cargo clippy --all-targets -- -D warnings` (no clippy warnings allowed)
@@ -67,7 +67,7 @@ When proposing a change:
 3. Risk assessment: breaking changes, API shifts, perf impact.
 4. **Verification: MANDATORY CI validation** - ALL commands must pass locally after EVERY change:
    - `cargo build --quiet` ✅
-   - `cargo test --quiet -- --test-threads=1` ✅ 
+   - `make test-nextest-fast` ✅
    - `cargo fmt --all --quiet` (format immediately) ✅
    - `cargo fmt --all --quiet -- --check` (verify formatting) ✅
    - `cargo clippy --all-targets -- -D warnings` ✅
@@ -153,8 +153,8 @@ Add to Pre-submission Checklist:
 ```bash
 # Run this exact sequence after EVERY code change AND before every commit:
 cargo build --quiet
-cargo test --quiet -- --test-threads=1
-cargo test --doc  # Verify all doctests pass
+make test-nextest-fast  # nextest fast profile (no Docker)
+cargo test --doc --workspace  # Verify all doctests pass
 cargo fmt --all --quiet
 cargo fmt --all --quiet -- --check  # Must show "no changes required"
 cargo clippy --all-targets -- -D warnings
@@ -162,7 +162,7 @@ cargo clippy --all-targets -- -D warnings
 
 ### Agentic Fast Loop Mode (local-only)
 - Use `make dev-fast` for rapid iterations; it avoids Docker-heavy suites and long-running integration tests.
-- Recommended cadence: run `make test-non-smoke` every few iterations if you touched parsing/validation; run `make test-smoke` when touching Docker lifecycle; run `make release-check` before commits/PRs.
+- Recommended cadence: run `make test-nextest-unit` every few iterations if you touched parsing/validation; run `make test-nextest-docker` / `make test-nextest-smoke` when touching Docker lifecycle; run `make release-check` before commits/PRs.
 - This preserves the “keep build green” principle while reducing iteration time.
 
 **Iterative Development Workflow**:
@@ -170,7 +170,7 @@ cargo clippy --all-targets -- -D warnings
 2. **Immediately** run `cargo fmt --all`
 3. Pick your test cadence:
   - Fast Loop (default during spec-phase): `make dev-fast` (fmt-check + clippy + unit/bins/examples + doctests; skips slow integration/smoke)
-  - Full Loop (periodic/at milestones): `make test` (all tests, serial) or `make release-check` (full gate)
+  - Full Loop (periodic/at milestones): `make test-nextest` (full parallel suite) or `make release-check` (full gate)
 4. If using Fast Loop, still run a Full Loop when you change CLI behavior or runtime paths, add/modify integration tests, or before pushing a branch/PR.
 5. Only proceed to next change if your chosen loop passes.
 6. Before final commit, run the complete checklist above.
@@ -389,7 +389,7 @@ When modifying `HttpClient` trait or implementing OCI registry operations:
    - [ ] Update trait definition with `#[async_trait::async_trait]` attribute
    - [ ] Update production implementation (`ReqwestClient`)
    - [ ] Update all test mock implementations:
-     - [ ] `MockHttpClient` in `crates/core/src/oci.rs`
+     - [ ] `MockHttpClient` in `crates/core/src/oci/client.rs`
      - [ ] `AuthMockHttpClient` in `crates/core/tests/integration_oci_auth.rs`
      - [ ] `MockAuthReqwestClient` in `crates/core/tests/integration_oci_auth.rs`
      - [ ] Any test-specific mocks (e.g., `FailingMockClient`, `AlwaysFailingClient`)
@@ -451,6 +451,7 @@ Until explicitly scheduled, treat these as roadmap items; do not create scaffold
 If you are an AI assistant operating on this repository: remain concise, cite spec section names when relevant, and prefer patches over prose when user intent is clear.
 
 ## Active Technologies
+- Current: Rust edition 2024, MSRV 1.95 (root `Cargo.toml`). The per-spec entries below are a historical log of earlier spec work; several (features package/publish/info/test) cover feature-authoring commands that are now permanently out of scope and were removed.
 - Rust (stable channel per rust-toolchain.toml) + clap (CLI args), serde/serde_json (JSON), tracing (logs), thiserror (errors) (001-read-config-parity)
 - Rust (stable toolchain per `rust-toolchain.toml`, Edition 2021) + clap (CLI), serde/serde_json (parsing/JSON), thiserror (errors), tracing (logs)
 - Rust (stable toolchain, Edition 2021) + `tar` (archiving), `flate2` (gzip), `serde`/`serde_json` (metadata), `clap` (CLI), `tracing` (logs), `thiserror` (errors) (002-features-package-collection)

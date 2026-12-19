@@ -135,7 +135,7 @@ The 1.0 wording is the Allowed-now column in `SUPPORT_TIERS.md`, not a separate 
 1. **`serde_yaml` is deprecated** (since March 2024). Used for compose file parsing. Migrate to **`serde_yaml_ng`** (drop-in fork by acatton; same API).
 2. **`json5` crate is unmaintained** — RUSTSEC-2025-0120. Used in `deacon-core/Cargo.toml`. If it's parsing devcontainer.json comments, migrate to **`jsonc-parser`** (serde-compatible, maintained).
 3. **`async-tar`/`tokio-tar` "TARmageddon"** (CVE-2025-62518, CVSS 8.1) — RCE via TAR boundary parsing. Audit OCI layer extraction path (`oci/`, `crates/core/src/templates.rs`); pull `tar` 0.4 directly if needed and pin a patched version.
-4. **MSRV bump**: workspace pins `rust-version = "1.70"`. Several actively-maintained deps now require 1.75+; the MSRV-aware resolver (default since 1.84) silently pins old versions otherwise. Bump to **1.82** (unblocks deps; doesn't force Edition 2024).
+4. ~~**MSRV bump**: workspace pins `rust-version = "1.70"`. Several actively-maintained deps now require 1.75+; the MSRV-aware resolver (default since 1.84) silently pins old versions otherwise. Bump to **1.82** (unblocks deps; doesn't force Edition 2024).~~ **Done**: MSRV 1.95, Edition 2024.
 5. **Add `cargo-audit` + `cargo-deny` to CI** as gating steps. Non-negotiable for a 1.0.
 
 ### Adopt before 1.0

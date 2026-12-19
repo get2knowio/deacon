@@ -774,7 +774,7 @@ rediscover-and-investigate loop:
 
 ## Output Streams Contract
 
-**JSON modes** (`--output json`, `--json`):
+**JSON modes** (`read-configuration` and `up`, always; `doctor --json`; `down`/`clean`/`outdated --output json`; `build --output-format json`):
 - **stdout**: Single JSON document only (newline terminated)
 - **stderr**: All logs, diagnostics, progress via tracing
 
@@ -784,14 +784,14 @@ rediscover-and-investigate loop:
 
 **Examples:**
 ```bash
-# JSON mode - safe parsing
-deacon read-configuration --output json > config.json 2> logs.txt
+# JSON mode - safe parsing (read-configuration always prints JSON; it has no --output flag)
+deacon read-configuration > config.json 2> logs.txt
 
 # Text mode - human readable
 deacon doctor > diagnosis.txt 2> logs.txt
 
 # Parse JSON safely
-OUTPUT=$(deacon read-configuration --output json 2>/dev/null)
+OUTPUT=$(deacon read-configuration 2>/dev/null)
 echo "$OUTPUT" | jq '.configuration'
 ```
 
