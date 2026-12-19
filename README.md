@@ -15,9 +15,6 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
   <a href="https://github.com/get2knowio/deacon/actions/workflows/codeql.yml?query=branch%3Amain">
     <img alt="CodeQL" src="https://github.com/get2knowio/deacon/actions/workflows/codeql.yml/badge.svg?branch=main" />
   </a>
-  <a href="https://coveralls.io/github/get2knowio/deacon?branch=main">
-    <img alt="Coverage" src="https://img.shields.io/coverallsCoverage/github/get2knowio/deacon?branch=main" />
-  </a>
   <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.95-blue.svg" />
   <a href="https://github.com/get2knowio/deacon/security/policy">
     <img alt="Security Policy" src="https://img.shields.io/badge/security-policy-blue.svg" />
@@ -957,4 +954,4 @@ The `Coverage` workflow (`.github/workflows/coverage.yml`, on pushes to `main`) 
 
 - cargo llvm-cov --workspace --fail-under-lines 80
 
-Coverage reporting is published to Coveralls for the `main` branch and PRs: https://coveralls.io/github/get2knowio/deacon
+Each run uploads its `lcov.info` as the `coverage-lcov` artifact of the Coverage workflow run; it is not published to an external coverage service.
