@@ -16,9 +16,9 @@ kind of thing worth calling out in a blog post or on the project page.
   `Error: Invalid json data`. Deacon auto-detects the format (leading `{` → JSON,
   otherwise `KEY=VALUE`) and accepts either. JSON support is a strict superset, so a
   user can drop in the `.env` file they already have for `docker`/`compose` instead of
-  hand-converting it to JSON. (`crates/core/src/secrets.rs`.) Recorded in the
-  conformance registry as extension `ext-secrets-file-env-format` (behavior
-  `bhv-secrets-dotenv-superset`).
+  hand-converting it to JSON. (`crates/core/src/secrets.rs`.) Recorded in
+  `parity/SPEC_STATUS.md` as a deacon extension (`ext-secrets-file-env-format`, backed
+  by scenario `case-secrets-dotenv`).
 
 - **Config validation that fails fast on *your* mistakes, but never loses *your* data.**
   Deacon applies one consistent rule the reference CLI does not: **fail fast and
@@ -45,14 +45,15 @@ kind of thing worth calling out in a blog post or on the project page.
     `features`/`customizations`; `#[serde(flatten)] extra` round-trips unknown
     top-level fields. Differential coverage: the `case-errors-decl-*` scenarios in `parity/cases/`.)
 
-  Recorded in the conformance registry under the `read-configuration` area: the
+  Recorded in `parity/SPEC_STATUS.md` under the `read-configuration` area: the
   strict-early-error cases as `intentional-divergence` behaviors
   (`bhv-readconfig-malformed-jsonc-rejected`,
   `bhv-readconfig-wrong-type-forwardports-rejected`,
   `bhv-readconfig-wrong-type-features-rejected`) and the preservation case as the
-  `follow-spec` behavior `bhv-readconfig-unknown-field-preserved` — each with its
-  three-axis disposition and migrated waiver. See the conformance registry for the
-  full per-case detail rather than duplicating it here.
+  `follow-spec` behavior `bhv-readconfig-unknown-field-preserved` — each backed by
+  scenarios in `parity/cases/`. See `parity/SPEC_STATUS.md` (and, for documented
+  choices, `parity/ALLOWLIST.json`) for the full per-case detail rather than
+  duplicating it here.
 
 ## Capability
 
@@ -67,7 +68,7 @@ kind of thing worth calling out in a blog post or on the project page.
   [devcontainers/spec#22](https://github.com/devcontainers/spec/issues/22), and
   is therefore an *intentional divergence* — deacon deliberately does more than
   the reference here, so `extends` behavior is **not** covered by our
-  reference-parity claims. Recorded in the conformance registry as extension
+  reference-parity claims. Recorded in `parity/ALLOWLIST.json` as extension
   `ext-extends-resolution` (behaviors `bhv-readconfig-extends-merged`,
   `bhv-readconfig-extends-missing-rejected`, `bhv-readconfig-extends-cycle-rejected`),
   which is their single characterization — the duplicate `wvr-extends-*` waivers were
@@ -94,8 +95,8 @@ kind of thing worth calling out in a blog post or on the project page.
   Because a project rename orphans the previous project's named volumes (compose prefixes
   them with the project name), `deacon up` emits a one-time diagnostic when it finds
   volumes for this workspace under an older deacon project name or under a
-  `<folder>_devcontainer` project. (`crates/core/src/compose.rs`.) Recorded in the
-  conformance registry as behavior `bhv-compose-project-name-robust`.
+  `<folder>_devcontainer` project. (`crates/core/src/compose.rs`.) Recorded in
+  `parity/SPEC_STATUS.md` and `parity/ALLOWLIST.json` as `bhv-compose-project-name-robust`.
 
 ## Security
 
@@ -104,8 +105,8 @@ kind of thing worth calling out in a blog post or on the project page.
   container sandboxing. Deacon gates these behind an explicit trust opt-in
   (`--trust-workspace[-persist]`, a persisted allowlist, or `DEACON_NO_PROMPT=1` to
   fail closed in CI) — a protection the upstream spec does not mandate. See
-  `SECURITY.md` and `crates/core/src/trust.rs`. Recorded in the conformance registry
-  as extension `ext-workspace-trust-gate` (behavior `bhv-trust-host-hook-gate`).
+  `SECURITY.md` and `crates/core/src/trust.rs`. Recorded in
+  `parity/SPEC_STATUS.md` as a deacon extension (behavior `bhv-trust-host-hook-gate`).
 
 ## Performance & deployment
 

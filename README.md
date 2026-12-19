@@ -276,14 +276,18 @@ unchanged.
 | `upgrade` | Regenerate the lockfile from the currently resolved feature set |
 | `outdated` | Report current / wanted / latest feature versions |
 | `templates apply` | Scaffold a project from a template |
-| `config` | Configuration management subcommands |
+| `templates pull` | Pull a template from an OCI registry |
+| `config substitute` | Preview variable substitution applied to a configuration |
+| `trust list` / `revoke` / `check` | Inspect, revoke, or check persisted [workspace trust](#workspace-trust) |
+| `settings` | Read and write machine-owner settings (`list` / `get` / `set` / `reset`) |
+| `clean` | Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state |
 | `doctor` | Environment diagnostics and support bundle creation |
 
 ## Known limitations
 
 | Limitation | Notes |
 |---|---|
-| **Podman runtime** | **Not a packaged support claim.** Linux rootless Podman is an intended primary runtime: a required CI lane runs the integration suite against it with a cargo-built binary, and `up`/`exec`/`down`/`run-user-commands`/`set-up` handle Podman's image-ref qualification, `ps`-JSON shape, SELinux `label=disable`, and rootless `--userns=keep-id`. That CI job does not qualify the release archive. Dated cells are in [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md); the tiers this tree may state are in [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md). Limitations that stay even after a future pass: **GPU passthrough is not wired for Podman** (`--gpu detect` reports no GPU; CDI/`--device` support is a follow-up); `build` refuses the BuildKit-only shapes Podman's Buildah builder cannot honour (`--output` other than `type=local`/`type=tar`, a multi-platform `--platform`, `--cache-to`/`--cache-from type=…`) before building, rather than reporting a success Podman did not deliver; and Compose configurations need a Podman API socket (see [Runtime Selection](#runtime-selection)). Windows + Podman is **preview** only: the non-required [windows-podman-smoke](.github/workflows/windows-podman-smoke.yml) workflow runs a cargo debug binary through an image `up`/`exec`/`down` ([#239](https://github.com/get2knowio/deacon/issues/239)). It is not full support. [#773](https://github.com/get2knowio/deacon/issues/773) (orphaned `podman events`) is closed by [#781](https://github.com/get2knowio/deacon/pull/781); [#774](https://github.com/get2knowio/deacon/issues/774) (cgroupfs) is closed by [#786](https://github.com/get2knowio/deacon/pull/786). See [#30](https://github.com/get2knowio/deacon/issues/30). |
+| **Podman runtime** | **Not a packaged support claim.** Linux rootless Podman is an intended primary runtime: a required CI lane runs the integration suite against it with a cargo-built binary, and `up`/`exec`/`down`/`run-user-commands`/`set-up` handle Podman's image-ref qualification, `ps`-JSON shape, SELinux `label=disable`, and rootless `--userns=keep-id`. That CI job does not qualify the release archive. Dated cells are in [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md); the tiers this tree may state are in [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md). Limitations that stay even after a future pass: **GPU passthrough is not wired for Podman** (`up --gpu-availability detect`, the default, reports no GPU; CDI/`--device` support is a follow-up); `build` refuses the BuildKit-only shapes Podman's Buildah builder cannot honour (`--output` other than `type=local`/`type=tar`, a multi-platform `--platform`, `--cache-to`/`--cache-from type=…`) before building, rather than reporting a success Podman did not deliver; and Compose configurations need a Podman API socket (see [Runtime Selection](#runtime-selection)). Windows + Podman is **preview** only: the non-required [windows-podman-smoke](.github/workflows/windows-podman-smoke.yml) workflow runs a cargo debug binary through an image `up`/`exec`/`down` ([#239](https://github.com/get2knowio/deacon/issues/239)). It is not full support. [#773](https://github.com/get2knowio/deacon/issues/773) (orphaned `podman events`) is closed by [#781](https://github.com/get2knowio/deacon/pull/781); [#774](https://github.com/get2knowio/deacon/issues/774) (cgroupfs) is closed by [#786](https://github.com/get2knowio/deacon/pull/786). Outstanding Podman work is tracked in [#860](https://github.com/get2knowio/deacon/issues/860). |
 | **`build` on Compose configs** | Features install during `build` for every configuration shape — Dockerfile, image reference, and Compose. A Compose configuration does not accept `--push`, `--output`, `--cache-to` or `--platform`, and `build` fails fast when one is given. |
 
 For the full 1.0 roadmap, see [docs/ROADMAP_TO_1.0.md](docs/ROADMAP_TO_1.0.md). Post-1.0 hardening landed in May 2026 — redaction wiring into the tracing pipeline, a [workspace-trust gate](#workspace-trust) for host-side lifecycle hooks, async I/O conversion across `crates/core`, typed errors throughout `crates/core`, and the `json5`→`jsonc-parser` migration (see closed [#52](https://github.com/get2knowio/deacon/issues/52)).
@@ -345,8 +349,8 @@ qualification (`localhost/…`), the `podman ps` JSON shape, SELinux relabeling
 for non-root users). That lane is not a packaged-binary qualification. Tiers
 and dated cells: [docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md),
 [docs/readiness/PLATFORM_MATRIX.md](docs/readiness/PLATFORM_MATRIX.md).
-GPU passthrough is not wired for Podman (`--gpu detect` reports no GPU;
-[#30](https://github.com/get2knowio/deacon/issues/30)). Windows + Podman is
+GPU passthrough is not wired for Podman (`up --gpu-availability detect`, the
+default, reports no GPU; [#860](https://github.com/get2knowio/deacon/issues/860)). Windows + Podman is
 preview, not full support (see the limitations table).
 
 `--docker-path podman` selects Podman too: with no explicit `--runtime`, deacon
@@ -526,7 +530,7 @@ Deacon follows a strict stdout/stderr separation contract to ensure reliable mac
 
 ### Stream Usage Contract
 
-1. **JSON Output Modes** (`--output json`, `--json` flags):
+1. **JSON Output Modes** — `read-configuration` (always JSON), `doctor --json`, `down` / `clean` / `outdated --output json`, `build --output-format json`, and `up` (its result document is always JSON):
    - **stdout**: Single JSON document (newline terminated), nothing else
    - **stderr**: All logs, diagnostics, and progress messages via `tracing`
    - **Guarantee**: Scripts parsing stdout will receive only valid JSON
@@ -544,24 +548,26 @@ Deacon follows a strict stdout/stderr separation contract to ensure reliable mac
 
 ```bash
 # JSON mode - stdout contains only JSON, logs go to stderr
-deacon read-configuration --output json > config.json 2> logs.txt
+# (read-configuration always prints JSON; it has no --output flag)
+deacon read-configuration > config.json 2> logs.txt
 
 # Text mode - stdout contains human-readable results, logs to stderr
 deacon doctor > diagnosis.txt 2> logs.txt
 
 # Parsing JSON output safely
 OUTPUT=$(deacon read-configuration 2>/dev/null)
-echo "$OUTPUT" | jq '.configFilePath'
+echo "$OUTPUT" | jq -r '.configuration.configFilePath.fsPath'
 ```
 
 ### Integration Guidelines
 
-- **Automation/CI**: Always use JSON output modes (`--json`, `--output json`) for reliable parsing
+- **Automation/CI**: Always use the JSON output modes above for reliable parsing
 - **Human Use**: Default text modes provide better readability and context
 - **Logging**: Use `--log-level` and `--log-format` to control stderr verbosity and format
 
 ### Docker Integration
 All Docker functionality is available when Docker is installed and running. If the Docker daemon isn’t available, deacon emits a clear runtime error with guidance to install or start Docker.
+Podman is supported via `--runtime podman` (see [Runtime Selection](#runtime-selection)).
 
 ## Workspace Trust
 
@@ -579,8 +585,9 @@ deacon --trust-workspace up
 # Opt in and remember (persisted to ~/.deacon/trusted_workspaces.json):
 deacon --trust-workspace-persist up
 
-# See what is persisted, and forget one workspace:
+# See what is persisted, check one workspace, and forget one:
 deacon trust list
+deacon trust check /path/to/workspace
 deacon trust revoke /path/to/workspace
 
 # CI fail-closed mode — never auto-trust, error immediately on first untrusted run:
@@ -652,19 +659,30 @@ deacon read-configuration --include-merged-configuration
 deacon read-configuration --log-level debug
 ```
 
-**Example output:**
+**Example output** (abridged; the resolved configuration is wrapped under `configuration`, next to the computed `workspace`):
 ```json
 {
-  "name": "my-dev-container",
-  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-  "workspaceFolder": "/workspaces/my-project",
-  "features": {
-    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
-  },
-  "customizations": {
-    "vscode": {
-      "extensions": ["ms-python.python"]
+  "configuration": {
+    "name": "my-dev-container",
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+    "features": {
+      "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+    },
+    "customizations": {
+      "vscode": {
+        "extensions": ["ms-python.python"]
+      }
+    },
+    "configFilePath": {
+      "$mid": 1,
+      "fsPath": "/home/user/my-project/.devcontainer/devcontainer.json",
+      "path": "/home/user/my-project/.devcontainer/devcontainer.json",
+      "scheme": "vscode-fileHost"
     }
+  },
+  "workspace": {
+    "workspaceFolder": "/workspaces/my-project",
+    "workspaceMount": "type=bind,source=/home/user/my-project,target=/workspaces/my-project"
   }
 }
 ```
@@ -765,13 +783,14 @@ make test-nextest
 make test-nextest-ci
 ```
 
-**Test Groups**: The project organizes tests into groups based on resource requirements:
+**Test Groups**: The project organizes tests into groups based on resource requirements (defined in `.config/nextest.toml`; a test matched by no override runs ungrouped at nextest's normal parallelism):
 - **docker-exclusive**: Tests requiring exclusive Docker daemon access (serial)
-- **docker-shared**: Tests that can share Docker daemon (limited parallelism)
+- **docker-shared** / **docker-slow-shared**: Tests that can share the Docker daemon (limited parallelism; the slow variant for heavy builds)
 - **fs-heavy**: Filesystem-intensive tests (limited parallelism)
-- **unit-default**: Fast unit tests with high parallelism
-- **smoke**: High-level integration tests (serial)
-- **parity**: Upstream CLI comparison tests (serial)
+- **env-probe**: Host-only environment probe tests
+- **long-running**: Heavy end-to-end or large-build-context tests
+- **smoke-heavy** / **smoke-lite** / **smoke-cli**: High-level `smoke_*` integration tests, split by how much daemon work they do
+- **parity** / **parity-cli**: Upstream CLI comparison tests
 
 Timing data is automatically captured in `artifacts/nextest/` for performance analysis.
 
@@ -782,7 +801,7 @@ Timing data is automatically captured in `artifacts/nextest/` for performance an
 When adding new tests, classify them into the appropriate group:
 
 1. **Does the test use Docker?**
-   - No → `unit-default` or `fs-heavy`
+   - No → no group (the default) or `fs-heavy`
    - Yes → Continue to step 2
 
 2. **Does it require exclusive Docker daemon access?**
@@ -793,7 +812,7 @@ When adding new tests, classify them into the appropriate group:
    - Yes (large files, many I/O ops) → `fs-heavy`
 
 4. **Is it an end-to-end integration test?**
-   - Yes (validates complete workflow) → `smoke`
+   - Yes (validates complete workflow) → a `smoke_*` binary (`smoke-heavy`, `smoke-lite` or `smoke-cli`)
    - Yes (compares with the upstream CLI) → **not a test function at all.** Add a
      scenario record to `parity/cases/<area>.json`; the two
      `--profile parity` runners pick it up from its `resourceGroup`.
@@ -830,13 +849,13 @@ fn smoke_basic_workflow() { ... }
 
 **Tests requiring specific order:**
 - **Preferred**: Refactor test to be independent
-- **If unavoidable**: Move to `smoke` group (serial execution)
+- **If unavoidable**: Move to `docker-exclusive` (serial execution)
 - Document the dependency in test comments
 
 **Slow tests:**
 - Profile to identify bottleneck
 - Consider splitting into smaller tests
-- Move inherently slow end-to-end tests to `smoke` group
+- Move inherently slow end-to-end tests to `long-running` or `smoke-heavy`
 - Use `#[ignore]` for very slow tests: `cargo nextest run -- --ignored`
 
 For comprehensive troubleshooting, classification workflows, and remediation steps, see [docs/testing/nextest.md](docs/testing/nextest.md).
@@ -905,14 +924,19 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development workflow, testing guide
 
 CI runs via GitHub Actions and uses the Makefile + cargo-nextest:
 
-- Lint: rustfmt check, cargo check, clippy, and doctests
-- Test (Ubuntu): `make test-nextest-fast` with Docker available
-- Smoke (Ubuntu): `make test-smoke` (serial, Docker required)
-- Nextest CI (Ubuntu/macOS): `make test-nextest-ci` with timing artifact `artifacts/nextest/ci-timing.json`
-- Other OS (macOS/Windows): `Test (MVP fast)` runs `cargo nextest --profile dev-fast` on `macos-15` and `windows-latest`. That profile does not start Docker. macOS does not use Colima in this workflow. Windows container behavior is not covered there. Linux rootless Podman is the separate required `Test (Podman)` job. Windows + Podman is the non-required `windows-podman-smoke.yml` preview, not a support claim.
+The jobs in `.github/workflows/ci.yml` (on pushes and PRs to `main`, plus a nightly schedule):
+
+- `Security (cargo deny)`: `cargo deny check`
+- `Lint (fmt + clippy)`: rustfmt check, `cargo check --workspace --all-targets`, clippy with `--all-features -D warnings`, the installer script tests, and doctests
+- `Lint (shell + workflows)`: `scripts/lint-scripts.sh` (shellcheck + actionlint)
+- `Ledger (issue coverage)`: every open parity issue has a `parity/SPEC_STATUS.md` row
+- `MSRV (cargo check)`: `cargo check` on the pinned MSRV toolchain
+- `Test (MVP fast)`: `cargo nextest run --profile dev-fast` on `ubuntu-latest`, `macos-15` and `windows-latest`. That profile does not start Docker. macOS does not use Colima in this workflow. Windows container behavior is not covered there.
+- `Test (MVP integration)` (Ubuntu, Docker): `make test-nextest-mvp-integration`
+- `Test (Podman)` (Ubuntu, rootless Podman): the `mvp-integration` profile against Podman. Windows + Podman is the non-required `windows-podman-smoke.yml` preview, not a support claim.
 
 Notes:
-- Networked integration tests run only in selected jobs (smoke and nextest-ci) via `DEACON_NETWORK_TESTS=1` to keep the fast test job hermetic.
+- Networked integration tests run only where `DEACON_NETWORK_TESTS=1` is set — the `Test (MVP integration)` and `Test (Podman)` jobs, and the coverage workflow — to keep the fast test job hermetic.
 - Test grouping and concurrency are configured in `.config/nextest.toml`. See docs/testing/nextest.md for details.
 
 ## Test Coverage
@@ -929,7 +953,7 @@ We use cargo-llvm-cov (LLVM source-based coverage) locally and in CI.
 - Generate LCOV for external services:
 	- cargo llvm-cov --workspace --lcov --output-path lcov.info
 
-CI enforces a minimum line coverage threshold (see MIN_COVERAGE in `.github/workflows/ci.yml`). To try the same locally:
+The `Coverage` workflow (`.github/workflows/coverage.yml`, on pushes to `main`) enforces a minimum line coverage threshold (`MIN_COVERAGE`, currently 80%). To try the same locally:
 
 - cargo llvm-cov --workspace --fail-under-lines 80
 

@@ -61,7 +61,7 @@ ContainerProbeResult { env_vars, shell_used, var_count }
 **Code References**:
 - **Core Logic**: `crates/core/src/container_env_probe.rs` - Cache read/write implementation
 - **Shared Helper**: `crates/deacon/src/commands/shared/env_user.rs` - `resolve_env_and_user()`
-- **Example Usage**: `crates/deacon/src/commands/up.rs`, `exec.rs`, `run_user_commands.rs`
+- **Example Usage**: `crates/deacon/src/commands/up/` (`container.rs`, `compose.rs`), `exec.rs`, `run_user_commands.rs`
 - **Tests**: `crates/core/tests/integration_env_probe_cache.rs`
 
 **Design Rationale**:
@@ -125,11 +125,9 @@ impl Default for MySubcommandArgs {
 - [ ] Manual verification with `RUST_LOG=debug` logging
 
 **Related Documentation**:
-- Feature Spec: `/workspaces/deacon/specs/001-010-env-probe/spec.md`
-- Implementation Plan: `/workspaces/deacon/specs/001-010-env-probe/plan.md`
-- Developer Guide: `/workspaces/deacon/specs/001-010-env-probe/quickstart.md`
-- Data Model: `/workspaces/deacon/specs/001-010-env-probe/data-model.md`
-- Cache Schema: `/workspaces/deacon/specs/001-010-env-probe/contracts/cache-schema.json`
+- The original env-probe spec documents are no longer in the repository; the code is the reference:
+- Probe and cache: `crates/core/src/container_env_probe.rs`
+- Shared helper (`resolve_env_and_user`): `crates/deacon/src/commands/shared/env_user.rs`
 
 ---
 

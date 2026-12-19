@@ -14,7 +14,6 @@
 - Lint: `cargo clippy --all-targets -- -D warnings` (zero warnings).
 - Format: `cargo fmt --all` && `cargo fmt --all -- --check` (no trailing whitespace).
 - **Critical Principle (Scope‑Aligned Validation)**: After each change batch run fmt + clippy; choose the *smallest* relevant test target (see decision tree) instead of full suite spam.
-- Features: core: `json-logs`; deacon: `docker` (default), `config`.
 - Imports: std, external crates, then local (`crate`/`super`); let rustfmt organize.
 - Naming: modules/files `snake_case`; types/traits `CamelCase`; fns/vars `snake_case`.
 - Types: prefer explicit public types; avoid unnecessary clones; use `&str` over `String` when borrowing.
@@ -111,18 +110,19 @@ Document this checklist in your plan.md or PR description to prevent spec drift.
 - **Suboptimal Test Grouping**: Using `docker-exclusive` when `docker-shared` would work; causing unnecessary serialization and slower CI.
 
 ## Active Technologies
-- Rust stable (2021 edition) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio (as already in repo) (001-up-gap-spec)
+- Current toolchain: Rust edition 2024, MSRV 1.95 (`rust-version` in root `Cargo.toml` `[workspace.package]`); `unsafe_code = "deny"` workspace-wide.
+- Rust stable (2024 edition) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio (as already in repo) (001-up-gap-spec)
 - cargo-nextest for parallel test execution with resource-aware scheduling
 - N/A (CLI orchestrator; uses filesystem for configs/cache) (001-up-gap-spec)
-- Rust (2021 edition; workspace pinned via rust-toolchain) + clap, serde/serde_json, tracing, anyhow/thiserror, tokio, existing exec/TTY helpers in crates/core and crates/deacon (001-force-pty-up)
+- Rust (2024 edition; workspace pinned via rust-toolchain) + clap, serde/serde_json, tracing, anyhow/thiserror, tokio, existing exec/TTY helpers in crates/core and crates/deacon (001-force-pty-up)
 - N/A (CLI runtime only) (001-force-pty-up)
-- Rust (stable, 2021 edition; rust-toolchain pins stable) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio, compose/exec helpers in crates/core and crates/deacon (001-compose-mount-env)
+- Rust (stable, 2024 edition; rust-toolchain pins stable) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio, compose/exec helpers in crates/core and crates/deacon (001-compose-mount-env)
 - N/A (compose config files and runtime Docker resources) (001-compose-mount-env)
-- Rust (stable, Edition 2021) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio; local crates `core` and `deacon` (006-align-workspace-mounts)
+- Rust (stable, Edition 2024) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio; local crates `core` and `deacon` (006-align-workspace-mounts)
 - N/A (filesystem discovery only) (006-align-workspace-mounts)
-- Rust stable (2021 edition per workspace toolchain) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio, cargo-nextest for tests; reuse existing config/feature/build helpers in `crates/core` and CLI wiring in `crates/deacon` (007-up-build-parity)
+- Rust stable (2024 edition per workspace toolchain) + clap, serde/serde_json, anyhow/thiserror, tracing, tokio, cargo-nextest for tests; reuse existing config/feature/build helpers in `crates/core` and CLI wiring in `crates/deacon` (007-up-build-parity)
 - Filesystem-based config/lockfile inputs and merged outputs; no persistent DB (007-up-build-parity)
-- Rust stable (Edition 2021) + clap, serde/serde_json, tracing, anyhow/thiserror, tokio, internal lifecycle helpers in `crates/core` and `crates/deacon` (008-up-lifecycle-hooks)
+- Rust stable (Edition 2024) + clap, serde/serde_json, tracing, anyhow/thiserror, tokio, internal lifecycle helpers in `crates/core` and `crates/deacon` (008-up-lifecycle-hooks)
 - None (filesystem state/markers only) (008-up-lifecycle-hooks)
 
 ## Recent Changes
