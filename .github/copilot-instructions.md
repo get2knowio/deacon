@@ -67,7 +67,7 @@ When proposing a change:
 3. Risk assessment: breaking changes, API shifts, perf impact.
 4. **Verification: MANDATORY CI validation** - ALL commands must pass locally after EVERY change:
    - `cargo build --quiet` ✅
-   - `make test-nextest-fast` ✅ 
+   - `make test-nextest-fast` ✅
    - `cargo fmt --all --quiet` (format immediately) ✅
    - `cargo fmt --all --quiet -- --check` (verify formatting) ✅
    - `cargo clippy --all-targets -- -D warnings` ✅
