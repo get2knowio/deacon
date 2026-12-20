@@ -137,8 +137,9 @@ impl Default for PlainRenderer {
 impl BuildLineSink for PlainRenderer {
     fn on_line(&self, line: &str, _stream: BuildStream) {
         // Verbatim to stderr — stdout stays reserved for the command's result
-        // (JSON purity contract). `eprintln!` already targets stderr.
-        eprintln!("{}", line);
+        // (JSON purity contract). Best-effort, so a closed stderr cannot panic
+        // the build (#869).
+        deacon_core::io::write_stderr_line(line);
     }
     fn reset(&self) {
         // Verbatim streaming has no state to discard across retries.

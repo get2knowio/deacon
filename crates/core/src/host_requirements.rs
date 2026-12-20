@@ -894,6 +894,8 @@ mod tests {
     }
 
     #[test]
+    // Test-only diagnostics; the stderr ban (#869) is for runtime paths.
+    #[allow(clippy::disallowed_macros)]
     fn test_real_disk_space_current_directory() {
         // Test that the real implementation works for current directory
         let result = get_disk_space_for_path(std::path::Path::new("."));
@@ -915,6 +917,8 @@ mod tests {
     }
 
     #[test]
+    // Test-only diagnostics; the stderr ban (#869) is for runtime paths.
+    #[allow(clippy::disallowed_macros)]
     fn test_real_disk_space_with_workspace_path() {
         use tempfile::TempDir;
 
