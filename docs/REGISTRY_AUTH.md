@@ -6,12 +6,46 @@ This page covers how Deacon authenticates to OCI registries when it pulls Featur
 
 ## Where credentials come from
 
-Deacon builds its registry client once per command and loads credentials in this order:
+Deacon builds its registry client once per command. The `DEACON_REGISTRY_*` default is read then; every other source is resolved the first time the command contacts a registry, once per registry (so a credential helper runs at most once per registry per command, and never for a registry the command does not contact). For one registry, the first source that yields a credential wins:
 
-1. Environment variables (a default for every registry).
-2. `~/.docker/config.json` `auths` entries (per registry).
+1. **`DEVCONTAINERS_OCI_AUTH`**: the entry for this registry.
+2. **Docker `config.json`** (`$DOCKER_CONFIG/config.json`, else `~/.docker/config.json`):
+   1. the `credHelpers[<registry>]` helper, else the `credsStore` helper;
+   2. then the `auths[<registry>]` entry (`identitytoken`, else `auth`, else `username` + `password`).
+3. **`DEACON_REGISTRY_TOKEN`**, else **`DEACON_REGISTRY_USER` + `DEACON_REGISTRY_PASS`**: a default for every registry.
+4. **The platform default credential helper**, only when the `config.json` is absent or defines none of `credHelpers`, `credsStore` and `auths`.
+5. **`GITHUB_TOKEN`**, for `ghcr.io` only, unless `GITHUB_HOST` is set to something other than `github.com`.
+6. Nothing: the request goes out without an `Authorization` header, which is how public registries work.
 
-Per-registry entries from `config.json` win over the environment default for that registry. A registry with neither gets no `Authorization` header, which is how public registries work.
+Sources 1, 2, 4 and 5 are the reference CLI's, in the reference's order. Source 3 is Deacon's own and keeps the position it has always had: a per-registry entry you configured wins over it, and it wins over the two implicit fallbacks.
+
+Every source is best-effort. A malformed `config.json`, a missing home directory, or a credential helper that is missing, fails, times out or prints something other than JSON is logged and the search moves on to the next source. None of them fails the command.
+
+### The registry key
+
+Every per-registry lookup uses the registry exactly as the Feature reference names it, lowercased: the host, plus `:port` when the reference has one. No scheme, no path. Forms that work: `ghcr.io`, `registry.example.com`, `localhost:5000`. Forms that do not match: `https://ghcr.io`, `ghcr.io:443` for a reference that says `ghcr.io`, and Docker's legacy `https://index.docker.io/v1/` key. A key that does not match is not an error; the lookup just moves on. The reference CLI uses the same key.
+
+### `DEVCONTAINERS_OCI_AUTH`
+
+`registry|user|token` entries separated by commas, for example `ghcr.io|octocat|ghp_xxx,registry.example.com|ci|s3cret`. The first entry whose registry field equals the registry is used, as `Basic user:token`. Everything after the second `|` is the token. An entry with fewer than three fields is logged and ignored.
+
+Unlike `DEACON_REGISTRY_*`, this is scoped: each registry gets only its own entry.
+
+### Docker `config.json`
+
+The file is `$DOCKER_CONFIG/config.json` when `DOCKER_CONFIG` is set, else `$HOME/.docker/config.json` (`USERPROFILE` when `HOME` is unset). It may contain comments, as the reference accepts. If it does not exist, nothing is loaded. If it cannot be read or parsed, Deacon logs `Failed to read docker config.json at '<path>': …` and continues without it, which also skips the platform default helper (the reference does the same). If neither `DOCKER_CONFIG` nor a home directory is set, Deacon logs that and continues.
+
+**Credential helpers.** For `credHelpers[<registry>]`, else `credsStore`, Deacon runs `docker-credential-<name> get`, found on `PATH`, with the registry on stdin, and gives it 30 seconds. Its JSON answer is used as `Username`/`Secret`; a `Username` of `<token>` means `Secret` is an identity token (below). A helper that is not on `PATH`, exits non-zero (helpers do that when they hold nothing for the registry), times out or prints something that is not JSON yields nothing, and the `auths` entry is tried next.
+
+**`auths` entries.** Per entry, in order:
+
+- `identitytoken`: an identity (refresh) token. It is never sent to the registry; it is exchanged at the registry's token service (see [What happens on a request](#what-happens-on-a-request)).
+- `auth`: base64 of `user:password`. An `auth` that is not valid base64, not UTF-8, or has no `:` is logged and skipped.
+- `username` and `password`, when both are present. (Deacon reads this pair; the reference does not.)
+
+An entry with none of these, such as the empty `{}` entries `docker login` writes next to a `credsStore`, yields nothing and the search moves on.
+
+**Platform default helper.** When the file is absent, or defines no `credHelpers`, `credsStore` or `auths`, Deacon tries the helper the reference falls back to: `pass` on Linux when a `pass` executable is on `PATH`, else `secret`; `wincred` on Windows; `osxkeychain` on macOS. On a machine without that helper this costs one `PATH` lookup.
 
 ### Environment variables
 
@@ -19,42 +53,14 @@ Per-registry entries from `config.json` win over the environment default for tha
 |---|---|
 | `DEACON_REGISTRY_TOKEN` | Bearer token, sent as `Authorization: Bearer <token>`. Wins over the user/password pair when both are set. |
 | `DEACON_REGISTRY_USER` + `DEACON_REGISTRY_PASS` | Basic authentication. Both must be set; one alone is ignored. |
+| `DEVCONTAINERS_OCI_AUTH` | Per-registry credentials (above). |
+| `DOCKER_CONFIG` | Directory holding the `config.json` to read. |
+| `GITHUB_TOKEN` | Sent as `Basic USERNAME:<token>` to `ghcr.io` when nothing earlier in the order matched. |
+| `GITHUB_HOST` | When set to anything other than `github.com`, `GITHUB_TOKEN` is not used (a GitHub Enterprise token is not valid on `ghcr.io`). |
 
-These are a **default for every registry Deacon contacts**, not for one. A job that pulls Features from `ghcr.io` and a Template from another registry sends the same credential to both unless the second registry has its own `config.json` entry. Prefer `config.json` when more than one registry is involved.
+`DEACON_REGISTRY_*` are a **default for every registry Deacon contacts** that has no per-registry source. A job that pulls Features from `ghcr.io` and a Template from another registry sends the same credential to both. Prefer `DEVCONTAINERS_OCI_AUTH` or `config.json` when more than one registry is involved.
 
-They are environment-only: no CLI flag backs them.
-
-### Docker `config.json`
-
-Deacon reads `$HOME/.docker/config.json` (`USERPROFILE` when `HOME` is unset). Only the `auths` map is used. Per entry:
-
-- `auth`: base64 of `user:password`. Used when present. An entry whose `auth` is not valid base64, not UTF-8, or has no `:` is skipped without a message.
-- otherwise `username` and `password`, when both are present.
-
-`identitytoken` and any other field are ignored.
-
-**The registry key must equal the registry host in the Feature reference.** Deacon looks up the exact host of the request URL (`https://<registry>/v2/...`): no scheme, no port, no path. Forms that work: `ghcr.io`, `registry.example.com`. Forms that do not match: `https://ghcr.io`, `ghcr.io:443`, and Docker's legacy `https://index.docker.io/v1/` key. A key that does not match is not an error; the lookup just falls through to the environment default, or to no credentials.
-
-If `config.json` does not exist, nothing is loaded and nothing fails.
-
-### What is not read
-
-Each of these was checked in the source and is **not implemented**:
-
-- `credsStore` and `credHelpers`. On Docker Desktop, or anywhere a credential helper is configured, `docker login` stores the secret in the helper and writes no `auth` field, so Deacon finds nothing for that registry. Use one of the environment variables, or write an `auths` entry yourself.
-- `DOCKER_CONFIG`. Deacon always reads `$HOME/.docker/config.json`. (`deacon doctor` reports `DOCKER_CONFIG` if set, but only as a diagnostic.)
-- `DEVCONTAINERS_OCI_AUTH`.
-- Any `GITHUB_TOKEN` fallback for `ghcr.io`.
-
-### A malformed `config.json` fails the command
-
-A `config.json` that is not valid JSON, or a missing `HOME` and `USERPROFILE`, is **not** skipped. The registry client cannot be created, and the command fails before contacting anything:
-
-```text
-Error: Failed to create OCI client: Feature error: Authentication error: Failed to create HTTP client: key must be a string at line 1 column 3
-```
-
-Fix or remove the file, or point `HOME` at a directory without one.
+They are all environment-only: no CLI flag backs them. `deacon doctor` reports each secret-bearing one (`DEACON_REGISTRY_TOKEN`, `DEACON_REGISTRY_USER`, `DEACON_REGISTRY_PASS`, `DEVCONTAINERS_OCI_AUTH`, `GITHUB_TOKEN`) as `<set>` when it is set, never its value, in both `doctor --json` and `--bundle`. `DOCKER_CONFIG` and `GITHUB_HOST` are reported with their values.
 
 ## What happens on a request
 
@@ -62,9 +68,10 @@ Fix or remove the file, or point `HOME` at a directory without one.
 2. On `401` with a `WWW-Authenticate: Bearer realm=...,service=...,scope=...` challenge, Deacon asks the realm for a token and retries once with `Authorization: Bearer <token>`. The token request carries the registry's username/password credentials as `Authorization: Basic ...`, which is how ghcr.io, Docker Hub and most registries grant access to a private repository. If the token service answers `401` or `403` to them, Deacon logs a warning that they may be expired and asks once more anonymously, so stale credentials do not break a public pull. This is the reference CLI's flow.
    - The realm can be on another host (Docker Hub's is `auth.docker.io`). Like the reference without its auth hardening, Deacon sends the credentials there. `ociAuthDiagnostics` (below) records when hardening would have refused that realm.
    - A `DEACON_REGISTRY_TOKEN` is a token *for the registry* and is never sent to the token service: with one, or with no credentials, the token request is anonymous.
+   - An identity token (`identitytoken`, or a helper's `<token>` answer) is sent to the realm as an OAuth2 refresh-token grant: a `POST` with the form fields `client_id=devcontainer`, `grant_type=refresh_token`, `service`, `scope` and `refresh_token`. A `401` or `403` to it falls back to one anonymous token request, as with rejected username/password credentials. This is the reference's flow.
 3. If there is no Bearer challenge, the token request fails, or the retry is not successful, the command fails.
 
-All credential values, including the raw base64 `auth` string, are registered for redaction, so they do not appear in logs or error text.
+All credential values, from every source (including the raw base64 `auth` string, identity tokens and what a credential helper returns), are registered for redaction, so they do not appear in logs or error text.
 
 ### What you see on a failure
 
@@ -74,44 +81,40 @@ The error names the stage, the URL and nothing secret:
 Authentication error: Failed to authenticate for manifest: Authentication failed for URL: https://ghcr.io/v2/<owner>/<repo>/manifests/<tag>
 ```
 
-`Failed to authenticate for layer` and `... for tags list` are the same failure at other stages. A `403` or `404` is not reported as authentication: it appears as `Failed to download manifest: HTTP 403 for URL: ...`. A private repository with no usable credentials looks like the first form, so check the registry key spelling (above) before suspecting the token.
+`Failed to authenticate for layer` and `... for tags list` are the same failure at other stages. A `403` or `404` is not reported as authentication: it appears as `Failed to download manifest: HTTP 403 for URL: ...`. A private repository with no usable credentials looks like the first form, so check the registry key spelling (above) before suspecting the token. `--log-level debug` names the source each registry's credentials came from, or says that none was found.
 
 `read-configuration` also emits an `ociAuthDiagnostics` object. It is an observation of what the reference CLI's auth hardening *would* have refused (a token realm on another host, or a redirect), recorded whether or not anything is enforced. It does not change what Deacon sends.
 
 ## CI recipe
 
-GitHub Actions, pulling Features from `ghcr.io`:
+GitHub Actions, pulling Features from `ghcr.io`. Exporting the job token as `GITHUB_TOKEN` is enough, as with the reference CLI:
 
 ```yaml
 - name: up
   env:
-    DEACON_REGISTRY_USER: ${{ github.actor }}
-    DEACON_REGISTRY_PASS: ${{ secrets.GITHUB_TOKEN }}
+    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
   run: deacon up --workspace-folder . --trust-workspace
 ```
 
-Remember the credential goes to every registry that step contacts. To scope it to one registry, write a `config.json` instead:
+`GITHUB_TOKEN` is only ever sent to `ghcr.io`. For other registries, scope each credential to its registry with `DEVCONTAINERS_OCI_AUTH`:
 
 ```yaml
-- name: registry credentials
-  run: |
-    mkdir -p "$HOME/.docker"
-    auth="$(printf '%s:%s' "$GITHUB_ACTOR" "$GITHUB_TOKEN" | base64 -w0)"
-    printf '{"auths":{"ghcr.io":{"auth":"%s"}}}' "$auth" > "$HOME/.docker/config.json"
+- name: up
   env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    DEVCONTAINERS_OCI_AUTH: ghcr.io|${{ github.actor }}|${{ secrets.GITHUB_TOKEN }},registry.example.com|ci|${{ secrets.REGISTRY_PASSWORD }}
+  run: deacon up --workspace-folder . --trust-workspace
 ```
 
-(`base64 -w0` is GNU; on macOS runners use `base64 | tr -d '\n'`.) That overwrites an existing `config.json`; merge instead if the runner already has one.
+`DEACON_REGISTRY_USER` / `DEACON_REGISTRY_PASS` still work, but remember they go to every registry that step contacts.
 
 ## Differences from `@devcontainers/cli`
 
-Confirmed by reading the reference's compiled source at the pinned version (`parity/oracle.json`). The reference resolves registry credentials, in order:
+Confirmed by reading the reference's compiled source at the pinned version (`parity/oracle.json`, 0.92.0: `dist/spec-node/devContainersSpecCLI.js`, the credential lookup behind its OCI requests, its docker-config reader, its credential-helper runner and `fetchRegistryBearerToken`). Deacon reads the same sources in the same order. What differs:
 
-1. `DEVCONTAINERS_OCI_AUTH` (`registry|user|pass`, comma-separated for several registries).
-2. The Docker config at `$DOCKER_CONFIG/config.json` (else `~/.docker/config.json`): a per-registry `credHelpers` entry, then `credsStore`, then `auths[registry]` (including `identitytoken`). If the file configures none of these, it also tries a platform default helper (`pass` or `secret` on Linux, `wincred`, `osxkeychain`).
-3. `GITHUB_TOKEN` for `ghcr.io` (when `GITHUB_HOST` is unset or `github.com`).
-
-Deacon has none of (1), none of the helper lookups in (2), the `DOCKER_CONFIG` location, `identitytoken`, or (3). It adds `DEACON_REGISTRY_TOKEN`, `DEACON_REGISTRY_USER` and `DEACON_REGISTRY_PASS`, which the reference does not read. A `config.json` that cannot be read is logged and ignored by the reference; in Deacon it fails the command.
-
-Practical consequence for a migration: a setup that works with the reference because of a credential helper, `DEVCONTAINERS_OCI_AUTH` or the Actions `GITHUB_TOKEN` fallback needs one of the Deacon environment variables or an explicit `auths` entry.
+- **`DEACON_REGISTRY_*`** are Deacon's own; the reference does not read them. They sit between the configured sources and the implicit fallbacks (step 3 above).
+- **Credentials are sent on the first request.** Deacon attaches resolved username/password (or `DEACON_REGISTRY_TOKEN`) to the first request to a registry; the reference sends nothing until the registry challenges it. Either way, a `Bearer` challenge is answered the same way.
+- **An empty `auths` entry does not end the search.** The reference stops at an `auths[<registry>]` entry with no `auth` or `identitytoken` and goes anonymous, skipping `GITHUB_TOKEN`. `docker login` with a credential store writes exactly such entries, so a missing helper would mask the fallbacks; Deacon moves on.
+- **`auths` `username` + `password`** are read by Deacon, not by the reference.
+- **A `DEVCONTAINERS_OCI_AUTH` token containing `|`** is kept whole by Deacon; the reference keeps only the text up to the next `|`. An entry with fewer than three fields is ignored by Deacon; the reference would send `undefined` for the missing fields.
+- **Credential helpers time out** after 30 seconds in Deacon; the reference waits indefinitely.
+- **Auth hardening** (`--oci-auth-hardening` in the reference) is not implemented; `ociAuthDiagnostics` records what it would have refused.

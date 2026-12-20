@@ -6207,6 +6207,7 @@ These are read by the process, not declared as clap `env=` on a flag, so they do
 | `DEACON_NO_PROMPT` | When `1`, refuse interactive prompts (CI fail-closed on workspace trust) |
 | `DEACON_REGISTRY_TOKEN` | Bearer token for OCI registry pulls. Default for every registry. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) |
 | `DEACON_REGISTRY_USER` / `DEACON_REGISTRY_PASS` | Basic credentials for OCI registry pulls. Both required. Default for every registry; ignored when `DEACON_REGISTRY_TOKEN` is set |
+| `DEVCONTAINERS_OCI_AUTH`, `DOCKER_CONFIG`, `GITHUB_TOKEN` / `GITHUB_HOST` | Per-registry OCI credential sources shared with the reference CLI. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) for the full order |
 | `DEACON_CACHE_DIR` | Override the on-disk cache directory |
 | `DEACON_LOG` / `RUST_LOG` | Tracing filter. When set, takes precedence over `-v` / `-q` |
 

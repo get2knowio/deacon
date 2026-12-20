@@ -1258,6 +1258,9 @@ async fn collect_trust_store_summary(
     }
 }
 
+/// What the environment snapshot records for a secret-bearing variable that is set.
+pub const PRESENCE_ONLY_VALUE: &str = "<set>";
+
 /// Collect environment information
 fn collect_environment_info() -> EnvironmentInfo {
     debug!("Collecting environment information");
@@ -1290,6 +1293,9 @@ fn collect_environment_info() -> EnvironmentInfo {
         "DOCKER_HOST",
         "CONTAINER_HOST",
         "DOCKER_CONFIG",
+        // Not a secret: it only says which GitHub host GITHUB_TOKEN belongs to,
+        // which decides whether that token is sent to ghcr.io (#823).
+        "GITHUB_HOST",
         "DOCKER_CERT_PATH",
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -1298,6 +1304,23 @@ fn collect_environment_info() -> EnvironmentInfo {
         "https_proxy",
         "no_proxy",
     ];
+
+    // Secret-bearing variables deacon reads for registry credentials. Each one
+    // changes which credential every Feature pull sends, so whether it is set is
+    // worth a support bundle's attention; its VALUE never is. Reported as the
+    // literal `<set>` and nothing else (#826).
+    let presence_only_vars = [
+        "DEACON_REGISTRY_TOKEN",
+        "DEACON_REGISTRY_USER",
+        "DEACON_REGISTRY_PASS",
+        "DEVCONTAINERS_OCI_AUTH",
+        "GITHUB_TOKEN",
+    ];
+    for var_name in &presence_only_vars {
+        if std::env::var_os(var_name).is_some() {
+            variables.insert(var_name.to_string(), PRESENCE_ONLY_VALUE.to_string());
+        }
+    }
 
     for var_name in &env_vars_to_collect {
         if let Ok(value) = std::env::var(var_name) {
@@ -2257,6 +2280,36 @@ mod tests {
                 info.variables.get("DEACON_NO_PROMPT").map(String::as_str),
                 Some("1")
             );
+        });
+    }
+
+    #[test]
+    fn doctor_env_snapshot_reports_registry_secrets_by_presence_only() {
+        let sentinel = "doctor-sentinel-secret-826";
+        let vars = [
+            "DEACON_REGISTRY_TOKEN",
+            "DEACON_REGISTRY_USER",
+            "DEACON_REGISTRY_PASS",
+            "DEVCONTAINERS_OCI_AUTH",
+            "GITHUB_TOKEN",
+        ];
+        temp_env::with_vars(vars.map(|v| (v, Some(sentinel))), || {
+            let info = collect_environment_info();
+            for var in vars {
+                assert_eq!(
+                    info.variables.get(var).map(String::as_str),
+                    Some(PRESENCE_ONLY_VALUE),
+                    "{var} must be reported as present"
+                );
+            }
+            let json = serde_json::to_string(&info).unwrap();
+            assert!(!json.contains(sentinel), "a registry secret leaked");
+        });
+        temp_env::with_vars(vars.map(|v| (v, None::<&str>)), || {
+            let info = collect_environment_info();
+            for var in vars {
+                assert!(!info.variables.contains_key(var), "{var} is unset");
+            }
         });
     }
 

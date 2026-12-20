@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use super::auth::{RegistryAuth, RegistryCredentials};
+use super::credentials::CredentialResolver;
 use super::types::HttpResponse;
 use crate::host_ca::enumerate_host_roots;
 
@@ -116,6 +117,13 @@ pub trait HttpClient: Send + Sync {
 pub struct ReqwestClient {
     client: reqwest::Client,
     auth: RegistryAuth,
+    /// The reference CLI's per-registry credential sources (`DEVCONTAINERS_OCI_AUTH`,
+    /// Docker's `config.json` and credential helpers, `GITHUB_TOKEN`). `None` for a
+    /// client built from an explicit [`RegistryAuth`] alone.
+    resolver: Option<Arc<CredentialResolver>>,
+    /// Credentials resolved per registry authority, so a helper runs at most once
+    /// per registry per client (clones share it).
+    resolved: Arc<Mutex<HashMap<String, RegistryCredentials>>>,
     /// Shared so a clone of this client reports into the same accumulator; the
     /// snapshot is read once after resolution finishes.
     auth_diagnostics: Arc<OciAuthDiagnostics>,
@@ -219,12 +227,12 @@ impl ReqwestClient {
             .observe_token_service_realm(registry, &realm);
 
         // Build token URL
-        let mut token_url = realm;
+        let mut token_url = realm.clone();
         let mut params = Vec::new();
-        if let Some(service) = service {
+        if let Some(service) = &service {
             params.push(format!("service={}", service));
         }
-        if let Some(scope) = scope {
+        if let Some(scope) = &scope {
             params.push(format!("scope={}", scope));
         }
         if !params.is_empty() {
@@ -232,9 +240,47 @@ impl ReqwestClient {
             token_url.push_str(&params.join("&"));
         }
 
+        // An identity token is a refresh token: the reference POSTs it to the realm
+        // as an OAuth2 `refresh_token` grant (no query string, the parameters in a
+        // form body), and falls back to an anonymous GET on a 401/403 just as it does
+        // for rejected Basic credentials.
+        if let RegistryCredentials::IdentityToken { token } = credentials {
+            let realm_url = realm;
+            debug!(
+                "Requesting bearer token with a refresh token at: {}",
+                realm_url
+            );
+            let form = [
+                ("client_id", "devcontainer"),
+                ("grant_type", "refresh_token"),
+                ("service", service.as_deref().unwrap_or("")),
+                ("scope", scope.as_deref().unwrap_or("")),
+                ("refresh_token", token.as_str()),
+            ];
+            let response = self.client.post(&realm_url).form(&form).send().await?;
+            self.auth_diagnostics
+                .observe_token_request(&realm_url, response.url().as_str());
+            let status = response.status();
+            let response = if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                warn!(
+                    "{}: the identity token for '{}' was refused by its token service and may be expired; retrying anonymously",
+                    status.as_u16(),
+                    registry
+                );
+                self.anonymous_token_request(&token_url).await?
+            } else {
+                response
+            };
+            return Self::token_from_response(response, registry).await;
+        }
+
         let basic_auth = match credentials {
             RegistryCredentials::Basic { .. } => credentials.to_auth_header(),
-            RegistryCredentials::None | RegistryCredentials::Bearer { .. } => None,
+            RegistryCredentials::None
+            | RegistryCredentials::Bearer { .. }
+            | RegistryCredentials::IdentityToken { .. } => None,
         };
 
         let response = match basic_auth {
@@ -265,6 +311,14 @@ impl ReqwestClient {
             None => self.anonymous_token_request(&token_url).await?,
         };
 
+        Self::token_from_response(response, registry).await
+    }
+
+    /// The `token` (or `access_token`) of a successful token-service response.
+    async fn token_from_response(
+        response: reqwest::Response,
+        registry: &str,
+    ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
         if !response.status().is_success() {
             return Err(format!("Token exchange failed with status: {}", response.status()).into());
         }
@@ -344,13 +398,18 @@ impl ReqwestClient {
 
         let mut auth = RegistryAuth::new();
 
-        // Load authentication from environment and Docker config
+        // The DEACON_REGISTRY_* default is read here. Every per-registry source is
+        // resolved lazily, on the first request to that registry: a credential
+        // helper is a subprocess, and running one for a registry the command never
+        // contacts would be wasted work. None of them can fail construction — a
+        // malformed `config.json` is logged and skipped, as in the reference (#823).
         auth.load_from_env()?;
-        auth.load_from_docker_config()?;
 
         Ok(Self {
             client,
             auth,
+            resolver: Some(Arc::new(CredentialResolver::from_process_env())),
+            resolved: Arc::new(Mutex::new(HashMap::new())),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
         })
     }
@@ -372,8 +431,22 @@ impl ReqwestClient {
         Ok(Self {
             client,
             auth,
+            resolver: None,
+            resolved: Arc::new(Mutex::new(HashMap::new())),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
         })
+    }
+
+    /// Also consult `resolver`'s per-registry sources (Docker `config.json`,
+    /// credential helpers, `DEVCONTAINERS_OCI_AUTH`, `GITHUB_TOKEN`).
+    ///
+    /// [`Self::new`] and [`Self::with_timeout`] already attach one reading the
+    /// process environment; this is for a client built with
+    /// [`Self::with_auth_config`], typically a test injecting a fixed environment.
+    pub fn with_credential_resolver(mut self, resolver: CredentialResolver) -> Self {
+        self.resolver = Some(Arc::new(resolver));
+        self.resolved = Arc::new(Mutex::new(HashMap::new()));
+        self
     }
 
     /// Report into `diagnostics` instead of this client's own accumulator.
@@ -387,15 +460,55 @@ impl ReqwestClient {
         self
     }
 
-    /// Get credentials for a specific registry URL
-    fn get_credentials_for_url(&self, url: &str) -> &RegistryCredentials {
-        // Extract hostname from URL
-        if let Ok(parsed_url) = reqwest::Url::parse(url) {
-            if let Some(host) = parsed_url.host_str() {
-                return self.auth.get_credentials(host);
-            }
+    /// The credentials to send to the registry `url` names.
+    ///
+    /// Precedence, first match wins:
+    /// 1. an explicit per-registry entry in [`RegistryAuth`] (keyed by host);
+    /// 2. the resolver's configured sources for the registry authority
+    ///    (`DEVCONTAINERS_OCI_AUTH`, then Docker's `credHelpers`/`credsStore`/`auths`);
+    /// 3. the `DEACON_REGISTRY_*` default;
+    /// 4. the resolver's fallbacks (platform default helper, `GITHUB_TOKEN` for
+    ///    `ghcr.io`);
+    /// 5. none.
+    async fn credentials_for_url(&self, url: &str) -> RegistryCredentials {
+        let Some(host) = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_string))
+        else {
+            return self.auth.default_credentials.clone();
+        };
+        if let Some(explicit) = self.auth.registry_credentials.get(&host) {
+            return explicit.clone();
         }
-        &self.auth.default_credentials
+        let Some(resolver) = &self.resolver else {
+            return self.auth.default_credentials.clone();
+        };
+
+        let registry = registry_authority(url);
+        // Held across the resolution on purpose: concurrent first requests to the
+        // same registry must not each run its credential helper.
+        let mut resolved = self.resolved.lock().await;
+        if let Some(credentials) = resolved.get(&registry) {
+            return credentials.clone();
+        }
+        let credentials = match resolver.resolve_configured(&registry).await {
+            Some(credentials) => credentials,
+            None if self.auth.default_credentials != RegistryCredentials::None => {
+                self.auth.default_credentials.clone()
+            }
+            None => resolver
+                .resolve_fallback(&registry)
+                .await
+                .unwrap_or(RegistryCredentials::None),
+        };
+        if credentials == RegistryCredentials::None {
+            debug!(
+                "No authentication credentials found for registry '{}'; accessing anonymously",
+                registry
+            );
+        }
+        resolved.insert(registry, credentials.clone());
+        credentials
     }
 
     /// Get access to the authentication configuration (for testing)
@@ -404,12 +517,11 @@ impl ReqwestClient {
     }
 }
 
-// NOTE: deliberately no `Default` impl. The previous impl silently fell
-// back to an unauthenticated client whenever auth setup failed (e.g. a
-// malformed `~/.docker/config.json`) — the opposite of fail-fast. Callers
-// must use [`ReqwestClient::new`] and propagate the `Result` so any auth-
-// loading failure surfaces immediately and isn't masked as an anonymous
-// 401 against a private registry.
+// NOTE: deliberately no `Default` impl. Construction can still fail (a custom
+// CA bundle that cannot be read), and callers must propagate that `Result`
+// rather than fall back to some other client. A malformed
+// `~/.docker/config.json` no longer fails construction: credential sources are
+// best-effort and resolved per registry, as in the reference CLI (#823).
 
 #[async_trait::async_trait]
 impl HttpClient for ReqwestClient {
@@ -434,7 +546,7 @@ impl HttpClient for ReqwestClient {
         mut headers: HashMap<String, String>,
     ) -> std::result::Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
         // Add authentication header if available
-        let credentials = self.get_credentials_for_url(url);
+        let credentials = self.credentials_for_url(url).await;
         if let Some(auth_header) = credentials.to_auth_header() {
             headers.insert("Authorization".to_string(), auth_header);
         }
@@ -476,9 +588,8 @@ impl HttpClient for ReqwestClient {
 
                         // Exchange the challenge for a token, with this registry's
                         // configured credentials when it has username/password ones.
-                        let credentials = self.get_credentials_for_url(url);
                         if let Ok(token) = self
-                            .exchange_token(www_auth_str, &registry, credentials)
+                            .exchange_token(www_auth_str, &registry, &credentials)
                             .await
                         {
                             // Retry request with the obtained token
@@ -519,7 +630,7 @@ impl HttpClient for ReqwestClient {
         mut headers: HashMap<String, String>,
     ) -> std::result::Result<HttpResponse, Box<dyn std::error::Error + Send + Sync>> {
         // Add authentication header if available
-        let credentials = self.get_credentials_for_url(url);
+        let credentials = self.credentials_for_url(url).await;
         if let Some(auth_header) = credentials.to_auth_header() {
             headers.insert("Authorization".to_string(), auth_header);
         }
@@ -561,9 +672,8 @@ impl HttpClient for ReqwestClient {
 
                         // Exchange the challenge for a token, with this registry's
                         // configured credentials when it has username/password ones.
-                        let credentials = self.get_credentials_for_url(url);
                         if let Ok(token) = self
-                            .exchange_token(www_auth_str, &registry, credentials)
+                            .exchange_token(www_auth_str, &registry, &credentials)
                             .await
                         {
                             // Retry request with the obtained token
@@ -632,7 +742,7 @@ impl HttpClient for ReqwestClient {
         mut headers: HashMap<String, String>,
     ) -> std::result::Result<u16, Box<dyn std::error::Error + Send + Sync>> {
         // Add authentication header if available
-        let credentials = self.get_credentials_for_url(url);
+        let credentials = self.credentials_for_url(url).await;
         if let Some(auth_header) = credentials.to_auth_header() {
             headers.insert("Authorization".to_string(), auth_header);
         }
@@ -1127,5 +1237,276 @@ mod bearer_token_exchange_tests {
             .expect("pull after an anonymous exchange");
         assert_eq!(body.as_ref(), b"private-manifest");
         assert_eq!(token_request_auth(&server).await, vec![None]);
+    }
+
+    /// A registry whose token service grants `token` only for an OAuth2
+    /// `refresh_token` grant carrying `refresh`, POSTed as a form, as the reference
+    /// sends an identity token.
+    async fn token_service_accepting_refresh(server: &MockServer, refresh: &str, token: &str) {
+        use wiremock::matchers::body_string_contains;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("client_id=devcontainer"))
+            .and(body_string_contains("service=localhost"))
+            .and(body_string_contains(
+                "scope=repository%3Aacme%2Fprivate%3Apull",
+            ))
+            .and(body_string_contains(
+                format!("refresh_token={refresh}").as_str(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!(r#"{{"access_token":"{token}"}}"#)),
+            )
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(5)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_identity_token_is_exchanged_as_a_refresh_token() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-from-refresh").await;
+        token_service_accepting_refresh(&server, "idtok-823", "tok-from-refresh").await;
+
+        let client = client_with(
+            RegistryCredentials::IdentityToken {
+                token: "idtok-823".into(),
+            },
+            true,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("pull with an identity token");
+        assert_eq!(body.as_ref(), b"private-manifest");
+
+        // The identity token itself never reaches the registry.
+        let requests = server.received_requests().await.expect("recording");
+        assert!(
+            requests
+                .iter()
+                .filter(|r| r.url.path() == MANIFEST)
+                .all(|r| r
+                    .headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .is_none_or(|v| !v.contains("idtok-823"))),
+            "the identity token was sent to the registry"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_identity_token_falls_back_to_an_anonymous_token() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        token_service_accepting_refresh(&server, "some-other-token", "unused").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::IdentityToken {
+                token: "expired-idtok".into(),
+            },
+            true,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous fallback after a refused identity token");
+        assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    /// A client whose only credential source is a resolver over a fixed
+    /// environment holding `DOCKER_CONFIG` and `PATH`, plus `vars`.
+    fn client_with_resolver(
+        docker_config_dir: &std::path::Path,
+        path_dir: &std::path::Path,
+        default: RegistryCredentials,
+        vars: &[(&str, &str)],
+    ) -> ReqwestClient {
+        use crate::oci::credentials::CredentialEnv;
+        let mut env: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        env.insert(
+            "DOCKER_CONFIG".into(),
+            docker_config_dir.to_string_lossy().into_owned(),
+        );
+        env.insert("PATH".into(), path_dir.to_string_lossy().into_owned());
+        let mut auth = RegistryAuth::new();
+        auth.set_default_credentials(default);
+        ReqwestClient::with_auth_config(auth)
+            .expect("client")
+            .with_credential_resolver(CredentialResolver::new(CredentialEnv::Fixed(env)))
+    }
+
+    #[tokio::test]
+    async fn precedence_across_every_source() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode("cfg:cfg-pass");
+        std::fs::write(
+            dir.path().join("config.json"),
+            format!(r#"{{"auths":{{"configured.test":{{"auth":"{encoded}"}}}}}}"#),
+        )
+        .unwrap();
+        let empty_path = dir.path().join("no-bin");
+        let env_default = RegistryCredentials::Bearer {
+            token: "deacon-default".into(),
+        };
+        let client = client_with_resolver(
+            dir.path(),
+            &empty_path,
+            env_default.clone(),
+            &[
+                ("DEVCONTAINERS_OCI_AUTH", "oci-auth.test|oa|oa-pass"),
+                ("GITHUB_TOKEN", "gh-pass"),
+            ],
+        );
+        let basic_creds = |u: &str, p: &str| RegistryCredentials::Basic {
+            username: u.into(),
+            password: p.into(),
+        };
+
+        // DEVCONTAINERS_OCI_AUTH and config.json are per-registry: both beat the
+        // DEACON_REGISTRY_* default.
+        assert_eq!(
+            client
+                .credentials_for_url("https://oci-auth.test/v2/x/manifests/1")
+                .await,
+            basic_creds("oa", "oa-pass")
+        );
+        assert_eq!(
+            client
+                .credentials_for_url("https://configured.test/v2/x/manifests/1")
+                .await,
+            basic_creds("cfg", "cfg-pass")
+        );
+        // The DEACON_REGISTRY_* default beats the GITHUB_TOKEN fallback...
+        assert_eq!(
+            client
+                .credentials_for_url("https://ghcr.io/v2/x/manifests/1")
+                .await,
+            env_default
+        );
+
+        // ...which applies when no default is set.
+        let no_default = client_with_resolver(
+            dir.path(),
+            &empty_path,
+            RegistryCredentials::None,
+            &[("GITHUB_TOKEN", "gh-pass")],
+        );
+        assert_eq!(
+            no_default
+                .credentials_for_url("https://ghcr.io/v2/x/manifests/1")
+                .await,
+            basic_creds("USERNAME", "gh-pass")
+        );
+        assert_eq!(
+            no_default
+                .credentials_for_url("https://elsewhere.test/v2/x/manifests/1")
+                .await,
+            RegistryCredentials::None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_config_json_does_not_fail_the_client_or_the_pull() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let client = client_with_resolver(
+            dir.path(),
+            &dir.path().join("no-bin"),
+            RegistryCredentials::None,
+            &[],
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous pull despite a malformed config.json");
+        assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    /// #822 end to end: `credsStore: "test"` and a stub `docker-credential-test` on
+    /// the resolver's PATH. The helper's credentials reach the token service, and
+    /// the helper runs once for two requests to the same registry.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_creds_store_helper_supplies_the_token_service_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        registry_requiring(&server, "tok-from-helper").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(header(
+                "authorization",
+                basic("helper-user", "helper-secret-822").as_str(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-from-helper"}"#),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let log = dir.path().join("helper.log");
+        let helper = bin.join("docker-credential-test");
+        std::fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nreg=$(cat)\nprintf '%s\\n' \"$reg\" >> '{}'\nprintf '{{\"Username\":\"helper-user\",\"Secret\":\"helper-secret-822\"}}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("config.json"), r#"{"credsStore":"test"}"#).unwrap();
+
+        let client = client_with_resolver(dir.path(), &bin, RegistryCredentials::None, &[]);
+        let url = manifest_url(&server);
+        assert_eq!(
+            client.get(&url).await.expect("pull").as_ref(),
+            b"private-manifest"
+        );
+        assert_eq!(
+            client.get(&url).await.expect("second pull").as_ref(),
+            b"private-manifest"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("localhost:{port}\n"),
+            "the helper must get the registry authority on stdin, once"
+        );
     }
 }

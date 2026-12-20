@@ -460,3 +460,66 @@ fn test_doctor_reports_selected_runtime_absent() {
         json["docker_info"]["version"]
     );
 }
+
+/// #826: the registry-credential variables are reported as `<set>`, and their
+/// values appear in neither `doctor --json` nor any file of the support bundle.
+#[test]
+fn doctor_reports_registry_secrets_without_leaking_their_values() {
+    const SENTINEL: &str = "doctor-cli-sentinel-secret-826";
+    const VARS: [&str; 5] = [
+        "DEACON_REGISTRY_TOKEN",
+        "DEACON_REGISTRY_USER",
+        "DEACON_REGISTRY_PASS",
+        "DEVCONTAINERS_OCI_AUTH",
+        "GITHUB_TOKEN",
+    ];
+    let with_secrets = || {
+        let mut cmd = deacon();
+        for var in VARS {
+            cmd.env(var, SENTINEL);
+        }
+        cmd
+    };
+
+    let output = with_secrets()
+        .args(["--runtime", "docker", "doctor", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains(SENTINEL),
+        "a registry secret leaked into doctor --json"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains(SENTINEL),
+        "a registry secret leaked into doctor's log"
+    );
+    let doc: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON document");
+    for var in VARS {
+        assert_eq!(
+            doc["environment"]["variables"][var], "<set>",
+            "{var} must be reported by presence"
+        );
+    }
+
+    let temp_dir = TempDir::new().unwrap();
+    let bundle_path = temp_dir.path().join("secrets-bundle.zip");
+    with_secrets()
+        .args(["--runtime", "docker", "doctor", "--bundle"])
+        .arg(&bundle_path)
+        .assert()
+        .success();
+    let mut archive = zip::ZipArchive::new(fs::File::open(&bundle_path).unwrap()).unwrap();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut content).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&content).contains(SENTINEL),
+            "a registry secret leaked into bundle file {name}"
+        );
+    }
+}

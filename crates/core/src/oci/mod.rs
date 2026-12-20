@@ -39,6 +39,7 @@
 mod auth;
 mod auth_diagnostics;
 mod client;
+mod credentials;
 mod fetcher;
 mod types;
 mod utils;
@@ -49,6 +50,7 @@ pub use auth_diagnostics::{
     OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupBlockedReason, OciAuthLookupKind,
 };
 pub use client::{HttpClient, MockHttpClient, ReqwestClient};
+pub use credentials::{CREDENTIAL_HELPER_TIMEOUT, CredentialEnv, CredentialResolver};
 pub use fetcher::{
     FEATURE_FETCH_TIMEOUT, FeatureFetcher, default_fetcher, default_fetcher_with_config,
     fallback_features_cache_dir, feature_fetch_retry_config,
