@@ -1,6 +1,7 @@
 use crate::commands::shared::TerminalDimensions;
+use crate::commands::shared::stdout_document::write_stdout_document;
 use crate::ui::spinner::{PlainSpinner, SpinnerEmitter};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use deacon_core::container_env_probe::ContainerProbeMode;
 
@@ -1466,7 +1467,11 @@ fn print_automation_json_error(err: &anyhow::Error) {
         "description": description,
     });
     if let Ok(json) = serde_json::to_string(&body) {
-        println!("{json}");
+        // The caller is already returning `err`; a closed stdout must not
+        // replace it with a panic (#825).
+        if let Err(write_err) = write_stdout_document(&json) {
+            tracing::warn!(error = %write_err, "could not write the JSON failure document to stdout");
+        }
     }
 }
 
@@ -2029,7 +2034,12 @@ impl Cli {
                         // backslashes, or newlines is not hidden by JSON
                         // escaping and then recovered by a parser.
                         let json = result.to_redacted_pretty_json(&redaction_config)?;
-                        println!("{json}");
+                        // Everything `up` does — the container, lifecycle, the
+                        // `--auto-forward` forwarder — has already happened; a
+                        // reader that closed stdout early is reported as an
+                        // error, never a panic (#825).
+                        write_stdout_document(&json)
+                            .context("failed to write the up result document to stdout")?;
                         Ok(())
                     }
                     Err(e) => {
@@ -2043,7 +2053,11 @@ impl Cli {
 
                         // Same value-tree redaction as the success path.
                         let json = result.to_redacted_pretty_json(&redaction_config)?;
-                        println!("{json}");
+                        // The `up` failure below is the error that matters; a
+                        // closed stdout must not turn it into a panic (#825).
+                        if let Err(write_err) = write_stdout_document(&json) {
+                            tracing::warn!(error = %write_err, "could not write the up result document to stdout");
+                        }
 
                         // Extract message and description for exit error
                         let error_text = if let crate::commands::UpResult::Error(ref err) = result {
@@ -2481,7 +2495,8 @@ impl Cli {
                 match result {
                     Ok(()) => {
                         if json {
-                            println!(r#"{{"outcome":"success"}}"#);
+                            write_stdout_document(r#"{"outcome":"success"}"#)
+                                .context("failed to write the down result document to stdout")?;
                         }
                         Ok(())
                     }
