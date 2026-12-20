@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use bytes::Bytes;
-use deacon_core::oci::{FeatureFetcher, FeatureRef, MockHttpClient, ReqwestClient};
+use deacon_core::oci::{CredentialEnv, FeatureFetcher, FeatureRef, MockHttpClient, ReqwestClient};
 use tempfile::TempDir;
 
 /// Create a minimal valid tar archive containing a devcontainer feature
@@ -276,7 +276,11 @@ echo "Installation completed"
     };
 
     // Create fetcher and test installation
-    let client = ReqwestClient::new().unwrap();
+    let client = ReqwestClient::with_timeout_and_env(
+        Some(std::time::Duration::from_secs(300)),
+        CredentialEnv::empty(),
+    )
+    .unwrap();
     let fetcher = FeatureFetcher::new(client).unwrap();
 
     // Test the install operation
@@ -316,7 +320,11 @@ async fn test_oci_feature_install_no_script() {
     };
 
     // Create fetcher and test installation
-    let client = ReqwestClient::new().unwrap();
+    let client = ReqwestClient::with_timeout_and_env(
+        Some(std::time::Duration::from_secs(300)),
+        CredentialEnv::empty(),
+    )
+    .unwrap();
     let fetcher = FeatureFetcher::new(client).unwrap();
 
     // Test the install operation - should succeed even without install.sh

@@ -44,6 +44,11 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "\"bash\"",
         "host-side Feature script",
     ),
+    (
+        "crates/core/src/oci/credentials.rs",
+        "&executable",
+        "docker-credential-<helper> for OCI registry credentials",
+    ),
     ("crates/core/src/dotfiles.rs", "\"git\"", "dotfiles clone"),
     (
         "crates/core/src/dotfiles.rs",
