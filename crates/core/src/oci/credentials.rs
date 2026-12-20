@@ -49,7 +49,7 @@ pub const CREDENTIAL_HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Production reads the process environment. Tests inject a fixed map, so no test
 /// has to mutate (or depend on) the real environment — including `PATH`, which the
 /// resolver uses to find credential helpers.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub enum CredentialEnv {
     /// `std::env::var`.
     #[default]
@@ -58,7 +58,29 @@ pub enum CredentialEnv {
     Fixed(HashMap<String, String>),
 }
 
+/// Names only: a fixed environment holds credential values (`GITHUB_TOKEN`,
+/// `DEVCONTAINERS_OCI_AUTH`, …) that must never reach a log through `{:?}`.
+impl std::fmt::Debug for CredentialEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CredentialEnv::Process => f.write_str("Process"),
+            CredentialEnv::Fixed(vars) => {
+                let mut names: Vec<&str> = vars.keys().map(String::as_str).collect();
+                names.sort_unstable();
+                f.debug_tuple("Fixed").field(&names).finish()
+            }
+        }
+    }
+}
+
 impl CredentialEnv {
+    /// An environment in which nothing is set: no credential source, no `HOME`, no
+    /// `PATH`. For tests that build a real client and must not read the host's
+    /// credential setup.
+    pub fn empty() -> Self {
+        Self::Fixed(HashMap::new())
+    }
+
     /// A fixed environment from `(name, value)` pairs.
     pub fn fixed<I, K, V>(vars: I) -> Self
     where
@@ -85,7 +107,7 @@ impl CredentialEnv {
 }
 
 /// The parts of Docker's `config.json` that carry registry credentials.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 struct DockerConfig {
     auths: Option<HashMap<String, DockerConfigAuth>>,
     #[serde(rename = "credHelpers")]
@@ -104,8 +126,9 @@ impl DockerConfig {
     }
 }
 
-/// One `auths` entry.
-#[derive(Debug, Deserialize)]
+/// One `auths` entry. Deliberately not `Debug`: every field but `username` is a
+/// credential.
+#[derive(Deserialize)]
 struct DockerConfigAuth {
     auth: Option<String>,
     username: Option<String>,
@@ -114,7 +137,6 @@ struct DockerConfigAuth {
 }
 
 /// What reading the docker config produced. Read once per resolver.
-#[derive(Debug)]
 enum DockerConfigState {
     /// No file (or no directory to look in). The platform default helper applies.
     Absent,
@@ -125,8 +147,8 @@ enum DockerConfigState {
     Loaded { path: PathBuf, config: DockerConfig },
 }
 
-/// Output of `docker-credential-<helper> get`.
-#[derive(Debug, Deserialize)]
+/// Output of `docker-credential-<helper> get`. Not `Debug`: it holds the secret.
+#[derive(Deserialize)]
 struct HelperResponse {
     #[serde(rename = "Username")]
     username: Option<String>,
@@ -135,11 +157,27 @@ struct HelperResponse {
 }
 
 /// Resolves credentials for one registry from the reference CLI's sources.
-#[derive(Debug)]
 pub struct CredentialResolver {
     env: CredentialEnv,
     helper_timeout: Duration,
     docker_config: tokio::sync::OnceCell<DockerConfigState>,
+}
+
+/// Without the parsed docker config: its `auths` entries are credentials.
+impl std::fmt::Debug for CredentialResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let docker_config = match self.docker_config.get() {
+            None => "not read",
+            Some(DockerConfigState::Absent) => "absent",
+            Some(DockerConfigState::Unreadable) => "unreadable",
+            Some(DockerConfigState::Loaded { .. }) => "loaded",
+        };
+        f.debug_struct("CredentialResolver")
+            .field("env", &self.env)
+            .field("helper_timeout", &self.helper_timeout)
+            .field("docker_config", &docker_config)
+            .finish()
+    }
 }
 
 impl CredentialResolver {
@@ -370,6 +408,11 @@ impl CredentialResolver {
     }
 
     /// Find `program` on this resolver's `PATH` (with `PATHEXT` on Windows).
+    ///
+    /// Only absolute `PATH` entries are searched: an empty or relative entry means
+    /// "the current directory", and a workspace-controlled directory must never
+    /// supply a credential helper. On Unix a candidate must also be executable; a
+    /// non-executable file of that name does not end the search.
     async fn find_on_path(&self, program: &str) -> Option<PathBuf> {
         let path = self.env.var("PATH")?;
         let extensions: Vec<String> = if cfg!(windows) {
@@ -389,11 +432,14 @@ impl CredentialResolver {
             vec![String::new()]
         };
         for dir in std::env::split_paths(&path) {
+            if dir.as_os_str().is_empty() || !dir.is_absolute() {
+                continue;
+            }
             for ext in &extensions {
                 let candidate = dir.join(format!("{program}{ext}"));
                 if tokio::fs::metadata(&candidate)
                     .await
-                    .is_ok_and(|meta| meta.is_file())
+                    .is_ok_and(|meta| is_executable_file(&meta))
                 {
                     return Some(candidate);
                 }
@@ -471,7 +517,10 @@ impl CredentialResolver {
                 registry,
                 program,
                 output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
+                // A helper may echo what it was handed, or part of a secret, in an
+                // error: redact every secret known so far before logging it.
+                redaction::global_registry()
+                    .redact_text(String::from_utf8_lossy(&output.stderr).trim())
             );
             return None;
         }
@@ -510,6 +559,22 @@ impl CredentialResolver {
                 password: secret,
             })
         }
+    }
+}
+
+/// A regular file this process could execute: on Unix, any execute bit set.
+fn is_executable_file(meta: &std::fs::Metadata) -> bool {
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
     }
 }
 
@@ -646,6 +711,44 @@ mod tests {
             })
         );
         assert_eq!(global_registry().redact_text(token), "****");
+    }
+
+    /// Replaces `auth.rs`'s `load_from_docker_config_registers_password_for_redaction`:
+    /// both the decoded password and the raw base64 `auth` value are secrets.
+    #[tokio::test]
+    async fn auths_entry_credentials_are_registered_for_redaction() {
+        let password = "synthetic-docker-config-pass-019xyz";
+        let encoded = b64(&format!("user:{password}"));
+        let content = format!(r#"{{"auths":{{"example.test":{{"auth":"{encoded}"}}}}}}"#);
+        let (_dir, resolver) = resolver_with_config(&content, &[]);
+        assert_eq!(
+            resolver.resolve_configured("example.test").await,
+            Some(basic("user", password))
+        );
+        assert_eq!(global_registry().redact_text(password), "****");
+        assert!(!global_registry().redact_text(&encoded).contains(&encoded));
+    }
+
+    #[test]
+    fn debug_output_never_shows_credential_values() {
+        let secret = "synthetic-debug-secret-value-826";
+        let env = CredentialEnv::fixed([("GITHUB_TOKEN", secret)]);
+        let env_debug = format!("{env:?}");
+        assert!(env_debug.contains("GITHUB_TOKEN"), "{env_debug}");
+        assert!(!env_debug.contains(secret));
+        let resolver_debug = format!("{:?}", CredentialResolver::new(env));
+        assert!(!resolver_debug.contains(secret));
+        for credentials in [
+            basic("someone", secret),
+            RegistryCredentials::Bearer {
+                token: secret.to_string(),
+            },
+            RegistryCredentials::IdentityToken {
+                token: secret.to_string(),
+            },
+        ] {
+            assert!(!format!("{credentials:?}").contains(secret));
+        }
     }
 
     #[tokio::test]
@@ -812,6 +915,107 @@ mod tests {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
+        fn write_executable(path: &Path, content: &str) {
+            std::fs::write(path, content).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        #[tokio::test]
+        async fn find_on_path_skips_empty_and_relative_entries() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let abs_bin = dir.path().join("abs-bin");
+            std::fs::create_dir_all(&abs_bin).unwrap();
+            write_executable(&abs_bin.join("deacon-probe"), "#!/bin/sh\n");
+            // A relative entry that WOULD resolve from the test's cwd if it were
+            // honored: the cwd of a test binary is its crate dir, which has `src`.
+            let path = format!("::src:relative/dir:{}", abs_bin.display());
+            let resolver = CredentialResolver::new(CredentialEnv::fixed([("PATH", path)]));
+            assert_eq!(
+                resolver.find_on_path("deacon-probe").await,
+                Some(abs_bin.join("deacon-probe"))
+            );
+            // `lib.rs` lives in `src`, reachable only through the relative entry.
+            assert_eq!(resolver.find_on_path("lib.rs").await, None);
+
+            let only_relative = CredentialResolver::new(CredentialEnv::fixed([("PATH", ":.:src")]));
+            assert_eq!(only_relative.find_on_path("lib.rs").await, None);
+        }
+
+        #[tokio::test]
+        async fn find_on_path_skips_a_non_executable_file_and_keeps_searching() {
+            let dir = tempfile::TempDir::new().unwrap();
+            let first = dir.path().join("first");
+            let second = dir.path().join("second");
+            std::fs::create_dir_all(&first).unwrap();
+            std::fs::create_dir_all(&second).unwrap();
+            let plain = first.join("docker-credential-x");
+            std::fs::write(&plain, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+            write_executable(&second.join("docker-credential-x"), "#!/bin/sh\n");
+            let path = format!("{}:{}", first.display(), second.display());
+            let resolver = CredentialResolver::new(CredentialEnv::fixed([("PATH", path)]));
+            assert_eq!(
+                resolver.find_on_path("docker-credential-x").await,
+                Some(second.join("docker-credential-x"))
+            );
+
+            let only_plain = CredentialResolver::new(CredentialEnv::fixed([(
+                "PATH",
+                first.to_string_lossy().into_owned(),
+            )]));
+            assert_eq!(only_plain.find_on_path("docker-credential-x").await, None);
+        }
+
+        #[tokio::test]
+        async fn helper_stderr_is_redacted_before_it_is_logged() {
+            use std::sync::{Arc, Mutex};
+            use tracing_subscriber::fmt::MakeWriter;
+
+            #[derive(Clone, Default)]
+            struct Buf(Arc<Mutex<Vec<u8>>>);
+            impl std::io::Write for Buf {
+                fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                    self.0.lock().unwrap().extend_from_slice(b);
+                    Ok(b.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            impl<'a> MakeWriter<'a> for Buf {
+                type Writer = Buf;
+                fn make_writer(&'a self) -> Self::Writer {
+                    self.clone()
+                }
+            }
+
+            let secret = "synthetic-helper-stderr-secret-826";
+            redaction::add_global_secret(secret);
+            let (_dir, bin, resolver) = setup(r#"{"credsStore":"leaky"}"#, &[]);
+            write_helper(
+                &bin,
+                "leaky",
+                &format!("echo 'bad credential {secret}' >&2\nexit 1"),
+            );
+            let buf = Buf::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_ansi(false)
+                .with_writer(buf.clone())
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            assert_eq!(resolver.resolve_configured("reg.test").await, None);
+            let logged = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+            assert!(
+                logged.contains("bad credential"),
+                "the helper's stderr is logged at all"
+            );
+            assert!(
+                !logged.contains(secret),
+                "helper stderr was logged unredacted"
+            );
+        }
+
         fn invocations(bin: &Path, name: &str) -> Vec<String> {
             std::fs::read_to_string(bin.join(format!("{name}.log")))
                 .map(|s| s.lines().map(String::from).collect())
@@ -961,8 +1165,9 @@ mod tests {
                 "pass",
                 r#"echo '{"Username":"pu","Secret":"from-pass"}'"#,
             );
-            // `pass` must exist as a bare name too, which is what the reference probes.
-            std::fs::write(bin.join("pass"), "#!/bin/sh\n").unwrap();
+            // `pass` must exist as a bare name too, which is what the reference probes
+            // — and be executable, which is what `find_on_path` requires.
+            write_executable(&bin.join("pass"), "#!/bin/sh\n");
             assert_eq!(resolver.resolve_configured("reg.test").await, None);
             assert_eq!(
                 resolver.resolve_fallback("reg.test").await,
@@ -976,7 +1181,7 @@ mod tests {
                 "pass",
                 r#"echo '{"Username":"pu","Secret":"from-pass"}'"#,
             );
-            std::fs::write(bin2.join("pass"), "#!/bin/sh\n").unwrap();
+            write_executable(&bin2.join("pass"), "#!/bin/sh\n");
             assert_eq!(configured.resolve_fallback("reg.test").await, None);
             assert!(invocations(&bin2, "pass").is_empty());
         }

@@ -2,13 +2,15 @@
 
 use base64::Engine;
 use std::collections::HashMap;
-use std::env;
 use tracing::debug;
 
+use super::credentials::CredentialEnv;
 use crate::redaction;
 
 /// Authentication credentials for registry access
-#[derive(Debug, Clone, PartialEq)]
+///
+/// `Debug` is implemented by hand and prints `****` in place of every secret.
+#[derive(Clone, PartialEq)]
 pub enum RegistryCredentials {
     /// No authentication
     None,
@@ -23,6 +25,27 @@ pub enum RegistryCredentials {
     /// exchanged at the token service with an OAuth2 `refresh_token` grant, as the
     /// reference CLI does.
     IdentityToken { token: String },
+}
+
+impl std::fmt::Debug for RegistryCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        const REDACTED: &str = "****";
+        match self {
+            RegistryCredentials::None => f.write_str("None"),
+            RegistryCredentials::Basic { username, .. } => f
+                .debug_struct("Basic")
+                .field("username", username)
+                .field("password", &REDACTED)
+                .finish(),
+            RegistryCredentials::Bearer { .. } => {
+                f.debug_struct("Bearer").field("token", &REDACTED).finish()
+            }
+            RegistryCredentials::IdentityToken { .. } => f
+                .debug_struct("IdentityToken")
+                .field("token", &REDACTED)
+                .finish(),
+        }
+    }
 }
 
 impl RegistryCredentials {
@@ -89,8 +112,19 @@ impl RegistryAuth {
     pub fn load_from_env(
         &mut self,
     ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.load_from(&CredentialEnv::Process)
+    }
+
+    /// [`Self::load_from_env`], reading `env` instead of the process environment.
+    ///
+    /// An empty value counts as unset, as it does for every credential variable
+    /// [`CredentialEnv::var`] reads.
+    pub fn load_from(
+        &mut self,
+        env: &CredentialEnv,
+    ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // Check for token authentication first
-        if let Ok(token) = env::var("DEACON_REGISTRY_TOKEN") {
+        if let Some(token) = env.var("DEACON_REGISTRY_TOKEN") {
             debug!("Found DEACON_REGISTRY_TOKEN environment variable");
             // Add token to redaction registry
             redaction::add_global_secret(&token);
@@ -99,9 +133,9 @@ impl RegistryAuth {
         }
 
         // Check for basic authentication
-        if let (Ok(username), Ok(password)) = (
-            env::var("DEACON_REGISTRY_USER"),
-            env::var("DEACON_REGISTRY_PASS"),
+        if let (Some(username), Some(password)) = (
+            env.var("DEACON_REGISTRY_USER"),
+            env.var("DEACON_REGISTRY_PASS"),
         ) {
             debug!("Found DEACON_REGISTRY_USER and DEACON_REGISTRY_PASS environment variables");
             // Add password to redaction registry
