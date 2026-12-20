@@ -9,6 +9,56 @@ kind of thing worth calling out in a blog post or on the project page.
 > that are bugs. Open nonconformances live in `parity/SPEC_STATUS.md`, each with an issue link.
 > When you land a change that makes Deacon distinctively better, add it here.
 
+Deacon is not a drop-in replacement for `devcontainer` today: it adds commands and flags,
+and it refuses some inputs the reference accepts. A `--compat` mode that would make it one
+(so `alias devcontainer='deacon --compat'` works) is tracked in
+[#874](https://github.com/get2knowio/deacon/issues/874).
+
+## Commands the reference CLI does not have
+
+The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
+`crates/deacon/src/cli.rs`, which also puts the `[deacon]` marker on each command in
+`deacon --help`. The pinned reference (`parity/oracle.json`) registers only `up`, `set-up`,
+`build`, `run-user-commands`, `read-configuration`, `outdated`, `upgrade`, `exec`,
+`features …` and `templates {apply, publish, metadata, generate-docs}`.
+
+- **`down` — tear down what `up` made.** The reference has no teardown command; you are
+  left to find the container or Compose project by its labels and remove it with `docker`.
+  `deacon down` finds the workspace's one devcontainer (state record, else labels), stops
+  it, and with `--remove` / `--all` / `--volumes` removes it, the whole Compose project, and
+  its named volumes. (`crates/deacon/src/commands/down.rs`.) `parity/SPEC_STATUS.md`, `down`
+  area (`ext-teardown-command`).
+
+- **`doctor` — one command for "why won't it start?".** Host, platform, runtime, context,
+  socket, BuildKit and Compose probes, each `pass`/`fail`/`skip` with a cause, in text or
+  `--json`, plus a support bundle with registered secrets redacted. It works without a valid
+  workspace configuration. (`crates/core/src/doctor.rs`.) `parity/SPEC_STATUS.md`, `doctor`
+  area (`ext-doctor-diagnostics`).
+
+- **`config substitute` — see what `${…}` resolves to before anything runs.** Previews
+  variable substitution over a configuration without building or starting anything; the
+  reference only substitutes as a side effect of `read-configuration`.
+  (`crates/deacon/src/commands/config.rs`.) `parity/SPEC_STATUS.md`, `config` area.
+
+- **`templates pull` — fetch a template without applying it.** Downloads a template from an
+  OCI registry so it can be inspected first; the reference's `templates` group has only
+  `apply`, `publish`, `metadata` and `generate-docs`.
+  (`crates/deacon/src/commands/templates.rs`.) No `SPEC_STATUS.md` row yet.
+
+- **`trust list` / `revoke` / `check` — the trust store is inspectable.** The companion to
+  the workspace-trust gate below: list what is persisted, check whether a workspace would
+  pass, and revoke one, with locked atomic writes. (`crates/deacon/src/commands/trust.rs`,
+  `crates/core/src/trust.rs`.) `parity/SPEC_STATUS.md`, `trust` area.
+
+- **`settings` — machine-owner settings without hand-editing JSON.** `list`/`get`/`set`/
+  `reset` over `{user_data_folder}/settings.json` (browser, host CA, profiles), validated on
+  write and never read from the workspace. (`crates/core/src/settings.rs`.)
+  `parity/SPEC_STATUS.md`, `settings` area.
+
+- **`clean` — reclaim deacon's own state safely.** A dry run by default; `--cache`,
+  `--forwarder-state` and `--lifecycle-markers` delete only state deacon can classify as its
+  own. (`crates/deacon/src/commands/clean.rs`.) `parity/SPEC_STATUS.md`, `clean` area.
+
 ## Developer experience
 
 - **`--secrets-file` accepts both JSON *and* `.env`.** The reference CLI (and the
@@ -74,6 +124,28 @@ kind of thing worth calling out in a blog post or on the project page.
   which is their single characterization — the duplicate `wvr-extends-*` waivers were
   retired 2026-08-01.
   (Issue #297.)
+
+- **`up --auto-forward` reaches servers `-p` cannot.** A detached, user-space forwarder
+  maps container TCP ports to loopback host ports — including servers bound to
+  `127.0.0.1` inside the container — picks up ports that open later, avoids collisions
+  between devcontainers, and is torn down by `down`. The reference CLI leaves port
+  forwarding to the editor. Unix-only for now. (`crates/core/src/port_forward/`,
+  `crates/deacon/src/commands/forward_daemon.rs`.) `parity/SPEC_STATUS.md`, `ports` area
+  (`ext-auto-forward-ports`).
+
+- **Explicit runtime selection: `--runtime docker|podman`.** The reference infers the
+  runtime from the binary (`--docker-path podman`); deacon honors that too and also takes
+  the flavor as its own flag or `DEACON_CONTAINER_RUNTIME`, so a wrapper named `docker` that
+  is really Podman still gets Podman handling (image-ref qualification, SELinux
+  `label=disable`, rootless `--userns=keep-id`). (`crates/core/src/runtime.rs`,
+  `crates/core/src/docker.rs`.) The two-knob selection itself matches the reference; see
+  `parity/SPEC_STATUS.md`, `up` area.
+
+- **Machine-owner profiles and host-CA injection.** `--profile` / `DEACON_PROFILE` layers a
+  named profile from `settings.json` onto the resolved configuration, and `--inject-host-ca`
+  puts the host's corporate root CAs into the container's trust store — both controlled by
+  the machine owner, never by the workspace. `parity/SPEC_STATUS.md`, `profiles` and
+  `host-ca` areas (`ext-user-profiles`, `ext-host-ca-injection`).
 
 ## Robustness
 
