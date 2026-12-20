@@ -784,11 +784,14 @@ release = yaml.safe_load(open(sys.argv[1]))
 msrv = re.search(r'^rust-version\s*=\s*"([^"]+)"', open(sys.argv[2]).read(), re.M).group(1)
 steps = release["jobs"]["verify"]["steps"]
 runs = [str(s.get("run", "")) for s in steps]
-uses = [str(s.get("uses", "")) for s in steps]
 assert any("cargo clippy" in r and "--all-features" in r and "-D warnings" in r for r in runs), \
     "release verify clippy lacks --all-features"
-assert f"dtolnay/rust-toolchain@{msrv}" in uses, f"release verify does not install MSRV {msrv}"
-msrv_step = next(s for s in steps if s.get("uses") == f"dtolnay/rust-toolchain@{msrv}")
+# The action is SHA-pinned, so the toolchain is its `with: toolchain:` input, not its ref.
+msrv_steps = [s for s in steps
+              if str(s.get("uses", "")).startswith("dtolnay/rust-toolchain@")
+              and str((s.get("with") or {}).get("toolchain", "")) == msrv]
+assert msrv_steps, f"release verify does not install MSRV {msrv}"
+msrv_step = msrv_steps[0]
 check = [r for r in runs if "cargo +" in r and " check " in r]
 assert check, "release verify has no explicit-toolchain cargo check"
 assert all(flag in check[0] for flag in ("--workspace", "--all-targets", "--all-features", "--locked")), check[0]

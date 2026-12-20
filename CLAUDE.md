@@ -895,14 +895,25 @@ re-triggers the check.
 - Test race conditions (reclassify to more conservative nextest group)
 - PR title using a disallowed type (`test`/`style`) — retitle to `chore`
 
-**MSRV / `dtolnay/rust-toolchain` dependabot gotcha:** the `MSRV (cargo check)` job pins
-`dtolnay/rust-toolchain@<rust-version>` (e.g. `@1.95`), where the ref IS the MSRV and MUST
-equal `rust-version` in root `Cargo.toml` `[workspace.package]`. dependabot reads that ref
-as an ordinary action version and tries to bump it — PR #168 pushed it to `@1.100`, a Rust
-release that doesn't exist (`rustup` 404), so the job could never pass. Such bumps are
-**ignored** in `.github/dependabot.yml` (github-actions ecosystem) and MUST NOT be merged.
-Raising the MSRV is a deliberate, in-lockstep decision (bump the pin AND `rust-version`
-together), never an automatic dependency bump.
+**Every GitHub Action is pinned to a full commit SHA** (`uses: owner/repo@<40-hex> # vX.Y.Z`).
+`scripts/check-action-pins.sh` (run by `scripts/lint-scripts.sh`, i.e. the CI
+`Lint (shell + workflows)` job) fails on any tag/branch ref; local `./…` and `docker://`
+refs are exempt. Resolve a new pin with
+`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>' 'refs/tags/<tag>^{}'`
+(take the peeled `^{}` commit for an annotated tag) and keep the `# <tag>` comment —
+Dependabot (github-actions, one grouped weekly PR) bumps SHA and comment together.
+
+**MSRV / `dtolnay/rust-toolchain` gotcha:** the toolchain is the step's
+`with: toolchain:` input, NOT the action ref — the action is SHA-pinned to its `master`
+branch (`# master`). The `MSRV (cargo check)` job (and `release.yml`'s verify job) pass
+`toolchain: "1.95"`, which MUST equal `rust-version` in root `Cargo.toml`
+`[workspace.package]` (`check-action-pins.sh` enforces it; keep the value QUOTED — YAML
+reads a bare `1.100` as the float `1.1`). The MSRV used to be the ref (`@1.95`), and
+dependabot read it as an ordinary action version and bumped it — PR #168 pushed it to
+`@1.100`, a Rust release that doesn't exist (`rustup` 404). With the toolchain in `with:`,
+dependabot only ever moves the SHA, so the old ignore rule is gone. Raising the MSRV is a
+deliberate, in-lockstep decision (bump `toolchain:` AND `rust-version` together), never an
+automatic dependency bump.
 
 ## Release Process
 

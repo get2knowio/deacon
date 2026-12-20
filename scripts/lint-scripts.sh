@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Lint the repository's shell scripts (shellcheck) and GitHub workflows (actionlint).
+# Lint the repository's shell scripts (shellcheck) and GitHub workflows (actionlint,
+# plus scripts/check-action-pins.sh: every action pinned to a commit SHA).
 #
 # Severity is `warning`: errors and warnings fail, style and info notes do not.
 # A deliberate exception is marked inline with `# shellcheck disable=SCxxxx` and
@@ -37,6 +38,11 @@ echo "${#scripts[@]} scripts checked" >&2
 echo "== actionlint ==" >&2
 # actionlint runs shellcheck over each `run:` block; hold it to the same severity.
 if ! SHELLCHECK_OPTS="--severity=warning" actionlint; then
+	status=1
+fi
+
+echo "== action pins ==" >&2
+if ! scripts/check-action-pins.sh; then
 	status=1
 fi
 
