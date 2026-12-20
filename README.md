@@ -56,17 +56,17 @@ irm https://get2knowio.github.io/deacon/install.ps1 | iex
 WinGet and Scoop packages were evaluated and were not submitted.
 
 ### Manual Download
-Download from [releases](https://github.com/get2knowio/deacon/releases/latest):
+Choose an archive from the [latest stable release](https://github.com/get2knowio/deacon/releases/latest)
+or the [full release list](https://github.com/get2knowio/deacon/releases) for pre-releases.
+Match the target in `deacon-<version>-<target>` to your system and download its checksum
+from the same release. See [Binary Authenticity & Code Signing](#binary-authenticity--code-signing).
 
-| Platform | Architecture | Download |
-|----------|--------------|----------|
-| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-unknown-linux-gnu.tar.gz) |
-| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-unknown-linux-musl.tar.gz) |
-| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-apple-darwin.tar.gz) |
-| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-apple-darwin.tar.gz) |
-| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-x86_64-pc-windows-msvc.zip) |
-| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0/deacon-v0.6.0-aarch64-pc-windows-msvc.zip) |
+| Platform | Targets | Archive |
+|----------|---------|---------|
+| Linux (glibc) | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | `.tar.gz` |
+| Linux (musl) | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | `.tar.gz` |
+| macOS | `x86_64-apple-darwin`, `aarch64-apple-darwin` | `.tar.gz` |
+| Windows | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | `.zip` |
 
 ### From Source
 ```bash
@@ -89,7 +89,7 @@ Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing
 
 ```bash
 # Install a specific version
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.6.0 bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.5.0 bash
 
 # Install the latest pre-release
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
@@ -107,7 +107,7 @@ deacon up
 deacon exec -- npm install
 
 # Stop and remove the container
-deacon down
+deacon down --remove
 ```
 
 Coming from `@devcontainers/cli`: [docs/MIGRATION.md](docs/MIGRATION.md).
@@ -264,7 +264,7 @@ unchanged.
 | Command | Description |
 |---------|-------------|
 | `up` | Create and start a dev container (features installed at build time via BuildKit) |
-| `down` | Stop and remove a dev container or compose project |
+| `down` | Stop a dev container or Compose project, with optional removal through `--remove` |
 | `exec` | Execute a command in a running container |
 | `build` | Build a dev container image (with feature layering for Dockerfile configs) |
 | `read-configuration` | Resolve and output `devcontainer.json` (with extends + variable substitution) |
@@ -753,7 +753,7 @@ The project supports both traditional `cargo test` and parallel execution via [c
 # Run all tests serially (default)
 make test
 
-# Fast feedback loop: unit + bins + examples + doctests (no integration)
+# Cargo unit, binary, example, and documentation tests (no integration)
 make test-fast
 
 # Development fast loop: fmt-check + clippy + fast tests
@@ -791,7 +791,8 @@ make test-nextest-ci
 
 Timing data is automatically captured in `artifacts/nextest/` for performance analysis.
 
-**Fallback Behavior**: If cargo-nextest is not installed, the Make targets will fail with clear installation instructions. Always keep the standard `make test` working as a fallback.
+The nextest Make targets install `cargo-nextest` with Cargo if it is missing. `make test`
+is also available for running the serial suite.
 
 #### Test Classification Checklist
 
@@ -879,14 +880,14 @@ will execute them). Every release publishes a per-archive `.sha256`, an aggregat
 provenance attestation (SLSA) covering every archive and `SHA256SUMS`. Verify before you run:
 
 ```bash
-VERSION=v0.6.0
+VERSION=v0.5.0
 ARCHIVE="deacon-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
 BASE="https://github.com/get2knowio/deacon/releases/download/${VERSION}"
 curl -fLO "${BASE}/${ARCHIVE}"
 curl -fLO "${BASE}/SHA256SUMS"
 
-# Match the exact basename, not a substring. No match fails the check.
-grep "  ${ARCHIVE}\$" SHA256SUMS | sha256sum -c -
+# Select the checksum for the exact archive basename.
+awk -v archive="$ARCHIVE" '$2 == archive' SHA256SUMS | sha256sum -c -
 # Equivalent: sha256sum -c --ignore-missing SHA256SUMS
 
 # Provenance: archive digest, this repository, and the release workflow.

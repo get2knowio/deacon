@@ -287,7 +287,7 @@ their own.
   image metadata, executing lifecycle hooks (`onCreate` → `updateContent` →
   `postCreate` → `postStart` → `postAttach`), optionally installing
   dotfiles, and emitting a single-line JSON result on stdout per
-  [`docs/subcommand-specs/set-up/SPEC.md`](docs/subcommand-specs/set-up/SPEC.md).
+  the [`set-up` command reference](docs/CLI_REFERENCE.md#set-up).
   Flags: `--config`, `--skip-post-create`, `--skip-non-blocking-commands`,
   `--remote-env`, `--dotfiles-repository` / `--dotfiles-install-command` /
   `--dotfiles-target-path`, `--include-configuration`,
@@ -301,8 +301,8 @@ their own.
   `.patchEtcProfileMarker` (default `/var/devcontainer/`). Best-effort:
   failures emit a WARN and proceed (spec §9).
 - **`upgrade` subcommand** (`deacon upgrade`): regenerates
-  `devcontainer-lock.json` from the currently resolved Feature set per
-  [`docs/subcommand-specs/upgrade/SPEC.md`](docs/subcommand-specs/upgrade/SPEC.md).
+  `devcontainer-lock.json` from the currently resolved Feature set. See the
+  [`upgrade` command reference](docs/CLI_REFERENCE.md#upgrade).
   Resolves every Feature against the OCI registry, builds a fresh
   `Lockfile`, and either writes it via `write_lockfile(force_init = true)`
   or prints the canonical JSON to stdout with `--dry-run`. Flags:

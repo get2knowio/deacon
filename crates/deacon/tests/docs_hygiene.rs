@@ -30,7 +30,8 @@ fn oracle_version() -> String {
 
 #[test]
 fn public_docs_do_not_advertise_retired_pins() {
-    let release = env!("CARGO_PKG_VERSION");
+    let releases = "https://github.com/get2knowio/deacon/releases";
+    let latest_stable = format!("{releases}/latest");
     let readme = read("README.md");
     assert!(
         !readme.contains("MSRV-1.82"),
@@ -45,19 +46,28 @@ fn public_docs_do_not_advertise_retired_pins() {
         "pre-release-only callout returned"
     );
     assert!(readme.contains("MSRV-1.95"));
-    let archive = format!("deacon-v{release}-");
+    let manual_download = readme
+        .split_once("### Manual Download\n")
+        .expect("README has a Manual Download section")
+        .1
+        .split("\n### ")
+        .next()
+        .expect("Manual Download section has content");
     assert!(
-        readme.contains(&archive),
-        "README download URL must name the current release ({archive}); bump it with the crate version"
+        manual_download.contains(&format!("]({latest_stable})")),
+        "README must link to the published stable release from Manual Download"
+    );
+    assert!(
+        !manual_download.contains(&format!("{releases}/download/")),
+        "README manual downloads must use the published release listing"
     );
 
     let pages = read("scripts/pages/index.html");
     assert!(!pages.contains("deacon-v0.2.0-"));
     assert!(!pages.contains("MSRV-1.82"));
-    let pages_pin = format!("DEACON_VERSION={release}");
     assert!(
-        pages.contains(&pages_pin),
-        "Pages installer snippet must name the current release ({pages_pin})"
+        pages.contains(&format!("href=\"{latest_stable}\"")),
+        "Pages must link to the published stable release"
     );
 
     let roadmap = read("docs/ROADMAP_TO_1.0.md");
