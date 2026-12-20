@@ -30,6 +30,23 @@ jobs:
     - name: Run cargo deny
       run: cargo deny check
 
+    # cargo-deny judges the BUILT graph (cargo metadata, pruned to what
+    # compiles), so it skips crates that are only in Cargo.lock. Cargo writes
+    # some of those anyway: reqwest's `quinn?/ring` weak feature puts quinn,
+    # quinn-proto and quinn-udp in the lockfile without compiling them, and
+    # those entries carried eight advisories past `cargo deny check`. They
+    # still count: `cargo audit` on a checkout and `cargo audit bin` on the
+    # cargo-auditable release binary both read them. This step judges the
+    # lockfile the way those downstream scanners do.
+    - name: Install cargo-audit
+      uses: taiki-e/install-action@v2
+      with:
+        # Pin deliberately; bump in lockstep with release.yml verify.
+        tool: cargo-audit@0.23.0
+
+    - name: Run cargo audit (whole lockfile)
+      run: cargo audit
+
   lint-scripts:
     name: Lint (shell + workflows)
     if: github.event_name != 'schedule'

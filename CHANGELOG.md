@@ -9,6 +9,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Security
+
+- **Lockfile advisories fixed.** `quinn-proto` 0.11.14 → 0.11.19
+  (RUSTSEC-2026-0185, -0338, -0339, -0340, -0342, -0523, -0524),
+  `quinn-udp` 0.5.14 → 0.5.16 (RUSTSEC-2026-0538) and `rustix` 1.1.4 → 1.1.6
+  (RUSTSEC-2026-0486, unsound). The quinn crates are never compiled — reqwest's
+  `quinn?/ring` weak feature only writes them into `Cargo.lock` — but
+  `cargo audit` and `cargo audit bin` report them all the same. `rustix` is
+  compiled (via `tempfile` and `xattr`).
+- **The advisory gate now sees them.** `cargo deny check` passed all nine:
+  it prunes lockfile-only crates, and advisories v2 reports `unsound` only for
+  direct dependencies by default. `deny.toml` sets `unsound = "all"`, and CI's
+  `security` job and the release `verify` job add `cargo audit` (pinned
+  `cargo-audit@0.23.0`).
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

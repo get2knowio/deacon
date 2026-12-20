@@ -11,6 +11,16 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Advisories v2 defaults `unsound` and `unmaintained` to scope "workspace":
+# such an advisory is reported only when the affected crate is a DIRECT
+# dependency of a workspace crate. That silently passed rustix 1.1.4
+# (RUSTSEC-2026-0486, unsound), which reaches the shipped binary through
+# tempfile and xattr. Unsoundness in any crate we compile is ours to fix, so
+# report it at every depth. `unmaintained` stays at the default for now: a
+# deep crate going unmaintained is not a defect in what we ship, and the
+# known case (astral-tokio-tar, dev-only via testcontainers) has no
+# replacement yet. `cargo audit` in CI still lists those as warnings.
+unsound = "all"
 # Per-advisory exceptions go here with rationale. None currently in effect —
 # the json5 RUSTSEC-2025-0120 advisory does not apply to the 1.x line (we use
 # json5 1.3 at crates/core/src/config.rs).
