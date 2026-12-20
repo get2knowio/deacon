@@ -25,6 +25,11 @@ env:
   # Release helpers always come from the default branch so a dispatch against
   # a historical tag that predates scripts/release/ still uses trusted tooling.
   RELEASE_TOOLS_REF: ${{ github.event.repository.default_branch }}
+  # Every gh call targets this repository explicitly. The create-release job
+  # checks out into subdirectories (source/, .release-tools/), so its working
+  # directory is not a git repository and gh cannot infer the repo from it —
+  # which failed v0.6.0-rc.1 at "Create GitHub Release".
+  GH_REPO: ${{ github.repository }}
 
 jobs:
   verify:
