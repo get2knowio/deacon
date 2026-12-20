@@ -273,6 +273,39 @@ Verify a download before you run it:
    `DEACON_REQUIRE_ATTESTATION=true` to make a failed or skipped check fatal.
    `DEACON_SKIP_ATTESTATION=true` skips only the optional check; it never
    skips the checksum. `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
+3. Optionally confirm the SBOM attestation, which binds the archive to its
+   SPDX SBOM (`sbom-vX.Y.Z-<target>.spdx.json`, the Rust crates in that
+   binary):
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3
+   ```
+
+   Native-target binaries are built with `cargo-auditable`, so
+   `cargo audit bin <path-to-deacon>` checks an installed binary against the
+   RustSec advisory database. The musl binaries are built with `cross` and
+   carry no embedded dependency list; their SBOM is derived from `Cargo.lock`
+   for that target.
+4. Optionally confirm the keyless Sigstore signature on `SHA256SUMS`
+   (releases after v0.6.0-rc.1; cosign v3):
+
+   ```bash
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity-regexp '^https://github\.com/get2knowio/deacon/\.github/workflows/release\.yml@refs/(tags/vX\.Y\.Z|heads/main)$' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     SHA256SUMS
+   ```
+
+   The certificate must name this repository's release workflow running at
+   the version's tag (a tag push) or on `main` (a maintainer rebuild of that
+   tag). There is no long-lived signing key to steal or rotate; the
+   signature is recorded in Sigstore's public transparency log. `install.sh`
+   runs this check when `cosign` is on `PATH`; `DEACON_REQUIRE_SIGNATURE=true`
+   makes a failed or skipped check fatal, and `DEACON_SKIP_SIGNATURE=true`
+   skips only that check, never the checksum.
+
+The release workflow runs every one of these checks itself, fail closed,
+before it undrafts a release.
 
 The macOS release job may run `codesign --sign -` after stripping. That is an
 ad-hoc signature so arm64 macOS will execute the file. It is not a Developer
@@ -289,8 +322,10 @@ certificates and CI secrets. They are not configured. See
   and `deny.toml`.
 - CodeQL scanning runs on every PR and weekly. See
   `.github/workflows/codeql.yml`.
-- Release artifacts are attested via SLSA provenance. See
-  `.github/workflows/release.yml`.
+- Release artifacts carry SLSA build provenance and SBOM attestations,
+  `SHA256SUMS` is signed keylessly with Sigstore, and every SBOM must list
+  the binary's dependency graph or the build fails. See
+  `.github/workflows/release.yml` and `scripts/release/`.
 
 ## Coordinated disclosure
 

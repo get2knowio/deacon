@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Verify GitHub artifact attestations for every release archive and SHA256SUMS.
 #
+# Two predicate types, each fail closed:
+#   - SLSA build provenance (gh's default --predicate-type) for every archive
+#     and SHA256SUMS;
+#   - an SPDX SBOM attestation (SBOM_PREDICATE_TYPE, from inventory.sh) for
+#     every archive, made by the sbom-attestation job from the archive's
+#     published sbom-<version>-<target>.spdx.json.
+#
 # --repo alone accepts an attestation from any workflow in the repository.
 # The signer is pinned to this repo's release workflow. Measured with gh
 # 2.105.0 against deacon-v0.5.0-x86_64-unknown-linux-gnu.tar.gz: this workflow
@@ -24,27 +31,30 @@ source "$SCRIPT_DIR/inventory.sh"
 
 verify_file() {
   local f="$1"
-  local attempt
+  shift
+  local attempt label="${*:-provenance}"
   [[ -f "$f" ]] || {
     echo "ERROR: missing attestation subject: $f" >&2
     return 1
   }
   for attempt in 1 2 3 4 5 6; do
-    if gh attestation verify "$f" --repo "$REPO" --signer-workflow "$SIGNER"; then
+    if gh attestation verify "$f" --repo "$REPO" --signer-workflow "$SIGNER" "$@"; then
       return 0
     fi
-    echo "attestation verify failed for $(basename "$f") attempt ${attempt}/6" >&2
+    echo "attestation verify (${label}) failed for $(basename "$f") attempt ${attempt}/6" >&2
     if [[ "$attempt" -lt 6 ]]; then
-      sleep 10
+      sleep "${ATTESTATION_RETRY_DELAY:-10}"
     fi
   done
-  echo "ERROR: attestation verification failed for $f" >&2
+  echo "ERROR: attestation verification (${label}) failed for $f" >&2
   return 1
 }
 
 while read -r target ext; do
   [[ -z "${target:-}" ]] && continue
-  verify_file "${DIR}/deacon-${VERSION}-${target}.${ext}" || exit 1
+  archive="${DIR}/deacon-${VERSION}-${target}.${ext}"
+  verify_file "$archive" || exit 1
+  verify_file "$archive" --predicate-type "$SBOM_PREDICATE_TYPE" || exit 1
 done < <(release_matrix_rows)
 verify_file "${DIR}/SHA256SUMS" || exit 1
-echo "attestations ok: ${VERSION} (signer ${SIGNER})"
+echo "attestations ok: ${VERSION} (provenance + SBOM, signer ${SIGNER})"

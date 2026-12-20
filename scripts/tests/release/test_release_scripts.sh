@@ -67,14 +67,176 @@ while read -r target ext; do
   printf '{}\n' >"$inv/sbom-${ver}-${target}.spdx.json"
   printf 'rustc 1.95.0 (%s)\n' "$target" >"$inv/RUSTC_VERSION-${target}.txt"
 done < <(release_matrix_rows)
+printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n' >"$inv/SHA256SUMS.sigstore.json"
 bash "$REL/validate-inventory.sh" "$ver" "$inv" >/dev/null
 ok "validate accepts a complete inventory"
+
+mv "$inv/SHA256SUMS.sigstore.json" "$inv/bundle.bak"
+expect_fail "validate rejects a missing SHA256SUMS signature bundle" bash "$REL/validate-inventory.sh" "$ver" "$inv"
+mv "$inv/bundle.bak" "$inv/SHA256SUMS.sigstore.json"
 
 rm -f "$inv/sbom-${ver}-x86_64-unknown-linux-gnu.spdx.json"
 expect_fail "validate rejects a missing SBOM" bash "$REL/validate-inventory.sh" "$ver" "$inv"
 printf '{}\n' >"$inv/sbom-${ver}-x86_64-unknown-linux-gnu.spdx.json"
 printf 'tamper\n' >>"$inv/deacon-${ver}-x86_64-unknown-linux-gnu.tar.gz"
 expect_fail "validate rejects a digest mismatch" bash "$REL/validate-inventory.sh" "$ver" "$inv"
+
+# --- check-sbom ---
+# mk_sbom <path> <spdxVersion> <count> [crate...]: an SPDX document with the
+# named crates plus filler crates up to <count> Cargo packages, and one
+# non-Cargo package (the scanned file) that must not count.
+mk_sbom() {
+  python3 - "$@" <<'PY'
+import json, sys
+path, version, count, *named = sys.argv[1:]
+names = list(named) + [f"filler-{i}" for i in range(int(count) - len(named))]
+pkgs = [{"name": "deacon", "SPDXID": "SPDXRef-file"}]
+for i, n in enumerate(names):
+    pkgs.append({"name": n, "SPDXID": f"SPDXRef-{i}", "externalRefs": [
+        {"referenceCategory": "SECURITY", "referenceType": "cpe23Type", "referenceLocator": f"cpe:2.3:a:{n}:{n}:1.0.0"},
+        {"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": f"pkg:cargo/{n}@1.0.0"}]})
+json.dump({"spdxVersion": version, "SPDXID": "SPDXRef-DOCUMENT", "packages": pkgs}, open(path, "w"))
+PY
+}
+sb=$(mktemp -d)
+REQ=(tokio serde clap reqwest deacon-core)
+mk_sbom "$sb/good.json" SPDX-2.3 196 "${REQ[@]}"
+bash "$REL/check-sbom.sh" "$sb/good.json" >/dev/null
+ok "check-sbom accepts a dependency-graph SBOM"
+# The v0.6.0-rc.1 shape: one package, the build directory, no purls.
+printf '%s\n' '{"spdxVersion":"SPDX-2.3","packages":[{"name":"target/x86_64-unknown-linux-gnu/release","SPDXID":"SPDXRef-DocumentRoot-Directory"}]}' >"$sb/dir.json"
+expect_fail "check-sbom rejects the directory-only SBOM v0.6.0-rc.1 shipped" bash "$REL/check-sbom.sh" "$sb/dir.json"
+mk_sbom "$sb/small.json" SPDX-2.3 99 "${REQ[@]}"
+expect_fail "check-sbom rejects fewer than 100 crates" bash "$REL/check-sbom.sh" "$sb/small.json"
+mk_sbom "$sb/notokio.json" SPDX-2.3 196 serde clap reqwest deacon-core
+expect_fail "check-sbom rejects an SBOM without tokio" bash "$REL/check-sbom.sh" "$sb/notokio.json"
+mk_sbom "$sb/old.json" SPDX-2.2 196 "${REQ[@]}"
+expect_fail "check-sbom rejects an SPDX version the predicate type does not name" bash "$REL/check-sbom.sh" "$sb/old.json"
+printf 'not json\n' >"$sb/bad.json"
+expect_fail "check-sbom rejects non-JSON" bash "$REL/check-sbom.sh" "$sb/bad.json"
+expect_fail "check-sbom rejects a missing file" bash "$REL/check-sbom.sh" "$sb/absent.json"
+
+# --- verify-attestations ---
+att_bin=$(mktemp -d)
+cat >"$att_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+case " $* " in
+  *" --predicate-type "*) exit "${GH_SBOM_EXIT:-0}" ;;
+  *) exit "${GH_PROV_EXIT:-0}" ;;
+esac
+EOF
+chmod +x "$att_bin/gh"
+export GH_LOG="$att_bin/log" GITHUB_REPOSITORY="get2knowio/deacon" ATTESTATION_RETRY_DELAY=0
+: >"$GH_LOG"
+PATH="$att_bin:$PATH" bash "$REL/verify-attestations.sh" "$ver" "$inv" >/dev/null
+sbom_calls=$(grep -c -- '--predicate-type https://spdx.dev/Document/v2.3' "$GH_LOG")
+[[ "$sbom_calls" -eq 8 ]] || { echo "FAIL: ${sbom_calls} SBOM verifications, want 8" >&2; exit 1; }
+prov_calls=$(grep -vc -- '--predicate-type' "$GH_LOG")
+[[ "$prov_calls" -eq 9 ]] || { echo "FAIL: ${prov_calls} provenance verifications, want 9" >&2; exit 1; }
+if grep -v -- '--signer-workflow get2knowio/deacon/.github/workflows/release.yml' "$GH_LOG" | grep -q .; then
+  echo "FAIL: an attestation verify ran without the release workflow signer pin" >&2
+  exit 1
+fi
+if grep -- '--predicate-type' "$GH_LOG" | grep -q 'SHA256SUMS'; then
+  echo "FAIL: SHA256SUMS has no SBOM and must not be verified for one" >&2
+  exit 1
+fi
+ok "verify-attestations checks provenance and the SBOM attestation, signer pinned"
+export GH_SBOM_EXIT=1
+expect_fail "verify-attestations fails closed without an SBOM attestation" \
+  env PATH="$att_bin:$PATH" bash "$REL/verify-attestations.sh" "$ver" "$inv"
+unset GH_SBOM_EXIT ATTESTATION_RETRY_DELAY
+
+# --- verify-checksums-signature / sign-checksums ---
+sig_bin=$(mktemp -d)
+cat >"$sig_bin/cosign" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$COSIGN_LOG"
+if [[ "$1" == "sign-blob" ]]; then
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--bundle" ]]; then
+      printf '{"fresh":true}\n' >"$2"
+    fi
+    shift
+  done
+  exit 0
+fi
+exit "${COSIGN_EXIT:-0}"
+EOF
+chmod +x "$sig_bin/cosign"
+export COSIGN_LOG="$sig_bin/log"
+: >"$COSIGN_LOG"
+PATH="$sig_bin:$PATH" bash "$REL/verify-checksums-signature.sh" v1.2.3-rc.1 "$inv" >/dev/null
+grep -qF -- '--certificate-identity-regexp ^https://github\.com/get2knowio/deacon/\.github/workflows/release\.yml@refs/(tags/v1\.2\.3-rc\.1|heads/main)$' "$COSIGN_LOG"
+grep -qF -- '--certificate-oidc-issuer https://token.actions.githubusercontent.com' "$COSIGN_LOG"
+grep -qF -- "--bundle $inv/SHA256SUMS.sigstore.json" "$COSIGN_LOG"
+ok "verify-checksums-signature pins the release workflow identity and OIDC issuer"
+expect_fail "verify-checksums-signature fails closed on a bad signature" \
+  env COSIGN_EXIT=1 PATH="$sig_bin:$PATH" bash "$REL/verify-checksums-signature.sh" v1.2.3 "$inv"
+mv "$inv/SHA256SUMS.sigstore.json" "$inv/bundle.bak"
+expect_fail "verify-checksums-signature fails closed without a bundle" \
+  env PATH="$sig_bin:$PATH" bash "$REL/verify-checksums-signature.sh" v1.2.3 "$inv"
+mv "$inv/bundle.bak" "$inv/SHA256SUMS.sigstore.json"
+
+# sign-checksums: the gh mock serves whatever sits in $REMOTE as release assets.
+cat >"$sig_bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $2" == "release download" ]] || { echo "unhandled $*" >&2; exit 2; }
+dir="" pats=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dir) dir="$2"; shift ;;
+    --pattern) pats+=("$2"); shift ;;
+  esac
+  shift
+done
+for p in "${pats[@]}"; do
+  [[ -f "$REMOTE/$p" ]] || { echo "no asset $p" >&2; exit 1; }
+  cp "$REMOTE/$p" "$dir/$p"
+done
+EOF
+chmod +x "$sig_bin/gh"
+work=$(mktemp -d)
+cp "$inv/SHA256SUMS" "$work/SHA256SUMS"
+export REMOTE
+REMOTE=$(mktemp -d)
+: >"$COSIGN_LOG"
+PATH="$sig_bin:$PATH" bash "$REL/sign-checksums.sh" v1.2.3 "$work" >/dev/null
+grep -q '^sign-blob --yes --bundle .*SHA256SUMS.sigstore.json .*SHA256SUMS$' "$COSIGN_LOG"
+grep -q '"fresh"' "$work/SHA256SUMS.sigstore.json"
+grep -q '^verify-blob' "$COSIGN_LOG"
+ok "sign-checksums signs a new SHA256SUMS keylessly and verifies the bundle"
+
+cp "$work/SHA256SUMS" "$REMOTE/SHA256SUMS"
+printf '{"published":true}\n' >"$REMOTE/SHA256SUMS.sigstore.json"
+rm -f "$work/SHA256SUMS.sigstore.json"
+: >"$COSIGN_LOG"
+PATH="$sig_bin:$PATH" bash "$REL/sign-checksums.sh" v1.2.3 "$work" >/dev/null
+if grep -q '^sign-blob' "$COSIGN_LOG"; then
+  echo "FAIL: identical SHA256SUMS was re-signed instead of reusing the published bundle" >&2
+  exit 1
+fi
+cmp -s "$REMOTE/SHA256SUMS.sigstore.json" "$work/SHA256SUMS.sigstore.json"
+ok "sign-checksums reuses the verified bundle when SHA256SUMS is unchanged (rerun is a no-op upload)"
+
+printf 'changed\n' >>"$REMOTE/SHA256SUMS"
+rm -f "$work/SHA256SUMS.sigstore.json"
+: >"$COSIGN_LOG"
+PATH="$sig_bin:$PATH" bash "$REL/sign-checksums.sh" v1.2.3 "$work" >/dev/null
+grep -q '^sign-blob' "$COSIGN_LOG"
+ok "sign-checksums re-signs when SHA256SUMS changed"
+
+cp "$work/SHA256SUMS" "$REMOTE/SHA256SUMS"
+rm -f "$work/SHA256SUMS.sigstore.json"
+: >"$COSIGN_LOG"
+export COSIGN_EXIT=1
+expect_fail "sign-checksums fails closed when the bundle does not verify" \
+  env PATH="$sig_bin:$PATH" bash "$REL/sign-checksums.sh" v1.2.3 "$work"
+unset COSIGN_EXIT
+grep -q '^sign-blob' "$COSIGN_LOG"
+ok "sign-checksums signs afresh when the published bundle does not verify"
+unset REMOTE COSIGN_LOG
 
 # --- upload-immutable ---
 write_upload_mock() {

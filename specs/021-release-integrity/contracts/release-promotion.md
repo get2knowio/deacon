@@ -12,11 +12,12 @@ Release helpers (`scripts/release/*`) are always checked out from the repository
 
 1. **verify** — unchanged quality gate on tagged tree (deny, fmt, clippy, lib tests, pinned parity lanes).
 2. **create-release** — require trusted helpers present; create release with `--draft`; apply `--prerelease` when version matches `*-*`. Per-target toolchain notes are **not** written here.
-3. **build** (matrix) — build eight targets from tag ref with `cargo`/`cross` **`--locked`**; upload archives, per-target checksums, SBOMs, and `RUSTC_VERSION-<target>.txt` to the draft.
-4. **checksums** — require expected number of per-target checksum inputs; assemble `SHA256SUMS`; fail if incomplete/empty; upload to draft.
+3. **build** (matrix) — build eight targets from tag ref with `cargo auditable` (native) / `cross` (musl) **`--locked`**; generate the SPDX SBOM from the binary (native) or from `Cargo.lock` for the target (musl) and **fail** unless `check-sbom.sh` finds the dependency graph; upload archives, per-target checksums, SBOMs, and `RUSTC_VERSION-<target>.txt` to the draft. No OIDC token in this job.
+4. **checksums** — require expected number of per-target checksum inputs; assemble `SHA256SUMS`; fail if incomplete/empty; sign it keylessly (`cosign sign-blob`, `id-token: write`; a rerun with byte-identical `SHA256SUMS` reuses the verified bundle already on the release); upload `SHA256SUMS` and `SHA256SUMS.sigstore.json` to draft.
 5. **provenance** — download the full draft inventory (`contents: write` so drafts are visible); validate inventory; attest; upload a `release-bundle` workflow artifact; **fail** if download/validate/attest fails (no warn-and-`exit 0`).
-6. **validate-release** — download `release-bundle` artifact only (`contents: read`); assert ExpectedAssetInventory + attestations (no draft `gh release download` dependency).
-7. **promote-release** — independently `gh release download` the draft (`contents: write`), re-validate inventory + attestations, then undraft in the same step.
+5b. **sbom-attestation** (matrix, parallel to provenance) — download one staged archive, its SBOM and `SHA256SUMS`; require the archive digest to match `SHA256SUMS` and the SBOM to pass `check-sbom.sh`; attest the SBOM against the archive (`actions/attest`, `sbom-path`).
+6. **validate-release** — download `release-bundle` artifact only (`contents: read`); assert ExpectedAssetInventory + attestations (provenance and SBOM) + the `SHA256SUMS` signature (no draft `gh release download` dependency).
+7. **promote-release** — independently `gh release download` the draft (`contents: write`), re-validate inventory + attestations + signature, then undraft in the same step.
 8. **deploy-pages** — `needs: [promote-release]`; publish install scripts from the default branch; concurrency group `pages`.
 
 ## Immutability

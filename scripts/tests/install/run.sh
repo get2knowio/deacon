@@ -62,10 +62,21 @@ fi
 exit "${GH_EXIT:-0}"
 EOF
 chmod +x "$SANDBOX_GH/gh"
+SANDBOX_COSIGN=$(mktemp -d)
+make_sandbox "$SANDBOX_COSIGN" "${BASE_CMDS[@]}" sha256sum
+cat >"$SANDBOX_COSIGN/cosign" <<'EOF'
+#!/bin/sh
+if [ -n "${COSIGN_LOG:-}" ]; then
+  printf '%s\n' "$*" >>"$COSIGN_LOG"
+fi
+exit "${COSIGN_EXIT:-0}"
+EOF
+chmod +x "$SANDBOX_COSIGN/cosign"
 
 reset_env() {
   unset DEACON_VERSION DEACON_PRERELEASE DEACON_FORCE DEACON_REQUIRE_ATTESTATION \
-    DEACON_SKIP_ATTESTATION DEACON_TEST_FAILPOINT GH_EXIT GH_LOG || true
+    DEACON_SKIP_ATTESTATION DEACON_TEST_FAILPOINT GH_EXIT GH_LOG \
+    DEACON_REQUIRE_SIGNATURE DEACON_SKIP_SIGNATURE COSIGN_EXIT COSIGN_LOG || true
 }
 
 new_root() {
@@ -399,6 +410,109 @@ GH_LOG=$(mktemp)
 export GH_LOG
 expect_fail_install "require attestation wins over skip" "$SANDBOX_GH" "$fix" "$dest"
 [[ -s "$GH_LOG" ]]
+[[ ! -e "$dest/deacon" ]]
+
+# --- Optional Sigstore signature on SHA256SUMS (cosign) ---
+# mk_bundle writes a placeholder bundle; the fake cosign decides the verdict.
+mk_bundle() {
+  printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n' >"$1/SHA256SUMS.sigstore.json"
+}
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 COSIGN_EXIT=0
+COSIGN_LOG=$(mktemp)
+export COSIGN_LOG
+expect_ok_install "cosign verifies SHA256SUMS when present" "$SANDBOX_COSIGN" "$fix" "$dest"
+grep -q '^verify-blob --bundle .*SHA256SUMS.sigstore.json' "$COSIGN_LOG"
+grep -qF -- '--certificate-identity-regexp ^https://github\.com/get2knowio/deacon/\.github/workflows/release\.yml@refs/(tags/v0\.0\.1|heads/main)$' "$COSIGN_LOG"
+grep -qF -- '--certificate-oidc-issuer https://token.actions.githubusercontent.com' "$COSIGN_LOG"
+grep -q 'SHA256SUMS$' "$COSIGN_LOG"
+grep -q 'SHA256SUMS signature verified' "$dest/stdout"
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 COSIGN_EXIT=1
+expect_ok_install "optional signature failure still installs after checksum" "$SANDBOX_COSIGN" "$fix" "$dest"
+[[ "$("$dest/deacon" --version)" == "deacon 0.0.1" ]]
+grep -q 'signature could not be verified' "$dest/stderr"
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_SIGNATURE=true COSIGN_EXIT=1
+expect_fail_install "required signature failure does not install" "$SANDBOX_COSIGN" "$fix" "$dest"
+[[ ! -e "$dest/deacon" ]]
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_SIGNATURE=true
+expect_fail_install "required signature without cosign fails" "$SANDBOX_HASH" "$fix" "$dest"
+grep -q 'cosign is not installed' "$dest/stderr"
+[[ ! -e "$dest/deacon" ]]
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 COSIGN_EXIT=0
+COSIGN_LOG=$(mktemp)
+export COSIGN_LOG
+expect_ok_install "release without a bundle still installs when signature is optional" "$SANDBOX_COSIGN" "$fix" "$dest"
+grep -q 'has no SHA256SUMS.sigstore.json' "$dest/stderr"
+[[ ! -s "$COSIGN_LOG" ]]
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_SIGNATURE=true COSIGN_EXIT=0
+expect_fail_install "required signature without a bundle fails" "$SANDBOX_COSIGN" "$fix" "$dest"
+[[ ! -e "$dest/deacon" ]]
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 DEACON_SKIP_SIGNATURE=true COSIGN_EXIT=1
+COSIGN_LOG=$(mktemp)
+export COSIGN_LOG
+expect_ok_install "skip signature does not invoke cosign" "$SANDBOX_COSIGN" "$fix" "$dest"
+[[ ! -s "$COSIGN_LOG" ]]
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+name=$(archive_name v0.0.1)
+printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  %s\n' "$name" >"$fix/assets/SHA256SUMS"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 COSIGN_EXIT=0
+expect_fail_install "a valid signature does not replace the checksum check" "$SANDBOX_COSIGN" "$fix" "$dest"
+[[ ! -e "$dest/deacon" ]]
+
+reset_env
+fix=$(new_root)
+mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+mk_bundle "$fix/assets"
+dest=$(mktemp -d)
+export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_SIGNATURE=true DEACON_SKIP_SIGNATURE=true COSIGN_EXIT=1
+COSIGN_LOG=$(mktemp)
+export COSIGN_LOG
+expect_fail_install "require signature wins over skip" "$SANDBOX_COSIGN" "$fix" "$dest"
+[[ -s "$COSIGN_LOG" ]]
 [[ ! -e "$dest/deacon" ]]
 
 # Overwrite confirmation, exercised through the REAL terminal check. Never stub

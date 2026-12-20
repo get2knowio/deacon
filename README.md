@@ -84,6 +84,8 @@ The install script supports a `--prerelease` flag and these environment variable
 - `DEACON_FORCE=true` — Overwrite an existing binary without a prompt. With no terminal and without this variable, the installer exits instead of waiting.
 - `DEACON_REQUIRE_ATTESTATION=true` — Fail unless `gh attestation verify` succeeds for the archive against `get2knowio/deacon` and `.github/workflows/release.yml`
 - `DEACON_SKIP_ATTESTATION=true` — Skip the optional attestation check. Ignored when require is set. Checksum verification still runs.
+- `DEACON_REQUIRE_SIGNATURE=true` — (`install.sh`) Fail unless `cosign verify-blob` verifies `SHA256SUMS` against its Sigstore bundle, signed by `.github/workflows/release.yml` in `get2knowio/deacon`. Without it, the check runs only when `cosign` is on `PATH`, and a failure is a warning.
+- `DEACON_SKIP_SIGNATURE=true` — (`install.sh`) Skip the optional signature check. Ignored when require is set. Checksum verification still runs.
 
 Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing (or `Get-FileHash` in PowerShell), the installer exits non-zero and does not write a binary. A digest mismatch does the same and leaves a previous binary in place. The installer does not clear the macOS quarantine attribute. Current releases are not Apple-notarized and not Authenticode-signed; see `SECURITY.md`.
 
@@ -875,9 +877,22 @@ See the [containers.dev specification](https://containers.dev) and the [referenc
 
 Release archives (tar.gz / zip) are **not** Apple-notarized and **not** Windows
 Authenticode-signed (macOS binaries carry only an ad-hoc `codesign -s -` signature so arm64
-will execute them). Every release publishes a per-archive `.sha256`, an aggregate
-`SHA256SUMS`, SPDX SBOMs (`sbom-<version>-<target>.spdx.json`), and a GitHub build
-provenance attestation (SLSA) covering every archive and `SHA256SUMS`. Verify before you run:
+will execute them). Every release publishes:
+
+- a per-archive `.sha256` and an aggregate `SHA256SUMS`;
+- `SHA256SUMS.sigstore.json`, a keyless [Sigstore](https://www.sigstore.dev) signature
+  over `SHA256SUMS`, whose certificate names the release workflow run that made it;
+- an SPDX 2.3 SBOM per target (`sbom-<version>-<target>.spdx.json`) listing the Rust
+  crates in that binary. Native targets are built with
+  [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable), which embeds the
+  dependency list in the binary; the SBOM is read from it, and `cargo audit bin deacon`
+  scans an installed binary. The two musl targets are built with `cross`, so their SBOM
+  comes from `Cargo.lock` for that target (a superset that also names compile-time
+  proc-macro crates);
+- GitHub artifact attestations: SLSA build provenance for every archive and `SHA256SUMS`,
+  and an SBOM attestation binding each archive to its SBOM.
+
+Verify before you run:
 
 ```bash
 VERSION=v0.5.0
@@ -893,12 +908,34 @@ awk -v archive="$ARCHIVE" '$2 == archive' SHA256SUMS | sha256sum -c -
 # Provenance: archive digest, this repository, and the release workflow.
 gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
   --signer-workflow get2knowio/deacon/.github/workflows/release.yml
+
+# SBOM attestation: the same archive, bound to its SPDX SBOM.
+gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
+  --signer-workflow get2knowio/deacon/.github/workflows/release.yml \
+  --predicate-type https://spdx.dev/Document/v2.3
 ```
 
-The installers always verify the checksum, and run the attestation check when `gh` is on `PATH` (see the installer options above). Not yet in place,
-and not tracked by an issue (open one if you need them prioritized): a GPG signature for
-`SHA256SUMS`, macOS Developer ID + notarization, and Windows Authenticode. The decision record
-is [`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).
+For releases after v0.6.0-rc.1, `SHA256SUMS` is also signed. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3:
+
+```bash
+curl -fLO "${BASE}/SHA256SUMS.sigstore.json"
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp "^https://github\.com/get2knowio/deacon/\.github/workflows/release\.yml@refs/(tags/${VERSION//./\\.}|heads/main)\$" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+```
+
+The identity is the release workflow at the version's tag (a tag push) or on `main` (a
+maintainer re-running the workflow for that tag). No long-lived signing key exists: the
+signature is tied to the workflow's GitHub OIDC identity and logged in Sigstore's public
+transparency log.
+
+`install.sh` always verifies the checksum, verifies the `SHA256SUMS` signature when `cosign`
+is on `PATH`, and runs the attestation check when `gh` is on `PATH` (see the installer
+options above). Not yet in place: macOS Developer ID + notarization and Windows Authenticode.
+The decision record is
+[`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).
 
 For a comparison build, each release records the `rustc -Vv` it used. `v0.5.0` ships one
 `RUSTC_VERSION.txt`; releases after it ship one note per target,
