@@ -1,5 +1,5 @@
 use crate::commands::shared::TerminalDimensions;
-use crate::commands::shared::stdout_document::write_stdout_document;
+use crate::commands::shared::stdout_document::{write_stdout_document, write_stdout_text};
 use crate::ui::spinner::{PlainSpinner, SpinnerEmitter};
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -2604,7 +2604,16 @@ impl Cli {
                 };
 
                 // Execute doctor command with redaction config
-                match deacon_core::doctor::run_doctor(json, bundle, context, redaction_config).await
+                // Stdout goes in as a fallible writer: a closed pipe is an
+                // ordinary error, not a `println!` panic (#867).
+                match deacon_core::doctor::run_doctor(
+                    json,
+                    bundle,
+                    context,
+                    redaction_config,
+                    &mut std::io::stdout(),
+                )
+                .await
                 {
                     Ok(()) => Ok(()),
                     Err(e) => Err(e.into()),
@@ -2637,8 +2646,10 @@ impl Cli {
             }
             None => {
                 // No subcommand provided - show help-like message
-                println!("Development container CLI");
-                println!("Run 'deacon --help' to see available commands.");
+                write_stdout_text(
+                    "Development container CLI\nRun 'deacon --help' to see available commands.\n",
+                )
+                .context("Failed to write to stdout")?;
                 Ok(())
             }
         }

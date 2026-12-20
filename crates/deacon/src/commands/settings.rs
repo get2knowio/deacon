@@ -4,6 +4,7 @@
 //! the workspace. Writes take the settings advisory lock on a blocking thread.
 
 use crate::cli::{OutputFormat, SettingsCommands};
+use crate::commands::shared::stdout_document::write_stdout_document;
 use anyhow::{Context, Result, bail};
 use deacon_core::redaction::{RedactionConfig, redact_if_enabled};
 use deacon_core::settings::Settings;
@@ -45,7 +46,7 @@ async fn list(folder: Option<PathBuf>, output: OutputFormat) -> Result<()> {
                 Ok(json) => json,
                 Err(err) => return fail(output, err.into()),
             };
-            println!("{json}");
+            write_stdout_document(&json).context("Failed to write settings list")?;
         }
         OutputFormat::Text => {
             let mut out = io::stdout().lock();
@@ -114,10 +115,11 @@ async fn get(folder: Option<PathBuf>, key: String, output: OutputFormat) -> Resu
                         Ok(json) => json,
                         Err(err) => return fail(output, err.into()),
                     };
-                    println!("{json}");
+                    write_stdout_document(&json).context("Failed to write setting")?;
                 }
                 OutputFormat::Text => {
-                    println!("{}", redact_if_enabled(&render_value(&value), &redaction));
+                    write_stdout_document(&redact_if_enabled(&render_value(&value), &redaction))
+                        .context("Failed to write setting")?;
                 }
             }
             Ok(())
@@ -143,7 +145,8 @@ async fn set(folder: Option<PathBuf>, key: String, value: String) -> Result<()> 
         .map(|value| render_value(&value))
         .unwrap_or_else(|_| value);
     let shown = redact_if_enabled(&shown, &RedactionConfig::default());
-    println!("set\t{key}\t{shown}");
+    write_stdout_document(&format!("set\t{key}\t{shown}"))
+        .context("Failed to write settings result")?;
     Ok(())
 }
 
@@ -160,7 +163,7 @@ async fn reset(folder: Option<PathBuf>, key: Option<String>, all: bool, yes: boo
             .await
             .context("settings reset task failed")?
             .context("Failed to reset settings")?;
-        println!("reset\tall");
+        write_stdout_document("reset\tall").context("Failed to write settings result")?;
         return Ok(());
     }
     let key = key.ok_or_else(|| anyhow::anyhow!("specify a key, or `--all --yes`"))?;
@@ -174,7 +177,7 @@ async fn reset(folder: Option<PathBuf>, key: Option<String>, all: bool, yes: boo
     .await
     .context("settings reset task failed")?
     .context("Failed to reset settings")?;
-    println!("reset\t{key}");
+    write_stdout_document(&format!("reset\t{key}")).context("Failed to write settings result")?;
     Ok(())
 }
 
@@ -194,7 +197,11 @@ fn fail(output: OutputFormat, err: anyhow::Error) -> Result<()> {
             "description": message,
         });
         if let Ok(json) = serde_json::to_string(&body) {
-            println!("{json}");
+            // `err` is what the caller reports; a closed stdout must not
+            // replace it with a panic (#867).
+            if let Err(write_err) = write_stdout_document(&json) {
+                tracing::warn!(error = %write_err, "could not write the JSON failure document to stdout");
+            }
         }
     }
     Err(err)

@@ -210,6 +210,17 @@ current code before "implementing" a deferral.
   `fs::rename` into place. A plain `fs::write` truncates-then-streams and a shorter
   payload over a longer file leaves trailing bytes → flaky "trailing characters" JSON
   parse errors. See `cache/disk.rs::save_index`.
+- **No `println!`/`print!` in the product crates** (#867): they panic (exit 101) when
+  stdout is a closed pipe (`deacon doctor | head -0`), because Rust ignores SIGPIPE.
+  Write a single document/line with `commands/shared/stdout_document::write_stdout_document`
+  (or `write_stdout_text` for pre-terminated text), or render into `&mut impl Write` handed
+  `io::stdout().lock()`, and propagate with `.context(...)` so a closed stdout exits 1. On a
+  path that is already returning an error (JSON failure documents), `warn!` the write error
+  and keep the original one. `deacon-core` takes a writer instead of printing
+  (`doctor::run_doctor(.., out)`). Enforced by clippy `disallowed_macros` (`clippy.toml`),
+  allowed workspace-wide and denied at the two product crate roots, so tests may print — and
+  NOT by `clippy::print_stdout`, which silently skips every `#[instrument]` function.
+  Guarded by `crates/deacon/tests/closed_stdout.rs`.
 - `exec`'s positional `command: Vec<String>` uses `#[arg(trailing_var_arg, allow_hyphen_values)]`
   so `deacon exec node --version` passes `--version` to the command, not clap. Any new
   subcommand that runs an arbitrary user command should do the same.

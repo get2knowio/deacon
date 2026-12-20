@@ -1,0 +1,10 @@
+# `println!`/`print!` panic when stdout is a closed pipe (Rust ignores SIGPIPE),
+# so a `deacon ... | head -0` crashed with exit 101 instead of an error (#867).
+# The ban is enforced only in the two product crates: the workspace sets
+# `disallowed_macros = "allow"` (Cargo.toml) and crates/core/src/lib.rs and
+# crates/deacon/src/{lib,main}.rs raise it to `deny` at their crate roots, so
+# tests, examples and the parity harness may still print.
+disallowed-macros = [
+    { path = "std::println", reason = "panics on a closed stdout (#867); write through a fallible `io::Write` (e.g. `stdout_document::write_stdout_document`) instead" },
+    { path = "std::print", reason = "panics on a closed stdout (#867); write through a fallible `io::Write` (e.g. `stdout_document::write_stdout_text`) instead" },
+]
