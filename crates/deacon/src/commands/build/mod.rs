@@ -519,12 +519,17 @@ fn write_error_document(output_format: &OutputFormat, error: &result::BuildError
             // Nothing in `BuildError` can fail to serialize, but swallowing the
             // failure would leave stdout empty, which is the defect this exists to
             // fix. Say so rather than say nothing.
-            Err(e) => eprintln!("Error: could not render the result document: {}", e),
+            Err(e) => deacon_core::io::write_stderr_line(&format!(
+                "Error: could not render the result document: {}",
+                e
+            )),
         }
     } else {
-        eprintln!("Error: {}", error.message());
+        // Best-effort: a closed stderr must not turn the reported failure
+        // into a panic or change its exit code (#869).
+        deacon_core::io::write_stderr_line(&format!("Error: {}", error.message()));
         if let Some(desc) = error.description() {
-            eprintln!("{}", desc);
+            deacon_core::io::write_stderr_line(desc);
         }
     }
 }
@@ -2923,7 +2928,7 @@ async fn push_built_image(cli: &deacon_core::docker::CliDocker, targets: &[Strin
                 .await
                 .with_context(|| format!("Failed to read 'docker push {}' output", target))?
             {
-                eprintln!("{}", line);
+                deacon_core::io::write_stderr_line(&line);
             }
         }
 

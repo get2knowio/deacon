@@ -612,10 +612,9 @@ fn report_forward(
     ports_events: bool,
 ) {
     if spec.attributes.on_auto_forward != OnAutoForward::Silent {
-        eprintln!(
-            "{}",
-            forward_line(spec, host_port, preferred_port, remapped)
-        );
+        // Best-effort: the detached daemon must never panic on a closed
+        // stderr (#869).
+        crate::io::write_stderr_line(&forward_line(spec, host_port, preferred_port, remapped));
     }
     if ports_events {
         emit_port_event(&port_event(spec, Some(host_port), true));
@@ -625,10 +624,10 @@ fn report_forward(
 /// Report a withdrawn forward (FR-004, FR-020).
 fn report_unforward(af: &ActiveForward, ports_events: bool) {
     if af.spec.attributes.on_auto_forward != OnAutoForward::Silent {
-        eprintln!(
+        crate::io::write_stderr_line(&format!(
             "Unforwarded container {} (server stopped)",
             af.spec.container_port
-        );
+        ));
     }
     if ports_events {
         emit_port_event(&port_event(&af.spec, Some(af.host_port), false));

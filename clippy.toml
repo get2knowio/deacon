@@ -1,5 +1,6 @@
 # `println!`/`print!` panic when stdout is a closed pipe (Rust ignores SIGPIPE),
 # so a `deacon ... | head -0` crashed with exit 101 instead of an error (#867).
+# `eprintln!`/`eprint!` do the same on a closed stderr (#869).
 # The ban is enforced only in the two product crates: the workspace sets
 # `disallowed_macros = "allow"` (Cargo.toml) and crates/core/src/lib.rs and
 # crates/deacon/src/{lib,main}.rs raise it to `deny` at their crate roots, so
@@ -7,4 +8,6 @@
 disallowed-macros = [
     { path = "std::println", reason = "panics on a closed stdout (#867); write through a fallible `io::Write` (e.g. `stdout_document::write_stdout_document`) instead" },
     { path = "std::print", reason = "panics on a closed stdout (#867); write through a fallible `io::Write` (e.g. `stdout_document::write_stdout_text`) instead" },
+    { path = "std::eprintln", reason = "panics on a closed stderr (#869); use the best-effort `deacon_core::io::write_stderr_line` instead" },
+    { path = "std::eprint", reason = "panics on a closed stderr (#869); use the best-effort `deacon_core::io::write_stderr_text` instead" },
 ]

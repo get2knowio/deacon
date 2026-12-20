@@ -220,7 +220,12 @@ current code before "implementing" a deferral.
   (`doctor::run_doctor(.., out)`). Enforced by clippy `disallowed_macros` (`clippy.toml`),
   allowed workspace-wide and denied at the two product crate roots, so tests may print — and
   NOT by `clippy::print_stdout`, which silently skips every `#[instrument]` function.
-  Guarded by `crates/deacon/tests/closed_stdout.rs`.
+  Guarded by `crates/deacon/tests/closed_stdout.rs`. **Same for `eprintln!`/`eprint!`**
+  (#869) on a closed stderr (`deacon build 2>&1 | head -1`): use the best-effort
+  `deacon_core::io::write_stderr_line`/`write_stderr_text`, which drop the message on a
+  failed write (nowhere left to report it) and never change the exit code or error. tracing's
+  fmt layer already ignores write errors (`log_internal_errors` is off). Banned by the same
+  lint; guarded by `crates/deacon/tests/closed_stderr.rs`.
 - `exec`'s positional `command: Vec<String>` uses `#[arg(trailing_var_arg, allow_hyphen_values)]`
   so `deacon exec node --version` passes `--version` to the command, not clap. Any new
   subcommand that runs an arbitrary user command should do the same.
