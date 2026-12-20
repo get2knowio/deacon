@@ -4,7 +4,9 @@
 attestations). Developer ID notarization and Windows Authenticode are **not configured**
 and stay that way until the owner makes the decisions in [Owner decisions](#owner-decisions).
 Vendor costs were **not measured** (see [Costs](#costs)).
-**Date opened**: 2026-12-13. **Last reviewed**: 2026-12-14 (readiness audit,
+**Date opened**: 2026-12-13. **Last reviewed**: 2026-12-20 (owner decision 3: no GPG
+signature; SBOM attestations added).
+Earlier review: 2026-12-14 (readiness audit,
 [#829](https://github.com/get2knowio/deacon/issues/829)).
 **Owner approval required** before purchasing certificates or storing secrets in CI.
 
@@ -16,8 +18,9 @@ Vendor costs were **not measured** (see [Costs](#costs)).
 | macOS | Ad-hoc `codesign --sign -` in the release matrix | **Kept** (`release.yml`, step "Ad-hoc codesign (macOS)") | Non-identity. It keeps the stripped arm64 binary executable under AMFI. It is not notarization and must not be described as such. |
 | macOS | Installer quarantine strip | **Removed** | Spec FR-013. Gatekeeper behaves as designed. |
 | Windows | Authenticode | **Not configured** | No code-signing certificate or signing service. Owner decision pending. |
-| All | `SHA256SUMS` signature (GPG) | **Not configured** | `release.yml` job `checksums` hard-codes `SIGNING_ENABLED=false`; no key exists. |
-| All | Per-archive `.sha256`, aggregate `SHA256SUMS`, SPDX SBOMs, GitHub build attestations | **Shipped** | The verification path users have today. See Evidence. |
+| All | `SHA256SUMS` signature (GPG) | **Declined** (owner, 2026-12-20) | The `SIGNING_ENABLED=false` placeholder and the `SHA256SUMS.asc` upload branch were removed from `release.yml`. The Sigstore-signed build attestation already binds `SHA256SUMS` to this repository and workflow; a GPG key would add a second root that needs custody and rotation for no gain. |
+| All | Per-archive `.sha256`, aggregate `SHA256SUMS`, SPDX SBOMs, GitHub build attestations (SLSA provenance) | **Shipped** | The verification path users have today. See Evidence. |
+| All | SPDX SBOM attestation per archive | **Shipped** (2026-12-20) | Job `sbom-attestations` attests each target's SBOM against its archive digest; `validate-release` and `promote-release` refuse a release whose attested SBOM differs from the shipped file. Not yet exercised by a real tag. |
 
 ## Options and what each needs
 
@@ -59,14 +62,15 @@ not here.
   per certificate. WinGet does not require Authenticode for a community manifest
   ([distribution-channels.md](distribution-channels.md)).
 
-### `SHA256SUMS` GPG signature
+### `SHA256SUMS` GPG signature (declined 2026-12-20)
 
-- **Credentials**: a release GPG key (private key plus passphrase as CI secrets) and a
-  published public key.
-- **Workflow change**: set `SIGNING_ENABLED` from the presence of the secret in the `checksums`
-  job and produce `SHA256SUMS.asc`; the upload step already uploads it when present.
-- **Overlap**: GitHub build attestations already bind `SHA256SUMS` and every archive to this
-  repository and `release.yml`. The owner decides whether a second, key-based root adds value.
+- **Decision**: no. GitHub build attestations already bind `SHA256SUMS` and every archive to
+  this repository and `release.yml`, signed through Sigstore with no long-lived key. A GPG
+  signature would add a second, key-based root that the project would have to hold, publish
+  and rotate.
+- **What it would take if revisited**: a release GPG key (private key plus passphrase as CI
+  secrets), a published public key, and a `checksums` step that produces and uploads
+  `SHA256SUMS.asc`. The placeholder for this was removed rather than left dormant.
 
 ### Unsigned distribution (current)
 
@@ -92,7 +96,8 @@ pricing, and no price is recorded here. Items to price before deciding:
    under which account (individual or organization) and who holds the certificate.
 2. **Windows**: buy a certificate (and choose its key-storage route) or use a managed signing
    service, yes or no.
-3. **`SHA256SUMS`**: add a GPG signature in addition to attestations, yes or no.
+3. **`SHA256SUMS`**: add a GPG signature in addition to attestations — **answered no**,
+   2026-12-20 (see above).
 
 Until each answer is yes **and** the credentials exist in CI, the unsigned policy below stays
 in force and no document may describe a release as notarized or Authenticode-signed.

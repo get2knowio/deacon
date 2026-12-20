@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -91,6 +92,10 @@ def main() -> None:
     checksums = yaml.dump(jobs["checksums"])
     if "assemble-checksums.sh" not in checksums:
         fail("checksums job does not assemble via assemble-checksums.sh")
+    # Owner decision 2026-12-20: no GPG signature; the build attestation signs SHA256SUMS.
+    for dead in ("SIGNING_ENABLED", "SHA256SUMS.asc"):
+        if dead in text:
+            fail(f"release.yml still carries the retired GPG signing placeholder ({dead})")
 
     validate_job = jobs["validate-release"]
     validate = yaml.dump(validate_job)
@@ -106,6 +111,39 @@ def main() -> None:
     attest = (ROOT / "scripts/release/verify-attestations.sh").read_text()
     if "--signer-workflow" not in attest or ".github/workflows/release.yml" not in attest:
         fail("attestation verify does not pin the release workflow")
+    if "--predicate-type" not in attest or ".verificationResult.statement.predicate" not in attest:
+        fail("attestation verify does not check each archive's SBOM attestation against the shipped SBOM")
+
+    # SBOM attestations: one leg per target, after provenance, before validation.
+    if "sbom-attestations" not in jobs:
+        fail("missing job sbom-attestations")
+    sbom_job = jobs["sbom-attestations"]
+    if "provenance" not in needs_list(sbom_job.get("needs")):
+        fail("sbom-attestations does not need provenance (the validated release-bundle)")
+    if "sbom-attestations" not in needs_list(validate_job.get("needs")):
+        fail("validate-release does not need sbom-attestations")
+    sbom_perms = sbom_job.get("permissions") or {}
+    if sbom_perms.get("id-token") != "write" or sbom_perms.get("attestations") != "write":
+        fail("sbom-attestations cannot mint an OIDC token or write attestations")
+    if sbom_perms.get("contents") not in (None, "read"):
+        fail("sbom-attestations must not hold contents: write")
+    attest_steps = [s for s in sbom_job.get("steps", []) if str(s.get("uses", "")).startswith("actions/attest@")]
+    if len(attest_steps) != 1 or "sbom-path" not in (attest_steps[0].get("with") or {}):
+        fail("sbom-attestations does not attest an SBOM with actions/attest")
+    build_targets = [row["target"] for row in jobs["build"]["strategy"]["matrix"]["include"]]
+    sbom_rows = [(row["target"], row["ext"]) for row in sbom_job["strategy"]["matrix"]["include"]]
+    inventory_rows = [
+        tuple(line.split())
+        for line in subprocess.run(
+            ["bash", "-c", f"source {ROOT / 'scripts/release/inventory.sh'}; release_matrix_rows"],
+            check=True, capture_output=True, text=True,
+        ).stdout.splitlines()
+        if line.strip()
+    ]
+    if [t for t, _ in sbom_rows] != build_targets:
+        fail(f"sbom-attestations targets {sbom_rows} differ from the build matrix {build_targets}")
+    if sbom_rows != inventory_rows:
+        fail(f"sbom-attestations rows {sbom_rows} differ from inventory.sh {inventory_rows}")
 
     promote_job = jobs["promote-release"]
     promote = yaml.dump(promote_job)

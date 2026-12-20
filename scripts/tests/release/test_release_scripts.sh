@@ -281,4 +281,75 @@ grep -q '"make_latest":"false"' "$GH_LOG"
 grep -q '"prerelease":true' "$GH_LOG"
 ok "prerelease promote cannot become Latest"
 
+# --- verify-attestations (provenance + SBOM) ---
+# A mock gh: provenance verifies pass; an SBOM verify (--predicate-type) prints
+# the predicate stored in $ATT_PRED_DIR/<archive>.json, as gh --format json does.
+write_attest_mock() {
+  local dest="$1"
+  cat >"$dest" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["GH_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(" ".join(args) + "\n")
+if args[:2] != ["attestation", "verify"]:
+    sys.stderr.write(f"unhandled {args}\n")
+    raise SystemExit(2)
+subject = os.path.basename(args[2])
+if "--predicate-type" not in args:
+    raise SystemExit(0)
+pred_file = os.path.join(os.environ["ATT_PRED_DIR"], subject + ".json")
+with open(pred_file, encoding="utf-8") as fh:
+    predicate = json.load(fh)
+ptype = args[args.index("--predicate-type") + 1]
+print(json.dumps([{"verificationResult": {"statement": {"predicateType": ptype, "predicate": predicate}}}]))
+PY
+  chmod +x "$dest"
+}
+
+att_bin=$(mktemp -d)
+write_attest_mock "$att_bin/gh"
+att_dir=$(mktemp -d)
+ATT_PRED_DIR=$(mktemp -d)
+export ATT_PRED_DIR
+export GH_LOG="$att_bin/log"
+while read -r target ext; do
+  [[ -z "${target:-}" ]] && continue
+  printf 'payload-%s\n' "$target" >"$att_dir/deacon-${ver}-${target}.${ext}"
+  printf '{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","name":"%s"}\n' "$target" \
+    >"$att_dir/sbom-${ver}-${target}.spdx.json"
+  cp "$att_dir/sbom-${ver}-${target}.spdx.json" "$ATT_PRED_DIR/deacon-${ver}-${target}.${ext}.json"
+done < <(release_matrix_rows)
+printf 'sums\n' >"$att_dir/SHA256SUMS"
+
+: >"$GH_LOG"
+GITHUB_REPOSITORY=get2knowio/deacon PATH="$att_bin:$PATH" \
+  bash "$REL/verify-attestations.sh" "$ver" "$att_dir" >/dev/null
+sbom_calls=$(grep -c -- '--predicate-type https://spdx.dev/Document/v2.3 --format json' "$GH_LOG")
+[[ "$sbom_calls" -eq 8 ]] || { echo "FAIL: expected 8 SBOM verifies, got $sbom_calls" >&2; exit 1; }
+if grep -qv -- '--signer-workflow get2knowio/deacon/.github/workflows/release.yml' "$GH_LOG"; then
+  echo "FAIL: an attestation verify did not pin the release workflow" >&2
+  exit 1
+fi
+ok "verify checks provenance and an SBOM attestation for every archive"
+
+gnu_pred="$ATT_PRED_DIR/deacon-${ver}-x86_64-unknown-linux-gnu.tar.gz.json"
+printf '{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","name":"someone-else"}\n' >"$gnu_pred"
+expect_fail "verify rejects an SBOM attestation that does not match the shipped SBOM" \
+  env GITHUB_REPOSITORY=get2knowio/deacon PATH="$att_bin:$PATH" \
+  bash "$REL/verify-attestations.sh" "$ver" "$att_dir"
+
+: >"$GH_LOG"
+printf '{"spdxVersion":"SPDX-2.4","SPDXID":"SPDXRef-DOCUMENT","name":"x86_64-unknown-linux-gnu"}\n' \
+  | tee "$att_dir/sbom-${ver}-x86_64-unknown-linux-gnu.spdx.json" >"$gnu_pred"
+GITHUB_REPOSITORY=get2knowio/deacon PATH="$att_bin:$PATH" \
+  bash "$REL/verify-attestations.sh" "$ver" "$att_dir" >/dev/null
+grep -q -- 'x86_64-unknown-linux-gnu.tar.gz .*--predicate-type https://spdx.dev/Document/v2.4 ' "$GH_LOG"
+ok "the SBOM predicate type follows the shipped document's spdxVersion"
+
+printf '{"SPDXID":"SPDXRef-DOCUMENT"}\n' >"$att_dir/sbom-${ver}-x86_64-unknown-linux-gnu.spdx.json"
+expect_fail "verify rejects an SBOM without an spdxVersion" \
+  env GITHUB_REPOSITORY=get2knowio/deacon PATH="$att_bin:$PATH" \
+  bash "$REL/verify-attestations.sh" "$ver" "$att_dir"
+
 echo "release-script tests passed: $pass"

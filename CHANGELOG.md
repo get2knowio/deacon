@@ -9,6 +9,23 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Added
+
+- **SBOM attestations on releases.** Each release archive's SPDX SBOM is now
+  attested against the archive's digest by the release workflow, next to the
+  existing SLSA build provenance. The release is not published unless every
+  attested SBOM verifies and matches the SBOM file attached to the release.
+  Verify one with `gh attestation verify <archive> --repo get2knowio/deacon
+  --signer-workflow get2knowio/deacon/.github/workflows/release.yml
+  --predicate-type https://spdx.dev/Document/v2.3`.
+
+### Removed
+
+- **The dormant GPG signing placeholder for `SHA256SUMS`.** It never produced a
+  signature. The Sigstore-signed build attestation already covers `SHA256SUMS`
+  and every archive, so no GPG key will be added
+  (`specs/021-release-integrity/contracts/signing-decision.md`).
+
 ## [0.6.0] - 2026-12-15
 
 ### Added

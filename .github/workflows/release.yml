@@ -228,8 +228,15 @@ jobs:
               echo 'sha256sum -c SHA256SUMS'
               echo '```'
               echo
+              echo "## Verify provenance and SBOM"
+              echo "Every archive and SHA256SUMS carries a Sigstore-signed GitHub build attestation (SLSA provenance) from this repository's release workflow, and every archive also carries an attestation of its SPDX SBOM. There is no separate GPG signature: the attestations are the signature. With the GitHub CLI:"
+              echo '```bash'
+              echo 'gh attestation verify <archive> --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml'
+              echo 'gh attestation verify <archive> --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3'
+              echo '```'
+              echo
               echo "## Artifacts and SBOM"
-              echo "Each archive bundles README and LICENSE. SPDX SBOMs are attached as sbom-<version>-<target>.spdx.json."
+              echo "Each archive bundles README and LICENSE. SPDX SBOMs are attached as sbom-<version>-<target>.spdx.json, and each is attested against its archive's digest."
               echo "Per-target toolchain notes are attached as RUSTC_VERSION-<target>.txt."
               echo
               echo "## Changes"
@@ -461,7 +468,7 @@ jobs:
             deacon-${{ env.VERSION }}-${{ matrix.target }}.*.sha256
 
   checksums:
-    name: Aggregate & Sign Checksums
+    name: Aggregate Checksums
     needs: [create-release, build]
     runs-on: ubuntu-latest
     env:
@@ -480,9 +487,6 @@ jobs:
         with:
           pattern: checksum-*
           merge-multiple: true
-      - name: Detect signing capability
-        run: |
-          echo "SIGNING_ENABLED=false" >> $GITHUB_ENV  # Placeholder until GPG secrets added
       - name: Assemble SHA256SUMS
         run: |
           set -euo pipefail
@@ -490,7 +494,9 @@ jobs:
           bash scripts/release/assemble-checksums.sh .
           echo "Combined checksums:"
           cat SHA256SUMS
-      # GPG signing of SHA256SUMS stays disabled until secrets exist (issues #241 and #243).
+      # No GPG signature: the provenance job's Sigstore-signed build attestation
+      # covers SHA256SUMS and every archive (owner decision 2026-12-20,
+      # specs/021-release-integrity/contracts/signing-decision.md).
       - name: Upload checksum assets
         run: |
           set -euo pipefail
@@ -501,11 +507,7 @@ jobs:
           echo "Uploading SHA256SUMS to release $VERSION"
           echo "File size: $(wc -c < SHA256SUMS) bytes"
           echo "Number of checksums: $(wc -l < SHA256SUMS)"
-          if [ -f SHA256SUMS.asc ]; then
-            bash scripts/release/upload-immutable.sh "$VERSION" SHA256SUMS SHA256SUMS.asc
-          else
-            bash scripts/release/upload-immutable.sh "$VERSION" SHA256SUMS
-          fi
+          bash scripts/release/upload-immutable.sh "$VERSION" SHA256SUMS
       - name: Verify (optional) presence
         run: gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
 
@@ -561,9 +563,66 @@ jobs:
           path: staged/
           if-no-files-found: error
 
+  sbom-attestations:
+    name: Attest SBOM (${{ matrix.target }})
+    needs: [create-release, provenance]
+    runs-on: ubuntu-latest
+    # One leg per target: actions/attest takes one SBOM per invocation. The
+    # target list must match the build matrix and scripts/release/inventory.sh
+    # (scripts/tests/release/assert_workflow.py enforces both).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - target: aarch64-apple-darwin
+            ext: tar.gz
+          - target: x86_64-pc-windows-msvc
+            ext: zip
+          - target: x86_64-apple-darwin
+            ext: tar.gz
+          - target: x86_64-unknown-linux-musl
+            ext: tar.gz
+          - target: aarch64-unknown-linux-musl
+            ext: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            ext: tar.gz
+          - target: aarch64-pc-windows-msvc
+            ext: zip
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.create-release.outputs.version }}
+    steps:
+      # The provenance job validated this bundle's inventory and digests before
+      # attesting it, so the archive and SBOM here are the bytes the release holds.
+      - name: Download staged release bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: release-bundle
+          path: staged
+      - name: Require the archive and its SBOM
+        run: |
+          set -euo pipefail
+          archive="staged/deacon-${VERSION}-${{ matrix.target }}.${{ matrix.ext }}"
+          sbom="staged/sbom-${VERSION}-${{ matrix.target }}.spdx.json"
+          for f in "$archive" "$sbom"; do
+            [[ -s "$f" ]] || { echo "ERROR: missing or empty: $f"; exit 1; }
+          done
+          jq -e '.spdxVersion and .SPDXID' "$sbom" >/dev/null || { echo "ERROR: $sbom is not an SPDX document"; exit 1; }
+      - name: Attest SBOM against the archive
+        uses: actions/attest@v4
+        with:
+          subject-path: staged/deacon-${{ env.VERSION }}-${{ matrix.target }}.${{ matrix.ext }}
+          sbom-path: staged/sbom-${{ env.VERSION }}-${{ matrix.target }}.spdx.json
+
   validate-release:
     name: Validate release inventory
-    needs: [create-release, provenance]
+    needs: [create-release, provenance, sbom-attestations]
     runs-on: ubuntu-latest
     # Read-only against the GitHub Releases API: staged bytes arrive as a
     # workflow artifact (draft visibility does not require contents: write here).

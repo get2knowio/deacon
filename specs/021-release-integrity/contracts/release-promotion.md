@@ -15,9 +15,10 @@ Release helpers (`scripts/release/*`) are always checked out from the repository
 3. **build** (matrix) — build eight targets from tag ref with `cargo`/`cross` **`--locked`**; upload archives, per-target checksums, SBOMs, and `RUSTC_VERSION-<target>.txt` to the draft.
 4. **checksums** — require expected number of per-target checksum inputs; assemble `SHA256SUMS`; fail if incomplete/empty; upload to draft.
 5. **provenance** — download the full draft inventory (`contents: write` so drafts are visible); validate inventory; attest; upload a `release-bundle` workflow artifact; **fail** if download/validate/attest fails (no warn-and-`exit 0`).
-6. **validate-release** — download `release-bundle` artifact only (`contents: read`); assert ExpectedAssetInventory + attestations (no draft `gh release download` dependency).
-7. **promote-release** — independently `gh release download` the draft (`contents: write`), re-validate inventory + attestations, then undraft in the same step.
-8. **deploy-pages** — `needs: [promote-release]`; publish install scripts from the default branch; concurrency group `pages`.
+6. **sbom-attestations** (matrix, one leg per target) — download the `release-bundle` artifact; require the archive and an SPDX SBOM; `actions/attest` with `sbom-path` attests the SBOM against the archive's digest (`id-token: write`, `attestations: write`, `contents: read`). The target list must equal the build matrix and `inventory.sh` (asserted by `scripts/tests/release/assert_workflow.py`).
+7. **validate-release** — `needs` provenance and sbom-attestations; download `release-bundle` artifact only (`contents: read`); assert ExpectedAssetInventory + attestations: SLSA provenance for every archive and `SHA256SUMS`, and for every archive an SPDX SBOM attestation whose predicate equals the shipped SBOM (no draft `gh release download` dependency).
+8. **promote-release** — independently `gh release download` the draft (`contents: write`), re-validate inventory + attestations, then undraft in the same step.
+9. **deploy-pages** — `needs: [promote-release]`; publish install scripts from the default branch; concurrency group `pages`.
 
 ## Immutability
 

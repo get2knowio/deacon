@@ -273,6 +273,22 @@ Verify a download before you run it:
    `DEACON_REQUIRE_ATTESTATION=true` to make a failed or skipped check fatal.
    `DEACON_SKIP_ATTESTATION=true` skips only the optional check; it never
    skips the checksum. `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
+3. Optionally confirm the SBOM. Each archive's SPDX SBOM
+   (`sbom-vX.Y.Z-<target>.spdx.json`) is attested against that archive's
+   digest by the same workflow:
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3
+   ```
+
+   The predicate type follows the SBOM's own `spdxVersion`. The release
+   pipeline will not publish a release unless every archive's SBOM attestation
+   verifies and its content equals the SBOM file attached to the release.
+
+There is no separate GPG signature on `SHA256SUMS`. The Sigstore-signed build
+attestations above are the signature: they bind every archive and
+`SHA256SUMS` to this repository's release workflow, with no maintainer-held
+key to protect or rotate.
 
 The macOS release job may run `codesign --sign -` after stripping. That is an
 ad-hoc signature so arm64 macOS will execute the file. It is not a Developer
