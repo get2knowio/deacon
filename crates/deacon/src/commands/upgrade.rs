@@ -413,7 +413,8 @@ fn lockfile_entry_for(
 fn emit_lockfile_json(lockfile: &Lockfile) -> Result<()> {
     let json = canonical_lockfile_json(lockfile).context("Failed to serialize lockfile to JSON")?;
     // `canonical_lockfile_json` already terminates with a newline.
-    print!("{}", json);
+    crate::commands::shared::stdout_document::write_stdout_text(&json)
+        .context("Failed to write the lockfile to stdout")?;
     Ok(())
 }
 

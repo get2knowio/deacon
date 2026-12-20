@@ -421,7 +421,8 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
             .transpose()?,
     };
     let json = serde_json::to_string(&result).context("Failed to serialize set-up result")?;
-    println!("{}", json);
+    crate::commands::shared::stdout_document::write_stdout_document(&json)
+        .context("Failed to write the set-up result to stdout")?;
 
     info!("set-up completed successfully");
     Ok(())

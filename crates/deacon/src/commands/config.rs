@@ -3,8 +3,9 @@
 //! Implements the `deacon config` subcommand for configuration management
 //! including advanced variable substitution preview and validation.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use tracing::{debug, info};
 
@@ -16,6 +17,7 @@ use deacon_core::secrets::SecretsCollection;
 use deacon_core::variable::{SubstitutionContext, SubstitutionOptions};
 
 use crate::cli::{ConfigCommands, OutputFormat};
+use crate::commands::shared::stdout_document::write_stdout_document;
 
 /// Config command arguments
 #[derive(Debug, Clone)]
@@ -195,10 +197,16 @@ async fn execute_config_substitute(args: ConfigSubstituteArgs) -> Result<()> {
             let mut json_output = serde_json::to_string_pretty(&output_data)?;
             // Apply redaction to JSON output
             json_output = redact_if_enabled(&json_output, &args.redaction_config);
-            println!("{}", json_output);
+            write_stdout_document(&json_output)
+                .context("Failed to write the config substitute result to stdout")?;
         }
         OutputFormat::Text => {
-            print_text_output(&output_data, &args.redaction_config);
+            write_text_output(
+                &mut io::stdout().lock(),
+                &output_data,
+                &args.redaction_config,
+            )
+            .context("Failed to write the config substitute result to stdout")?;
         }
     }
 
@@ -232,48 +240,59 @@ struct ConfigSubstituteOptions {
     enable_nested: bool,
 }
 
-/// Print text format output
-fn print_text_output(output: &ConfigSubstituteOutput, redaction_config: &RedactionConfig) {
-    println!("Configuration Substitution Results");
-    println!("=================================");
-    println!();
+/// Write the text format output to `out`.
+fn write_text_output(
+    out: &mut impl Write,
+    output: &ConfigSubstituteOutput,
+    redaction_config: &RedactionConfig,
+) -> io::Result<()> {
+    writeln!(out, "Configuration Substitution Results")?;
+    writeln!(out, "=================================")?;
+    writeln!(out)?;
 
     if output.dry_run {
-        println!("Mode: DRY RUN (preview only)");
+        writeln!(out, "Mode: DRY RUN (preview only)")?;
     } else {
-        println!("Mode: LIVE");
+        writeln!(out, "Mode: LIVE")?;
     }
-    println!();
+    writeln!(out)?;
 
-    println!("Substitution Options:");
-    println!(
+    writeln!(out, "Substitution Options:")?;
+    writeln!(
+        out,
         "  Strict mode: {}",
         if output.options.strict_substitution {
             "enabled"
         } else {
             "disabled"
         }
-    );
-    println!("  Max depth: {}", output.options.max_depth);
-    println!(
+    )?;
+    writeln!(out, "  Max depth: {}", output.options.max_depth)?;
+    writeln!(
+        out,
         "  Nested resolution: {}",
         if output.options.enable_nested {
             "enabled"
         } else {
             "disabled"
         }
-    );
-    println!("  Passes performed: {}", output.substitution_report.passes);
-    println!();
+    )?;
+    writeln!(
+        out,
+        "  Passes performed: {}",
+        output.substitution_report.passes
+    )?;
+    writeln!(out)?;
 
-    println!("Substitution Report:");
+    writeln!(out, "Substitution Report:")?;
     if output.substitution_report.replacements.is_empty() {
-        println!("  No variables substituted");
+        writeln!(out, "  No variables substituted")?;
     } else {
-        println!(
+        writeln!(
+            out,
             "  Variables substituted ({}):",
             output.substitution_report.replacements.len()
-        );
+        )?;
         for (var, value) in &output.substitution_report.replacements {
             // Apply redaction to sensitive values
             let redacted_value = redact_if_enabled(value, redaction_config);
@@ -283,57 +302,63 @@ fn print_text_output(output: &ConfigSubstituteOutput, redaction_config: &Redacti
             } else {
                 redacted_value
             };
-            println!("    {} -> {}", var, display_value);
+            writeln!(out, "    {} -> {}", var, display_value)?;
         }
     }
 
     if !output.substitution_report.unknown_variables.is_empty() {
-        println!();
-        println!(
+        writeln!(out)?;
+        writeln!(
+            out,
             "  Unknown variables ({}):",
             output.substitution_report.unknown_variables.len()
-        );
+        )?;
         for var in &output.substitution_report.unknown_variables {
-            println!("    {}", var);
+            writeln!(out, "    {}", var)?;
         }
     }
 
     if !output.substitution_report.cycle_warnings.is_empty() {
-        println!();
-        println!(
+        writeln!(out)?;
+        writeln!(
+            out,
             "  Cycle warnings ({}):",
             output.substitution_report.cycle_warnings.len()
-        );
+        )?;
         for warning in &output.substitution_report.cycle_warnings {
-            println!("    {}", warning);
+            writeln!(out, "    {}", warning)?;
         }
     }
 
     if !output.substitution_report.failed_variables.is_empty() {
-        println!();
-        println!(
+        writeln!(out)?;
+        writeln!(
+            out,
             "  Failed variables (strict mode) ({}):",
             output.substitution_report.failed_variables.len()
-        );
+        )?;
         for var in &output.substitution_report.failed_variables {
-            println!("    {}", var);
+            writeln!(out, "    {}", var)?;
         }
     }
 
-    println!();
-    println!(
+    writeln!(out)?;
+    writeln!(
+        out,
         "Configuration Name: {}",
         output.configuration.name.as_deref().unwrap_or("(unnamed)")
-    );
-    println!(
+    )?;
+    writeln!(
+        out,
         "Configuration Image: {}",
         output.configuration.image.as_deref().unwrap_or("(none)")
-    );
+    )?;
 
     if output.dry_run {
-        println!();
-        println!("This was a dry run. No changes were applied.");
+        writeln!(out)?;
+        writeln!(out, "This was a dry run. No changes were applied.")?;
     }
+    out.flush()
 }
 
 #[cfg(test)]

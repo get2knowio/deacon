@@ -194,16 +194,21 @@ pub async fn execute_run_user_commands(
                 outcome: "success",
                 result: outcome.as_str(),
             };
-            println!(
-                "{}",
-                serde_json::to_string(&document)
-                    .context("Failed to serialize run-user-commands result")?
-            );
+            let json = serde_json::to_string(&document)
+                .context("Failed to serialize run-user-commands result")?;
+            crate::commands::shared::stdout_document::write_stdout_document(&json)
+                .context("Failed to write the run-user-commands result to stdout")?;
             Ok(())
         }
         Err(err) => {
             if let Ok(json) = serde_json::to_string(&error_document(&err)) {
-                println!("{}", json);
+                // `err` is what the caller reports; a closed stdout must not
+                // replace it with a panic (#867).
+                if let Err(write_err) =
+                    crate::commands::shared::stdout_document::write_stdout_document(&json)
+                {
+                    tracing::warn!(error = %write_err, "could not write the run-user-commands failure document to stdout");
+                }
             }
             Err(err)
         }

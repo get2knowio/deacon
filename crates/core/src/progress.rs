@@ -950,7 +950,11 @@ impl ProgressEmitter for StdoutEmitter {
     /// ```
     fn emit(&mut self, event: &ProgressEvent) -> Result<()> {
         let line = serde_json::to_string(event)?;
-        println!("{}", line);
+        // A fallible write: a closed stdout is an error for the caller, not
+        // the panic `println!` would raise (#867).
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{}", line)?;
+        stdout.flush()?;
         Ok(())
     }
 }

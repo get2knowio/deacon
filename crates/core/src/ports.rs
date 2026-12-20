@@ -284,8 +284,14 @@ impl PortForwardingManager {
                         warn!("Failed to write redacted port event: {}", e);
                     }
                 } else {
-                    // Fall back to direct output when redaction is not configured
-                    println!("{}", output_line);
+                    // Fall back to direct output when redaction is not configured.
+                    // A failed write (closed stdout) is logged, never a panic (#867).
+                    let mut stdout = std::io::stdout().lock();
+                    if let Err(e) =
+                        writeln!(stdout, "{}", output_line).and_then(|()| stdout.flush())
+                    {
+                        warn!("Failed to write port event: {}", e);
+                    }
                 }
             }
             Err(e) => {

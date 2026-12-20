@@ -3,29 +3,33 @@
 //! This module provides functionality to collect system information, Docker details,
 //! configuration discovery results, and create support bundles for troubleshooting.
 
-use crate::errors::{DeaconError, Result};
+use crate::errors::{DeaconError, IoError, Result};
 use crate::runtime::{RuntimeFactory, RuntimeKind};
 use bytesize::ByteSize;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tracing::{debug, info, warn};
 
-/// Macro for printing redacted output
-macro_rules! println_redacted {
-    ($config:expr_2021, $fmt:expr_2021) => {
+/// Write one redacted line to `$out`, returning early with the write error.
+///
+/// Writes to a caller-supplied `io::Write` rather than `println!`, so a closed
+/// stdout is an error for the caller to report, never a panic (#867).
+macro_rules! writeln_redacted {
+    ($out:expr_2021, $config:expr_2021, $fmt:expr_2021) => {
         let output = format!($fmt);
         let redacted = crate::redaction::redact_if_enabled(&output, $config);
-        println!("{}", redacted);
+        writeln!($out, "{}", redacted)?;
     };
-    ($config:expr_2021, $fmt:expr_2021, $($arg:tt)*) => {
+    ($out:expr_2021, $config:expr_2021, $fmt:expr_2021, $($arg:tt)*) => {
         let output = format!($fmt, $($arg)*);
         let redacted = crate::redaction::redact_if_enabled(&output, $config);
-        println!("{}", redacted);
+        writeln!($out, "{}", redacted)?;
     };
 }
 
@@ -500,11 +504,16 @@ fn summarize_stderr(stderr: &[u8]) -> String {
 }
 
 /// Run the doctor command to collect diagnostics and optionally create a bundle
+///
+/// The report is written to `out` (the binary passes stdout). A failed write,
+/// such as a closed stdout, is returned as [`DeaconError::Output`] instead of
+/// panicking the way `println!` would (#867).
 pub async fn run_doctor(
     json_output: bool,
     bundle_path: Option<PathBuf>,
     context: DoctorContext,
     redaction_config: crate::redaction::RedactionConfig,
+    out: &mut (dyn Write + Send),
 ) -> Result<()> {
     info!("Running diagnostics...");
 
@@ -514,7 +523,7 @@ pub async fn run_doctor(
         Ok(info) => info,
         Err(e) => {
             if json_output {
-                emit_doctor_json_error(&e.to_string());
+                emit_doctor_json_error(out, &e.to_string());
             }
             return Err(e);
         }
@@ -529,7 +538,7 @@ pub async fn run_doctor(
             Ok(json) => json,
             Err(e) => {
                 let message = format!("Failed to serialize doctor info to JSON: {e}");
-                emit_doctor_json_error(&message);
+                emit_doctor_json_error(out, &message);
                 return Err(DeaconError::Internal(
                     crate::errors::InternalError::Generic { message },
                 ));
@@ -537,9 +546,12 @@ pub async fn run_doctor(
         };
         // Apply redaction to JSON output
         let redacted_output = crate::redaction::redact_if_enabled(&json_output, &redaction_config);
-        println!("{}", redacted_output);
+        writeln!(out, "{}", redacted_output)
+            .and_then(|()| out.flush())
+            .map_err(|e| DeaconError::Output(IoError::Write(e)))?;
     } else {
-        print_text_output_with_redaction(&doctor_info, &redaction_config);
+        write_text_output_with_redaction(out, &doctor_info, &redaction_config)
+            .map_err(|e| DeaconError::Output(IoError::Write(e)))?;
     }
 
     // Create bundle if requested. The diagnostic document is already on stdout
@@ -553,14 +565,18 @@ pub async fn run_doctor(
     Ok(())
 }
 
-fn emit_doctor_json_error(message: &str) {
+fn emit_doctor_json_error(out: &mut dyn Write, message: &str) {
     let doc = serde_json::json!({
         "outcome": "error",
         "message": message,
         "description": message,
     });
     if let Ok(json) = serde_json::to_string(&doc) {
-        println!("{json}");
+        // The caller is already returning the doctor error; a closed stdout
+        // must not replace it (#867).
+        if let Err(e) = writeln!(out, "{json}").and_then(|()| out.flush()) {
+            warn!(error = %e, "could not write the doctor JSON failure document");
+        }
     }
 }
 
@@ -1416,65 +1432,84 @@ fn collect_resource_info() -> ResourceInfo {
     }
 }
 
-/// Print diagnostic information in human-readable text format with redaction applied
-fn print_text_output_with_redaction(
+/// Write diagnostic information in human-readable text format, with redaction
+/// applied, to `out`.
+fn write_text_output_with_redaction(
+    out: &mut dyn Write,
     info: &DoctorInfo,
     redaction_config: &crate::redaction::RedactionConfig,
-) {
-    println_redacted!(redaction_config, "Deacon Doctor Diagnostics");
-    println_redacted!(redaction_config, "========================");
-    println!();
+) -> std::io::Result<()> {
+    writeln_redacted!(out, redaction_config, "Deacon Doctor Diagnostics");
+    writeln_redacted!(out, redaction_config, "========================");
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "CLI Version: {}", info.cli_version);
-    println!();
+    writeln_redacted!(out, redaction_config, "CLI Version: {}", info.cli_version);
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Host OS:");
-    println_redacted!(redaction_config, "  Name: {}", info.host_os.name);
-    println_redacted!(redaction_config, "  Version: {}", info.host_os.version);
-    println_redacted!(redaction_config, "  Architecture: {}", info.host_os.arch);
-    println!();
+    writeln_redacted!(out, redaction_config, "Host OS:");
+    writeln_redacted!(out, redaction_config, "  Name: {}", info.host_os.name);
+    writeln_redacted!(out, redaction_config, "  Version: {}", info.host_os.version);
+    writeln_redacted!(
+        out,
+        redaction_config,
+        "  Architecture: {}",
+        info.host_os.arch
+    );
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Platform:");
-    println_redacted!(redaction_config, "  Type: {}", info.platform.platform_type);
-    println_redacted!(
+    writeln_redacted!(out, redaction_config, "Platform:");
+    writeln_redacted!(
+        out,
+        redaction_config,
+        "  Type: {}",
+        info.platform.platform_type
+    );
+    writeln_redacted!(
+        out,
         redaction_config,
         "  WSL Environment: {}",
         info.platform.is_wsl
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Full Capabilities: {}",
         info.platform.supports_full_capabilities
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Full User Remapping: {}",
         info.platform.supports_full_user_remapping
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Docker Desktop Path Conversion: {}",
         info.platform.needs_docker_desktop_path_conversion
     );
-    println!();
+    writeln!(out)?;
 
     // The heading names the runtime that was actually probed. A fixed "Docker:"
     // here read as a docker report even when `--runtime podman` was in force
     // (#516) — the one thing this section must never do.
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "Container Runtime ({}):",
         info.docker_info.runtime
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Installed: {}",
         info.docker_info.installed
     );
     if let Some(version) = &info.docker_info.version {
-        println_redacted!(redaction_config, "  Version: {}", version);
+        writeln_redacted!(out, redaction_config, "  Version: {}", version);
     }
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Daemon Running: {}",
         info.docker_info.daemon_running
@@ -1484,27 +1519,33 @@ fn print_text_output_with_redaction(
         // `unwrap_or(0)` here would print "Images: 0" on a host with thousands
         // — the same fabrication this probe was fixed to stop producing.
         if let Some(running) = summary.containers_running {
-            println_redacted!(redaction_config, "  Containers Running: {}", running);
+            writeln_redacted!(out, redaction_config, "  Containers Running: {}", running);
         }
         if let Some(images) = summary.images {
-            println_redacted!(redaction_config, "  Images: {}", images);
+            writeln_redacted!(out, redaction_config, "  Images: {}", images);
         }
         if let Some(server_version) = &summary.server_version {
-            println_redacted!(redaction_config, "  Server Version: {}", server_version);
+            writeln_redacted!(
+                out,
+                redaction_config,
+                "  Server Version: {}",
+                server_version
+            );
         }
         if let Some(storage) = &summary.storage_driver {
-            println_redacted!(redaction_config, "  Storage Driver: {}", storage);
+            writeln_redacted!(out, redaction_config, "  Storage Driver: {}", storage);
         }
     }
     // A skipped probe is stated, not silently dropped: without these lines the
     // text report is indistinguishable from a runtime that had nothing to say.
     for line in skipped_probe_lines(&info.docker_info.skipped_probes) {
-        println_redacted!(redaction_config, "{}", line);
+        writeln_redacted!(out, redaction_config, "{}", line);
     }
     if !info.probes.is_empty() {
-        println_redacted!(redaction_config, "Capability Probes:");
+        writeln_redacted!(out, redaction_config, "Capability Probes:");
         for probe in &info.probes {
-            println_redacted!(
+            writeln_redacted!(
+                out,
                 redaction_config,
                 "  {}: {} — {}",
                 probe.name,
@@ -1512,123 +1553,142 @@ fn print_text_output_with_redaction(
                 probe.detail
             );
             if let Some(hint) = &probe.remediation {
-                println_redacted!(redaction_config, "    hint: {}", hint);
+                writeln_redacted!(out, redaction_config, "    hint: {}", hint);
             }
         }
     }
-    println!();
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Disk Space:");
+    writeln_redacted!(out, redaction_config, "Disk Space:");
     if let Some(error) = &info.disk_space.error {
-        println_redacted!(redaction_config, "  Error: {}", error);
-        println_redacted!(redaction_config, "  (Showing 0 bytes as fallback)");
+        writeln_redacted!(out, redaction_config, "  Error: {}", error);
+        writeln_redacted!(out, redaction_config, "  (Showing 0 bytes as fallback)");
     }
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Total: {}",
         ByteSize(info.disk_space.total_bytes)
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Available: {}",
         ByteSize(info.disk_space.available_bytes)
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Used: {}",
         ByteSize(info.disk_space.used_bytes)
     );
-    println!();
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Configuration Discovery:");
+    writeln_redacted!(out, redaction_config, "Configuration Discovery:");
     if let Some(workspace) = &info.config_discovery.workspace_folder {
-        println_redacted!(redaction_config, "  Workspace: {}", workspace);
+        writeln_redacted!(out, redaction_config, "  Workspace: {}", workspace);
     }
     if let Some(primary) = &info.config_discovery.primary_config {
-        println_redacted!(redaction_config, "  Primary Config: {}", primary);
+        writeln_redacted!(out, redaction_config, "  Primary Config: {}", primary);
     }
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Config Files Found: {:?}",
         info.config_discovery.config_files_found
     );
-    println!();
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Available Features: {:?}", info.features);
-    println!();
+    writeln_redacted!(
+        out,
+        redaction_config,
+        "Available Features: {:?}",
+        info.features
+    );
+    writeln!(out)?;
 
     if let Some(hash) = &info.last_build_hash {
-        println_redacted!(redaction_config, "Last Build Hash: {}", hash);
-        println!();
+        writeln_redacted!(out, redaction_config, "Last Build Hash: {}", hash);
+        writeln!(out)?;
     }
 
-    println_redacted!(redaction_config, "Environment:");
+    writeln_redacted!(out, redaction_config, "Environment:");
     if let Some(shell) = &info.environment.shell {
-        println_redacted!(redaction_config, "  Shell: {}", shell);
+        writeln_redacted!(out, redaction_config, "  Shell: {}", shell);
     }
     if let Some(home) = &info.environment.home {
-        println_redacted!(redaction_config, "  Home: {}", home);
+        writeln_redacted!(out, redaction_config, "  Home: {}", home);
     }
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Key Variables: {} collected",
         info.environment.variables.len()
     );
-    println!();
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Workspace Trust:");
-    println_redacted!(redaction_config, "  Store: {}", info.trust_store.path);
-    println_redacted!(
+    writeln_redacted!(out, redaction_config, "Workspace Trust:");
+    writeln_redacted!(out, redaction_config, "  Store: {}", info.trust_store.path);
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Entries: {}",
         info.trust_store.entry_count
     );
     if let Some(error) = &info.trust_store.error {
-        println_redacted!(redaction_config, "  Error: {}", error);
+        writeln_redacted!(out, redaction_config, "  Error: {}", error);
     }
-    println!();
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "Runtime Configuration:");
-    println_redacted!(
+    writeln_redacted!(out, redaction_config, "Runtime Configuration:");
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Log Level: {}",
         info.runtime_config.log_level
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Log Format: {}",
         info.runtime_config.log_format
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Redaction Enabled: {}",
         info.runtime_config.redaction_enabled
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Container Runtime: {}",
         info.runtime_config.container_runtime
     );
-    println!();
+    writeln!(out)?;
 
-    println_redacted!(redaction_config, "System Resources:");
-    println_redacted!(
+    writeln_redacted!(out, redaction_config, "System Resources:");
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Total Memory: {}",
         ByteSize(info.resources.total_memory)
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  Available Memory: {}",
         ByteSize(info.resources.available_memory)
     );
-    println_redacted!(
+    writeln_redacted!(
+        out,
         redaction_config,
         "  CPU Count: {}",
         info.resources.cpu_count
     );
     if let Some((one, five, fifteen)) = info.resources.load_average {
-        println_redacted!(
+        writeln_redacted!(
+            out,
             redaction_config,
             "  Load Average: {:.2}, {:.2}, {:.2}",
             one,
@@ -1636,7 +1696,8 @@ fn print_text_output_with_redaction(
             fifteen
         );
     }
-    println!();
+    writeln!(out)?;
+    out.flush()
 }
 
 /// Create a support bundle with diagnostic information and configuration files

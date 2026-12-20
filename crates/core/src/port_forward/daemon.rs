@@ -655,7 +655,15 @@ fn port_event(spec: &ForwardSpec, host_port: Option<u16>, forwarded: bool) -> Po
 /// Emit a `PORT_EVENT:` line to stdout (the daemon's stdout is its log file).
 fn emit_port_event(event: &PortEvent) {
     match serde_json::to_string(event) {
-        Ok(json) => println!("PORT_EVENT: {json}"),
+        Ok(json) => {
+            // The daemon's stdout is its log file. A failed write is logged,
+            // never a panic that would take the forwarder down (#867).
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            if let Err(e) = writeln!(stdout, "PORT_EVENT: {json}").and_then(|()| stdout.flush()) {
+                warn!(error = %e, "failed to write port event");
+            }
+        }
         Err(e) => warn!(error = %e, "failed to serialize port event"),
     }
 }
