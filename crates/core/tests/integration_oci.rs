@@ -277,7 +277,7 @@ echo "Installation completed"
 
     // Create fetcher and test installation
     let client = ReqwestClient::new().unwrap();
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
 
     // Test the install operation
     let result = fetcher.install_feature(&downloaded_feature).await;
@@ -317,7 +317,7 @@ async fn test_oci_feature_install_no_script() {
 
     // Create fetcher and test installation
     let client = ReqwestClient::new().unwrap();
-    let fetcher = FeatureFetcher::new(client);
+    let fetcher = FeatureFetcher::new(client).unwrap();
 
     // Test the install operation - should succeed even without install.sh
     let result = fetcher.install_feature(&downloaded_feature).await;

@@ -287,6 +287,8 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Capture build toolchain for this target
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           {
@@ -294,7 +296,7 @@ jobs:
             echo "host=$(rustc -vV | awk '/^host:/{print $2}')"
             echo "--- rustc -Vv ---"
             rustc -Vv
-            if command -v cross >/dev/null 2>&1 || [[ "${{ matrix.target }}" == *musl* ]]; then
+            if command -v cross >/dev/null 2>&1 || [[ "$TARGET" == *musl* ]]; then
               echo "--- cross (if installed after this step, see later) ---"
             fi
           } > "RUSTC_VERSION-${{ matrix.target }}.txt"
@@ -376,6 +378,7 @@ jobs:
         run: echo "Skipping runtime smoke test for ${{ matrix.target }} (cross-compiled binary cannot execute on x86 runner)."
       - name: Smoke run (Windows)
         if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
         run: |
           $bin = "target/${{ matrix.target }}/release/deacon.exe"
           & $bin --version
@@ -391,6 +394,7 @@ jobs:
           cp README.md LICENSE target/${{ matrix.target }}/release/
       - name: Prepare packaging files (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           Copy-Item README.md target/${{ matrix.target }}\release\
           Copy-Item LICENSE target/${{ matrix.target }}\release\
@@ -402,6 +406,7 @@ jobs:
           cd ../../..
       - name: Create archive (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           cd target/${{ matrix.target }}\release
           7z a ..\..\..\deacon-${{ env.VERSION }}-${{ matrix.target }}.zip deacon.exe README.md LICENSE
@@ -413,6 +418,7 @@ jobs:
           sha256sum -c deacon-${{ env.VERSION }}-${{ matrix.target }}.tar.gz.sha256
       - name: Generate checksum (Windows)
         if: runner.os == 'Windows'
+        shell: pwsh
         run: |
           $hash = (Get-FileHash -Algorithm SHA256 deacon-${{ env.VERSION }}-${{ matrix.target }}.zip).Hash.ToLower()
           "$hash  deacon-${{ env.VERSION }}-${{ matrix.target }}.zip" | Tee-Object -FilePath deacon-${{ env.VERSION }}-${{ matrix.target }}.zip.sha256

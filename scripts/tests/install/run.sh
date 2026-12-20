@@ -14,6 +14,8 @@ ok() {
   pass=$((pass + 1))
 }
 
+# Read by the sourced install.sh, which shellcheck cannot follow at runtime.
+# shellcheck disable=SC2034
 DEACON_INSTALL_LIB=1
 # shellcheck source=../../../scripts/install.sh
 source "$INSTALL"

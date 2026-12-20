@@ -1745,9 +1745,12 @@ async fn resolve_and_stage_features(
     // Create temporary directory for features and Dockerfile. The path is derived
     // by the same helper `read-configuration` reports as `dstFolder`, so the two
     // commands can never name different directories.
-    let temp_dir =
-        crate::commands::shared::feature_resolver::feature_staging_root(&identity.workspace_hash);
-    tokio::fs::create_dir_all(&temp_dir).await?;
+    // Created through the per-user, private-parent helper (#850): this tree is
+    // the content the Feature install stage runs as root.
+    let temp_dir = crate::commands::shared::feature_resolver::create_feature_staging_root(
+        &identity.workspace_hash,
+    )
+    .await?;
 
     // Create features directory structure for BuildKit context
     let features_dir = crate::commands::shared::feature_resolver::feature_staging_dst_folder(

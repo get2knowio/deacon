@@ -166,7 +166,7 @@ async fn test_basic_auth_success() {
     );
 
     let mock_client = MockAuthReqwestClient::new(client, auth);
-    let fetcher = FeatureFetcher::new(mock_client);
+    let fetcher = FeatureFetcher::new(mock_client).unwrap();
 
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),
@@ -218,7 +218,7 @@ async fn test_bearer_token_auth_success() {
     );
 
     let mock_client = MockAuthReqwestClient::new(client, auth);
-    let fetcher = FeatureFetcher::new(mock_client);
+    let fetcher = FeatureFetcher::new(mock_client).unwrap();
 
     let feature_ref = FeatureRef::new(
         "ghcr.io".to_string(),
@@ -273,7 +273,7 @@ async fn test_auth_failure_retry() {
     );
 
     let mock_client = MockAuthReqwestClient::new(client, auth);
-    let fetcher = FeatureFetcher::new(mock_client);
+    let fetcher = FeatureFetcher::new(mock_client).unwrap();
 
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),
@@ -326,7 +326,7 @@ async fn test_auth_failure_permanent() {
     );
 
     let mock_client = MockAuthReqwestClient::new(client, auth);
-    let fetcher = FeatureFetcher::new(mock_client);
+    let fetcher = FeatureFetcher::new(mock_client).unwrap();
 
     let feature_ref = FeatureRef::new(
         "test.registry".to_string(),

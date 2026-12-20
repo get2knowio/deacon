@@ -72,7 +72,7 @@ nix.workspace = true
 # FFI and its `unsafe` stay inside this crate; our code calls only its safe API.
 # `default-features = false` keeps the graph to exactly what that needs: `job-object`
 # (the wrapper), `kill-on-drop` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `tokio1`.
-process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
+process-wrap = { version = "11.0.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 
 [dev-dependencies]
 tokio-test = "0.4"

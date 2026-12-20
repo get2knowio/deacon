@@ -3405,7 +3405,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -3457,7 +3457,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -3516,7 +3516,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -3570,7 +3570,7 @@ API_KEY=another-secret
             ..Default::default()
         };
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged =
             compute_merged_configuration(&base_config, None, None, None, None, &fetcher, &[])
@@ -3632,7 +3632,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -3713,7 +3713,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -3785,7 +3785,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -3833,7 +3833,7 @@ API_KEY=another-secret
             ..Default::default()
         };
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged =
             compute_merged_configuration(&base_config, None, None, None, None, &fetcher, &[])
@@ -3858,7 +3858,7 @@ API_KEY=another-secret
             ..Default::default()
         };
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged =
             compute_merged_configuration(&base_config, None, None, None, None, &fetcher, &[])
@@ -4021,7 +4021,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,
@@ -4092,7 +4092,7 @@ API_KEY=another-secret
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
-            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new());
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
         let merged = compute_merged_configuration(
             &base_config,

@@ -30,6 +30,25 @@ jobs:
     - name: Run cargo deny
       run: cargo deny check
 
+  lint-scripts:
+    name: Lint (shell + workflows)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install actionlint
+      # Pinned; shellcheck comes with the runner image.
+      run: |
+        bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7 "$RUNNER_TEMP"
+        echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+    - name: Lint shell scripts and workflows
+      run: |
+        shellcheck --version | head -2
+        scripts/lint-scripts.sh
+
   lint:
     name: Lint (fmt + clippy)
     if: github.event_name != 'schedule'

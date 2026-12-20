@@ -1499,6 +1499,46 @@ impl Cli {
     /// let cli = deacon::cli::Cli::parse_from(&["deacon"]);
     /// assert!(cli.validate().is_ok());
     /// ```
+    /// Absolutize every configuration-FILE path the invocation named, against the
+    /// current directory, before any subcommand sees it (#847).
+    ///
+    /// A relative `--config` is written relative to where the user ran deacon, and
+    /// the reference CLI resolves it there (`path.resolve(process.cwd(), …)`). Kept
+    /// relative, everything DERIVED from it — the config directory, a Dockerfile and
+    /// build context beside it, a `dockerComposeFile` — stays relative too, and is then
+    /// read by a process that runs from somewhere else: `build` runs `docker buildx
+    /// build` from the workspace folder, so `--workspace-folder rel --config
+    /// rel/.devcontainer/devcontainer.json` handed it a context of
+    /// `rel/.devcontainer/.` that no longer existed from there. Resolving once, here,
+    /// gives every consumer the absolute form, so a relative path behaves exactly like
+    /// its absolute spelling. Lexical, like the workspace path (#665): symlinks the user
+    /// named are preserved.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use clap::Parser;
+    /// let mut cli = deacon::cli::Cli::parse_from(["deacon", "--config", "a/devcontainer.json"]);
+    /// cli.absolutize_config_paths();
+    /// assert!(cli.config.unwrap().is_absolute());
+    /// ```
+    pub fn absolutize_config_paths(&mut self) {
+        use deacon_core::workspace::absolutize;
+        let absolutize_opt = |p: &mut Option<PathBuf>| {
+            if let Some(path) = p.as_mut() {
+                *path = absolutize(path);
+            }
+        };
+        absolutize_opt(&mut self.config);
+        absolutize_opt(&mut self.override_config);
+        for path in &mut self.merge_config {
+            *path = absolutize(path);
+        }
+        if let Some(Commands::SetUp { config, .. }) = self.command.as_mut() {
+            absolutize_opt(config);
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn validate(&self) -> Result<()> {
         self.normalized_terminal_dimensions()?;
@@ -1636,7 +1676,10 @@ impl Cli {
     /// // Execute the dispatcher in a tokio runtime:
     /// // Runtime::new().unwrap().block_on(cli.dispatch()).unwrap();
     /// ```
-    pub async fn dispatch(self) -> Result<()> {
+    pub async fn dispatch(mut self) -> Result<()> {
+        // Config-file paths are resolved against the cwd ONCE, at ingress (#847).
+        self.absolutize_config_paths();
+
         // `--docker-arg` may sit before the subcommand, as it can in the reference.
         // A subcommand that never forwards it must refuse it there rather than
         // accept and drop it — see `docker_arg_refusal`.

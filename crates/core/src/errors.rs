@@ -357,11 +357,13 @@ pub enum StateError {
     #[error("Could not resolve user-data folder for lifecycle markers: {message}")]
     UserDataFolder { message: String },
 
-    /// The per-user state directory exists but is not safe to use: a symlink,
-    /// not a directory, owned by another user, or writable by other users (#841)
+    /// A per-user directory under the temp dir (the state directory, #841, or
+    /// the Feature staging root, #850) exists but is not safe to use: a symlink,
+    /// not a directory, owned by another user, or writable by other users
     #[error(
-        "Refusing to use state directory {path}: {reason}. deacon keeps per-user workspace state \
-         there; remove it, or set TMPDIR to a directory you own, and retry"
+        "Refusing to use directory {path}: {reason}. deacon keeps per-user files (workspace \
+         state, Feature build content) there; remove it, or set TMPDIR to a directory you own, \
+         and retry"
     )]
     UnsafeStateDir { path: PathBuf, reason: String },
 }
