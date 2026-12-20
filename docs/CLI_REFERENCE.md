@@ -37,16 +37,16 @@ These flags apply to every command. clap `env=` precedence is flag, then the var
 | `build` | Build development container image |
 | `exec` | Execute a command inside a running container |
 | `read-configuration` | Read and display configuration |
-| `config` | Configuration management commands |
+| `config` | Configuration management commands [deacon] |
 | `templates` | Template management commands |
 | `upgrade` | Regenerate (or refresh) the devcontainer lockfile from the currently resolved Feature set. Use `--dry-run` to print the lockfile JSON to stdout instead of writing to disk |
 | `set-up` | Convert an already-running container into a DevContainer by applying configuration + image metadata, executing lifecycle hooks, and emitting a JSON snapshot of the resulting configuration |
 | `run-user-commands` | Run user-defined lifecycle commands |
-| `down` | Stop and optionally remove development container or compose project |
-| `trust` | Inspect and revoke persisted workspace trust |
-| `settings` | Read and write machine-owner settings (`{user_data_folder}/settings.json`) |
-| `clean` | Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state |
-| `doctor` | Environment diagnostics and support bundle creation |
+| `down` | Stop and optionally remove development container or compose project [deacon] |
+| `trust` | Inspect and revoke persisted workspace trust [deacon] |
+| `settings` | Read and write machine-owner settings (`{user_data_folder}/settings.json`) [deacon] |
+| `clean` | Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state [deacon] |
+| `doctor` | Environment diagnostics and support bundle creation [deacon] |
 | `outdated` | Report outdated features (current \| wanted \| latest) |
 
 ## `deacon`
@@ -63,16 +63,16 @@ Commands:
   build               Build development container image
   exec                Execute a command inside a running container
   read-configuration  Read and display configuration
-  config              Configuration management commands
+  config              Configuration management commands [deacon]
   templates           Template management commands
   upgrade             Regenerate (or refresh) the devcontainer lockfile from the currently resolved Feature set. Use `--dry-run` to print the lockfile JSON to stdout instead of writing to disk
   set-up              Convert an already-running container into a DevContainer by applying configuration + image metadata, executing lifecycle hooks, and emitting a JSON snapshot of the resulting configuration
   run-user-commands   Run user-defined lifecycle commands
-  down                Stop and optionally remove development container or compose project
-  trust               Inspect and revoke persisted workspace trust
-  settings            Read and write machine-owner settings (`{user_data_folder}/settings.json`)
-  clean               Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state
-  doctor              Environment diagnostics and support bundle creation
+  down                Stop and optionally remove development container or compose project [deacon]
+  trust               Inspect and revoke persisted workspace trust [deacon]
+  settings            Read and write machine-owner settings (`{user_data_folder}/settings.json`) [deacon]
+  clean               Inspect and optionally delete deacon-owned cache, forwarder, and lifecycle state [deacon]
+  doctor              Environment diagnostics and support bundle creation [deacon]
   outdated            Report outdated features (current | wanted | latest)
   help                Print this message or the help of the given subcommand(s)
 
@@ -263,6 +263,8 @@ Options:
 
   -V, --version
           Print version
+
+[deacon] marks commands the reference Dev Containers CLI (@devcontainers/cli) does not have.
 ```
 
 ## `up`
@@ -1429,7 +1431,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 ## `config`
 
 ```text
-Configuration management commands
+Configuration management commands [deacon]
 
 Usage: deacon config [OPTIONS] <COMMAND>
 
@@ -1891,7 +1893,7 @@ Usage: deacon templates [OPTIONS] <COMMAND>
 
 Commands:
   apply  Apply template to current project
-  pull   Pull templates from registry
+  pull   Pull templates from registry [deacon]
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -2337,7 +2339,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 ## `templates pull`
 
 ```text
-Pull templates from registry
+Pull templates from registry [deacon]
 
 Usage: deacon templates pull [OPTIONS] <REGISTRY_REF>
 
@@ -6232,6 +6234,6 @@ In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-command
 
 Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
 
-Commands the reference CLI does not have: `doctor`, `down`, `settings`, `clean`, `trust`.
+Commands the reference CLI does not have (marked `[deacon]` in `--help`): `config`, `templates pull`, `down`, `trust`, `settings`, `clean`, `doctor`. The children of a deacon-only group (`config substitute`, `trust list`, …) are deacon-only too.
 
 Nothing in this reference is a platform support claim. Allowed wording is [docs/readiness/SUPPORT_TIERS.md](readiness/SUPPORT_TIERS.md). The evidence grid is [docs/readiness/PLATFORM_MATRIX.md](readiness/PLATFORM_MATRIX.md).

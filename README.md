@@ -121,6 +121,42 @@ Verify installation:
 deacon --version
 ```
 
+## What deacon adds beyond the reference CLI
+
+deacon covers the consumer surface of `@devcontainers/cli` (pinned at the version in
+[`parity/oracle.json`](parity/oracle.json)) and adds the commands below, which the reference
+does not have. `deacon --help` marks each with `[deacon]`. The list lives in one table,
+`DEACON_ONLY_COMMANDS` in `crates/deacon/src/cli.rs`, so the help markers and
+[docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) cannot drift from each other.
+
+| Command | What it adds |
+|---|---|
+| `down` | Stop the workspace's container or Compose project, and remove it with `--remove` |
+| `doctor` | Host, runtime, BuildKit and Compose diagnostics (`--json`), plus a redacted support bundle |
+| `config substitute` | Preview variable substitution over a configuration without running anything |
+| `templates pull` | Pull a template from an OCI registry without applying it |
+| `trust list` / `revoke` / `check` | Inspect and revoke persisted [workspace trust](#workspace-trust) |
+| `settings` | Read and write machine-owner settings and [profiles](#user-profiles---profile) |
+| `clean` | Inspect, and optionally delete, deacon-owned cache, forwarder and lifecycle state |
+
+Notable flags the reference does not have:
+
+- `--trust-workspace` / `--trust-workspace-persist`: opt in to the host-side `initializeCommand`, which deacon gates by default.
+- `--runtime docker|podman` (`DEACON_CONTAINER_RUNTIME`): select the runtime explicitly; Podman gets rootless handling.
+- `--profile` and `--merge-config`: overlay machine-owner profiles and configuration fragments on the workspace config.
+- `--control-manifest`: an opt-in Feature deny/advisory list. The reference always fetches a hard-coded one.
+- `--no-redact`: turns off secret redaction, which is on by default.
+- `up --auto-forward`, `up --forward-port`, `up --inject-host-ca`, `up --ignore-host-requirements`.
+- `build --scan-image` / `--fail-on-scan`, `outdated --fail-on-outdated`.
+- `--secrets-file` also accepts a `.env` (`KEY=VALUE`) file. The reference takes JSON only.
+
+Why each one is worth having: [docs/DIFFERENTIATORS.md](docs/DIFFERENTIATORS.md). The
+authoritative per-behavior record, including every documented divergence:
+[parity/SPEC_STATUS.md](parity/SPEC_STATUS.md). Command-by-command mapping:
+[docs/MIGRATION.md](docs/MIGRATION.md). A `--compat` mode that would let deacon stand in
+for `devcontainer` unchanged is tracked in
+[#874](https://github.com/get2knowio/deacon/issues/874).
+
 ## Auto-forward ports (`up --auto-forward`)
 
 A deacon extension (modeled on VS Code Dev Containers) that dynamically forwards
