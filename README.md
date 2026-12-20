@@ -15,6 +15,9 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
   <a href="https://github.com/get2knowio/deacon/actions/workflows/codeql.yml?query=branch%3Amain">
     <img alt="CodeQL" src="https://github.com/get2knowio/deacon/actions/workflows/codeql.yml/badge.svg?branch=main" />
   </a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/get2knowio/deacon">
+    <img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/get2knowio/deacon/badge" />
+  </a>
   <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.95-blue.svg" />
   <a href="https://github.com/get2knowio/deacon/security/policy">
     <img alt="Security Policy" src="https://img.shields.io/badge/security-policy-blue.svg" />
