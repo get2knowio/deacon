@@ -223,13 +223,26 @@ jobs:
               echo "- Windows: download the .zip, extract 'deacon.exe' and add its location to your PATH."
               echo
               echo "## Verify checksums"
-              echo "Download SHA256SUMS from Assets and verify the archive integrity:"
+              echo "Download SHA256SUMS and the archive for your platform from Assets, then check integrity:"
               echo '```bash'
-              echo 'sha256sum -c SHA256SUMS'
+              echo 'sha256sum --ignore-missing -c SHA256SUMS'
+              echo '```'
+              echo "SHA256SUMS is signed keylessly with Sigstore by this release workflow. With cosign v3, download SHA256SUMS.sigstore.json too and run:"
+              echo '```bash'
+              echo "cosign verify-blob --bundle SHA256SUMS.sigstore.json \\"
+              echo "  --certificate-identity-regexp '^https://github\\.com/${GH_REPO}/\\.github/workflows/release\\.yml@refs/(tags/${VERSION}|heads/${RELEASE_TOOLS_REF})\$' \\"
+              echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
+              echo "  SHA256SUMS"
               echo '```'
               echo
               echo "## Artifacts and SBOM"
-              echo "Each archive bundles README and LICENSE. SPDX SBOMs are attached as sbom-<version>-<target>.spdx.json."
+              echo "Each archive bundles README and LICENSE. SPDX 2.3 SBOMs listing the binary's Rust dependency graph are attached as sbom-<version>-<target>.spdx.json."
+              echo "Every archive carries two GitHub artifact attestations from this workflow: SLSA build provenance and its SBOM. With the GitHub CLI:"
+              echo '```bash'
+              echo "gh attestation verify deacon-${VERSION}-<target>.tar.gz --repo ${GH_REPO} --signer-workflow ${GH_REPO}/.github/workflows/release.yml"
+              echo "gh attestation verify deacon-${VERSION}-<target>.tar.gz --repo ${GH_REPO} --signer-workflow ${GH_REPO}/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3"
+              echo '```'
+              echo "Native-target binaries are built with cargo-auditable, so \`cargo audit bin deacon\` scans the installed binary for known advisories."
               echo "Per-target toolchain notes are attached as RUSTC_VERSION-<target>.txt."
               echo
               echo "## Changes"
@@ -321,6 +334,22 @@ jobs:
             cross -V || cross --version || true
           } >> "RUSTC_VERSION-${{ matrix.target }}.txt"
           cat "RUSTC_VERSION-${{ matrix.target }}.txt"
+      # cargo-auditable embeds the resolved dependency graph in the binary (a
+      # `.dep-v0` section). syft reads it to produce the SBOM, and
+      # `cargo audit bin` reads it from a shipped binary. A cross (musl) build
+      # runs cargo inside cross's container, where cargo-auditable's
+      # host-side rustc wrapper cannot run, so those targets take their SBOM
+      # from the lockfile instead (cargo-cyclonedx; see "Generate SBOM").
+      - name: Install cargo-auditable (native targets)
+        if: ${{ !contains(matrix.target, 'musl') }}
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-auditable@0.7.8
+      - name: Install cargo-cyclonedx (cross targets)
+        if: contains(matrix.target, 'musl')
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx@0.5.10
       - name: Install musl tools (x86_64)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
@@ -345,14 +374,14 @@ jobs:
         run: cross build --locked --release --target ${{ matrix.target }}
       - name: Build (standard)
         if: ${{ !contains(matrix.target, 'musl') && matrix.target != 'aarch64-unknown-linux-gnu' }}
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: cargo auditable build --locked --release --target ${{ matrix.target }}
       - name: Build (standard, aarch64 gnu)
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         env:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: cargo auditable build --locked --release --target ${{ matrix.target }}
       - name: Ad-hoc codesign (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -427,15 +456,47 @@ jobs:
         run: |
           $hash = (Get-FileHash -Algorithm SHA256 deacon-${{ env.VERSION }}-${{ matrix.target }}.zip).Hash.ToLower()
           "$hash  deacon-${{ env.VERSION }}-${{ matrix.target }}.zip" | Tee-Object -FilePath deacon-${{ env.VERSION }}-${{ matrix.target }}.zip.sha256
-      - name: Generate SBOM
-        uses: anchore/sbom-action@v0
+      - name: Install syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          path: target/${{ matrix.target }}/release
-          output-file: sbom-${{ env.VERSION }}-${{ matrix.target }}.spdx.json
-          artifact-name: sbom-${{ matrix.target }}
-          # Avoid release upload here; the next step sends the SBOM through
-          # upload-immutable.sh (draft replace, published bytes immutable).
-          upload-release-assets: false
+          syft-version: v1.58.0
+      # The SBOM is written here and uploaded by the next step through
+      # upload-immutable.sh (draft replace, published bytes immutable). It is
+      # attested against its archive by the sbom-attestation job.
+      - name: Generate SBOM
+        shell: bash
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          SYFT_CHECK_FOR_APP_UPDATE: "false"
+          TARGET: ${{ matrix.target }}
+          BIN: target/${{ matrix.target }}/release/${{ runner.os == 'Windows' && 'deacon.exe' || 'deacon' }}
+        run: |
+          set -euo pipefail
+          SBOM="sbom-${VERSION}-${TARGET}.spdx.json"
+          case "$TARGET" in
+            *musl*)
+              # Built by cross, so the binary carries no embedded graph. The
+              # lockfile graph for THIS target, binaries only, without build
+              # dependencies. Measured against the embedded graph of the
+              # x86_64-unknown-linux-gnu binary it is a superset: every crate
+              # linked into the binary, plus the proc-macro crates that only
+              # run at compile time.
+              cargo cyclonedx --format json --spec-version 1.5 --target "$TARGET" \
+                --describe binaries --no-build-deps
+              cdx=crates/deacon/deacon_bin.cdx.json
+              test -s "$cdx"
+              "$SYFT" convert "$cdx" -o "spdx-json=${SBOM}"
+              ;;
+            *)
+              # Scan the binary FILE. Pointed at target/<triple>/release, syft
+              # catalogued the directory and nothing in it (v0.6.0-rc.1 shipped
+              # a one-package SBOM).
+              "$SYFT" scan "file:${BIN}" -o "spdx-json=${SBOM}"
+              ;;
+          esac
+          # Fail closed: an SBOM without the dependency graph is not published.
+          bash .release-tools/scripts/release/check-sbom.sh "$SBOM"
       - name: Upload release assets (Unix)
         if: runner.os != 'Windows'
         run: |
@@ -464,6 +525,11 @@ jobs:
     name: Aggregate & Sign Checksums
     needs: [create-release, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Keyless Sigstore signing of SHA256SUMS: the certificate binds the
+      # signature to this workflow's OIDC identity. No long-lived key exists.
+      id-token: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       VERSION: ${{ needs.create-release.outputs.version }}
@@ -480,9 +546,6 @@ jobs:
         with:
           pattern: checksum-*
           merge-multiple: true
-      - name: Detect signing capability
-        run: |
-          echo "SIGNING_ENABLED=false" >> $GITHUB_ENV  # Placeholder until GPG secrets added
       - name: Assemble SHA256SUMS
         run: |
           set -euo pipefail
@@ -490,7 +553,10 @@ jobs:
           bash scripts/release/assemble-checksums.sh .
           echo "Combined checksums:"
           cat SHA256SUMS
-      # GPG signing of SHA256SUMS stays disabled until secrets exist (issues #241 and #243).
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign SHA256SUMS (keyless Sigstore bundle)
+        run: bash scripts/release/sign-checksums.sh "$VERSION" .
       - name: Upload checksum assets
         run: |
           set -euo pipefail
@@ -501,11 +567,7 @@ jobs:
           echo "Uploading SHA256SUMS to release $VERSION"
           echo "File size: $(wc -c < SHA256SUMS) bytes"
           echo "Number of checksums: $(wc -l < SHA256SUMS)"
-          if [ -f SHA256SUMS.asc ]; then
-            bash scripts/release/upload-immutable.sh "$VERSION" SHA256SUMS SHA256SUMS.asc
-          else
-            bash scripts/release/upload-immutable.sh "$VERSION" SHA256SUMS
-          fi
+          bash scripts/release/upload-immutable.sh "$VERSION" SHA256SUMS SHA256SUMS.sigstore.json
       - name: Verify (optional) presence
         run: gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
 
@@ -561,9 +623,84 @@ jobs:
           path: staged/
           if-no-files-found: error
 
+  # One SBOM attestation per archive: subject = the archive, predicate = its
+  # SPDX SBOM. This runs after `checksums`, against the bytes actually staged
+  # on the draft release, rather than in the build matrix. Two reasons:
+  #   - the subject digest is final here: what is attested is the published
+  #     archive (checked against SHA256SUMS first), and the
+  #     predicate is the published SBOM, not a runner-local copy;
+  #   - the build jobs run third-party code (every dependency's build script
+  #     and proc macros). Keeping `id-token: write` and `attestations: write`
+  #     out of them means a compromised dependency cannot mint attestations.
+  # The matrix must list exactly the build matrix's targets
+  # (scripts/tests/release/assert_workflow.py enforces it).
+  sbom-attestation:
+    name: Attest SBOM (${{ matrix.target }})
+    needs: [create-release, checksums]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+          - target: aarch64-apple-darwin
+            ext: tar.gz
+          - target: x86_64-pc-windows-msvc
+            ext: zip
+          - target: x86_64-apple-darwin
+            ext: tar.gz
+          - target: x86_64-unknown-linux-musl
+            ext: tar.gz
+          - target: aarch64-unknown-linux-musl
+            ext: tar.gz
+          - target: aarch64-unknown-linux-gnu
+            ext: tar.gz
+          - target: aarch64-pc-windows-msvc
+            ext: zip
+    permissions:
+      # contents: write is required so GITHUB_TOKEN can see draft assets.
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.create-release.outputs.version }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ARCHIVE: deacon-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
+      SBOM: sbom-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.spdx.json
+    steps:
+      - name: Checkout release tooling (default branch)
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TOOLS_REF }}
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+      - name: Download the staged archive, its SBOM and SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p staged
+          gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir staged --clobber \
+            --pattern "$ARCHIVE" --pattern "$SBOM" --pattern SHA256SUMS
+          # The subject must be the archive SHA256SUMS names, byte for byte.
+          expected=$(awk -v n="$ARCHIVE" '$2 == n { print $1 }' staged/SHA256SUMS)
+          actual=$(sha256sum "staged/$ARCHIVE" | awk '{ print $1 }')
+          if [[ -z "$expected" || "$expected" != "$actual" ]]; then
+            echo "ERROR: staged $ARCHIVE (${actual}) does not match SHA256SUMS (${expected:-no entry})" >&2
+            exit 1
+          fi
+          # The SBOM that is attested must itself pass the build-time guard.
+          bash scripts/release/check-sbom.sh "staged/$SBOM"
+          cp "staged/$ARCHIVE" "staged/$SBOM" .
+      - name: Attest SBOM for the archive
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ env.ARCHIVE }}
+          sbom-path: ${{ env.SBOM }}
+
   validate-release:
     name: Validate release inventory
-    needs: [create-release, provenance]
+    needs: [create-release, provenance, sbom-attestation]
     runs-on: ubuntu-latest
     # Read-only against the GitHub Releases API: staged bytes arrive as a
     # workflow artifact (draft visibility does not require contents: write here).
@@ -592,6 +729,10 @@ jobs:
         run: bash scripts/release/validate-inventory.sh "$VERSION" assets
       - name: Verify attestations (fail closed)
         run: bash scripts/release/verify-attestations.sh "$VERSION" assets
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify the SHA256SUMS signature (fail closed)
+        run: bash scripts/release/verify-checksums-signature.sh "$VERSION" assets
 
   promote-release:
     name: Promote release
@@ -613,16 +754,20 @@ jobs:
           sparse-checkout: |
             scripts/release
           sparse-checkout-cone-mode: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Re-validate and undraft
         run: |
           set -euo pipefail
           # Independent of the validate-release artifact: download the draft
-          # again (contents: write sees drafts), check inventory + attestations,
-          # then undraft in the same step so late draft replaces cannot slip in.
+          # again (contents: write sees drafts), check inventory, attestations
+          # and the SHA256SUMS signature, then undraft in the same step so late
+          # draft replaces cannot slip in.
           mkdir -p assets
           gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets --clobber
           bash scripts/release/validate-inventory.sh "$VERSION" assets
           bash scripts/release/verify-attestations.sh "$VERSION" assets
+          bash scripts/release/verify-checksums-signature.sh "$VERSION" assets
           bash scripts/release/promote-release.sh "$VERSION"
 
   deploy-pages:

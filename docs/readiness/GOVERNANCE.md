@@ -19,7 +19,7 @@ First measured 2026-12-13/14 on branch `cursor/024-examples-docs-governance-9556
 
 ## Action tag inventory (SHA debt)
 
-All of these are floating tags. None are pinned to a commit SHA. Re-counted 2026-12-14: 88 `uses:` lines, 0 SHA pins, the same 21 unique refs.
+All of these are floating tags. None are pinned to a commit SHA. Re-counted 2026-12-14: 88 `uses:` lines, 0 SHA pins, the same 21 unique refs. `anchore/sbom-action@v0` has since been replaced by the SHA-pinned actions listed after this list, leaving 20 floating refs.
 
 - `actions/attest-build-provenance@v4`
 - `actions/cache@v6`
@@ -32,7 +32,6 @@ All of these are floating tags. None are pinned to a commit SHA. Re-counted 2026
 - `actions/upload-artifact@v7`
 - `actions/upload-pages-artifact@v5`
 - `amannn/action-semantic-pull-request@v6`
-- `anchore/sbom-action@v0`
 - `crazy-max/ghaction-github-labeler@v6`
 - `docker/setup-buildx-action@v4`
 - `docker/setup-docker-action@v5`
@@ -42,6 +41,12 @@ All of these are floating tags. None are pinned to a commit SHA. Re-counted 2026
 - `github/codeql-action/init@v4`
 - `taiki-e/install-action@nextest`
 - `taiki-e/install-action@v2`
+
+Pinned to a commit SHA when introduced (release supply chain: SBOM attestations and keyless `SHA256SUMS` signing), replacing `anchore/sbom-action@v0`:
+
+- `actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2)
+- `anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56` (v0.24.4)
+- `sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab` (v4.1.4)
 
 ## Not done from this agent
 
