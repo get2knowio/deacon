@@ -122,7 +122,16 @@ cat >"$att_bin/gh" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$GH_LOG"
 case " $* " in
-  *" --predicate-type "*) exit "${GH_SBOM_EXIT:-0}" ;;
+  *" --predicate-type "*)
+    [[ "${GH_SBOM_EXIT:-0}" -eq 0 ]] || exit "$GH_SBOM_EXIT"
+    # Serve the attested predicate: $GH_SBOM_PREDICATE if set, else the
+    # published file's own content (the honest case).
+    sbom=""
+    for a in "$@"; do case "$a" in *.tar.gz | *.zip) sbom="$a" ;; esac; done
+    sbom="${sbom%/*}/sbom-$(basename "$sbom" | sed -E 's/^deacon-//; s/\.(tar\.gz|zip)$//').spdx.json"
+    pred="${GH_SBOM_PREDICATE:-$(cat "$sbom")}"
+    printf '[{"verificationResult":{"statement":{"predicate":%s}}}]\n' "$pred"
+    ;;
   *) exit "${GH_PROV_EXIT:-0}" ;;
 esac
 EOF
@@ -146,7 +155,26 @@ ok "verify-attestations checks provenance and the SBOM attestation, signer pinne
 export GH_SBOM_EXIT=1
 expect_fail "verify-attestations fails closed without an SBOM attestation" \
   env PATH="$att_bin:$PATH" bash "$REL/verify-attestations.sh" "$ver" "$inv"
-unset GH_SBOM_EXIT ATTESTATION_RETRY_DELAY
+unset GH_SBOM_EXIT
+# An SBOM attestation exists and is signed correctly, but attests different
+# content from the sbom-*.spdx.json published next to the archive (a re-staged
+# or replaced SBOM). Must fail.
+export GH_SBOM_PREDICATE='{"spdxVersion":"SPDX-2.3","name":"something-else"}'
+expect_fail "verify-attestations rejects an SBOM attestation whose predicate differs from the published SBOM" \
+  env PATH="$att_bin:$PATH" bash "$REL/verify-attestations.sh" "$ver" "$inv"
+unset GH_SBOM_PREDICATE
+# Same content, different key order and whitespace: compared as parsed JSON, so
+# it passes. Every published SBOM gets the reordered text; the attestation
+# serves the compact form.
+for f in "$inv"/sbom-"${ver}"-*.spdx.json; do printf '{ "b": 2,\n  "a": 1 }\n' >"$f"; done
+GH_SBOM_PREDICATE='{"a":1,"b":2}' PATH="$att_bin:$PATH" bash "$REL/verify-attestations.sh" "$ver" "$inv" >/dev/null
+ok "verify-attestations compares the attested SBOM as JSON, not bytes"
+for f in "$inv"/sbom-"${ver}"-*.spdx.json; do printf '{}\n' >"$f"; done
+rm -f "$inv/sbom-${ver}-aarch64-apple-darwin.spdx.json"
+expect_fail "verify-attestations fails when the published SBOM is missing" \
+  env PATH="$att_bin:$PATH" bash "$REL/verify-attestations.sh" "$ver" "$inv"
+printf '{}\n' >"$inv/sbom-${ver}-aarch64-apple-darwin.spdx.json"
+unset ATTESTATION_RETRY_DELAY
 
 # --- verify-checksums-signature / sign-checksums ---
 sig_bin=$(mktemp -d)

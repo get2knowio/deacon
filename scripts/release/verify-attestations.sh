@@ -6,7 +6,10 @@
 #     and SHA256SUMS;
 #   - an SPDX SBOM attestation (SBOM_PREDICATE_TYPE, from inventory.sh) for
 #     every archive, made by the sbom-attestation job from the archive's
-#     published sbom-<version>-<target>.spdx.json.
+#     published sbom-<version>-<target>.spdx.json. The attested predicate must
+#     equal that published file (compared as parsed JSON): an attestation
+#     existing for the archive digest is not enough, because a re-staged or
+#     replaced SBOM would still pass against an earlier attestation.
 #
 # --repo alone accepts an attestation from any workflow in the repository.
 # The signer is pinned to this repo's release workflow. Measured with gh
@@ -50,11 +53,46 @@ verify_file() {
   return 1
 }
 
+# verify_sbom <archive> <sbom>: an SBOM attestation for <archive>, signed by
+# the release workflow, whose predicate is exactly the published <sbom>.
+verify_sbom() {
+  local archive="$1" sbom="$2" attempt out
+  [[ -f "$archive" ]] || {
+    echo "ERROR: missing attestation subject: $archive" >&2
+    return 1
+  }
+  [[ -f "$sbom" ]] || {
+    echo "ERROR: missing published SBOM for $(basename "$archive"): $sbom" >&2
+    return 1
+  }
+  jq -e . "$sbom" >/dev/null || {
+    echo "ERROR: published SBOM is not valid JSON: $sbom" >&2
+    return 1
+  }
+  for attempt in 1 2 3 4 5 6; do
+    if out=$(gh attestation verify "$archive" --repo "$REPO" --signer-workflow "$SIGNER" \
+      --predicate-type "$SBOM_PREDICATE_TYPE" --format json); then
+      if printf '%s' "$out" | jq -e --slurpfile shipped "$sbom" \
+        'any(.[]; .verificationResult.statement.predicate == $shipped[0])' >/dev/null; then
+        return 0
+      fi
+      echo "SBOM attestation for $(basename "$archive") does not attest the published $(basename "$sbom") (attempt ${attempt}/6)" >&2
+    else
+      echo "attestation verify (SBOM) failed for $(basename "$archive") attempt ${attempt}/6" >&2
+    fi
+    if [[ "$attempt" -lt 6 ]]; then
+      sleep "${ATTESTATION_RETRY_DELAY:-10}"
+    fi
+  done
+  echo "ERROR: no SBOM attestation for $archive attests the published $sbom" >&2
+  return 1
+}
+
 while read -r target ext; do
   [[ -z "${target:-}" ]] && continue
   archive="${DIR}/deacon-${VERSION}-${target}.${ext}"
   verify_file "$archive" || exit 1
-  verify_file "$archive" --predicate-type "$SBOM_PREDICATE_TYPE" || exit 1
+  verify_sbom "$archive" "${DIR}/sbom-${VERSION}-${target}.spdx.json" || exit 1
 done < <(release_matrix_rows)
 verify_file "${DIR}/SHA256SUMS" || exit 1
-echo "attestations ok: ${VERSION} (provenance + SBOM, signer ${SIGNER})"
+echo "attestations ok: ${VERSION} (provenance + SBOM matching the published files, signer ${SIGNER})"

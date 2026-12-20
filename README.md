@@ -896,7 +896,8 @@ Verify before you run:
 
 ```bash
 VERSION=v0.5.0
-ARCHIVE="deacon-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+TARGET=x86_64-unknown-linux-gnu
+ARCHIVE="deacon-${VERSION}-${TARGET}.tar.gz"
 BASE="https://github.com/get2knowio/deacon/releases/download/${VERSION}"
 curl -fLO "${BASE}/${ARCHIVE}"
 curl -fLO "${BASE}/SHA256SUMS"
@@ -909,10 +910,16 @@ awk -v archive="$ARCHIVE" '$2 == archive' SHA256SUMS | sha256sum -c -
 gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
   --signer-workflow get2knowio/deacon/.github/workflows/release.yml
 
-# SBOM attestation: the same archive, bound to its SPDX SBOM.
+# SBOM attestation (releases after v0.6.0-rc.1): the same archive, bound to its
+# SPDX SBOM. The jq step confirms the attested SBOM is the file published next
+# to the archive.
+SBOM="sbom-${VERSION}-${TARGET}.spdx.json"
+curl -fLO "${BASE}/${SBOM}"
 gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
   --signer-workflow get2knowio/deacon/.github/workflows/release.yml \
-  --predicate-type https://spdx.dev/Document/v2.3
+  --predicate-type https://spdx.dev/Document/v2.3 --format json \
+  | jq -e --slurpfile shipped "${SBOM}" \
+      'any(.[]; .verificationResult.statement.predicate == $shipped[0])'
 ```
 
 For releases after v0.6.0-rc.1, `SHA256SUMS` is also signed. With

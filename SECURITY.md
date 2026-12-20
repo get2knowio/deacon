@@ -281,6 +281,16 @@ Verify a download before you run it:
    gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3
    ```
 
+   That proves *an* SBOM was attested for the archive. To prove the attested
+   SBOM is the `sbom-vX.Y.Z-<target>.spdx.json` you downloaded, which is
+   what the release pipeline itself checks before publishing, compare the
+   attested predicate with the file:
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3 --format json \
+     | jq -e --slurpfile shipped sbom-vX.Y.Z-<target>.spdx.json 'any(.[]; .verificationResult.statement.predicate == $shipped[0])'
+   ```
+
    Native-target binaries are built with `cargo-auditable`, so
    `cargo audit bin <path-to-deacon>` checks an installed binary against the
    RustSec advisory database. The musl binaries are built with `cross` and
