@@ -327,9 +327,13 @@ certificates and CI secrets. They are not configured. See
 
 ## Security-relevant CI gates
 
-- `cargo-deny` (advisories + bans + licenses + sources) runs on every PR
-  and on a daily schedule. See `.github/workflows/ci.yml` `security` job
-  and `deny.toml`.
+- `cargo-deny` (advisories + bans + licenses + sources) and `cargo audit`
+  run on every PR, on a daily schedule and in the release `verify` job. See
+  `.github/workflows/ci.yml` `security` job and `deny.toml`. They are not
+  redundant: `cargo-deny` judges the graph that compiles, `cargo audit` every
+  `Cargo.lock` entry — which is what `cargo audit bin` reports for a shipped
+  binary. `deny.toml` reports `unsound` advisories at every depth, not only
+  for direct dependencies.
 - CodeQL scanning runs on every PR and weekly. See
   `.github/workflows/codeql.yml`.
 - Release artifacts carry SLSA build provenance and SBOM attestations,

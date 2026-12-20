@@ -69,6 +69,16 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: Dependency advisories and yanked crates
         run: cargo deny check
+      # Lockfile-wide advisories, including Cargo.lock entries cargo-deny
+      # prunes as never compiled — `cargo audit bin` on the shipped binary
+      # still reports those. See ci.yml's security job.
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          # Pin deliberately; bump in lockstep with the CI security job.
+          tool: cargo-audit@0.23.0
+      - name: Dependency advisories (whole lockfile)
+        run: cargo audit
       - name: Fmt check
         run: cargo fmt --all -- --check
       - name: Clippy (deny warnings)

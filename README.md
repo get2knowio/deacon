@@ -1004,7 +1004,7 @@ CI runs via GitHub Actions and uses the Makefile + cargo-nextest:
 
 The jobs in `.github/workflows/ci.yml` (on pushes and PRs to `main`, plus a nightly schedule):
 
-- `Security (cargo deny)`: `cargo deny check`
+- `Security (cargo deny)`: `cargo deny check`, then `cargo audit` over the whole `Cargo.lock`
 - `Lint (fmt + clippy)`: rustfmt check, `cargo check --workspace --all-targets`, clippy with `--all-features -D warnings`, the installer script tests, and doctests
 - `Lint (shell + workflows)`: `scripts/lint-scripts.sh` (shellcheck + actionlint)
 - `Ledger (issue coverage)`: every open parity issue has a `parity/SPEC_STATUS.md` row
