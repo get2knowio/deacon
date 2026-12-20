@@ -1258,6 +1258,26 @@ async fn collect_trust_store_summary(
     }
 }
 
+/// How many bytes of `PATH` the environment snapshot keeps.
+const PATH_SNAPSHOT_MAX_BYTES: usize = 200;
+
+/// `value` cut to at most `max_bytes` bytes, never inside a UTF-8 character, with
+/// `...` appended when anything was cut. Slicing at a fixed byte offset panics on
+/// a multi-byte character (a non-ASCII directory name in `PATH`).
+fn truncate_on_char_boundary(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let mut end = max_bytes;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &value[..end])
+}
+
+/// What the environment snapshot records for a secret-bearing variable that is set.
+pub const PRESENCE_ONLY_VALUE: &str = "<set>";
+
 /// Collect environment information
 fn collect_environment_info() -> EnvironmentInfo {
     debug!("Collecting environment information");
@@ -1290,6 +1310,9 @@ fn collect_environment_info() -> EnvironmentInfo {
         "DOCKER_HOST",
         "CONTAINER_HOST",
         "DOCKER_CONFIG",
+        // Not a secret: it only says which GitHub host GITHUB_TOKEN belongs to,
+        // which decides whether that token is sent to ghcr.io (#823).
+        "GITHUB_HOST",
         "DOCKER_CERT_PATH",
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -1299,11 +1322,31 @@ fn collect_environment_info() -> EnvironmentInfo {
         "no_proxy",
     ];
 
+    // Secret-bearing variables deacon reads for registry credentials. Each one
+    // changes which credential every Feature pull sends, so whether it is set is
+    // worth a support bundle's attention; its VALUE never is. Reported as the
+    // literal `<set>` and nothing else (#826).
+    let presence_only_vars = [
+        "DEACON_REGISTRY_TOKEN",
+        "DEACON_REGISTRY_USER",
+        "DEACON_REGISTRY_PASS",
+        "DEVCONTAINERS_OCI_AUTH",
+        "GITHUB_TOKEN",
+    ];
+    for var_name in &presence_only_vars {
+        // An empty value is unset, exactly as the credential resolver reads it
+        // (`CredentialEnv::var`), so the bundle never reports a source as present
+        // that no pull would use.
+        if std::env::var_os(var_name).is_some_and(|value| !value.is_empty()) {
+            variables.insert(var_name.to_string(), PRESENCE_ONLY_VALUE.to_string());
+        }
+    }
+
     for var_name in &env_vars_to_collect {
         if let Ok(value) = std::env::var(var_name) {
             // For PATH, only include first 200 chars to avoid overly long values
-            let value = if *var_name == "PATH" && value.len() > 200 {
-                format!("{}...", &value[..200])
+            let value = if *var_name == "PATH" {
+                truncate_on_char_boundary(&value, PATH_SNAPSHOT_MAX_BYTES)
             } else if env_var_may_carry_url_credentials(var_name) {
                 sanitize_url_credentials(&value)
             } else {
@@ -2257,6 +2300,71 @@ mod tests {
                 info.variables.get("DEACON_NO_PROMPT").map(String::as_str),
                 Some("1")
             );
+        });
+    }
+
+    #[test]
+    fn path_truncation_never_splits_a_multibyte_character() {
+        // 199 ASCII bytes, then a 3-byte character straddling the 200-byte cut.
+        let value = format!("{}€/bin", "a".repeat(199));
+        let truncated = truncate_on_char_boundary(&value, PATH_SNAPSHOT_MAX_BYTES);
+        assert_eq!(truncated, format!("{}...", "a".repeat(199)));
+        assert_eq!(truncate_on_char_boundary("short", 200), "short");
+        let exact = "b".repeat(200);
+        assert_eq!(truncate_on_char_boundary(&exact, 200), exact);
+
+        // Through the snapshot itself, as a non-ASCII directory in PATH would.
+        temp_env::with_var("PATH", Some(value.as_str()), || {
+            let info = collect_environment_info();
+            assert_eq!(
+                info.variables.get("PATH").map(String::as_str),
+                Some(format!("{}...", "a".repeat(199)).as_str())
+            );
+        });
+    }
+
+    #[test]
+    fn doctor_env_snapshot_treats_an_empty_registry_variable_as_unset() {
+        temp_env::with_vars(
+            [
+                ("GITHUB_TOKEN", Some("")),
+                ("DEACON_REGISTRY_TOKEN", Some("")),
+            ],
+            || {
+                let info = collect_environment_info();
+                assert!(!info.variables.contains_key("GITHUB_TOKEN"));
+                assert!(!info.variables.contains_key("DEACON_REGISTRY_TOKEN"));
+            },
+        );
+    }
+
+    #[test]
+    fn doctor_env_snapshot_reports_registry_secrets_by_presence_only() {
+        let sentinel = "doctor-sentinel-secret-826";
+        let vars = [
+            "DEACON_REGISTRY_TOKEN",
+            "DEACON_REGISTRY_USER",
+            "DEACON_REGISTRY_PASS",
+            "DEVCONTAINERS_OCI_AUTH",
+            "GITHUB_TOKEN",
+        ];
+        temp_env::with_vars(vars.map(|v| (v, Some(sentinel))), || {
+            let info = collect_environment_info();
+            for var in vars {
+                assert_eq!(
+                    info.variables.get(var).map(String::as_str),
+                    Some(PRESENCE_ONLY_VALUE),
+                    "{var} must be reported as present"
+                );
+            }
+            let json = serde_json::to_string(&info).unwrap();
+            assert!(!json.contains(sentinel), "a registry secret leaked");
+        });
+        temp_env::with_vars(vars.map(|v| (v, None::<&str>)), || {
+            let info = collect_environment_info();
+            for var in vars {
+                assert!(!info.variables.contains_key(var), "{var} is unset");
+            }
         });
     }
 

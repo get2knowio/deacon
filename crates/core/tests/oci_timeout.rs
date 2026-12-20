@@ -545,15 +545,21 @@ async fn test_fr023_budget_tolerates_slow_registry_that_two_second_cap_killed() 
 
     let url = format!("{}/v2/test/feature/manifests/latest", server.uri());
 
-    let current = ReqwestClient::with_timeout(Some(deacon_core::oci::FEATURE_FETCH_TIMEOUT))
-        .expect("client construction");
+    let current = ReqwestClient::with_timeout_and_env(
+        Some(deacon_core::oci::FEATURE_FETCH_TIMEOUT),
+        deacon_core::oci::CredentialEnv::empty(),
+    )
+    .expect("client construction");
     current
         .get(&url)
         .await
         .expect("FR-023's 30s budget must tolerate a 3s registry response");
 
-    let old_cap =
-        ReqwestClient::with_timeout(Some(Duration::from_secs(2))).expect("client construction");
+    let old_cap = ReqwestClient::with_timeout_and_env(
+        Some(Duration::from_secs(2)),
+        deacon_core::oci::CredentialEnv::empty(),
+    )
+    .expect("client construction");
     let err = old_cap
         .get(&url)
         .await
