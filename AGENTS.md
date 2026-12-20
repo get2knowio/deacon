@@ -2,7 +2,7 @@
 - Source of truth: the official [containers.dev specification](https://containers.dev) and the reference implementation (`@devcontainers/cli`); no silent fallbacks—fail fast if unimplemented.
 - **CRITICAL PRE-IMPLEMENTATION**: Read the relevant section of the official containers.dev spec and confirm the reference CLI's behavior BEFORE coding; verify data structures match spec shapes exactly (map vs vec, null handling, ordering); identify all spec-defined algorithms to implement precisely.
 - Build: `cargo build --quiet`; Run CLI: `cargo run -- --help`.
-- Fast loop (DEFAULT): `make test-nextest-fast` (unit/bin/examples + doctests; excludes smoke/parity/docker)
+- Fast loop (DEFAULT): `make test-nextest-fast` (the `dev-fast` profile). CI runs doctests separately.
 - Targeted test commands (USE THESE EXCLUSIVELY):
 	- Fast parallel subset → `make test-nextest-fast`
 	- Unit tests only → `make test-nextest-unit`

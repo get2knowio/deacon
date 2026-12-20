@@ -22,22 +22,19 @@ cargo run -- --version
 cargo run -- up                # start a devcontainer in the current dir
 cargo run -- read-configuration
 
-# Fast development loop: fmt + clippy + fast tests (recommended during iteration)
-make dev-fast
-
-# Run the fast test suite via cargo-nextest (excludes docker/smoke tests)
+# Run the fast test suite via cargo-nextest (excludes Docker and smoke tests)
 make test-nextest-fast
 
-# Format and lint (the same commands CI runs)
+# Format, then run the same formatting check and lints as CI
 cargo fmt --all
+cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 make lint-scripts   # shellcheck + actionlint; needs both installed
 ```
 
-`cargo-nextest` is the standard test runner — install it once with
-`cargo install cargo-nextest --locked`. The `make` targets shell out to
-`cargo nextest run` with the right profile, parallelism, and grouping
-(see `.config/nextest.toml`).
+`cargo-nextest` is the standard test runner. The nextest Make targets install it
+with `cargo install cargo-nextest --locked` if it is missing, then select the
+profile and test groups from `.config/nextest.toml`. CI runs doctests separately.
 
 ## Development Workflow
 1. **Fork the repository** on GitHub
@@ -55,6 +52,7 @@ make lint-scripts   # shellcheck + actionlint; needs both installed
 crates/
   deacon/          # CLI binary crate (main entrypoint)
   core/            # Shared library crate (config, docker, features, etc.)
+  parity-harness/  # Differential test runner
 docs/
   ARCHITECTURE.md                 # Cross-cutting architecture notes (deacon-specific)
 .github/
@@ -67,7 +65,7 @@ docs/
 | Build | `cargo build` |
 | Build (release) | `cargo build --release` |
 | Fast dev loop (fmt + clippy + fast tests) | `make dev-fast` |
-| Fast tests (unit + bins + examples + doctests; excludes docker/smoke) | `make test-nextest-fast` |
+| Fast tests (excludes Docker, smoke, and doctests) | `make test-nextest-fast` |
 | Unit tests only (super fast) | `make test-nextest-unit` |
 | Docker integration tests | `make test-nextest-docker` |
 | High-level smoke tests | `make test-nextest-smoke` |
@@ -75,12 +73,14 @@ docs/
 | Full quality gate (fmt + clippy + test + build) | `make release-check` |
 | View test group assignments | `make test-nextest-audit` |
 | Format code | `cargo fmt --all` |
+| Check formatting | `cargo fmt --all -- --check` |
 | Lint (clippy) | `cargo clippy --all-targets --all-features -- -D warnings` |
 | Lint shell scripts + workflows | `make lint-scripts` |
 | Update dependencies | `cargo update` |
 | Clean build | `cargo clean` |
 | Coverage report | `make coverage` |
 | Regenerate CLI reference | `make docs-cli-reference` |
+| Check generated CLI reference | `make docs-check` |
 
 Test groups live in `.config/nextest.toml` (`docker-exclusive`,
 `docker-shared`, `docker-slow-shared`, `env-probe`, `fs-heavy`,
@@ -94,12 +94,11 @@ scenario is a record in `parity/cases/<area>.json` — see
 `docs/PARITY.md`.
 
 ## Adding Dependencies
-Add to workspace root for shared dependencies:
-```bash
-cargo add <crate_name> --workspace
-```
+For a shared dependency, declare the version once under `[workspace.dependencies]` in the
+root `Cargo.toml`. In each member that uses it, add `<crate_name>.workspace = true` to the
+appropriate dependency section.
 
-Add to specific crate:
+For a dependency used by one member, target that member's manifest:
 ```bash
 cargo add --manifest-path crates/<crate>/Cargo.toml <crate_name>
 ```
@@ -162,8 +161,8 @@ RUST_LOG=debug cargo run -- --help
   - **Lint** (`.github/workflows/ci.yml`): rustfmt check + clippy (zero warnings)
   - **Lint (shell + workflows)**: shellcheck on the repository's shell scripts and
     actionlint on `.github/workflows/`, at warning severity (`scripts/lint-scripts.sh`)
-  - **Test (MVP fast)** on Ubuntu + macOS: `make test-nextest-fast`
-  - **Test (MVP integration)** on Ubuntu: full integration suite
+  - **Test (MVP fast)** on Ubuntu, macOS, and Windows runs the nextest `dev-fast` profile.
+  - **Test (MVP integration)** and **Test (Podman)** on Ubuntu run integration tests against their respective runtimes.
   - **Security (cargo-deny)**: advisories + bans + licenses + sources;
     also runs on a daily schedule
   - **CodeQL** (`.github/workflows/codeql.yml`): security scanning, PR +

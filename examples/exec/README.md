@@ -63,10 +63,9 @@ Exit code propagation and signal mapping. Shows how success/failure and signal t
 
 ### Configuration Semantics
 
-#### [semantics](./semantics/)
-Core devcontainer.json semantics applied during exec: remoteUser, remoteEnv, userEnvProbe, workspace folder mapping.
-
-**Key concepts**: Configuration merging, image metadata, variable substitution
+See [remote user](./remote-user-execution/), [remote environment variables](./remote-env-variables/),
+[environment probe modes](./user-env-probe-modes/), and [workspace folder discovery](./workspace-folder-discovery/)
+for how `exec` applies `devcontainer.json` settings.
 
 ## Quick Start
 
