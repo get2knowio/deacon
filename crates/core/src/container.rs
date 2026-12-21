@@ -1766,13 +1766,12 @@ pub struct CurrentContainer<'a> {
 
 /// Stop the containers that a freshly created container superseded (#371).
 ///
-/// deacon's container identity includes a `configHash`, so editing
-/// `devcontainer.json` makes the next `up` provision a NEW container rather
-/// than reattach (`bhv-up-changed-config-recreates-container`, an intentional,
-/// waivered divergence from the reference CLI, which reattaches). That choice
-/// is not at issue here; leaving the OLD container **running** is. Without this
-/// sweep, one workspace accumulates one live container per configuration edit,
-/// each holding ports and memory.
+/// Until #882 deacon's `up` provisioned a NEW container whenever `devcontainer.json`
+/// changed, and this sweep kept the old one from staying **running**. `up` now
+/// reattaches to the existing container as the reference does
+/// (`bhv-up-changed-config-reattaches`), so the sweep mostly retires generations an
+/// older deacon created and what `--remove-existing-container` or a container
+/// without the id labels leaves behind.
 ///
 /// Superseded containers are **stopped, not removed** (maintainer ruling,
 /// 2026-08-07): stopping releases ports and memory while preserving

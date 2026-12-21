@@ -286,6 +286,7 @@ pub(crate) async fn execute_container_up(
     // maintainer's ruling of 2026-12-21 reversing the 2026-08-02 recreate.
     // `--remove-existing-container` is how a user asks for the rebuild.
     let existing = if args.remove_existing_container {
+        remove_existing_containers(docker, identity).await?;
         None
     } else {
         find_existing_container(docker, identity).await?
@@ -1237,6 +1238,60 @@ async fn find_existing_container(
     .await?
     .unwrap_or_default();
     Ok(pick_existing_container(found, &identity.config_hash))
+}
+
+/// `--remove-existing-container`: remove every container the id labels name, whatever
+/// configuration created it, so the one this `up` creates replaces it (#882). The
+/// reference removes the container its id-label lookup found; deacon's own
+/// `configHash`-pinned removal in [`DockerLifecycle::up`] still runs after this and
+/// catches a container created without the id labels.
+async fn remove_existing_containers(
+    docker: &ContainerRuntimeImpl,
+    identity: &ContainerIdentity,
+) -> Result<()> {
+    use deacon_core::container::ContainerOps;
+    let found = deacon_core::container::find_by_id_labels(
+        docker,
+        identity,
+        deacon_core::container::IdLabelStates::AnyButRemoving,
+    )
+    .await?
+    .unwrap_or_default();
+    for existing in found {
+        // A Compose primary takes its project with it: its `depends_on` sidecars carry
+        // none of deacon's labels, so once the primary is gone nothing else could find
+        // them and they would stay running, holding the project network (#551). They are
+        // stopped, not removed — only what the user named is removed (ruling 2026-08-07).
+        let project = docker
+            .inspect_container(&existing.id)
+            .await?
+            .and_then(|info| {
+                info.labels
+                    .get(deacon_core::container::LABEL_COMPOSE_PROJECT)
+                    .cloned()
+            })
+            .filter(|project| !project.is_empty());
+        info!(container_id = %existing.id, "Removing existing container");
+        docker.remove_container(&existing.id).await?;
+        if let Some(project) = project {
+            let selector = format!(
+                "{}={}",
+                deacon_core::container::LABEL_COMPOSE_PROJECT,
+                project
+            );
+            for member in docker.list_containers(Some(&selector)).await? {
+                if member.state == "running" {
+                    info!(
+                        container_id = %member.id,
+                        compose_project = %project,
+                        "Stopping the rest of the removed container's Compose project"
+                    );
+                    docker.stop_container(&member.id, None).await?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Choose among the containers the id labels name, which arrive newest first.
