@@ -336,6 +336,12 @@ certificates and CI secrets. They are not configured. See
   for direct dependencies.
 - CodeQL scanning runs on every PR and weekly. See
   `.github/workflows/codeql.yml`.
+- OpenSSF Scorecard scores the repository's supply-chain practices (pinned
+  dependencies, token permissions, branch protection, signed releases, ...)
+  weekly, on every push to `main` and on branch-protection changes. Findings go
+  to GitHub code scanning and the public
+  [Scorecard viewer](https://scorecard.dev/viewer/?uri=github.com/get2knowio/deacon).
+  See `.github/workflows/scorecard.yml`.
 - Release artifacts carry SLSA build provenance and SBOM attestations,
   `SHA256SUMS` is signed keylessly with Sigstore, and every SBOM must list
   the binary's dependency graph or the build fails. See
