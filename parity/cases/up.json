@@ -2224,6 +2224,169 @@
       "notes": "The differential half of `case-up-stale-config-reentry`. Each generation of the configuration appends its name from `postCreateCommand`, and `postCreate` runs on CREATE, so the host-side `generations.txt` records how many containers were actually created. Both CLIs reattach to the container the first `up` built (#882): nothing is created, the hook does not run again, and the file reads `first`. Before #882 deacon read `first\\nsecond` — its identity included a configHash, so the changed document was a new identity and a second container — and the difference was waived as `wvr-up-changed-config-recreates` (ruled KEEP 2026-08-02, reversed 2026-12-21). The waiver is gone with the difference; this case now fails if deacon ever recreates again. Read from the host workspace rather than from the container, so it does not depend on which container a probe picks."
     },
     {
+      "id": "case-up-local-feature-reuse",
+      "behaviors": [
+        "bhv-up-exec-parity"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "localRegistry": {
+        "features": {
+          "feat/marker": "fx-up-local-feature/features/marker"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-up-1",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-local-feature"
+          ]
+        },
+        {
+          "id": "op-up-2",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "stopRegistryBefore": true
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "cat",
+            "/marker.txt"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-1",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-2",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "marked"
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up-2",
+          "assertion": {
+            "jsonSubset": {
+              "generations.txt": "first\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "generations.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A repeat `up` on a workspace whose container already exists must neither rebuild nor refetch (#882). The Feature is served by the case-local registry over plain HTTP at `localhost:<port>` — which also covers deacon's `localhost` scheme fix, since the first `up` can only succeed if deacon speaks `http` to it, as the reference does. The registry is stopped before the second `up`: any attempt to resolve, fetch or build the Feature again fails the operation, so exit 0 proves the container was found before anything was built. `generations.txt` (appended by `postCreateCommand`) proves nothing was created a second time, and `exec cat /marker.txt` proves the Feature is in the container both sides reattached to. Before #882 deacon's `up` resolved Features and built before it looked for an existing container, so the second `up` needed the registry."
+    },
+    {
+      "id": "case-up-stale-config-reentry-local-feature",
+      "behaviors": [
+        "bhv-up-changed-config-reattaches"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "localRegistry": {
+        "features": {
+          "feat/marker": "fx-up-local-feature/features/marker"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-up-first",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-local-feature"
+          ]
+        },
+        {
+          "id": "op-up-changed",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/changed.json"
+          ],
+          "stopRegistryBefore": true
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-changed",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up-changed",
+          "assertion": {
+            "jsonSubset": {
+              "generations.txt": "first\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "generations.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The Feature-bearing sibling of `case-up-stale-config-reentry-differential`, and the case #882 was filed from: a configuration that declares a Feature has CHANGED since its container was created. Both CLIs find the container by its id labels and reattach without building — so the registry, stopped before the second `up`, is never needed. Before #882 deacon both recreated the container (its identity included a configHash) and built before looking (so a stopped registry failed the `up` outright). `generations.txt` reads `first` because no second container was created."
+    },
+    {
       "id": "case-up-sibling-config-both-running",
       "behaviors": [
         "bhv-up-supersede-stop"

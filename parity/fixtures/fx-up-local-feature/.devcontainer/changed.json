@@ -1,0 +1,9 @@
+{
+	"name": "ConformanceUpLocalFeatureAfter",
+	"image": "alpine:3.19",
+	"features": {
+		"${REGISTRY}/feat/marker:1": {}
+	},
+	"containerEnv": { "CONF_GENERATION": "second" },
+	"postCreateCommand": "echo second >> ./generations.txt"
+}
