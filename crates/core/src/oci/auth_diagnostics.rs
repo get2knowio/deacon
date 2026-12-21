@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use super::utils::registry_scheme;
+
 /// Hostnames Docker Hub answers distribution requests on.
 ///
 /// Upstream keeps the same set (`dockerHubRegistryHosts`) because a Docker Hub
@@ -315,21 +317,6 @@ fn host_of(url: &str) -> Option<String> {
 fn hostname_of(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url).ok()?;
     Some(parsed.host_str()?.to_ascii_lowercase())
-}
-
-/// Scheme a registry authority is reached over: `http` only for `localhost`.
-///
-/// Upstream's `getRegistryScheme`, which takes the URL's HOSTNAME — so a port is
-/// ignored and `localhost:5000` is `http`.
-fn registry_scheme(registry: &str) -> &'static str {
-    let host = registry
-        .rsplit_once(':')
-        .map_or(registry, |(host, _port)| host);
-    if host.eq_ignore_ascii_case("localhost") {
-        "http"
-    } else {
-        "https"
-    }
 }
 
 /// Is `url` the registry's own origin — upstream's `isOCIRegistryOrigin`?

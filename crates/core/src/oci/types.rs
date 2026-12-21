@@ -66,6 +66,12 @@ impl FeatureRef {
         format!("{}/{}", self.namespace, self.name)
     }
 
+    /// A Distribution API URL for this feature's repository, e.g. `manifests/<tag>`,
+    /// over the scheme [`super::registry_scheme`] picks for its registry.
+    pub(crate) fn api_url(&self, endpoint: &str) -> String {
+        super::utils::registry_api_url(&self.registry, &self.repository(), endpoint)
+    }
+
     /// Get the full reference string.
     ///
     /// Round-trips through [`crate::registry_parser::parse_registry_reference`]: a
@@ -108,6 +114,12 @@ impl TemplateRef {
     /// Get the repository name for this template
     pub fn repository(&self) -> String {
         format!("{}/{}", self.namespace, self.name)
+    }
+
+    /// A Distribution API URL for this template's repository, e.g. `manifests/<tag>`,
+    /// over the scheme [`super::registry_scheme`] picks for its registry.
+    pub(crate) fn api_url(&self, endpoint: &str) -> String {
+        super::utils::registry_api_url(&self.registry, &self.repository(), endpoint)
     }
 
     /// Get the full reference string.
