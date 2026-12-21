@@ -276,9 +276,12 @@ fn a_stopped_registry_refuses_and_restarts_on_the_same_port() {
 
     registry.stop();
     assert!(!registry.is_serving());
+    // Windows reports a refused loopback connect only after retrying the SYN for about
+    // two seconds, so a 2 s bound expired first there and read as `TimedOut`. The bound
+    // is generous so the assertion stays on the claim: a stopped registry REFUSES.
     let refused = TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-        Duration::from_secs(2),
+        Duration::from_secs(10),
     );
     assert_eq!(
         refused
