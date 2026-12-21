@@ -56,7 +56,7 @@ jobs:
       PODMAN_CLI_VERSION: ${{ inputs.podman_cli_version || '6.1.4' }}
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Host diagnostics
       # Purely informational. `wsl --status` exits non-zero when no distro is
@@ -181,11 +181,13 @@ jobs:
 
     - name: Install Rust toolchain
       if: steps.smoke.outcome == 'success'
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
 
     - name: Cache cargo registry and target
       if: steps.smoke.outcome == 'success'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry

@@ -11,6 +11,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **Every GitHub Action is pinned to a commit SHA.** All 99 `uses:` lines in
+  `.github/workflows/` now name a 40-character commit with a `# <tag>`
+  comment instead of a mutable tag or branch, and
+  `scripts/check-action-pins.sh` (run by the CI `Lint (shell + workflows)`
+  job) rejects any new unpinned ref. `dtolnay/rust-toolchain` takes its
+  toolchain from `with: toolchain:` (the MSRV value must equal `rust-version`),
+  so Dependabot's github-actions updates — now one grouped weekly PR — no
+  longer need to ignore it.
 - **Lockfile advisories fixed.** `quinn-proto` 0.11.14 → 0.11.19
   (RUSTSEC-2026-0185, -0338, -0339, -0340, -0342, -0523, -0524),
   `quinn-udp` 0.5.14 → 0.5.16 (RUSTSEC-2026-0538) and `rustix` 1.1.4 → 1.1.6
