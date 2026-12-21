@@ -59,9 +59,15 @@ fn write(ws: &Path, rel: &str, body: &str) {
 /// `deacon up --workspace-folder <ws>`, returning its result JSON. `up` writes the result
 /// document to stdout and everything else to stderr, so stdout parses on its own.
 fn up_json(ws: &Path) -> serde_json::Value {
+    up_json_with(ws, &[])
+}
+
+/// [`up_json`] with extra arguments.
+fn up_json_with(ws: &Path, extra: &[&str]) -> serde_json::Value {
     let out = StdCommand::new(env!("CARGO_BIN_EXE_deacon"))
         .args(["up", "--workspace-folder"])
         .arg(ws)
+        .args(extra)
         .stderr(Stdio::inherit())
         .output()
         .expect("spawn deacon up");
@@ -204,10 +210,12 @@ fn compose_project_superseded_by_a_single_container_up_goes_down_whole() {
     );
 
     // The shape change: same workspace, same config PATH, a document that is no longer
-    // compose. deacon's identity includes a configHash, so this provisions a new container
-    // rather than reattaching, and the whole compose project it replaces is superseded.
+    // compose. Since #882 a plain `up` would REATTACH to the compose primary — it carries
+    // this document's id labels, and the reference does the same — so the switch is asked
+    // for explicitly, as a user has to: `--remove-existing-container` removes the primary
+    // the id labels name, and the rest of its project is superseded.
     write(ws.path(), ".devcontainer/devcontainer.json", SINGLE_CONFIG);
-    let second = up_json(ws.path());
+    let second = up_json_with(ws.path(), &["--remove-existing-container"]);
     let single_id = second["containerId"]
         .as_str()
         .expect("single-container `up` reports its container id")
@@ -230,14 +238,14 @@ fn compose_project_superseded_by_a_single_container_up_goes_down_whole() {
             .collect::<Vec<_>>()
     );
 
-    // Stopped, NOT removed (maintainer ruling 2026-08-07): the generation's state and
-    // volumes survive so it stays recoverable. `is_empty()` above would also pass if the
-    // sweep had deleted the project, which is the behaviour the ruling rejected.
+    // The primary was removed because it was asked for; the sidecar the sweep reached is
+    // stopped, NOT removed (maintainer ruling 2026-08-07), so its state and volumes
+    // survive. `is_empty()` above would also pass if the sweep had deleted it.
     let survivors = project_containers(&project, false);
     assert_eq!(
         survivors.len(),
-        2,
-        "superseded containers are stopped, not removed: {survivors:?}"
+        1,
+        "the removed primary is gone and the sidecar is stopped, not removed: {survivors:?}"
     );
 
     assert_eq!(

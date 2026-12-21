@@ -48,7 +48,10 @@ async fn spec_expectation(
     case: &TestCase,
     cfg: &RunConfig<'_>,
 ) -> Result<Evaluation, HarnessError> {
-    let (ctx, ws) = runner::execute_ops(Side::Deacon, cfg.deacon_path, case, cfg).await?;
+    // The case-local registry (#882), when declared, lives for the whole evaluation.
+    let registry = runner::start_case_registry(case, cfg).await?;
+    let (ctx, ws) =
+        runner::execute_ops(Side::Deacon, cfg.deacon_path, case, cfg, registry.as_ref()).await?;
     // Capture every declared channel first, so the all-unobserved fault is diagnosed
     // BEFORE any assertion is evaluated against evidence that does not exist (D-2).
     let mut normalized = Vec::with_capacity(case.expected.len());
@@ -118,8 +121,14 @@ async fn live_differential(
     // loop), never a live container; the filesystem observers read the workspace tree,
     // which is why the capture below happens BEFORE cleanup. No observer re-probes docker,
     // so nothing captured after this point depends on deacon's resources still existing.
+    //
+    // ONE case-local registry (#882) serves both sides, so both address the same
+    // `localhost:<port>` and nothing the port leaks into can differ between them. If the
+    // deacon side stopped it (`stopRegistryBefore`), `execute_ops` re-starts it on the same
+    // port before the reference side's first operation.
+    let registry = runner::start_case_registry(case, cfg).await?;
     let (deacon_ctx, deacon_ws) =
-        runner::execute_ops(Side::Deacon, cfg.deacon_path, case, cfg).await?;
+        runner::execute_ops(Side::Deacon, cfg.deacon_path, case, cfg, registry.as_ref()).await?;
     let mut deacon_norm = Vec::with_capacity(case.expected.len());
     for exp in &case.expected {
         deacon_norm.push(runner::capture_normalized(case, exp, &deacon_ctx)?);
@@ -130,7 +139,7 @@ async fn live_differential(
 
     // -- the reference side ----------------------------------------------------------
     let (oracle_ctx, oracle_ws) =
-        runner::execute_ops(Side::Oracle, &oracle.path, case, cfg).await?;
+        runner::execute_ops(Side::Oracle, &oracle.path, case, cfg, registry.as_ref()).await?;
     let mut oracle_norm = Vec::with_capacity(case.expected.len());
     for exp in &case.expected {
         oracle_norm.push(runner::capture_normalized(case, exp, &oracle_ctx)?);
@@ -283,7 +292,10 @@ async fn invariant_metamorphic(
     case: &TestCase,
     cfg: &RunConfig<'_>,
 ) -> Result<Evaluation, HarnessError> {
-    let (ctx, ws) = runner::execute_ops(Side::Deacon, cfg.deacon_path, case, cfg).await?;
+    // The case-local registry (#882), when declared, lives for the whole evaluation.
+    let registry = runner::start_case_registry(case, cfg).await?;
+    let (ctx, ws) =
+        runner::execute_ops(Side::Deacon, cfg.deacon_path, case, cfg, registry.as_ref()).await?;
 
     let mut channels = Vec::new();
     for op in &case.operations {

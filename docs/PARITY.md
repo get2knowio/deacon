@@ -152,6 +152,67 @@ Four rules travel with it:
   child observes, so sorting keeps `caseHash` stable against a reordered edit that means the
   same thing.
 
+### The case-local registry
+
+A case can serve Features from an OCI registry the harness runs itself, on loopback, for that
+case alone:
+
+```json
+{ "id": "case-up-reuse-local-feature",
+  "oracleType": "live-differential",
+  "resourceGroup": "docker-shared",
+  "localRegistry": { "features": { "feat/marker": "fx-up-local-feature/features/marker" } },
+  "operations": [
+    { "id": "op-up-1", "subcommand": "up", "fixtures": ["fx-up-local-feature"],
+      "argv": ["--workspace-folder", "${WORKSPACE}"] },
+    { "id": "op-up-2", "subcommand": "up", "stopRegistryBefore": true,
+      "argv": ["--workspace-folder", "${WORKSPACE}"] } ],
+  "expected": [ { "channel": "chan-exit-code", "operation": "op-up-2",
+                  "assertion": { "equals": 0 } } ] }
+```
+
+with the fixture's `.devcontainer/devcontainer.json` naming the Feature as
+`"${REGISTRY}/feat/marker:1"`.
+
+It exists for #882. The repeat-`up` cases used a bare image with no Features, so a second `up`
+that rebuilt the image before looking the container up had nothing to rebuild and the defect
+was invisible — and `ghcr.io` is neither reachable from every job nor hermetic. Served from
+here, a Feature gives the second `up` something it must NOT rebuild, and `stopRegistryBefore`
+makes that observable: with the registry gone, an `up` that fetches or builds Features fails,
+while one that finds the container and reattaches succeeds. MEASURED against the pinned
+reference: its second `up` makes no registry request at all, and every request its first `up`
+makes goes out as plain HTTP — the reference picks the scheme from the host, `localhost` →
+`http`, anything else → `https`.
+
+- **`localRegistry.features`** maps an OCI repository name to a Feature directory, given
+  relative to the FIXTURES ROOT (`<fixture-id>/<path>`; no `..`, no leading `/`). Each is
+  packaged the way `devcontainer features package` would — one uncompressed, deterministic tar
+  layer (`application/vnd.devcontainers.layer.v1+tar`, mtime 0, uid/gid 0, sorted `./`
+  entries), a `{}` config, and the `devcontainer-feature.json` as the `dev.containers.metadata`
+  manifest annotation — and tagged with its version, major, major.minor and `latest`. The
+  version must be a plain `X.Y.Z`.
+- **`${REGISTRY}`** resolves to `localhost:<port>` in `argv`, in `env` values, and in every
+  text file of the materialized workspace COPY. The committed fixture keeps the token; the
+  fixture-integrity guard is what proves the substitution never reaches it. Using the token,
+  or `stopRegistryBefore`, on a case with no `localRegistry` fails at load time.
+- **`stopRegistryBefore`** is the registry-side twin of `stopContainerBefore`: a modifier on a
+  real operation, after which the port REFUSES connections and any live keep-alive connection
+  has been severed. A refusal, not a hang — and a client that speaks TLS to it gets an
+  immediate `400`, as from any plain-HTTP registry, rather than a timeout.
+- **One registry per case, shared by both sides.** It starts before the first operation and
+  stops with the case; a `live-differential` hands the same instance to the reference side,
+  re-started on the SAME port if the deacon side stopped it. Nothing the port leaks into can
+  therefore differ side-to-side, and the normalizer's `registry_host_token` rewrites
+  `localhost:<port>` (and `127.0.0.1:<port>`) to `<REGISTRY>` in every channel so evidence is
+  also stable run-to-run. An assertion can name `<REGISTRY>/feat/marker:1`.
+- **It feeds `caseHash`**: the declaration, and the bytes of every fixture it publishes from.
+- **It is not `needsRegistry`.** That axis means `ghcr.io`; this registry needs nothing from
+  the job. A Docker or `live-differential` case using it stays in its lane. A config-only case
+  using it goes to `parity_registry`, not `parity_hermetic` — MEASURED: the hermetic guard's
+  namespace (`unshare --user --net`, no root mapping) has its loopback DOWN, so a bind to
+  `127.0.0.1` succeeds and the connect fails `ENETUNREACH`, and raising `lo` needs a
+  capability the unmapped child does not have.
+
 ## Where things live
 
 | Path | What it is |
@@ -165,7 +226,7 @@ Four rules travel with it:
 | `crates/parity-harness/` | the runner. Dev-only; not a dependency of the shipped binary |
 
 A scenario is **ordered `operations[]`** (a consumer subcommand plus argv, with
-`${WORKSPACE}`, `${IMAGE_TAG}` and `${CONTAINER_ID}` tokens), an `oracleType`, and
+`${WORKSPACE}`, `${IMAGE_TAG}`, `${CONTAINER_ID}` and `${REGISTRY}` tokens), an `oracleType`, and
 per-channel `expected[]` assertions. Adding one is a pure data edit — no new Rust.
 
 `case.cleanup` is declared on every case and consumed by **nothing**: reclamation is the
@@ -191,7 +252,7 @@ cannot fail when both sides are equally wrong.
 `chan-injected-process`, `chan-temporal`, `chan-container-state`.
 
 Evidence is captured RAW, then normalized by the single `normalize.rs` using named,
-field-specific rules — `path_token`, `image_tag_token`, `label_semantic`,
+field-specific rules — `path_token`, `image_tag_token`, `registry_host_token`, `label_semantic`,
 `mount_source_canonical`, `path_env_segmented`, `feature_staging_dir_token`,
 `null_preserving`. **Nothing is blanket removed.** A rule that dropped a field wholesale
 would hide the very differences it was written to make comparable.

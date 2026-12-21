@@ -1,0 +1,6 @@
+{
+	"id": "marker",
+	"version": "1.0.0",
+	"name": "Marker",
+	"description": "Writes /marker.txt so a case can prove the Feature was installed."
+}

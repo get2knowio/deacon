@@ -50,8 +50,9 @@ impl WorkspaceContainers {
     }
 }
 
-impl Drop for WorkspaceContainers {
-    fn drop(&mut self) {
+impl WorkspaceContainers {
+    /// Remove every container carrying the workspace label.
+    fn remove_all(&self) {
         let listed = std::process::Command::new("docker")
             .args(["ps", "-aq", "--filter", &self.0])
             .output();
@@ -68,6 +69,12 @@ impl Drop for WorkspaceContainers {
                     .status();
             }
         }
+    }
+}
+
+impl Drop for WorkspaceContainers {
+    fn drop(&mut self) {
+        self.remove_all();
     }
 }
 
@@ -172,9 +179,13 @@ fn run_user_commands_preserves_the_config_hash_up_recorded() {
     );
 
     // Step 3: the acceptance criterion — a changed config after a
-    // `run-user-commands` still re-runs postCreate. `up` builds a fresh container
-    // (different config hash → different identity) and the marker is rewritten
-    // with the NEW hash; a skipped postCreate leaves the old hash in place.
+    // `run-user-commands` still re-runs postCreate on a NEW container. Since #882 a
+    // changed config reattaches to an existing container (as the reference does), so
+    // the container is removed first: the drifted `up` then has to create one, and the
+    // marker's hash is what tells it that the create phases have not run for this
+    // configuration. The marker is rewritten with the NEW hash; a skipped postCreate
+    // leaves the old hash in place.
+    _cleanup.remove_all();
     Command::cargo_bin("deacon")
         .expect("deacon binary")
         .args(["up", "--workspace-folder"])

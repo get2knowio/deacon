@@ -516,6 +516,18 @@ pub struct TestCase {
     /// CLI, so re-laning a case must never mark its snapshot stale.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_registry: bool,
+    /// A case-local OCI registry this case serves Features from (#882) — see
+    /// [`LocalRegistryDeclaration`] and [`crate::local_registry`].
+    ///
+    /// **Not** [`needs_registry`](Self::needs_registry): that flag means "reaches
+    /// `ghcr.io`", a prerequisite only some jobs are provisioned for. This registry is the
+    /// harness's own, on loopback, started before the case's first operation and stopped
+    /// with the case, so it needs nothing from the job but a loopback interface.
+    ///
+    /// **Included in `caseHash`** when present, together with the bytes of every fixture it
+    /// publishes: what the registry serves is an input the CLI receives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_registry: Option<LocalRegistryDeclaration>,
     /// Human prose; **excluded from `caseHash`** so annotating never re-records (D3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -859,12 +871,51 @@ pub struct Operation {
     /// A stopped container is still reclaimed: both cleanup sweeps use `docker ps -a`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub stop_container_before: bool,
+    /// Stop the case's local registry ([`TestCase::local_registry`]) before the operation is
+    /// invoked (#882) — the registry-side twin of
+    /// [`stop_container_before`](Self::stop_container_before), and a modifier for the same
+    /// reasons.
+    ///
+    /// It exists for a claim that cannot otherwise be observed: a repeat `up` on a workspace
+    /// whose container already exists must REATTACH, not rebuild. With the registry gone, an
+    /// `up` that fetches or builds the case's Features fails, while one that finds the
+    /// container and reattaches succeeds — so the exit code alone tells the two apart.
+    ///
+    /// Stopping means REFUSING: the listeners close and live keep-alive connections are shut
+    /// down before the operation starts. The registry is re-started on the same port when
+    /// the next SIDE of a live-differential begins, so both sides see the same
+    /// `localhost:<port>` and the same sequence of availability. Declaring it on a case
+    /// with no `localRegistry` is a load-time error.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop_registry_before: bool,
     /// For negative cases: the failure phase the op is expected to fail in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect_failure_phase: Option<FailurePhase>,
     /// Invariant/metamorphic only: the relationship this op asserts against a sibling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relationship: Option<Relationship>,
+}
+
+/// A case-local OCI registry declaration (`TestCase::local_registry`, #882).
+///
+/// ```json
+/// "localRegistry": { "features": { "feat/marker": "fx-up-local-feature/features/marker" } }
+/// ```
+///
+/// Each entry publishes one Feature directory — a path relative to the FIXTURES ROOT whose
+/// first component is a fixture id — under an OCI repository name, tagged with the Feature's
+/// version, major, major.minor and `latest`. The case addresses the registry as
+/// `${REGISTRY}` (→ `localhost:<port>`) in `argv`, `env` values and the files of its
+/// materialized workspace copy, so its `devcontainer.json` names a Feature as
+/// `"${REGISTRY}/feat/marker:1"`.
+///
+/// A `BTreeMap` for the same reason `Operation::env` is one: it is a set, and sorting keeps
+/// `caseHash` stable against a reordered edit that means the same thing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocalRegistryDeclaration {
+    /// OCI repository name → fixtures-root-relative Feature directory.
+    pub features: std::collections::BTreeMap<String, String>,
 }
 
 /// A metamorphic/invariant relationship asserted across operations (data-model §2).

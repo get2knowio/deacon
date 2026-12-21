@@ -99,6 +99,15 @@ pub struct RunContext {
     /// tag is unique per case run and per side, so a reported `imageName` is otherwise
     /// different by construction on every run and on both sides.
     pub image_tag: Option<String>,
+    /// The case-local registry's host (`localhost:<port>`), when the case declares one
+    /// (#882).
+    ///
+    /// Carried so the normalizer can rewrite it to `<REGISTRY>`: the port is ephemeral, so
+    /// a Feature id the CLI echoes back (`localhost:41234/feat/marker:1` in a metadata
+    /// label, a lockfile key, a log line) would otherwise differ on every run. Both sides of
+    /// a differential share ONE port, so this is run-to-run stability, not a mask over a
+    /// side-to-side difference.
+    pub registry_host: Option<String>,
     /// The case's `fsAllowlist` — the path/glob allowlist the filesystem observer is
     /// scoped to (clarify Q1: allowlist-scoped, never a full-tree diff). Empty for cases
     /// with no filesystem expectation.
@@ -186,6 +195,7 @@ impl RunContext {
             container_inspect: None,
             image_inspect: None,
             image_tag: None,
+            registry_host: None,
             fs_allowlist: Vec::new(),
             authored_properties,
             workspace_containers: None,

@@ -19,7 +19,7 @@ use deacon_core::features::{
     FeatureDependencyResolver, FeatureMergeConfig, FeatureMerger, OptionValue, ResolvedFeature,
 };
 use deacon_core::io::Output;
-use deacon_core::oci::{FeatureRef, default_fetcher_with_config};
+use deacon_core::oci::{FeatureRef, default_fetcher_with_config, registry_scheme};
 use deacon_core::redaction::{RedactionConfig, SecretRegistry};
 use deacon_core::registry_parser::parse_registry_reference;
 use deacon_core::secrets::SecretsCollection;
@@ -223,28 +223,6 @@ pub struct FeatureRefInfo {
     /// form the id used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-}
-
-/// The scheme a registry is reached over: `http` only for `localhost`.
-///
-/// Upstream's `getRegistryScheme` is
-/// `new URL(`https://${registry}`).hostname.toLowerCase() === 'localhost' ? 'http' : 'https'`.
-/// Taking the HOSTNAME is the part worth preserving: it strips any port, so
-/// `localhost:5000` — the shape every local-registry test uses — is `http`, while a
-/// naive equality against the whole authority would call it `https` and build an
-/// unreachable URL.
-fn registry_scheme(registry: &str) -> &'static str {
-    // Split off a port without parsing a full URL. A bracketed IPv6 literal
-    // (`[::1]:5000`) is not `localhost` either way, so the simple rule is enough
-    // and cannot mis-split one.
-    let host = registry
-        .rsplit_once(':')
-        .map_or(registry, |(host, _port)| host);
-    if host.eq_ignore_ascii_case("localhost") {
-        "http"
-    } else {
-        "https"
-    }
 }
 
 /// Source information for a resolved feature, matching the reference CLI's

@@ -206,6 +206,22 @@ pub fn needs_registry(case: &TestCase) -> bool {
     case.needs_registry
 }
 
+/// Whether a case serves Features from a case-local registry on loopback (#882).
+///
+/// Deliberately NOT folded into [`needs_registry`]: that axis means "reaches `ghcr.io`",
+/// which only some jobs are provisioned for, while this registry is the harness's own and
+/// needs nothing from the job. It matters to laning for one reason only, MEASURED rather
+/// than assumed: `parity_hermetic`'s namespace guard re-runs the lane under `unshare --user
+/// --net` WITHOUT a root mapping, and in that namespace the loopback interface is DOWN — a
+/// bind to `127.0.0.1` succeeds and the connect fails with `ENETUNREACH`. Bringing `lo` up
+/// needs `CAP_NET_ADMIN`, which the unmapped child does not have. So a config-only case that
+/// uses the local registry cannot run under the guard, and [`lane_of`] routes it to
+/// [`Lane::Registry`] (gating on `Test (MVP integration)`) instead of the hermetic lane.
+/// A Docker or live-differential case is unaffected — those lanes run on the host network.
+pub fn uses_local_registry(case: &TestCase) -> bool {
+    case.local_registry.is_some()
+}
+
 /// The lane a case belongs to, in prerequisite order: the oracle is the scarcest resource,
 /// then the daemon, then the registry.
 ///
@@ -217,7 +233,7 @@ pub fn lane_of(case: &TestCase) -> Lane {
         Lane::Differential
     } else if needs_docker(group_of(case)) {
         Lane::Docker
-    } else if needs_registry(case) {
+    } else if needs_registry(case) || uses_local_registry(case) {
         Lane::Registry
     } else {
         Lane::Hermetic
@@ -1004,6 +1020,29 @@ mod tests {
         reaches.needs_registry = true;
         assert!(needs_registry(&reaches));
         assert_eq!(lane_of(&reaches), Lane::Registry);
+    }
+
+    /// A case-local registry (#882) is NOT the ghcr.io axis, but a config-only case using
+    /// it still leaves the hermetic lane: the namespace guard's loopback is down. A Docker
+    /// or live-differential case using it stays where its daemon/oracle put it.
+    #[test]
+    fn a_local_registry_routes_only_config_only_cases_out_of_the_hermetic_lane() {
+        let mut decl = crate::model::LocalRegistryDeclaration::default();
+        decl.features.insert("feat/x".into(), "fx-x/f".into());
+
+        let mut config_only = declarative("case-local-config", None);
+        config_only.local_registry = Some(decl.clone());
+        assert!(!needs_registry(&config_only), "it does not reach ghcr.io");
+        assert_eq!(lane_of(&config_only), Lane::Registry);
+
+        let mut docker = declarative("case-local-docker", Some(ResourceGroup::DockerShared));
+        docker.local_registry = Some(decl.clone());
+        assert_eq!(lane_of(&docker), Lane::Docker);
+
+        let mut live = declarative("case-local-live", Some(ResourceGroup::DockerShared));
+        live.local_registry = Some(decl);
+        live.oracle_type = Some(OracleType::LiveDifferential);
+        assert_eq!(lane_of(&live), Lane::Differential);
     }
 
     /// The three prerequisites resolve in scarcity order: the oracle, then the daemon,

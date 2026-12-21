@@ -5,7 +5,7 @@
 //! test stub mentioned in the acceptance criteria.
 
 use bytes::Bytes;
-use deacon_core::oci::{FeatureFetcher, FeatureRef, MockHttpClient, TemplateRef};
+use deacon_core::oci::{FeatureFetcher, FeatureRef, MockHttpClient, TemplateRef, registry_scheme};
 use sha2::Digest;
 use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
@@ -14,7 +14,9 @@ use tempfile::TempDir;
 pub struct FakeRegistry {
     /// Mock HTTP client to simulate registry responses  
     pub mock_client: MockHttpClient,
-    /// Base URL for the fake registry
+    /// Registry authority (`host:port`). `localhost`, so — like the reference CLI —
+    /// deacon addresses it over plain `http`; the mocked URLs follow
+    /// [`registry_scheme`] rather than hard-coding a scheme.
     pub base_url: String,
     /// Storage for published content
     storage: Arc<Mutex<FakeRegistryStorage>>,
@@ -66,12 +68,18 @@ impl FakeRegistry {
 
         // Set up mock responses
         let manifest_url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            self.base_url, repository_key, tag
+            "{}://{}/v2/{}/manifests/{}",
+            registry_scheme(&self.base_url),
+            self.base_url,
+            repository_key,
+            tag
         );
         let blob_url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            self.base_url, repository_key, layer_digest
+            "{}://{}/v2/{}/blobs/{}",
+            registry_scheme(&self.base_url),
+            self.base_url,
+            repository_key,
+            layer_digest
         );
 
         self.mock_client
@@ -116,12 +124,18 @@ impl FakeRegistry {
 
         // Set up mock responses
         let manifest_url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            self.base_url, repository_key, tag
+            "{}://{}/v2/{}/manifests/{}",
+            registry_scheme(&self.base_url),
+            self.base_url,
+            repository_key,
+            tag
         );
         let blob_url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            self.base_url, repository_key, layer_digest
+            "{}://{}/v2/{}/blobs/{}",
+            registry_scheme(&self.base_url),
+            self.base_url,
+            repository_key,
+            layer_digest
         );
 
         self.mock_client
