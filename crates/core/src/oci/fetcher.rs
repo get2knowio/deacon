@@ -599,12 +599,10 @@ impl<C: HttpClient> FeatureFetcher<C> {
     ) -> Result<Bytes> {
         // A lockfile pin REPLACES the tag in the manifest reference — it does
         // not merely get compared afterwards. See `fetch_feature_pinned`.
-        let manifest_url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            feature_ref.registry,
-            feature_ref.repository(),
+        let manifest_url = feature_ref.api_url(&format!(
+            "manifests/{}",
             pin.unwrap_or_else(|| feature_ref.tag())
-        );
+        ));
 
         debug!("Fetching manifest from: {}", manifest_url);
 
@@ -778,12 +776,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
 
     /// Get the OCI manifest for a template
     async fn get_manifest_template(&self, template_ref: &TemplateRef) -> Result<Manifest> {
-        let manifest_url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            template_ref.registry,
-            template_ref.repository(),
-            template_ref.tag()
-        );
+        let manifest_url = template_ref.api_url(&format!("manifests/{}", template_ref.tag()));
 
         debug!("Fetching manifest from: {}", manifest_url);
 
@@ -833,12 +826,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
         template_ref: &TemplateRef,
         digest: &str,
     ) -> Result<Bytes> {
-        let blob_url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            template_ref.registry,
-            template_ref.repository(),
-            digest
-        );
+        let blob_url = template_ref.api_url(&format!("blobs/{}", digest));
 
         debug!("Downloading layer from: {}", blob_url);
 
@@ -892,12 +880,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
 
     /// Download a layer blob
     async fn download_layer(&self, feature_ref: &FeatureRef, digest: &str) -> Result<Bytes> {
-        let blob_url = format!(
-            "https://{}/v2/{}/blobs/{}",
-            feature_ref.registry,
-            feature_ref.repository(),
-            digest
-        );
+        let blob_url = feature_ref.api_url(&format!("blobs/{}", digest));
 
         debug!("Downloading layer from: {}", blob_url);
 
@@ -1175,11 +1158,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
         const MAX_PAGES: usize = 10;
         const MAX_TAGS: usize = 1000;
 
-        let initial_url = format!(
-            "https://{}/v2/{}/tags/list",
-            feature_ref.registry,
-            feature_ref.repository()
-        );
+        let initial_url = feature_ref.api_url("tags/list");
 
         debug!("Fetching tags from: {}", initial_url);
 
@@ -1291,12 +1270,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
         feature_ref: &FeatureRef,
         digest: &str,
     ) -> Result<Manifest> {
-        let manifest_url = format!(
-            "https://{}/v2/{}/manifests/{}",
-            feature_ref.registry,
-            feature_ref.repository(),
-            digest
-        );
+        let manifest_url = feature_ref.api_url(&format!("manifests/{}", digest));
 
         debug!("Fetching manifest by digest from: {}", manifest_url);
 
@@ -1861,6 +1835,178 @@ mod cache_publish_tests {
         let mut out = header.to_vec();
         out.extend(std::iter::repeat_n(0, 1024));
         out
+    }
+}
+
+/// A registry on `localhost` is reached over plain HTTP, as the reference CLI does
+/// (`getRegistryScheme`, oracle 0.92.0), for every distribution request.
+///
+/// Before this, every request URL was hard-coded `https://`, so a Feature served by a
+/// plain-HTTP local registry failed with
+/// `Connection failed for URL: https://localhost:5000/v2/…/manifests/1`.
+///
+/// Hermetic: a `wiremock` server on the loopback interface, addressed as
+/// `localhost:<ephemeral port>`. That server speaks only plain HTTP, so a fetch that
+/// succeeds at all has proven the scheme; the recorded requests prove which paths
+/// were asked for.
+#[cfg(test)]
+mod localhost_scheme_tests {
+    use super::*;
+    use crate::oci::{CredentialEnv, ReqwestClient};
+    use crate::retry::JitterStrategy;
+    use std::time::Duration;
+    use tempfile::TempDir;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const NAMESPACE: &str = "feat";
+    const NAME: &str = "fa";
+
+    fn feature_layer_tar() -> Vec<u8> {
+        let metadata = br#"{"id":"fa","version":"1.0.0","name":"Fa"}"#;
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(metadata.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, FEATURE_METADATA_FILE, &metadata[..])
+            .expect("append metadata");
+        builder.into_inner().expect("finish tar")
+    }
+
+    fn sha256_digest(bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        format!("sha256:{}", crate::hex::lower_hex(hasher.finalize()))
+    }
+
+    /// No retries: a wrong scheme must fail on the first attempt, not after backoff.
+    fn fetcher(cache: &TempDir) -> FeatureFetcher<ReqwestClient> {
+        let client = ReqwestClient::with_timeout_and_env(
+            Some(Duration::from_secs(10)),
+            CredentialEnv::empty(),
+        )
+        .expect("client");
+        FeatureFetcher::with_retry_config(
+            client,
+            cache.path().to_path_buf(),
+            RetryConfig::new(
+                0,
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+                JitterStrategy::FullJitter,
+            ),
+        )
+    }
+
+    /// A plain-HTTP registry serving one Feature at tag `1`, plus its tag list.
+    async fn plain_http_registry() -> MockServer {
+        let layer = feature_layer_tar();
+        let digest = sha256_digest(&layer);
+        let manifest = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "layers": [{
+                "mediaType": "application/vnd.devcontainers.layer.v1+tar",
+                "size": layer.len(),
+                "digest": digest,
+            }],
+        });
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v2/{NAMESPACE}/{NAME}/manifests/1")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(manifest))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v2/{NAMESPACE}/{NAME}/blobs/{digest}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(layer))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v2/{NAMESPACE}/{NAME}/tags/list")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"name": "feat/fa", "tags": ["1"]})),
+            )
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn feature_ref(registry: String) -> FeatureRef {
+        FeatureRef::new(
+            registry,
+            NAMESPACE.to_string(),
+            NAME.to_string(),
+            Some("1".to_string()),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_localhost_feature_is_fetched_over_plain_http() {
+        let server = plain_http_registry().await;
+        let port = server.address().port();
+        let cache = TempDir::new().unwrap();
+        let fetcher = fetcher(&cache);
+
+        // Upper case on purpose: the rule compares the hostname case-insensitively.
+        let feature = fetcher
+            .fetch_feature(&feature_ref(format!("LOCALHOST:{port}")))
+            .await
+            .expect("a Feature on a plain-HTTP localhost registry must be fetched over http");
+        assert_eq!(feature.metadata.id, "fa");
+
+        let tags = fetcher
+            .list_tags(&feature_ref(format!("localhost:{port}")))
+            .await
+            .expect("tags/list must be fetched over http too");
+        assert_eq!(tags, vec!["1".to_string()]);
+
+        let paths: Vec<String> = server
+            .received_requests()
+            .await
+            .expect("request recording is on")
+            .iter()
+            .map(|request| request.url.path().to_string())
+            .collect();
+        assert!(
+            paths.contains(&format!("/v2/{NAMESPACE}/{NAME}/manifests/1")),
+            "manifest not fetched from the http registry: {paths:?}"
+        );
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.starts_with(&format!("/v2/{NAMESPACE}/{NAME}/blobs/sha256:"))),
+            "blob not fetched from the http registry: {paths:?}"
+        );
+        assert!(
+            paths.contains(&format!("/v2/{NAMESPACE}/{NAME}/tags/list")),
+            "tags/list not fetched from the http registry: {paths:?}"
+        );
+    }
+
+    /// Only the exact hostname `localhost` qualifies: the same plain-HTTP server
+    /// addressed as `127.0.0.1` is spoken to over HTTPS — and so fails — exactly as
+    /// the reference does. There is no fallback to `http`.
+    #[tokio::test]
+    async fn a_loopback_ip_registry_stays_https_with_no_fallback() {
+        let server = plain_http_registry().await;
+        let port = server.address().port();
+        let cache = TempDir::new().unwrap();
+
+        let error = fetcher(&cache)
+            .fetch_feature(&feature_ref(format!("127.0.0.1:{port}")))
+            .await
+            .expect_err("a TLS client cannot talk to a plain-HTTP server");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "https://127.0.0.1:{port}/v2/{NAMESPACE}/{NAME}/manifests/1"
+            )),
+            "the manifest must have been requested over https: {message}"
+        );
     }
 }
 

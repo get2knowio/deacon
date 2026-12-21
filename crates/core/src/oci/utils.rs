@@ -37,6 +37,57 @@ pub(crate) fn classify_network_error(error: &FeatureError) -> RetryDecision {
     }
 }
 
+/// The scheme a registry is reached over: `http` for the hostname `localhost`,
+/// `https` for everything else.
+///
+/// The reference CLI's `getRegistryScheme` (oracle 0.92.0) is
+/// `new URL(`https://${registry}`).hostname.toLowerCase() === 'localhost' ? 'http' : 'https'`,
+/// and the scheme it returns is carried on the parsed reference and used for EVERY
+/// distribution request (manifests, blobs, `tags/list`). Taking the HOSTNAME is the
+/// part worth preserving: it strips any port, so `localhost:5000` — the shape every
+/// local-registry setup uses — is `http`. Only the exact name `localhost` qualifies:
+/// `127.0.0.1` and `[::1]` stay `https`, as they do upstream.
+///
+/// This is the single source of the rule: request URLs ([`registry_api_url`]), the
+/// auth diagnostics, and `read-configuration`'s `featureSets[].sourceInformation.scheme`
+/// all call it. It is deterministic — there is no fallback from one scheme to the
+/// other on a failed connection.
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::oci::registry_scheme;
+/// assert_eq!(registry_scheme("localhost:5000"), "http");
+/// assert_eq!(registry_scheme("127.0.0.1:5000"), "https");
+/// assert_eq!(registry_scheme("ghcr.io"), "https");
+/// ```
+pub fn registry_scheme(registry: &str) -> &'static str {
+    // Split off a port without parsing a full URL. A bracketed IPv6 literal
+    // (`[::1]:5000`) is not `localhost` either way, so the simple rule cannot
+    // mis-classify one.
+    let host = registry
+        .rsplit_once(':')
+        .map_or(registry, |(host, _port)| host);
+    if host.eq_ignore_ascii_case("localhost") {
+        "http"
+    } else {
+        "https"
+    }
+}
+
+/// A Distribution API URL: `<scheme>://<registry>/v2/<repository>/<endpoint>`, with the
+/// scheme from [`registry_scheme`]. Every registry request deacon builds goes through
+/// this, so the scheme rule cannot be skipped at one call site.
+pub(crate) fn registry_api_url(registry: &str, repository: &str, endpoint: &str) -> String {
+    format!(
+        "{}://{}/v2/{}/{}",
+        registry_scheme(registry),
+        registry,
+        repository,
+        endpoint
+    )
+}
+
 /// Get the default cache directory for features
 ///
 /// Uses the standard cache directory with a 'features' subdirectory for persistent
@@ -379,5 +430,38 @@ mod digest_known_answer_tests {
             "abc",
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod registry_scheme_tests {
+    use super::{registry_api_url, registry_scheme};
+
+    #[test]
+    fn only_the_hostname_localhost_is_reached_over_http() {
+        assert_eq!(registry_scheme("localhost"), "http");
+        assert_eq!(registry_scheme("localhost:5000"), "http");
+        assert_eq!(registry_scheme("LOCALHOST:5000"), "http");
+        assert_eq!(registry_scheme("LocalHost"), "http");
+        // Exactly `localhost`, as upstream: loopback addresses and look-alikes stay https.
+        assert_eq!(registry_scheme("127.0.0.1:5000"), "https");
+        assert_eq!(registry_scheme("127.0.0.1"), "https");
+        assert_eq!(registry_scheme("[::1]:5000"), "https");
+        assert_eq!(registry_scheme("localhost.example.com"), "https");
+        assert_eq!(registry_scheme("mylocalhost:5000"), "https");
+        assert_eq!(registry_scheme("ghcr.io"), "https");
+        assert_eq!(registry_scheme("registry.example.com:8443"), "https");
+    }
+
+    #[test]
+    fn registry_api_urls_carry_the_registry_scheme() {
+        assert_eq!(
+            registry_api_url("localhost:5000", "feat/fa", "manifests/1"),
+            "http://localhost:5000/v2/feat/fa/manifests/1"
+        );
+        assert_eq!(
+            registry_api_url("ghcr.io", "devcontainers/features/git", "tags/list"),
+            "https://ghcr.io/v2/devcontainers/features/git/tags/list"
+        );
     }
 }

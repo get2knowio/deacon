@@ -32,6 +32,10 @@ indexmap = { version = "2", features = ["serde"] }
 # Isolated external temp workspaces for Docker-backed conformance cases (022 US5,
 # workspace.rs). Runtime dep now (not just dev): the RAII cleanup guard owns a TempDir.
 tempfile = { workspace = true }
+# Packages a Feature fixture directory into the uncompressed, deterministic layer the
+# case-local OCI registry serves (`local_registry.rs`). Already a workspace dependency
+# (deacon-core extracts the same layers), so this adds nothing to the graph.
+tar = { workspace = true }
 
 # `tempfile` is a runtime dependency above (the RAII cleanup guard owns a TempDir), so it
 # is already available to tests; repeating it here would be a second place to bump.

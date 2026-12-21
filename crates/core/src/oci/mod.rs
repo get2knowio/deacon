@@ -60,7 +60,7 @@ pub use types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, HttpResponse, Layer, Manifest, TagList,
     TemplateRef,
 };
-pub use utils::{canonical_id, get_features_cache_dir};
+pub use utils::{canonical_id, get_features_cache_dir, registry_scheme};
 
 // Re-export semver_utils for backwards compatibility with oci::semver_utils path
 pub use crate::semver_utils;

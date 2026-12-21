@@ -86,10 +86,10 @@ pub(crate) async fn execute_container_up(
     cache_folder: &Option<PathBuf>,
     build_options: &BuildOptions,
     host_ca_set: Option<&CorporateCaSet>,
-    // The Dockerfile shape's build description, present ONLY when the
-    // configuration is Dockerfile-based AND declares Features — the one case where
-    // the base image has deliberately not been built yet, so the Feature stage can
-    // be spliced into the user's own Dockerfile and both built in a single
+    // The Dockerfile shape's build description, present whenever the configuration
+    // is Dockerfile-based. Nothing has been built yet: it is built only when no
+    // existing container is found (#882), and with Features declared the Feature
+    // stage is spliced into the user's own Dockerfile and both built in a single
     // BuildKit invocation (#595).
     dockerfile_build: Option<&crate::commands::up::image_build::BuildConfig>,
     // Receives the container's id as soon as one is created or found, so the
@@ -276,72 +276,138 @@ pub(crate) async fn execute_container_up(
     // Check Docker availability after host-side initialization
     docker.ping().await?;
 
-    // Emit container create begin event
-    emit_progress_event(deacon_core::progress::ProgressEvent::ContainerCreateBegin {
-        id: deacon_core::progress::ProgressTracker::next_event_id(),
-        timestamp: deacon_core::progress::ProgressTracker::current_timestamp(),
-        name: identity
-            .name
-            .clone()
-            .unwrap_or_else(|| "unnamed".to_string()),
-        image: config
-            .image
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string()),
-    })?;
+    // Look for the workspace's existing container BEFORE building anything (#882). The
+    // reference does exactly this (`openDockerfileDevContainer`): find the container by
+    // its id labels, and if there is one, start it and read its configuration from its
+    // own `devcontainer.metadata` label; build only when there is none. The id labels are
+    // the workspace folder and the configuration's document, which an edit to the
+    // document does not change, so an edited configuration REATTACHES to the existing
+    // container rather than provisioning a new one — the reference's behavior, and the
+    // maintainer's ruling of 2026-12-21 reversing the 2026-08-02 recreate.
+    // `--remove-existing-container` is how a user asks for the rebuild.
+    let existing = if args.remove_existing_container {
+        remove_existing_containers(docker, identity).await?;
+        None
+    } else {
+        find_existing_container(docker, identity).await?
+    };
 
-    let container_start_time = std::time::Instant::now();
+    let (container_result, config, resolved_features, auto_forward_declared) = match existing {
+        Some(existing) => {
+            *container_in_hand = Some(existing.id.clone());
+            let (container_result, config) =
+                reattach_existing_container(docker, &existing, config, identity, workspace_folder)
+                    .await?;
+            let auto_forward_declared: Vec<String> = if args.auto_forward {
+                crate::commands::up::forward::declared_port_specs(&config, &[])
+            } else {
+                Vec::new()
+            };
+            // The container's own label is the complete lifecycle record (image, Feature
+            // and configuration entries), so the Features are NOT resolved again here:
+            // doing so would queue every Feature hook twice (#527).
+            (container_result, config, None, auto_forward_declared)
+        }
+        None => {
+            // No container yet: build what the configuration describes, then create it.
+            //
+            // A Dockerfile configuration without Features builds its image here; one WITH
+            // Features builds base and Feature stage together further down (#595).
+            if !config
+                .features()
+                .as_object()
+                .is_some_and(|features| !features.is_empty())
+            {
+                if let Some(build_config) = dockerfile_build {
+                    info!("Building image from Dockerfile configuration");
+                    let built_image_id = {
+                        // Pause the spinner so the build's streaming renderer owns stderr.
+                        let _pause = crate::commands::shared::progress::SpinnerPause::new(
+                            &args.progress_tracker,
+                        );
+                        super::image_build::build_image_from_config(
+                            build_config,
+                            build_options,
+                            &runtime.cli_docker(),
+                        )
+                        .await?
+                    };
+                    info!("Successfully built image: {}", built_image_id);
+                    config.image = Some(built_image_id);
+                }
+            }
 
-    // T016: Feature-driven image extension with BuildKit/cache options
-    // Features have already been merged into config.features via FeatureMerger (see lines 1088-1107)
-    //
-    // Per specs/001-up-gap-spec/ User Story 2:
-    // - Features should extend the base image using BuildKit before container creation
-    // - Cache options (--cache-from, --cache-to) should be passed to build process
-    // - Feature metadata should be merged into final configuration
+            // Emit container create begin event
+            emit_progress_event(deacon_core::progress::ProgressEvent::ContainerCreateBegin {
+                id: deacon_core::progress::ProgressTracker::next_event_id(),
+                timestamp: deacon_core::progress::ProgressTracker::current_timestamp(),
+                name: identity
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "unnamed".to_string()),
+                image: config
+                    .image
+                    .clone()
+                    .unwrap_or_else(|| "unknown".to_string()),
+            })?;
 
-    // Install features if present in configuration
-    let resolved_features = if config
-        .features()
-        .as_object()
-        .map(|o| !o.is_empty())
-        .unwrap_or(false)
-    {
-        info!("Features detected in configuration - building feature-extended image");
+            let container_start_time = std::time::Instant::now();
 
-        // Pass build_options to propagate cache-from/cache-to/buildx settings per spec (data-model.md).
-        // `config_path` anchors local feature references (#69). Pause the
-        // interactive spinner for the build so its streaming renderer owns stderr
-        // (otherwise the steady-tick spinner clobbers the build progress).
-        let lockfile_policy = crate::commands::shared::lockfile::LockfilePolicy::from_flags(
-            args.no_lockfile,
-            args.frozen_lockfile,
-        );
-        // BuildKit, or the reference's classic fallback when `--buildkit never` was
-        // passed or the runtime has no buildx (#783). Decided before anything is
-        // downloaded, because the classic builder refuses some inputs up front.
-        let feature_builder = super::features_build::resolve_feature_builder(
-            &runtime.cli_docker(),
-            args.buildkit.as_ref(),
-        )
-        .await;
-        let feature_build = {
-            let _pause =
-                crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
-            match dockerfile_build {
-                // Dockerfile shape: base + Features in ONE build, with the Feature
-                // stage spliced onto the end of the user's own document. deacon used
-                // to build the Dockerfile to a daemon-local tag and then `FROM` it —
-                // which only a docker-driver builder could resolve, so the Feature
-                // build had to pin one and override whatever the user selected
-                // (#391/#595).
-                Some(build_config) => {
-                    let dockerfile_content = tokio::fs::read_to_string(&build_config.dockerfile)
-                        .await
-                        .with_context(|| {
-                            format!("Failed to read Dockerfile '{}'", build_config.dockerfile)
-                        })?;
-                    let (staged_content, base_stage) =
+            // T016: Feature-driven image extension with BuildKit/cache options
+            // Features have already been merged into config.features via FeatureMerger (see lines 1088-1107)
+            //
+            // Per specs/001-up-gap-spec/ User Story 2:
+            // - Features should extend the base image using BuildKit before container creation
+            // - Cache options (--cache-from, --cache-to) should be passed to build process
+            // - Feature metadata should be merged into final configuration
+
+            // Install features if present in configuration
+            let resolved_features = if config
+                .features()
+                .as_object()
+                .map(|o| !o.is_empty())
+                .unwrap_or(false)
+            {
+                info!("Features detected in configuration - building feature-extended image");
+
+                // Pass build_options to propagate cache-from/cache-to/buildx settings per spec (data-model.md).
+                // `config_path` anchors local feature references (#69). Pause the
+                // interactive spinner for the build so its streaming renderer owns stderr
+                // (otherwise the steady-tick spinner clobbers the build progress).
+                let lockfile_policy = crate::commands::shared::lockfile::LockfilePolicy::from_flags(
+                    args.no_lockfile,
+                    args.frozen_lockfile,
+                );
+                // BuildKit, or the reference's classic fallback when `--buildkit never` was
+                // passed or the runtime has no buildx (#783). Decided before anything is
+                // downloaded, because the classic builder refuses some inputs up front.
+                let feature_builder = super::features_build::resolve_feature_builder(
+                    &runtime.cli_docker(),
+                    args.buildkit.as_ref(),
+                )
+                .await;
+                let feature_build = {
+                    let _pause = crate::commands::shared::progress::SpinnerPause::new(
+                        &args.progress_tracker,
+                    );
+                    match dockerfile_build {
+                        // Dockerfile shape: base + Features in ONE build, with the Feature
+                        // stage spliced onto the end of the user's own document. deacon used
+                        // to build the Dockerfile to a daemon-local tag and then `FROM` it —
+                        // which only a docker-driver builder could resolve, so the Feature
+                        // build had to pin one and override whatever the user selected
+                        // (#391/#595).
+                        Some(build_config) => {
+                            let dockerfile_content =
+                                tokio::fs::read_to_string(&build_config.dockerfile)
+                                    .await
+                                    .with_context(|| {
+                                        format!(
+                                            "Failed to read Dockerfile '{}'",
+                                            build_config.dockerfile
+                                        )
+                                    })?;
+                            let (staged_content, base_stage) =
                         super::features_build::base_stage_for_features(
                             &dockerfile_content,
                             build_config.target.as_deref(),
@@ -353,436 +419,445 @@ pub(crate) async fn execute_container_up(
                                 build_config.dockerfile
                             )
                         })?;
-                    let context_path = build_config
-                        .context_folder
-                        .join(&build_config.context)
-                        .canonicalize()
-                        .context("Failed to resolve build context path")?;
-                    // `build.args` and `build.options` used to ride the separate base
-                    // build; with one invocation they have to arrive with the rest.
-                    let mut extra_build_args: Vec<String> = Vec::new();
-                    for (key, value) in &build_config.build_args {
-                        extra_build_args.push("--build-arg".to_string());
-                        extra_build_args.push(format!("{}={}", key, value));
+                            let context_path = build_config
+                                .context_folder
+                                .join(&build_config.context)
+                                .canonicalize()
+                                .context("Failed to resolve build context path")?;
+                            // `build.args` and `build.options` used to ride the separate base
+                            // build; with one invocation they have to arrive with the rest.
+                            let mut extra_build_args: Vec<String> = Vec::new();
+                            for (key, value) in &build_config.build_args {
+                                extra_build_args.push("--build-arg".to_string());
+                                extra_build_args.push(format!("{}={}", key, value));
+                            }
+                            extra_build_args.extend(build_config.options.iter().cloned());
+                            build_image_with_features_from_dockerfile(
+                                &config,
+                                identity,
+                                &staged_content,
+                                &base_stage,
+                                &context_path,
+                                config_path,
+                                build_config.target.as_deref(),
+                                Some(build_options),
+                                host_ca_set,
+                                &runtime.cli_docker(),
+                                feature_builder,
+                                lockfile_policy,
+                                // `up` records `devcontainer.metadata` on the CONTAINER it
+                                // creates, not on this image.
+                                None,
+                                &extra_build_args,
+                                args.control_manifest.as_ref(),
+                            )
+                            .await
+                            .with_context(|| "Failed to build feature-extended image")?
+                        }
+                        None => build_image_with_features(
+                            &config,
+                            identity,
+                            workspace_folder,
+                            config_path,
+                            Some(build_options),
+                            host_ca_set,
+                            &runtime.cli_docker(),
+                            feature_builder,
+                            lockfile_policy,
+                            None,
+                            args.control_manifest.as_ref(),
+                        )
+                        .await
+                        .with_context(|| "Failed to build feature-extended image")?,
                     }
-                    extra_build_args.extend(build_config.options.iter().cloned());
-                    build_image_with_features_from_dockerfile(
-                        &config,
-                        identity,
-                        &staged_content,
-                        &base_stage,
-                        &context_path,
-                        config_path,
-                        build_config.target.as_deref(),
-                        Some(build_options),
-                        host_ca_set,
-                        &runtime.cli_docker(),
-                        feature_builder,
-                        lockfile_policy,
-                        // `up` records `devcontainer.metadata` on the CONTAINER it
-                        // creates, not on this image.
-                        None,
-                        &extra_build_args,
-                        args.control_manifest.as_ref(),
+                };
+
+                // Feature-contributed `containerEnv` merges in BELOW the configuration's own.
+                //
+                // `extend` was overwriting, so a variable declared in BOTH the devcontainer.json
+                // and a Feature took the FEATURE's value. Per the spec's merge logic the
+                // devcontainer.json is applied last and wins over Feature/image metadata, and the
+                // pinned reference does exactly that: for a configuration setting
+                // `containerEnv.CONF_LAYER` and a Feature setting the same key, oracle 0.87.0
+                // produces the configuration's value and deacon produced the Feature's (measured,
+                // 024 US5). Ordering AMONG features is unaffected — `combined_env` is already
+                // built in install order so a later Feature wins there.
+                for (key, value) in feature_build.combined_env {
+                    config
+                        .container_env
+                        .get_or_insert_default()
+                        .entry(key)
+                        .or_insert(value);
+                }
+
+                config.image = Some(feature_build.image_tag.clone());
+                info!(
+                    "Updated config to use feature-extended image: {}",
+                    feature_build.image_tag
+                );
+
+                // Lockfile graduation (PR-4b): write the freshly-built lockfile to disk
+                // (or byte-compare it in `--frozen-lockfile` mode). Runs only when
+                // features were actually resolved; with no features there is nothing
+                // to lock.
+                handle_lockfile_post_build(args, config_path, &feature_build.lockfile).await?;
+
+                Some(feature_build.resolved_features)
+            } else {
+                None
+            };
+
+            // Spec parity (#70): merge the image's `devcontainer.metadata` LABEL into
+            // the user config as the lower-precedence layer so containerEnv /
+            // remoteUser / lifecycle entries baked into the image actually contribute
+            // to the final configuration. For plain `image:` configs without features
+            // the image may not be local yet; the helper pulls it first (#840), so the
+            // first `up` on a cold image store merges exactly what the second would.
+            if let Some(image_ref) = config.image.clone() {
+                config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await?;
+            }
+
+            // Merge security options from config and features
+            debug!("Merging security options from config and features");
+            let merged_security =
+                merge_security_options(&config, resolved_features.as_deref().unwrap_or(&[]));
+            debug!(
+                privileged = merged_security.privileged,
+                init = merged_security.init,
+                cap_add_count = merged_security.cap_add.len(),
+                security_opt_count = merged_security.security_opt.len(),
+                "Merged security options from config and features"
+            );
+            if !merged_security.cap_add.is_empty() {
+                debug!(
+                    cap_add = ?merged_security.cap_add,
+                    "Merged capabilities"
+                );
+            }
+            if !merged_security.security_opt.is_empty() {
+                debug!(
+                    security_opt = ?merged_security.security_opt,
+                    "Merged security options"
+                );
+            }
+
+            // Merge mounts from config and features
+            let feature_mount_count: usize = resolved_features
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .map(|f| f.metadata.mounts.len())
+                .sum();
+            let config_mount_count = config.mounts().len();
+
+            debug!(
+                feature_mounts = feature_mount_count,
+                config_mounts = config_mount_count,
+                "Merging mounts from config and features"
+            );
+
+            // Per #122, feature mounts must run through the same substitution
+            // context the config uses so tokens like `${devcontainerId}` resolve
+            // before docker sees them. Build a context anchored to the user's
+            // workspace folder; `devcontainerId` is the spec-defined hash of the
+            // container's id-labels (matches read-configuration's path at
+            // `read_configuration.rs:1185`).
+            let mount_substitution_context = {
+                let mut ctx = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
+                let id_labels: Vec<(String, String)> = identity.id_hash_labels();
+                ctx.devcontainer_id = deacon_core::container::compute_dev_container_id(&id_labels);
+                ctx
+            };
+            let merged_mounts = merge_mounts(
+                config.mounts(),
+                resolved_features.as_deref().unwrap_or(&[]),
+                Some(&mount_substitution_context),
+            )
+            .with_context(|| "Failed to merge mounts from config and features")?;
+
+            info!(
+                feature_mounts = feature_mount_count,
+                config_mounts = config_mount_count,
+                merged_mount_count = merged_mounts.mounts.len(),
+                "Merged mounts from config and features"
+            );
+
+            if !merged_mounts.mounts.is_empty() {
+                debug!(
+                    mounts = ?merged_mounts.mounts,
+                    "Merged mount specifications"
+                );
+            }
+
+            // Build entrypoint chain from features and config
+            // DevContainerConfig does not currently have an entrypoint field; pass None for config entrypoint.
+            //
+            // Per #124, feature entrypoints may legally reference `${devcontainerId}`
+            // etc.; substitute before chaining so the Docker `--entrypoint` arg
+            // doesn't see literal `${...}`.
+            let features_owned: Vec<deacon_core::features::ResolvedFeature>;
+            let features_slice: &[deacon_core::features::ResolvedFeature] =
+                if let Some(features) = resolved_features.as_deref() {
+                    let mut report = deacon_core::variable::SubstitutionReport::new();
+                    features_owned = features
+                        .iter()
+                        .map(|f| {
+                            let mut new_f = f.clone();
+                            if let Some(ref ep) = f.metadata.entrypoint {
+                                new_f.metadata.entrypoint = Some(
+                                    deacon_core::variable::VariableSubstitution::substitute_string(
+                                        ep,
+                                        &mount_substitution_context,
+                                        &mut report,
+                                    ),
+                                );
+                            }
+                            new_f
+                        })
+                        .collect();
+                    &features_owned
+                } else {
+                    &[]
+                };
+            let entrypoint_chain = build_entrypoint_chain(features_slice, None);
+
+            // T044: Log entrypoint chain decision
+            match &entrypoint_chain {
+                deacon_core::features::EntrypointChain::None => {
+                    debug!(
+                        feature_count = features_slice.len(),
+                        "No entrypoints found in features or config"
+                    );
+                }
+                deacon_core::features::EntrypointChain::Single(path) => {
+                    info!(
+                        entrypoint = %path,
+                        feature_count = features_slice.len(),
+                        "Single entrypoint from features, no wrapper needed"
+                    );
+                }
+                deacon_core::features::EntrypointChain::Chained {
+                    wrapper_path,
+                    entrypoints,
+                } => {
+                    info!(
+                        wrapper_path = %wrapper_path,
+                        entrypoint_count = entrypoints.len(),
+                        feature_count = features_slice.len(),
+                        "Multiple entrypoints detected, wrapper script required"
+                    );
+                    for (i, ep) in entrypoints.iter().enumerate() {
+                        debug!(index = i, entrypoint = %ep, "Chained entrypoint");
+                    }
+                }
+            }
+
+            // For the Chained variant, generate the wrapper script and write it to a persistent
+            // location on the host, then add a bind mount so it is available inside the container.
+            // The script lives in the host user-data folder
+            // (`~/.deacon/entrypoints/<workspace_hash>/`) — keyed by the stable workspace hash so
+            // the bind-mounted path survives container restarts — rather than inside the project
+            // (`<workspace>/.devcontainer/.deacon/`), so `up` leaves no stray files in the repo (#280).
+            let mut merged_mounts = merged_mounts;
+            if let Some(ref worktree) = worktree_common_dir {
+                merged_mounts
+                    .mounts
+                    .push(worktree.additional_mount_string());
+            }
+            if let deacon_core::features::EntrypointChain::Chained {
+                ref wrapper_path,
+                ref entrypoints,
+            } = entrypoint_chain
+            {
+                let script_content = generate_wrapper_script(entrypoints);
+                debug!(
+                    wrapper_path = %wrapper_path,
+                    script_length = script_content.len(),
+                    "Generated entrypoint wrapper script"
+                );
+
+                // Write wrapper script to a persistent location in the user-data folder so the
+                // bind-mounted path remains valid across container restarts.
+                let wrapper_dir =
+                    deacon_core::trust::user_data_root(args.user_data_folder.as_deref())
+                        .context("Failed to resolve user-data folder for entrypoint wrapper")?
+                        .join("entrypoints")
+                        .join(&identity.workspace_hash);
+                tokio::fs::create_dir_all(&wrapper_dir)
+                    .await
+                    .context("Failed to create entrypoints directory for entrypoint wrapper")?;
+
+                let wrapper_host_path = wrapper_dir.join("entrypoint-wrapper.sh");
+                tokio::fs::write(&wrapper_host_path, script_content.as_bytes())
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "Failed to write entrypoint wrapper script to '{}'",
+                            wrapper_host_path.display()
+                        )
+                    })?;
+
+                // Make the script executable
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let perms = std::fs::Permissions::from_mode(0o755);
+                    tokio::fs::set_permissions(&wrapper_host_path, perms)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "Failed to set executable permissions on wrapper script '{}'",
+                                wrapper_host_path.display()
+                            )
+                        })?;
+                }
+
+                // Add a bind mount from the host file to the wrapper path inside the container
+                let host_path = wrapper_host_path.display().to_string();
+                let mount_spec = format!(
+                    "type=bind,{},{},readonly",
+                    deacon_core::mount::format_mount_field("source", &host_path),
+                    deacon_core::mount::format_mount_field("target", wrapper_path)
+                );
+                debug!(
+                    host_path = %host_path,
+                    container_path = %wrapper_path,
+                    "Adding bind mount for entrypoint wrapper script"
+                );
+                merged_mounts.mounts.push(mount_spec);
+            }
+
+            // Log GPU mode application
+            if args.gpu_mode == deacon_core::gpu::GpuMode::All {
+                info!("Applying GPU mode: all - requesting GPU access for container");
+            } else if args.gpu_mode != deacon_core::gpu::GpuMode::None {
+                debug!("GPU mode: {:?}", args.gpu_mode);
+            }
+
+            // When `--auto-forward` is set, declared ports are routed to the detached
+            // forwarder and must NOT also be statically `-p` published, so Docker and
+            // the daemon never contend for the same host port (FR-006). Capture the
+            // declared specs first (for the forwarder), then publish via a config clone
+            // with the ports stripped — the unmodified `config` is still used for the
+            // result/report so the stdout contract is unchanged (FR-010).
+            let auto_forward_declared: Vec<String> = if args.auto_forward {
+                crate::commands::up::forward::declared_port_specs(&config, &[])
+            } else {
+                Vec::new()
+            };
+            // When replacing an existing container, reap its forwarder first so its
+            // host ports are released before the replacement's forwarder allocates
+            // (FR-014). No-op when no forwarder marker exists.
+            if args.remove_existing_container {
+                crate::commands::up::forward::reap_existing_forwarders(
+                    docker,
+                    identity,
+                    args.user_data_folder.as_deref(),
+                )
+                .await;
+            }
+
+            let stripped_config;
+            let config_for_create: &DevContainerConfig = if args.auto_forward {
+                let mut c = config.clone();
+                c.forward_ports = None;
+                c.app_port = None;
+                stripped_config = c;
+                &stripped_config
+            } else {
+                &config
+            };
+
+            // #322: stamp the merged `devcontainer.metadata` on the container so config
+            // that lives only in devcontainer.json (esp. `remoteEnv`) survives on the
+            // container and is recoverable by exec/read-configuration/set-up without the
+            // workspace — matching the reference CLI. Informational label; never feeds
+            // `devcontainerId` (see `ContainerIdentity::id_hash_labels`).
+            //
+            // `raw_config` is the configuration as authored: before variable substitution
+            // and before the image-metadata merge (#373). The former keeps `${…}` templates
+            // intact, as the reference records them; the latter keeps the base image's own
+            // entries from being duplicated into the config entry — they are already present
+            // as separate, earlier entries in the same array.
+            let create_identity_owned;
+            let create_identity: &ContainerIdentity = match config.image.as_deref() {
+                Some(image_ref) => {
+                    match super::merged_config::build_container_metadata_label(
+                        docker,
+                        image_ref,
+                        raw_config,
+                        resolved_features.as_deref().unwrap_or(&[]),
                     )
                     .await
-                    .with_context(|| "Failed to build feature-extended image")?
-                }
-                None => build_image_with_features(
-                    &config,
-                    identity,
-                    workspace_folder,
-                    config_path,
-                    Some(build_options),
-                    host_ca_set,
-                    &runtime.cli_docker(),
-                    feature_builder,
-                    lockfile_policy,
-                    None,
-                    args.control_manifest.as_ref(),
-                )
-                .await
-                .with_context(|| "Failed to build feature-extended image")?,
-            }
-        };
-
-        // Feature-contributed `containerEnv` merges in BELOW the configuration's own.
-        //
-        // `extend` was overwriting, so a variable declared in BOTH the devcontainer.json
-        // and a Feature took the FEATURE's value. Per the spec's merge logic the
-        // devcontainer.json is applied last and wins over Feature/image metadata, and the
-        // pinned reference does exactly that: for a configuration setting
-        // `containerEnv.CONF_LAYER` and a Feature setting the same key, oracle 0.87.0
-        // produces the configuration's value and deacon produced the Feature's (measured,
-        // 024 US5). Ordering AMONG features is unaffected — `combined_env` is already
-        // built in install order so a later Feature wins there.
-        for (key, value) in feature_build.combined_env {
-            config
-                .container_env
-                .get_or_insert_default()
-                .entry(key)
-                .or_insert(value);
-        }
-
-        config.image = Some(feature_build.image_tag.clone());
-        info!(
-            "Updated config to use feature-extended image: {}",
-            feature_build.image_tag
-        );
-
-        // Lockfile graduation (PR-4b): write the freshly-built lockfile to disk
-        // (or byte-compare it in `--frozen-lockfile` mode). Runs only when
-        // features were actually resolved; with no features there is nothing
-        // to lock.
-        handle_lockfile_post_build(args, config_path, &feature_build.lockfile).await?;
-
-        Some(feature_build.resolved_features)
-    } else {
-        None
-    };
-
-    // Spec parity (#70): merge the image's `devcontainer.metadata` LABEL into
-    // the user config as the lower-precedence layer so containerEnv /
-    // remoteUser / lifecycle entries baked into the image actually contribute
-    // to the final configuration. For plain `image:` configs without features
-    // the image may not be local yet; the helper pulls it first (#840), so the
-    // first `up` on a cold image store merges exactly what the second would.
-    if let Some(image_ref) = config.image.clone() {
-        config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await?;
-    }
-
-    // Merge security options from config and features
-    debug!("Merging security options from config and features");
-    let merged_security =
-        merge_security_options(&config, resolved_features.as_deref().unwrap_or(&[]));
-    debug!(
-        privileged = merged_security.privileged,
-        init = merged_security.init,
-        cap_add_count = merged_security.cap_add.len(),
-        security_opt_count = merged_security.security_opt.len(),
-        "Merged security options from config and features"
-    );
-    if !merged_security.cap_add.is_empty() {
-        debug!(
-            cap_add = ?merged_security.cap_add,
-            "Merged capabilities"
-        );
-    }
-    if !merged_security.security_opt.is_empty() {
-        debug!(
-            security_opt = ?merged_security.security_opt,
-            "Merged security options"
-        );
-    }
-
-    // Merge mounts from config and features
-    let feature_mount_count: usize = resolved_features
-        .as_deref()
-        .unwrap_or(&[])
-        .iter()
-        .map(|f| f.metadata.mounts.len())
-        .sum();
-    let config_mount_count = config.mounts().len();
-
-    debug!(
-        feature_mounts = feature_mount_count,
-        config_mounts = config_mount_count,
-        "Merging mounts from config and features"
-    );
-
-    // Per #122, feature mounts must run through the same substitution
-    // context the config uses so tokens like `${devcontainerId}` resolve
-    // before docker sees them. Build a context anchored to the user's
-    // workspace folder; `devcontainerId` is the spec-defined hash of the
-    // container's id-labels (matches read-configuration's path at
-    // `read_configuration.rs:1185`).
-    let mount_substitution_context = {
-        let mut ctx = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
-        let id_labels: Vec<(String, String)> = identity.id_hash_labels();
-        ctx.devcontainer_id = deacon_core::container::compute_dev_container_id(&id_labels);
-        ctx
-    };
-    let merged_mounts = merge_mounts(
-        config.mounts(),
-        resolved_features.as_deref().unwrap_or(&[]),
-        Some(&mount_substitution_context),
-    )
-    .with_context(|| "Failed to merge mounts from config and features")?;
-
-    info!(
-        feature_mounts = feature_mount_count,
-        config_mounts = config_mount_count,
-        merged_mount_count = merged_mounts.mounts.len(),
-        "Merged mounts from config and features"
-    );
-
-    if !merged_mounts.mounts.is_empty() {
-        debug!(
-            mounts = ?merged_mounts.mounts,
-            "Merged mount specifications"
-        );
-    }
-
-    // Build entrypoint chain from features and config
-    // DevContainerConfig does not currently have an entrypoint field; pass None for config entrypoint.
-    //
-    // Per #124, feature entrypoints may legally reference `${devcontainerId}`
-    // etc.; substitute before chaining so the Docker `--entrypoint` arg
-    // doesn't see literal `${...}`.
-    let features_owned: Vec<deacon_core::features::ResolvedFeature>;
-    let features_slice: &[deacon_core::features::ResolvedFeature] =
-        if let Some(features) = resolved_features.as_deref() {
-            let mut report = deacon_core::variable::SubstitutionReport::new();
-            features_owned = features
-                .iter()
-                .map(|f| {
-                    let mut new_f = f.clone();
-                    if let Some(ref ep) = f.metadata.entrypoint {
-                        new_f.metadata.entrypoint = Some(
-                            deacon_core::variable::VariableSubstitution::substitute_string(
-                                ep,
-                                &mount_substitution_context,
-                                &mut report,
-                            ),
-                        );
+                    {
+                        Some(json) => {
+                            create_identity_owned = identity.clone().with_metadata_label(json);
+                            &create_identity_owned
+                        }
+                        None => identity,
                     }
-                    new_f
-                })
-                .collect();
-            &features_owned
-        } else {
-            &[]
-        };
-    let entrypoint_chain = build_entrypoint_chain(features_slice, None);
-
-    // T044: Log entrypoint chain decision
-    match &entrypoint_chain {
-        deacon_core::features::EntrypointChain::None => {
-            debug!(
-                feature_count = features_slice.len(),
-                "No entrypoints found in features or config"
-            );
-        }
-        deacon_core::features::EntrypointChain::Single(path) => {
-            info!(
-                entrypoint = %path,
-                feature_count = features_slice.len(),
-                "Single entrypoint from features, no wrapper needed"
-            );
-        }
-        deacon_core::features::EntrypointChain::Chained {
-            wrapper_path,
-            entrypoints,
-        } => {
-            info!(
-                wrapper_path = %wrapper_path,
-                entrypoint_count = entrypoints.len(),
-                feature_count = features_slice.len(),
-                "Multiple entrypoints detected, wrapper script required"
-            );
-            for (i, ep) in entrypoints.iter().enumerate() {
-                debug!(index = i, entrypoint = %ep, "Chained entrypoint");
-            }
-        }
-    }
-
-    // For the Chained variant, generate the wrapper script and write it to a persistent
-    // location on the host, then add a bind mount so it is available inside the container.
-    // The script lives in the host user-data folder
-    // (`~/.deacon/entrypoints/<workspace_hash>/`) — keyed by the stable workspace hash so
-    // the bind-mounted path survives container restarts — rather than inside the project
-    // (`<workspace>/.devcontainer/.deacon/`), so `up` leaves no stray files in the repo (#280).
-    let mut merged_mounts = merged_mounts;
-    if let Some(ref worktree) = worktree_common_dir {
-        merged_mounts
-            .mounts
-            .push(worktree.additional_mount_string());
-    }
-    if let deacon_core::features::EntrypointChain::Chained {
-        ref wrapper_path,
-        ref entrypoints,
-    } = entrypoint_chain
-    {
-        let script_content = generate_wrapper_script(entrypoints);
-        debug!(
-            wrapper_path = %wrapper_path,
-            script_length = script_content.len(),
-            "Generated entrypoint wrapper script"
-        );
-
-        // Write wrapper script to a persistent location in the user-data folder so the
-        // bind-mounted path remains valid across container restarts.
-        let wrapper_dir = deacon_core::trust::user_data_root(args.user_data_folder.as_deref())
-            .context("Failed to resolve user-data folder for entrypoint wrapper")?
-            .join("entrypoints")
-            .join(&identity.workspace_hash);
-        tokio::fs::create_dir_all(&wrapper_dir)
-            .await
-            .context("Failed to create entrypoints directory for entrypoint wrapper")?;
-
-        let wrapper_host_path = wrapper_dir.join("entrypoint-wrapper.sh");
-        tokio::fs::write(&wrapper_host_path, script_content.as_bytes())
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to write entrypoint wrapper script to '{}'",
-                    wrapper_host_path.display()
-                )
-            })?;
-
-        // Make the script executable
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let perms = std::fs::Permissions::from_mode(0o755);
-            tokio::fs::set_permissions(&wrapper_host_path, perms)
-                .await
-                .with_context(|| {
-                    format!(
-                        "Failed to set executable permissions on wrapper script '{}'",
-                        wrapper_host_path.display()
-                    )
-                })?;
-        }
-
-        // Add a bind mount from the host file to the wrapper path inside the container
-        let host_path = wrapper_host_path.display().to_string();
-        let mount_spec = format!(
-            "type=bind,{},{},readonly",
-            deacon_core::mount::format_mount_field("source", &host_path),
-            deacon_core::mount::format_mount_field("target", wrapper_path)
-        );
-        debug!(
-            host_path = %host_path,
-            container_path = %wrapper_path,
-            "Adding bind mount for entrypoint wrapper script"
-        );
-        merged_mounts.mounts.push(mount_spec);
-    }
-
-    // Log GPU mode application
-    if args.gpu_mode == deacon_core::gpu::GpuMode::All {
-        info!("Applying GPU mode: all - requesting GPU access for container");
-    } else if args.gpu_mode != deacon_core::gpu::GpuMode::None {
-        debug!("GPU mode: {:?}", args.gpu_mode);
-    }
-
-    // When `--auto-forward` is set, declared ports are routed to the detached
-    // forwarder and must NOT also be statically `-p` published, so Docker and
-    // the daemon never contend for the same host port (FR-006). Capture the
-    // declared specs first (for the forwarder), then publish via a config clone
-    // with the ports stripped — the unmodified `config` is still used for the
-    // result/report so the stdout contract is unchanged (FR-010).
-    let auto_forward_declared: Vec<String> = if args.auto_forward {
-        crate::commands::up::forward::declared_port_specs(&config, &[])
-    } else {
-        Vec::new()
-    };
-    // When replacing an existing container, reap its forwarder first so its
-    // host ports are released before the replacement's forwarder allocates
-    // (FR-014). No-op when no forwarder marker exists.
-    if args.remove_existing_container {
-        crate::commands::up::forward::reap_existing_forwarders(
-            docker,
-            identity,
-            args.user_data_folder.as_deref(),
-        )
-        .await;
-    }
-
-    let stripped_config;
-    let config_for_create: &DevContainerConfig = if args.auto_forward {
-        let mut c = config.clone();
-        c.forward_ports = None;
-        c.app_port = None;
-        stripped_config = c;
-        &stripped_config
-    } else {
-        &config
-    };
-
-    // #322: stamp the merged `devcontainer.metadata` on the container so config
-    // that lives only in devcontainer.json (esp. `remoteEnv`) survives on the
-    // container and is recoverable by exec/read-configuration/set-up without the
-    // workspace — matching the reference CLI. Informational label; never feeds
-    // `devcontainerId` (see `ContainerIdentity::id_hash_labels`).
-    //
-    // `raw_config` is the configuration as authored: before variable substitution
-    // and before the image-metadata merge (#373). The former keeps `${…}` templates
-    // intact, as the reference records them; the latter keeps the base image's own
-    // entries from being duplicated into the config entry — they are already present
-    // as separate, earlier entries in the same array.
-    let create_identity_owned;
-    let create_identity: &ContainerIdentity = match config.image.as_deref() {
-        Some(image_ref) => {
-            match super::merged_config::build_container_metadata_label(
-                docker,
-                image_ref,
-                raw_config,
-                resolved_features.as_deref().unwrap_or(&[]),
-            )
-            .await
-            {
-                Some(json) => {
-                    create_identity_owned = identity.clone().with_metadata_label(json);
-                    &create_identity_owned
                 }
                 None => identity,
+            };
+
+            // Create container using DockerLifecycle trait.
+            //
+            // We pass `workspace_mount_source` (#67), not the raw workspace folder,
+            // so the default workspace bind mount inside
+            // `Docker::create_container` sources from the git root when
+            // `--mount-workspace-git-root=true`. Container identity has already
+            // been computed from the user's workspace folder above, so this only
+            // affects the bind mount and not workspace+config hashing.
+            let container_result = docker
+                .up(
+                    create_identity,
+                    config_for_create,
+                    &workspace_mount_source,
+                    args.remove_existing_container,
+                    args.gpu_mode,
+                    &merged_security,
+                    &merged_mounts,
+                    &entrypoint_chain,
+                )
+                .await;
+
+            let container_duration = container_start_time.elapsed();
+            let container_success = container_result.is_ok();
+            let container_id = container_result
+                .as_ref()
+                .ok()
+                .map(|r| r.container_id.clone());
+
+            // Emit container create end event
+            emit_progress_event(deacon_core::progress::ProgressEvent::ContainerCreateEnd {
+                id: deacon_core::progress::ProgressTracker::next_event_id(),
+                timestamp: deacon_core::progress::ProgressTracker::current_timestamp(),
+                name: identity
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| "unnamed".to_string()),
+                duration_ms: container_duration.as_millis() as u64,
+                success: container_success,
+                container_id,
+            })?;
+
+            // Record metrics
+            if let Ok(tracker_guard) = args.progress_tracker.lock() {
+                if let Some(tracker) = tracker_guard.as_ref() {
+                    tracker.record_duration("container.create", container_duration);
+                }
             }
+
+            let container_result = container_result?;
+            *container_in_hand = Some(container_result.container_id.clone());
+            (
+                container_result,
+                config,
+                resolved_features,
+                auto_forward_declared,
+            )
         }
-        None => identity,
     };
-
-    // Create container using DockerLifecycle trait.
-    //
-    // We pass `workspace_mount_source` (#67), not the raw workspace folder,
-    // so the default workspace bind mount inside
-    // `Docker::create_container` sources from the git root when
-    // `--mount-workspace-git-root=true`. Container identity has already
-    // been computed from the user's workspace folder above, so this only
-    // affects the bind mount and not workspace+config hashing.
-    let container_result = docker
-        .up(
-            create_identity,
-            config_for_create,
-            &workspace_mount_source,
-            args.remove_existing_container,
-            args.gpu_mode,
-            &merged_security,
-            &merged_mounts,
-            &entrypoint_chain,
-        )
-        .await;
-
-    let container_duration = container_start_time.elapsed();
-    let container_success = container_result.is_ok();
-    let container_id = container_result
-        .as_ref()
-        .ok()
-        .map(|r| r.container_id.clone());
-
-    // Emit container create end event
-    emit_progress_event(deacon_core::progress::ProgressEvent::ContainerCreateEnd {
-        id: deacon_core::progress::ProgressTracker::next_event_id(),
-        timestamp: deacon_core::progress::ProgressTracker::current_timestamp(),
-        name: identity
-            .name
-            .clone()
-            .unwrap_or_else(|| "unnamed".to_string()),
-        duration_ms: container_duration.as_millis() as u64,
-        success: container_success,
-        container_id,
-    })?;
-
-    // Record metrics
-    if let Ok(tracker_guard) = args.progress_tracker.lock() {
-        if let Some(tracker) = tracker_guard.as_ref() {
-            tracker.record_duration("container.create", container_duration);
-        }
-    }
-
-    let container_result = container_result?;
-    *container_in_hand = Some(container_result.container_id.clone());
 
     if args.expect_existing_container && !container_result.reused {
         return Err(DeaconError::Docker(DockerError::ContainerNotFound {
@@ -806,12 +881,11 @@ pub(crate) async fn execute_container_up(
     );
 
     // #371: whatever container this `up` settled on is now the workspace's live
-    // generation, so every OTHER container this workspace still has running was
-    // provisioned from a configuration that no longer applies — deacon's identity
-    // includes a configHash, so an edited document is a new identity and never
-    // reattaches. Stop them, or a developer editing `devcontainer.json` a few
-    // times accumulates one live container per edit, each holding ports and
-    // memory.
+    // generation, so every OTHER container of this document that is still running was
+    // provisioned before it. Since #882 an edited document reattaches rather than
+    // creating a generation, so this mostly sweeps up generations an older deacon
+    // created; it still matters after `--remove-existing-container` and for a
+    // container created without the id labels.
     //
     // Deliberately NOT gated on `!container_result.reused`. Editing a document
     // and editing it back reuses the first generation rather than creating a
@@ -929,10 +1003,20 @@ pub(crate) async fn execute_container_up(
     // that produces a different resolved config) reruns lifecycle from
     // scratch. Markers without a recorded config_hash predate this
     // change and remain compatible with any current hash.
+    //
+    // Not on a reattach (#882): the container being started has already run its
+    // create phases, whatever configuration it was created from, and the reference
+    // does not run them again — its markers live in the container itself. Filtering
+    // here would re-run `onCreate`/`postCreate` on the existing container after an edit.
+    let marker_config_hash = if container_result.reused {
+        None
+    } else {
+        Some(identity.config_hash.as_str())
+    };
     let prior_markers = deacon_core::state::read_all_markers_for_config(
         workspace_folder,
         args.prebuild,
-        Some(&identity.config_hash),
+        marker_config_hash,
         args.user_data_folder.as_deref(),
     )
     .await
@@ -1129,4 +1213,228 @@ pub(crate) async fn handle_container_shutdown(
     }
 
     Ok(())
+}
+
+/// The workspace's existing container for `up`, if it has one (#882).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExistingContainer {
+    id: String,
+    /// The `devcontainer.configHash` it was created with, when it carries one.
+    config_hash: Option<String>,
+}
+
+/// Find the container this `up` should start instead of creating one: the one whose id
+/// labels (`devcontainer.local_folder` + `devcontainer.config_file`) name this workspace
+/// and document, running or stopped. See [`pick_existing_container`] for the choice.
+async fn find_existing_container(
+    docker: &ContainerRuntimeImpl,
+    identity: &ContainerIdentity,
+) -> Result<Option<ExistingContainer>> {
+    let found = deacon_core::container::find_by_id_labels(
+        docker,
+        identity,
+        deacon_core::container::IdLabelStates::AnyButRemoving,
+    )
+    .await?
+    .unwrap_or_default();
+    Ok(pick_existing_container(found, &identity.config_hash))
+}
+
+/// `--remove-existing-container`: remove every container the id labels name, whatever
+/// configuration created it, so the one this `up` creates replaces it (#882). The
+/// reference removes the container its id-label lookup found; deacon's own
+/// `configHash`-pinned removal in [`DockerLifecycle::up`] still runs after this and
+/// catches a container created without the id labels.
+async fn remove_existing_containers(
+    docker: &ContainerRuntimeImpl,
+    identity: &ContainerIdentity,
+) -> Result<()> {
+    use deacon_core::container::ContainerOps;
+    let found = deacon_core::container::find_by_id_labels(
+        docker,
+        identity,
+        deacon_core::container::IdLabelStates::AnyButRemoving,
+    )
+    .await?
+    .unwrap_or_default();
+    for existing in found {
+        // A Compose primary takes its project with it: its `depends_on` sidecars carry
+        // none of deacon's labels, so once the primary is gone nothing else could find
+        // them and they would stay running, holding the project network (#551). They are
+        // stopped, not removed — only what the user named is removed (ruling 2026-08-07).
+        let project = docker
+            .inspect_container(&existing.id)
+            .await?
+            .and_then(|info| {
+                info.labels
+                    .get(deacon_core::container::LABEL_COMPOSE_PROJECT)
+                    .cloned()
+            })
+            .filter(|project| !project.is_empty());
+        info!(container_id = %existing.id, "Removing existing container");
+        docker.remove_container(&existing.id).await?;
+        if let Some(project) = project {
+            let selector = format!(
+                "{}={}",
+                deacon_core::container::LABEL_COMPOSE_PROJECT,
+                project
+            );
+            for member in docker.list_containers(Some(&selector)).await? {
+                if member.state == "running" {
+                    info!(
+                        container_id = %member.id,
+                        compose_project = %project,
+                        "Stopping the rest of the removed container's Compose project"
+                    );
+                    docker.stop_container(&member.id, None).await?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Choose among the containers the id labels name, which arrive newest first.
+///
+/// The reference takes the first one the daemon lists. An older deacon could leave
+/// several (it created a new container per configuration edit and stopped the previous
+/// one), so the choice is narrowed first: a running one before a stopped one, and among
+/// those one created from the current configuration before an older one. Within that,
+/// the newest, as the reference does.
+fn pick_existing_container(
+    found: Vec<deacon_core::container::IdLabelMatch>,
+    current_config_hash: &str,
+) -> Option<ExistingContainer> {
+    let rank = |m: &deacon_core::container::IdLabelMatch| {
+        (
+            m.running,
+            m.config_hash.as_deref() == Some(current_config_hash),
+        )
+    };
+    // `max_by_key` keeps the LAST maximum; reverse so ties go to the newest.
+    let chosen = found.into_iter().rev().max_by_key(|m| rank(m))?;
+    Some(ExistingContainer {
+        id: chosen.id,
+        config_hash: chosen.config_hash,
+    })
+}
+
+/// Start the existing container and resolve the configuration against it, without
+/// building anything (#882). The reference's reattach: `startExistingContainer`, then
+/// the configuration merged with the container's own `devcontainer.metadata` label —
+/// the record of what the container was actually built with.
+async fn reattach_existing_container(
+    docker: &ContainerRuntimeImpl,
+    existing: &ExistingContainer,
+    config: DevContainerConfig,
+    identity: &ContainerIdentity,
+    workspace_folder: &Path,
+) -> Result<(deacon_core::container::ContainerResult, DevContainerConfig)> {
+    info!(
+        container_id = %existing.id,
+        "Found the workspace's existing container; starting it without building"
+    );
+    if existing.config_hash.as_deref() != Some(identity.config_hash.as_str()) {
+        warn!(
+            container_id = %existing.id,
+            "The existing container was created from an earlier version of this \
+             configuration; run `deacon up --remove-existing-container` to rebuild it \
+             with the changes"
+        );
+    }
+    let container_result =
+        deacon_core::docker::start_existing_container(docker, &existing.id).await?;
+    let info = docker
+        .inspect_container(&existing.id)
+        .await?
+        .ok_or_else(|| {
+            DeaconError::Docker(DockerError::ContainerNotFound {
+                id: existing.id.clone(),
+            })
+        })?;
+    let substitution_context = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
+    let resolved = crate::commands::shared::container_metadata::resolve_config_against_container(
+        &info,
+        config,
+        &substitution_context,
+    );
+    Ok((container_result, resolved.config))
+}
+
+#[cfg(test)]
+mod existing_container_tests {
+    use super::{ExistingContainer, pick_existing_container};
+    use deacon_core::container::IdLabelMatch;
+
+    fn m(id: &str, hash: Option<&str>, running: bool) -> IdLabelMatch {
+        IdLabelMatch {
+            id: id.to_string(),
+            config_hash: hash.map(str::to_string),
+            running,
+            compose_project: None,
+            compose_service: None,
+        }
+    }
+
+    fn picked(found: Vec<IdLabelMatch>) -> Option<String> {
+        pick_existing_container(found, "current0").map(|c| c.id)
+    }
+
+    /// Nothing carries the id labels: `up` creates a container.
+    #[test]
+    fn none_found_picks_nothing() {
+        assert_eq!(picked(vec![]), None);
+    }
+
+    /// #882's case: the one container was created before the document was edited. It is
+    /// THE container — started again, not replaced — and its old hash travels with it so
+    /// `up` can say the configuration changed.
+    #[test]
+    fn a_container_from_an_earlier_configuration_is_reattached() {
+        assert_eq!(
+            pick_existing_container(vec![m("old", Some("earlier0"), false)], "current0"),
+            Some(ExistingContainer {
+                id: "old".to_string(),
+                config_hash: Some("earlier0".to_string()),
+            })
+        );
+    }
+
+    /// Generations an older deacon left behind: the running one wins over a newer
+    /// stopped one.
+    #[test]
+    fn a_running_container_wins_over_a_newer_stopped_one() {
+        assert_eq!(
+            picked(vec![
+                m("newer-stopped", Some("current0"), false),
+                m("older-running", Some("earlier0"), true),
+            ]),
+            Some("older-running".to_string())
+        );
+    }
+
+    /// Among stopped generations, the one built from the current configuration wins —
+    /// editing a document and editing it back returns to the original container.
+    #[test]
+    fn among_stopped_ones_the_current_configuration_wins() {
+        assert_eq!(
+            picked(vec![
+                m("newest", Some("earlier0"), false),
+                m("matching", Some("current0"), false),
+            ]),
+            Some("matching".to_string())
+        );
+    }
+
+    /// Otherwise the newest, which is what the reference's first-listed choice is.
+    #[test]
+    fn ties_go_to_the_newest() {
+        assert_eq!(
+            picked(vec![
+                m("newest", Some("a0000000"), false),
+                m("older", Some("b0000000"), false),
+            ]),
+            Some("newest".to_string())
+        );
+    }
 }

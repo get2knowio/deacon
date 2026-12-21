@@ -526,6 +526,25 @@ pub fn tokens_for_channel(channel: &str, workspace: &Path, image_tag: Option<&st
     m
 }
 
+/// `registry_host_token`: rewrite a case-local registry's host (`localhost:<port>`, #882) to
+/// `<REGISTRY>` in every channel, in both spellings a CLI could echo it in (`localhost` and
+/// the `127.0.0.1` it resolves to).
+///
+/// Rewrite, never delete: a Feature id such as `localhost:41234/feat/marker:1` survives as
+/// `<REGISTRY>/feat/marker:1`, so a difference in WHICH Feature or tag a side reports is
+/// still a difference. Both sides of a differential share one registry and therefore one
+/// port, so this changes nothing side-to-side; it makes evidence stable run-to-run, where
+/// the ephemeral port would otherwise make every capture unique.
+pub fn register_registry_host(tokens: &mut TokenMap, host: &str) {
+    tokens.insert(host, crate::local_registry::REGISTRY_NORMALIZED);
+    if let Some(port) = host.strip_prefix("localhost:") {
+        tokens.insert(
+            format!("127.0.0.1:{port}"),
+            crate::local_registry::REGISTRY_NORMALIZED,
+        );
+    }
+}
+
 /// Apply the named rules the contract lists for `channel` (observer-channel.md). An
 /// unknown channel is identity (never blanket-removed).
 fn apply_channel_rules(channel: &str, value: &Value, tokens: &TokenMap, side: Side) -> Value {

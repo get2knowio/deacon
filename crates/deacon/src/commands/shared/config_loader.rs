@@ -57,6 +57,48 @@ pub struct ConfigLoadResult {
     pub workspace_folder: PathBuf,
     #[allow(dead_code)]
     pub config_path: PathBuf,
+    /// The document that IDENTIFIES the dev container: what `up` stamps as
+    /// `devcontainer.config_file`, what `${devcontainerId}` is computed from, and what
+    /// `up`/`exec`/`down` look an existing container up by. The same as `config_path`
+    /// except under `--override-config`, which REPLACES the configuration but not the
+    /// identity: the reference keeps the workspace's own document (`--config`, else the
+    /// discovered one, else the default location) as the id label, so overriding the
+    /// configuration reattaches to the workspace's container instead of creating a
+    /// second one (#882). See [`identity_config_path`].
+    pub identity_config_path: PathBuf,
+}
+
+/// The document that identifies the dev container (see
+/// [`ConfigLoadResult::identity_config_path`]).
+///
+/// Without `--override-config` it is the configuration's own path. With it, it is the
+/// reference CLI's choice (`spec-node/devContainers.ts`, the `configFile` it hands
+/// `findContainerAndIdLabels`): `--config` when given, else
+/// `.devcontainer/devcontainer.json`, else `.devcontainer.json` under the workspace, and
+/// when neither exists, `.devcontainer/devcontainer.json` anyway.
+async fn identity_config_path(
+    workspace_folder: &Path,
+    config_arg: Option<&Path>,
+    override_given: bool,
+    config_path: &Path,
+) -> PathBuf {
+    if !override_given {
+        return config_path.to_path_buf();
+    }
+    if let Some(path) = config_arg {
+        return path.to_path_buf();
+    }
+    let nested = workspace_folder
+        .join(".devcontainer")
+        .join("devcontainer.json");
+    if tokio::fs::try_exists(&nested).await.unwrap_or(false) {
+        return nested;
+    }
+    let root = workspace_folder.join(".devcontainer.json");
+    if tokio::fs::try_exists(&root).await.unwrap_or(false) {
+        return root;
+    }
+    nested
 }
 
 /// Resolve and load configuration using shared discovery rules.
@@ -125,6 +167,34 @@ pub async fn load_config(args: ConfigLoadArgs<'_>) -> Result<ConfigLoadResult> {
         Some(SecretsCollection::load_from_files(args.secrets_files)?)
     };
 
+    let identity_config_path = identity_config_path(
+        &workspace_folder,
+        args.config_path,
+        args.override_config_path.is_some(),
+        &config_path,
+    )
+    .await;
+    // `${devcontainerId}` is computed over the id labels, so it follows the identity
+    // document too. Only the default pair is built here: `--id-label` replaces it
+    // outright, and the loader already uses `config_path` when the two agree.
+    let default_id_labels;
+    let id_labels: &[(String, String)] =
+        if args.id_labels.is_empty() && identity_config_path != config_path {
+            default_id_labels = vec![
+                (
+                    deacon_core::container::LABEL_LOCAL_FOLDER.to_string(),
+                    deacon_core::label_path::for_path(&workspace_folder),
+                ),
+                (
+                    deacon_core::container::LABEL_CONFIG_FILE.to_string(),
+                    deacon_core::label_path::for_path(&identity_config_path),
+                ),
+            ];
+            &default_id_labels
+        } else {
+            args.id_labels
+        };
+
     let merge_refs: Vec<&Path> = merge_paths.iter().map(|p| p.as_path()).collect();
     let (raw_config, config, substitution_report) =
         ConfigLoader::load_with_overrides_raw_and_substituted(
@@ -133,7 +203,7 @@ pub async fn load_config(args: ConfigLoadArgs<'_>) -> Result<ConfigLoadResult> {
             secrets.as_ref(),
             &workspace_folder,
             args.resolve_devcontainer_id,
-            args.id_labels,
+            id_labels,
         )
         .await?;
 
@@ -143,6 +213,7 @@ pub async fn load_config(args: ConfigLoadArgs<'_>) -> Result<ConfigLoadResult> {
         substitution_report,
         workspace_folder,
         config_path,
+        identity_config_path,
     })
 }
 
