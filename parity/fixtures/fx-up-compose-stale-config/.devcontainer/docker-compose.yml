@@ -1,0 +1,14 @@
+# Compose project for the changed-configuration re-entry cases (#883).
+#
+# A sidecar, so a second project — or a duplicated dev service — is visible, and a
+# bind-mounted workspace, so `postCreateCommand` can record on the HOST how many times
+# the dev service was created.
+services:
+  app:
+    image: alpine:3.19
+    volumes:
+      - ..:/workspace
+    command: sleep infinity
+  db:
+    image: alpine:3.19
+    command: sleep infinity

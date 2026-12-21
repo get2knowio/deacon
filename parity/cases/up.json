@@ -2387,6 +2387,174 @@
       "notes": "The Feature-bearing sibling of `case-up-stale-config-reentry-differential`, and the case #882 was filed from: a configuration that declares a Feature has CHANGED since its container was created. Both CLIs find the container by its id labels and reattach without building — so the registry, stopped before the second `up`, is never needed. Before #882 deacon both recreated the container (its identity included a configHash) and built before looking (so a stopped registry failed the `up` outright). `generations.txt` reads `first` because no second container was created."
     },
     {
+      "id": "case-up-compose-stale-config-reentry",
+      "behaviors": [
+        "bhv-up-changed-config-reattaches"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "localRegistry": {
+        "features": {
+          "feat/marker": "fx-up-compose-stale-config/features/marker"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-up-first",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-stale-config"
+          ]
+        },
+        {
+          "id": "op-up-changed",
+          "subcommand": "up",
+          "stopRegistryBefore": true,
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/changed.json"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/changed.json",
+            "sh",
+            "-c",
+            "cat /marker.txt; echo \"generation=$CONF_GENERATION\""
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-changed",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-temporal",
+          "operation": "op-up-changed",
+          "assertion": {
+            "jsonSubset": {
+              "running": true,
+              "status": "running",
+              "workspaceContainers": {
+                "total": 1,
+                "running": 1
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up-changed",
+          "assertion": {
+            "jsonSubset": {
+              "generations.txt": "first\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "marked\ngeneration=first"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "generations.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The Compose sibling of `case-up-stale-config-reentry` (#883). The second `up` runs against a CHANGED configuration — a different `containerEnv` generation, supplied with `--override-config` for the reason that case gives. It REATTACHES to the project the first `up` created, as the reference does: the project is found by the id labels on its primary service container, and its own `com.docker.compose.project` is adopted, so the configHash in deacon's derived name does not matter. Before #883 that derived name changed with the document, so the second `up` brought up a whole second project and stopped the first (#371).\n\nFour observations, one claim each. The exit code, with the case-local registry STOPPED before the second `up`: anything that resolved, fetched or built the Feature again would fail. `workspaceContainers: { total: 1, running: 1 }`: one dev service container, live — no second project. `generations.txt`, appended on the host by `postCreateCommand`: no second creation. And `exec`, run with the changed document, reaches the SAME container (`generation=first`) with the Feature installed (`marked`): `exec` resolves the adopted project too, rather than the derived name, which names nothing."
+    },
+    {
+      "id": "case-up-compose-stale-config-reentry-differential",
+      "behaviors": [
+        "bhv-up-changed-config-reattaches"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "localRegistry": {
+        "features": {
+          "feat/marker": "fx-up-compose-stale-config/features/marker"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-up-first",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-stale-config"
+          ]
+        },
+        {
+          "id": "op-up-changed",
+          "subcommand": "up",
+          "stopRegistryBefore": true,
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/changed.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-changed",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up-changed",
+          "assertion": {
+            "jsonSubset": {
+              "generations.txt": "first\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "generations.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The differential half of `case-up-compose-stale-config-reentry` (#883): both CLIs reattach to the Compose project the first `up` created, so with the registry stopped the changed `up` still succeeds and `generations.txt` reads `first` on both sides. The reference never had a configuration hash in its project name (`<folder>_devcontainer`); deacon still derives one for a NEW project, but finds an existing one by its id labels first. Observed only through the exit code and the host-side file, so it does not depend on the two sides' project names, which differ by design (`bhv-compose-project-name-robust`)."
+    },
+    {
       "id": "case-up-sibling-config-both-running",
       "behaviors": [
         "bhv-up-supersede-stop"

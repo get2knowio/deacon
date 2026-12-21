@@ -1,0 +1,11 @@
+{
+	"name": "ConformanceUpComposeStaleConfigAfter",
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "app",
+	"workspaceFolder": "/workspace",
+	"features": {
+		"${REGISTRY}/feat/marker:1": {}
+	},
+	"containerEnv": { "CONF_GENERATION": "second" },
+	"postCreateCommand": "echo second >> /workspace/generations.txt"
+}

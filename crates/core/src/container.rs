@@ -42,6 +42,8 @@ pub const LABEL_DEVCONTAINER_METADATA: &str = "devcontainer.metadata";
 /// `devcontainer.*` labels — so it is the only durable handle on a *whole*
 /// compose project (see [`stop_superseded_containers`]).
 pub const LABEL_COMPOSE_PROJECT: &str = "com.docker.compose.project";
+/// Compose's own label naming the service a container was created for.
+pub const LABEL_COMPOSE_SERVICE: &str = "com.docker.compose.service";
 
 /// Source identifier for containers created by deacon
 pub const DEACON_SOURCE: &str = "deacon";
@@ -1893,6 +1895,11 @@ pub struct IdLabelMatch {
     pub config_hash: Option<String>,
     /// Whether the daemon listed it as running.
     pub running: bool,
+    /// Its `com.docker.compose.project` label: the Compose project it belongs to, when
+    /// Compose created it (#883).
+    pub compose_project: Option<String>,
+    /// Its `com.docker.compose.service` label, when Compose created it (#883).
+    pub compose_service: Option<String>,
 }
 
 /// The RUNNING containers this identity's id labels name: `devcontainer.local_folder` and
@@ -1917,6 +1924,76 @@ pub struct IdLabelMatch {
 ///
 /// `Ok(None)` when the identity lacks either label: there is nothing to look up by, and
 /// the caller falls back to its own selector rather than guessing.
+/// The Compose project a workspace's dev container already belongs to (#883).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeProjectMatch {
+    /// The project name, read from the primary service container's
+    /// `com.docker.compose.project` label.
+    pub project: String,
+    /// The primary service container's id.
+    pub container_id: String,
+    /// Whether that container is running.
+    pub running: bool,
+    /// Its `devcontainer.configHash` label, when it carries one.
+    pub config_hash: Option<String>,
+}
+
+/// Find the Compose project this identity's dev container already belongs to, by the
+/// id labels its primary service container carries (#883).
+///
+/// The reference CLI finds an existing Compose dev container without any configuration
+/// hash. deacon's derived project name embeds one (`deacon_<stem>_<wsHash>_<cfgHash>`),
+/// so after an edit the derived name no longer names the project the workspace already
+/// has. Reading the project name back off the container instead means an edit reattaches
+/// and nothing is renamed, and a project created by an older naming scheme is still
+/// found. Only containers created for `service` count: deacon stamps the same id labels
+/// on every `runServices` entry, and those must not be mistaken for the primary.
+///
+/// Containers in any state but `removing` count, as for `up`'s single-container lookup;
+/// among several, a running one wins, then one created from the current configuration,
+/// then the newest.
+pub async fn find_compose_project_by_id_labels<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    service: &str,
+) -> Result<Option<ComposeProjectMatch>>
+where
+    D: crate::docker::Docker + ?Sized,
+{
+    let Some(found) = find_by_id_labels(docker, identity, IdLabelStates::AnyButRemoving).await?
+    else {
+        return Ok(None);
+    };
+    Ok(pick_compose_project(found, service, &identity.config_hash))
+}
+
+/// The selection rule of [`find_compose_project_by_id_labels`], separated for testing.
+pub fn pick_compose_project(
+    found: Vec<IdLabelMatch>,
+    service: &str,
+    current_config_hash: &str,
+) -> Option<ComposeProjectMatch> {
+    found
+        .into_iter()
+        .filter(|m| m.compose_service.as_deref() == Some(service))
+        .filter(|m| m.compose_project.is_some())
+        .rev()
+        .max_by_key(|m| {
+            (
+                m.running,
+                m.config_hash.as_deref() == Some(current_config_hash),
+            )
+        })
+        .and_then(|m| {
+            Some(ComposeProjectMatch {
+                project: m.compose_project?,
+                container_id: m.id,
+                running: m.running,
+                config_hash: m.config_hash,
+            })
+        })
+}
+
 #[instrument(skip(docker))]
 pub async fn find_running_by_id_labels<D>(
     docker: &D,
@@ -1983,6 +2060,8 @@ where
             running: candidate.state == "running",
             id: candidate.id,
             config_hash: inspected.labels.get(LABEL_CONFIG_HASH).cloned(),
+            compose_project: inspected.labels.get(LABEL_COMPOSE_PROJECT).cloned(),
+            compose_service: inspected.labels.get(LABEL_COMPOSE_SERVICE).cloned(),
         });
     }
     debug!(
@@ -2308,6 +2387,73 @@ mod supersede_tests {
         format!("{LABEL_LOCAL_FOLDER}={WS}")
     }
 
+    fn compose_match(
+        id: &str,
+        project: Option<&str>,
+        service: Option<&str>,
+        hash: &str,
+        running: bool,
+    ) -> IdLabelMatch {
+        IdLabelMatch {
+            id: id.to_string(),
+            config_hash: Some(hash.to_string()),
+            running,
+            compose_project: project.map(str::to_string),
+            compose_service: service.map(str::to_string),
+        }
+    }
+
+    /// #883: the project is read off the PRIMARY service's container. A `runServices`
+    /// sidecar carries the same id labels and must not decide it, a container Compose did
+    /// not create has no project to adopt, and among the primaries a running one wins,
+    /// then the current configuration's, then the newest (listed first).
+    #[test]
+    fn compose_project_lookup_reads_the_primary_service() {
+        let picked = |found: Vec<IdLabelMatch>| {
+            pick_compose_project(found, "app", "cur").map(|m| (m.project, m.container_id))
+        };
+        // A sidecar alone is not the dev container.
+        assert_eq!(
+            picked(vec![compose_match(
+                "db",
+                Some("p1"),
+                Some("db"),
+                "cur",
+                true
+            )]),
+            None
+        );
+        // No Compose label: nothing to adopt.
+        assert_eq!(
+            picked(vec![compose_match("x", None, Some("app"), "cur", true)]),
+            None
+        );
+        // An edited configuration still finds the project, under its old name.
+        assert_eq!(
+            picked(vec![
+                compose_match("db", Some("new"), Some("db"), "cur", true),
+                compose_match("a", Some("old"), Some("app"), "stale", false),
+            ]),
+            Some(("old".to_string(), "a".to_string()))
+        );
+        // Running beats current configuration.
+        assert_eq!(
+            picked(vec![
+                compose_match("a1", Some("p1"), Some("app"), "cur", false),
+                compose_match("a2", Some("p2"), Some("app"), "stale", true),
+            ]),
+            Some(("p2".to_string(), "a2".to_string()))
+        );
+        // Ties go to the newest, which the daemon lists first.
+        assert_eq!(
+            picked(vec![
+                compose_match("newest", Some("p1"), Some("app"), "cur", false),
+                compose_match("older", Some("p2"), Some("app"), "cur", false),
+            ]),
+            Some(("p1".to_string(), "newest".to_string()))
+        );
+    }
+
     /// #882: `up` asks for every container the document names, stopped ones included, so
     /// it starts the existing container again instead of creating a new one — but never
     /// one the daemon is already removing, which is the reference's only exclusion.
@@ -2346,11 +2492,15 @@ mod supersede_tests {
                     id: "stopped".to_string(),
                     config_hash: Some("cfgold00".to_string()),
                     running: false,
+                    compose_project: None,
+                    compose_service: None,
                 },
                 IdLabelMatch {
                     id: "live".to_string(),
                     config_hash: Some("cfgnew00".to_string()),
                     running: true,
+                    compose_project: None,
+                    compose_service: None,
                 },
             ]
         );
@@ -2400,11 +2550,15 @@ mod supersede_tests {
                     id: "edited-since".to_string(),
                     config_hash: Some("cfgold00".to_string()),
                     running: true,
+                    compose_project: None,
+                    compose_service: None,
                 },
                 IdLabelMatch {
                     id: "reference-made".to_string(),
                     config_hash: None,
                     running: true,
+                    compose_project: None,
+                    compose_service: None,
                 },
             ]
         );

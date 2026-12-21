@@ -1,0 +1,11 @@
+{
+	"name": "ConformanceUpComposeStaleConfigBefore",
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "app",
+	"workspaceFolder": "/workspace",
+	"features": {
+		"${REGISTRY}/feat/marker:1": {}
+	},
+	"containerEnv": { "CONF_GENERATION": "first" },
+	"postCreateCommand": "echo first >> /workspace/generations.txt"
+}

@@ -1371,6 +1371,8 @@ mod existing_container_tests {
             id: id.to_string(),
             config_hash: hash.map(str::to_string),
             running,
+            compose_project: None,
+            compose_service: None,
         }
     }
 

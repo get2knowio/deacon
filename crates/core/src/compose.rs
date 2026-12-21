@@ -537,6 +537,13 @@ impl ComposeCommand {
         self.execute(&["stop"]).await
     }
 
+    /// Start the project's existing containers without creating or recreating any
+    /// (`docker compose start`).
+    #[instrument(skip(self))]
+    pub async fn start(&self) -> Result<String> {
+        self.execute(&["start"]).await
+    }
+
     /// Stop and remove containers with additional flags
     #[instrument(skip(self))]
     pub async fn down_with_flags(&self, flags: &[&str]) -> Result<String> {
@@ -1603,6 +1610,20 @@ impl ComposeManager {
             .await?;
 
         debug!("Compose project {} started successfully", project.name);
+        Ok(())
+    }
+
+    /// Start an existing compose project's containers again, creating and recreating
+    /// nothing (#883).
+    ///
+    /// This is how `up` reattaches to a stopped project. The reference runs
+    /// `up -d --no-recreate` here; `start` is the same promise without re-rendering the
+    /// project, so nothing about the edited configuration — a new image, new
+    /// environment — can reach the containers the workspace already has.
+    #[instrument(skip(self))]
+    pub async fn start_existing_project(&self, project: &ComposeProject) -> Result<()> {
+        self.get_command(project).start().await?;
+        debug!("Compose project {} started again", project.name);
         Ok(())
     }
 
