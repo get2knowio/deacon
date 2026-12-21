@@ -12,6 +12,7 @@ use deacon_core::trust::{
 use std::path::PathBuf;
 
 use crate::cli::{OutputFormat, TrustCommands};
+use crate::commands::shared::stdout_document::write_stdout_document;
 
 /// Inputs the trust subcommands need from the global CLI.
 pub struct TrustRunArgs {
@@ -49,7 +50,7 @@ async fn list(user_data_folder: Option<&std::path::Path>, output: OutputFormat) 
     match output {
         OutputFormat::Json => {
             let json = serde_json::to_string(&store).context("Failed to serialize trust store")?;
-            println!("{json}");
+            write_stdout_document(&json).context("Failed to write trust list")?;
         }
         OutputFormat::Text => {
             // Operator-facing stdout (not a diagnostic log). Write via
@@ -81,14 +82,13 @@ async fn revoke(
                         "revoked": true,
                         "path": canon,
                     });
-                    println!(
-                        "{}",
-                        serde_json::to_string(&body)
-                            .context("Failed to serialize revoke result")?
-                    );
+                    let json = serde_json::to_string(&body)
+                        .context("Failed to serialize revoke result")?;
+                    write_stdout_document(&json).context("Failed to write revoke result")?;
                 }
                 OutputFormat::Text => {
-                    println!("revoked\t{}", canon.display());
+                    write_stdout_document(&format!("revoked\t{}", canon.display()))
+                        .context("Failed to write revoke result")?;
                 }
             }
             Ok(())
@@ -155,14 +155,13 @@ async fn check(
                 "path": canon,
                 "reason": reason,
             });
-            println!(
-                "{}",
-                serde_json::to_string(&body).context("Failed to serialize trust check")?
-            );
+            let json = serde_json::to_string(&body).context("Failed to serialize trust check")?;
+            write_stdout_document(&json).context("Failed to write trust check")?;
         }
         OutputFormat::Text => {
             if allowed {
-                println!("trusted\t{}", canon.display());
+                write_stdout_document(&format!("trusted\t{}", canon.display()))
+                    .context("Failed to write trust check")?;
             }
         }
     }
@@ -183,7 +182,11 @@ fn fail_json(output: OutputFormat, err: anyhow::Error) -> Result<()> {
             "description": message,
         });
         if let Ok(json) = serde_json::to_string(&body) {
-            println!("{json}");
+            // `err` is what the caller reports; a closed stdout must not
+            // replace it with a panic (#867).
+            if let Err(write_err) = write_stdout_document(&json) {
+                tracing::warn!(error = %write_err, "could not write the JSON failure document to stdout");
+            }
         }
     }
     Err(err)

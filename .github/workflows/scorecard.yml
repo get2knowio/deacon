@@ -1,0 +1,67 @@
+name: Scorecard supply-chain security
+
+# OpenSSF Scorecard (https://github.com/ossf/scorecard): scores the repository's
+# supply-chain practices (pinned dependencies, token permissions, branch
+# protection, signed releases, ...) and uploads the findings to GitHub code
+# scanning. `publish_results: true` also sends them to the public Scorecard API,
+# which serves the README badge; that needs a public repository, which this is.
+#
+# With `publish_results: true`, scorecard-action refuses workflows that are not
+# shaped like this one: no workflow-level `env`/`defaults`, no containers or
+# services, no `run:` steps, and only an allowlist of actions (checkout,
+# upload-artifact, codeql-action/upload-sarif, scorecard-action itself).
+#
+# The Branch-Protection check needs a fine-grained PAT (`repo_token`) with
+# administration:read to score fully; without one it reports what the default
+# GITHUB_TOKEN can see. Adding that secret is optional and left to the maintainer.
+
+on:
+  # Re-score when branch protection changes (that check reads its settings).
+  branch_protection_rule:
+  schedule:
+    # Weekly, Tuesday 03:27 UTC: away from the Monday 06:00 CodeQL/Dependabot run.
+    - cron: '27 3 * * 2'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Everything read-only by default; the job widens only what it needs.
+permissions: read-all
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Upload the SARIF to code scanning.
+      security-events: write
+      # Publish results to the Scorecard API / badge (OIDC).
+      id-token: write
+      contents: read
+      actions: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - name: Upload SARIF as a workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: results.sarif

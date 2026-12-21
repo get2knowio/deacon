@@ -507,16 +507,29 @@ impl std::error::Error for ReportedFailure {}
 fn write_error_document(output_format: &OutputFormat, error: &result::BuildError) {
     if matches!(output_format, OutputFormat::Json) {
         match serde_json::to_string(error) {
-            Ok(json) => println!("{}", json),
+            Ok(json) => {
+                // The build failure is the error being reported; a closed
+                // stdout must not turn it into a panic (#867).
+                if let Err(write_err) =
+                    crate::commands::shared::stdout_document::write_stdout_document(&json)
+                {
+                    tracing::warn!(error = %write_err, "could not write the build failure document to stdout");
+                }
+            }
             // Nothing in `BuildError` can fail to serialize, but swallowing the
             // failure would leave stdout empty, which is the defect this exists to
             // fix. Say so rather than say nothing.
-            Err(e) => eprintln!("Error: could not render the result document: {}", e),
+            Err(e) => deacon_core::io::write_stderr_line(&format!(
+                "Error: could not render the result document: {}",
+                e
+            )),
         }
     } else {
-        eprintln!("Error: {}", error.message());
+        // Best-effort: a closed stderr must not turn the reported failure
+        // into a panic or change its exit code (#869).
+        deacon_core::io::write_stderr_line(&format!("Error: {}", error.message()));
         if let Some(desc) = error.description() {
-            eprintln!("{}", desc);
+            deacon_core::io::write_stderr_line(desc);
         }
     }
 }
@@ -2915,7 +2928,7 @@ async fn push_built_image(cli: &deacon_core::docker::CliDocker, targets: &[Strin
                 .await
                 .with_context(|| format!("Failed to read 'docker push {}' output", target))?
             {
-                eprintln!("{}", line);
+                deacon_core::io::write_stderr_line(&line);
             }
         }
 

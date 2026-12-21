@@ -7,7 +7,7 @@ use deacon_core::config::{ConfigLoader, DiscoveryResult};
 use deacon_core::errors::{ConfigError, DeaconError};
 use deacon_core::lockfile as core_lockfile;
 use deacon_core::outdated as core_outdated;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,6 +15,7 @@ use tokio::sync::Semaphore;
 use tracing::{debug, info, warn};
 
 use crate::cli::OutputFormat;
+use crate::commands::shared::stdout_document::write_stdout_document;
 
 /// Arguments for the outdated subcommand.
 ///
@@ -153,7 +154,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
             }
             return Ok(());
         } else {
-            println!("Feature | Current | Wanted | Latest");
+            write_stdout_document(TABLE_HEADER).context("Failed to write the outdated table")?;
             return Ok(());
         }
     }
@@ -385,16 +386,8 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
 
     // Render text table to stdout (T014) - logs use tracing (stderr)
-    println!("Feature | Current | Wanted | Latest");
-    for f in &results {
-        println!(
-            "{} | {} | {} | {}",
-            f.id,
-            f.current.as_deref().unwrap_or("-"),
-            f.wanted.as_deref().unwrap_or("-"),
-            f.latest.as_deref().unwrap_or("-")
-        );
-    }
+    write_text_table(&mut std::io::stdout().lock(), &results)
+        .context("Failed to write the outdated table")?;
 
     // Check for outdated features if fail_on_outdated is set
     if args.fail_on_outdated {
@@ -421,6 +414,28 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Header row of the text table.
+const TABLE_HEADER: &str = "Feature | Current | Wanted | Latest";
+
+/// Write the text table (header plus one row per feature) to `out`.
+fn write_text_table(
+    out: &mut impl Write,
+    results: &[core_outdated::FeatureVersionInfo],
+) -> std::io::Result<()> {
+    writeln!(out, "{TABLE_HEADER}")?;
+    for f in results {
+        writeln!(
+            out,
+            "{} | {} | {} | {}",
+            f.id,
+            f.current.as_deref().unwrap_or("-"),
+            f.wanted.as_deref().unwrap_or("-"),
+            f.latest.as_deref().unwrap_or("-")
+        )?;
+    }
+    out.flush()
 }
 
 /// Resolves the configuration path using explicit flags or auto-discovery.

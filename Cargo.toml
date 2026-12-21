@@ -28,7 +28,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # Pin a version alongside the path so cargo-deny does not flag it as a wildcard dep.
-deacon-core = { path = "crates/core", version = "0.6.0-rc.1" }
+deacon-core = { path = "crates/core", version = "0.6.0-rc.2" }
 clap = { version = "4.5", features = ["derive", "color", "env"] }
 anyhow = "1.0"
 thiserror = "2.0"
@@ -86,6 +86,10 @@ unsafe_code = "deny"
 # let-chains everywhere is a large, churny rewrite out of scope for the MSRV
 # bump. Allow the lint so `cargo clippy -D warnings` stays green on 1.95.
 collapsible_if = "allow"
+# clippy.toml bans `println!`/`print!` (they panic on a closed stdout, #867).
+# Off by default so tests, examples and the parity harness may print; the
+# product crates (deacon, deacon-core) deny it at their crate roots.
+disallowed_macros = "allow"
 
 [profile.dev]
 # Lighter debug info than the default (2) for faster incremental links. Was

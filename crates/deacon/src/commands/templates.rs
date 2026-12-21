@@ -4,7 +4,8 @@
 //! DevContainer templates. Follows the CLI specification for template management.
 
 use crate::cli::TemplateCommands;
-use anyhow::Result;
+use crate::commands::shared::stdout_document::{write_stdout_document, write_stdout_text};
+use anyhow::{Context, Result};
 use deacon_core::oci::{TemplateRef, default_fetcher};
 use deacon_core::registry_parser::parse_registry_reference;
 use std::path::PathBuf;
@@ -82,17 +83,17 @@ async fn execute_templates_pull(registry_ref: &str, json: bool) -> Result<()> {
             ),
             "cachePath": downloaded_template.path.to_string_lossy(),
         });
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        write_stdout_document(&serde_json::to_string_pretty(&result)?)
+            .context("Failed to write the pull result to stdout")?;
     } else {
-        println!("Command: pull");
-        println!("Status: success");
-        println!("Digest: {}", downloaded_template.digest);
-        println!("Cache Path: {}", downloaded_template.path.to_string_lossy());
-        println!(
-            "Message: Successfully pulled {} to {}",
+        write_stdout_text(&format!(
+            "Command: pull\nStatus: success\nDigest: {}\nCache Path: {}\nMessage: Successfully pulled {} to {}\n",
+            downloaded_template.digest,
+            downloaded_template.path.to_string_lossy(),
             template_ref.reference(),
             downloaded_template.path.display()
-        );
+        ))
+        .context("Failed to write the pull result to stdout")?;
     }
 
     Ok(())
@@ -279,7 +280,11 @@ async fn execute_templates_apply(
     // substitute dry-run) and stays visible at the quiet default log level. A
     // live apply reports progress via `info!` (quiet by default, like `up`).
     if dry_run {
-        println!("DRY RUN: Would process {} files", result.files_processed);
+        write_stdout_document(&format!(
+            "DRY RUN: Would process {} files",
+            result.files_processed
+        ))
+        .context("Failed to write the dry-run preview to stdout")?;
     } else {
         info!("Successfully processed {} files", result.files_processed);
     }
@@ -306,13 +311,14 @@ async fn execute_templates_apply(
                     ""
                 };
                 if dry_run {
-                    println!(
+                    write_stdout_document(&format!(
                         "{} {} -> {}{}",
                         action_str,
                         src.display(),
                         dest.display(),
                         subst_str
-                    );
+                    ))
+                    .context("Failed to write the dry-run preview to stdout")?;
                 } else {
                     info!(
                         "{} {} -> {}{}",
@@ -342,13 +348,14 @@ async fn execute_templates_apply(
                     ""
                 };
                 if dry_run {
-                    println!(
+                    write_stdout_document(&format!(
                         "{} {} -> {}{}",
                         action_str,
                         src.display(),
                         dest.display(),
                         subst_str
-                    );
+                    ))
+                    .context("Failed to write the dry-run preview to stdout")?;
                 } else {
                     info!(
                         "{} {} -> {}{}",

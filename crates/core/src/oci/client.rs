@@ -12,12 +12,13 @@ use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use super::auth::{RegistryAuth, RegistryCredentials};
+use super::credentials::{CredentialEnv, CredentialResolver};
 use super::types::HttpResponse;
 use crate::host_ca::enumerate_host_roots;
 
-/// Layer the **host OS trust store** roots and the additive
-/// `DEACON_CUSTOM_CA_BUNDLE` onto a reqwest client builder, on top of the
-/// webpki public roots that `rustls-tls` already provides.
+/// The **host OS trust store** roots and the additive `DEACON_CUSTOM_CA_BUNDLE`,
+/// to layer onto a reqwest client builder on top of the webpki public roots that
+/// `rustls-tls` already provides.
 ///
 /// This is what makes deacon's own feature/template pulls "just work" behind a
 /// corporate TLS-intercepting proxy (016, US1): the resulting trust set is the
@@ -25,9 +26,9 @@ use crate::host_ca::enumerate_host_roots;
 /// enumeration failure is logged and tolerated (the webpki base still works for
 /// public registries) rather than failing every pull; individual host certs
 /// reqwest cannot parse are skipped.
-fn apply_host_and_custom_roots(
-    mut builder: reqwest::ClientBuilder,
-) -> std::result::Result<reqwest::ClientBuilder, Box<dyn std::error::Error + Send + Sync>> {
+fn extra_root_certificates()
+-> std::result::Result<Vec<reqwest::Certificate>, Box<dyn std::error::Error + Send + Sync>> {
+    let mut roots = Vec::new();
     // Host OS trust store (union with the webpki base). Best-effort: a store
     // read failure is logged and tolerated so public-registry pulls still work.
     match enumerate_host_roots() {
@@ -36,7 +37,7 @@ fn apply_host_and_custom_roots(
             for der in &ders {
                 match reqwest::Certificate::from_der(der) {
                     Ok(cert) => {
-                        builder = builder.add_root_certificate(cert);
+                        roots.push(cert);
                         added += 1;
                     }
                     Err(e) => debug!("Skipping unparseable host root for HTTP client: {}", e),
@@ -57,12 +58,48 @@ fn apply_host_and_custom_roots(
     if let Ok(ca_bundle_path) = env::var("DEACON_CUSTOM_CA_BUNDLE") {
         let ca_bundle = fs::read(&ca_bundle_path)?;
         let cert = reqwest::Certificate::from_pem(&ca_bundle)?;
-        builder = builder.add_root_certificate(cert);
+        roots.push(cert);
         debug!("Added custom CA certificate from: {}", ca_bundle_path);
     }
 
-    Ok(builder)
+    Ok(roots)
 }
+
+/// The two clients a [`ReqwestClient`] holds, built from one `configure`d builder
+/// and one read of the trust roots (see [`extra_root_certificates`]): the ordinary
+/// one, which follows redirects (blob downloads redirect to a CDN), and one that
+/// never does, for the single request that carries a secret in its body — the
+/// identity-token `refresh_token` POST. A 307/308 re-sends a POST body to wherever
+/// it points, and a refresh token must reach the realm the registry named and
+/// nothing else.
+fn build_clients(
+    configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> std::result::Result<(reqwest::Client, reqwest::Client), Box<dyn std::error::Error + Send + Sync>>
+{
+    let roots = extra_root_certificates()?;
+    let with_roots = |mut builder: reqwest::ClientBuilder| {
+        for root in &roots {
+            builder = builder.add_root_certificate(root.clone());
+        }
+        builder
+    };
+    let client = with_roots(configure(reqwest::Client::builder())).build()?;
+    let no_redirect = with_roots(configure(reqwest::Client::builder()))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok((client, no_redirect))
+}
+
+/// The request methods [`ReqwestClient`] sends through its authentication flow.
+#[derive(Debug, Clone, Copy)]
+enum RequestMethod {
+    Get,
+    Head,
+}
+
+/// One registry's credentials, resolved at most once (see
+/// [`ReqwestClient::credentials_for_url`]).
+type CredentialSlot = Arc<tokio::sync::OnceCell<RegistryCredentials>>;
 
 /// HTTP client trait for OCI registry operations
 #[async_trait::async_trait]
@@ -115,7 +152,18 @@ pub trait HttpClient: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct ReqwestClient {
     client: reqwest::Client,
+    /// The same configuration with redirects disabled; see [`build_clients`].
+    no_redirect_client: reqwest::Client,
     auth: RegistryAuth,
+    /// The reference CLI's per-registry credential sources (`DEVCONTAINERS_OCI_AUTH`,
+    /// Docker's `config.json` and credential helpers, `GITHUB_TOKEN`). `None` for a
+    /// client built from an explicit [`RegistryAuth`] alone.
+    resolver: Option<Arc<CredentialResolver>>,
+    /// Credentials resolved per registry authority, so a helper runs at most once
+    /// per registry per client (clones share it). One slot per registry: the map's
+    /// lock is held only to find or create a slot, never across a resolution, so
+    /// a slow helper for one registry does not hold up another's.
+    resolved: Arc<std::sync::Mutex<HashMap<String, CredentialSlot>>>,
     /// Shared so a clone of this client reports into the same accumulator; the
     /// snapshot is read once after resolution finishes.
     auth_diagnostics: Arc<OciAuthDiagnostics>,
@@ -219,12 +267,12 @@ impl ReqwestClient {
             .observe_token_service_realm(registry, &realm);
 
         // Build token URL
-        let mut token_url = realm;
+        let mut token_url = realm.clone();
         let mut params = Vec::new();
-        if let Some(service) = service {
+        if let Some(service) = &service {
             params.push(format!("service={}", service));
         }
-        if let Some(scope) = scope {
+        if let Some(scope) = &scope {
             params.push(format!("scope={}", scope));
         }
         if !params.is_empty() {
@@ -232,9 +280,79 @@ impl ReqwestClient {
             token_url.push_str(&params.join("&"));
         }
 
+        // An identity token is a refresh token: the reference POSTs it to the realm
+        // as an OAuth2 `refresh_token` grant (no query string, the parameters in a
+        // form body), and falls back to an anonymous GET on a 401/403 just as it does
+        // for rejected Basic credentials.
+        //
+        // Sent through the client that never follows redirects: a 307/308 would
+        // re-POST the refresh token to wherever it points. A redirect is treated
+        // like a refusal — the token stays put and the exchange goes anonymous.
+        if let RegistryCredentials::IdentityToken { token } = credentials {
+            let realm_url = realm;
+            debug!(
+                "Requesting bearer token with a refresh token at: {}",
+                realm_url
+            );
+            let form = [
+                ("client_id", "devcontainer"),
+                ("grant_type", "refresh_token"),
+                ("service", service.as_deref().unwrap_or("")),
+                ("scope", scope.as_deref().unwrap_or("")),
+                ("refresh_token", token.as_str()),
+            ];
+            let response = self
+                .no_redirect_client
+                .post(&realm_url)
+                .form(&form)
+                .send()
+                .await?;
+            let status = response.status();
+            // No redirect was followed, so the response URL is the realm; the
+            // redirect the reference's diagnostic records is the one refused here.
+            let redirected_to = status
+                .is_redirection()
+                .then(|| {
+                    response
+                        .headers()
+                        .get(reqwest::header::LOCATION)
+                        .and_then(|location| location.to_str().ok())
+                        .and_then(|location| response.url().join(location).ok())
+                })
+                .flatten();
+            self.auth_diagnostics.observe_token_request(
+                &realm_url,
+                redirected_to
+                    .as_ref()
+                    .map_or(response.url().as_str(), |url| url.as_str()),
+            );
+            let response = if status.is_redirection() {
+                warn!(
+                    "{}: the token service for '{}' redirected the identity-token request; not following it with the token, retrying anonymously",
+                    status.as_u16(),
+                    registry
+                );
+                self.anonymous_token_request(&token_url).await?
+            } else if status == reqwest::StatusCode::UNAUTHORIZED
+                || status == reqwest::StatusCode::FORBIDDEN
+            {
+                warn!(
+                    "{}: the identity token for '{}' was refused by its token service and may be expired; retrying anonymously",
+                    status.as_u16(),
+                    registry
+                );
+                self.anonymous_token_request(&token_url).await?
+            } else {
+                response
+            };
+            return Self::token_from_response(response, registry).await;
+        }
+
         let basic_auth = match credentials {
             RegistryCredentials::Basic { .. } => credentials.to_auth_header(),
-            RegistryCredentials::None | RegistryCredentials::Bearer { .. } => None,
+            RegistryCredentials::None
+            | RegistryCredentials::Bearer { .. }
+            | RegistryCredentials::IdentityToken { .. } => None,
         };
 
         let response = match basic_auth {
@@ -265,6 +383,14 @@ impl ReqwestClient {
             None => self.anonymous_token_request(&token_url).await?,
         };
 
+        Self::token_from_response(response, registry).await
+    }
+
+    /// The `token` (or `access_token`) of a successful token-service response.
+    async fn token_from_response(
+        response: reqwest::Response,
+        registry: &str,
+    ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
         if !response.status().is_success() {
             return Err(format!("Token exchange failed with status: {}", response.status()).into());
         }
@@ -314,16 +440,24 @@ impl ReqwestClient {
     pub fn with_timeout(
         timeout: Option<Duration>,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::with_timeout_and_env(timeout, CredentialEnv::Process)
+    }
+
+    /// [`Self::with_timeout`], reading every credential source — the
+    /// `DEACON_REGISTRY_*` default and the per-registry sources — from `env`
+    /// instead of the process environment.
+    ///
+    /// For tests that build a real client and must never read the host's
+    /// credential setup: pass [`CredentialEnv::empty`].
+    pub fn with_timeout_and_env(
+        timeout: Option<Duration>,
+        env: CredentialEnv,
+    ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         // Always bound the connect phase — DNS + TCP handshake should never
         // hang indefinitely even when the caller chose `None` for the total
         // timeout. The original `None`-without-connect-bound configuration
         // could turn a stalled registry into a CI deadlock.
-        let mut client_builder =
-            reqwest::Client::builder().connect_timeout(DEFAULT_CONNECT_TIMEOUT);
-
-        // Configure timeout if specified
         if let Some(timeout_duration) = timeout {
-            client_builder = client_builder.timeout(timeout_duration);
             debug!(
                 "Configured HTTP client with timeout: {:?} (connect: {:?})",
                 timeout_duration, DEFAULT_CONNECT_TIMEOUT
@@ -337,20 +471,30 @@ impl ReqwestClient {
 
         // Union the host OS trust store + additive DEACON_CUSTOM_CA_BUNDLE onto
         // the webpki base so deacon's own pulls trust a corporate proxy CA (US1).
-        client_builder = apply_host_and_custom_roots(client_builder)?;
-
-        // Build the client
-        let client = client_builder.build()?;
+        let (client, no_redirect_client) = build_clients(|builder| {
+            let builder = builder.connect_timeout(DEFAULT_CONNECT_TIMEOUT);
+            match timeout {
+                Some(timeout_duration) => builder.timeout(timeout_duration),
+                None => builder,
+            }
+        })?;
 
         let mut auth = RegistryAuth::new();
 
-        // Load authentication from environment and Docker config
-        auth.load_from_env()?;
-        auth.load_from_docker_config()?;
+        // The DEACON_REGISTRY_* default is read here. Every per-registry source is
+        // resolved lazily, only when a registry answers a request with an
+        // authentication challenge: a credential helper is a subprocess, and
+        // running one for a registry that serves anonymously would be wasted work.
+        // None of them can fail construction — a malformed `config.json` is logged
+        // and skipped, as in the reference (#823).
+        auth.load_from(&env)?;
 
         Ok(Self {
             client,
+            no_redirect_client,
             auth,
+            resolver: Some(Arc::new(CredentialResolver::new(env))),
+            resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
         })
     }
@@ -359,21 +503,31 @@ impl ReqwestClient {
     pub fn with_auth_config(
         auth: RegistryAuth,
     ) -> std::result::Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let client_builder = reqwest::Client::builder();
-
         // Trust is consistent across every constructor: union the host OS trust
         // store + additive DEACON_CUSTOM_CA_BUNDLE here too (US1) so an
         // auth-configured client also validates a corporate proxy CA.
-        let client_builder = apply_host_and_custom_roots(client_builder)?;
-
-        // Build the client
-        let client = client_builder.build()?;
+        let (client, no_redirect_client) = build_clients(|builder| builder)?;
 
         Ok(Self {
             client,
+            no_redirect_client,
             auth,
+            resolver: None,
+            resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
         })
+    }
+
+    /// Also consult `resolver`'s per-registry sources (Docker `config.json`,
+    /// credential helpers, `DEVCONTAINERS_OCI_AUTH`, `GITHUB_TOKEN`).
+    ///
+    /// [`Self::new`] and [`Self::with_timeout`] already attach one reading the
+    /// process environment; this is for a client built with
+    /// [`Self::with_auth_config`], typically a test injecting a fixed environment.
+    pub fn with_credential_resolver(mut self, resolver: CredentialResolver) -> Self {
+        self.resolver = Some(Arc::new(resolver));
+        self.resolved = Arc::default();
+        self
     }
 
     /// Report into `diagnostics` instead of this client's own accumulator.
@@ -387,15 +541,257 @@ impl ReqwestClient {
         self
     }
 
-    /// Get credentials for a specific registry URL
-    fn get_credentials_for_url(&self, url: &str) -> &RegistryCredentials {
-        // Extract hostname from URL
-        if let Ok(parsed_url) = reqwest::Url::parse(url) {
-            if let Some(host) = parsed_url.host_str() {
-                return self.auth.get_credentials(host);
+    /// The credentials for the registry `url` names.
+    ///
+    /// Called only once that registry has answered a request with an
+    /// authentication challenge — the reference CLI's timing (`requestEnsureAuthenticated`
+    /// sends the first request anonymously and resolves credentials in its 401
+    /// branch) — and resolved at most once per registry per client.
+    ///
+    /// Precedence, first match wins:
+    /// 1. an explicit per-registry entry in [`RegistryAuth`] (keyed by host);
+    /// 2. the resolver's configured sources for the registry authority
+    ///    (`DEVCONTAINERS_OCI_AUTH`, then Docker's `credHelpers`/`credsStore`/`auths`);
+    /// 3. the `DEACON_REGISTRY_*` default;
+    /// 4. the resolver's fallbacks (platform default helper, `GITHUB_TOKEN` for
+    ///    `ghcr.io`);
+    /// 5. none.
+    async fn credentials_for_url(&self, url: &str) -> RegistryCredentials {
+        let Some(host) = reqwest::Url::parse(url)
+            .ok()
+            .and_then(|parsed| parsed.host_str().map(str::to_string))
+        else {
+            return self.auth.default_credentials.clone();
+        };
+        if let Some(explicit) = self.auth.registry_credentials.get(&host) {
+            return explicit.clone();
+        }
+        let Some(resolver) = &self.resolver else {
+            return self.auth.default_credentials.clone();
+        };
+
+        let registry = registry_authority(url);
+        // The map lock only finds (or creates) this registry's slot and is released
+        // before resolving. The slot's `OnceCell` is what makes concurrent first
+        // challenges from the same registry share one resolution — one helper run —
+        // while a slow helper for one registry holds up no other registry.
+        let slot: CredentialSlot = {
+            let mut resolved = self
+                .resolved
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(resolved.entry(registry.clone()).or_default())
+        };
+        slot.get_or_init(|| async {
+            let credentials = match resolver.resolve_configured(&registry).await {
+                Some(credentials) => credentials,
+                None if self.auth.default_credentials != RegistryCredentials::None => {
+                    self.auth.default_credentials.clone()
+                }
+                None => resolver
+                    .resolve_fallback(&registry)
+                    .await
+                    .unwrap_or(RegistryCredentials::None),
+            };
+            if credentials == RegistryCredentials::None {
+                debug!(
+                    "No authentication credentials found for registry '{}'; accessing anonymously",
+                    registry
+                );
+            }
+            credentials
+        })
+        .await
+        .clone()
+    }
+
+    /// One request, with `authorization` when given, and nothing else added.
+    async fn send_once(
+        &self,
+        method: RequestMethod,
+        url: &str,
+        headers: &HashMap<String, String>,
+        authorization: Option<&str>,
+    ) -> std::result::Result<reqwest::Response, Box<dyn std::error::Error + Send + Sync>> {
+        let mut request = match method {
+            RequestMethod::Get => self.client.get(url),
+            RequestMethod::Head => self.client.head(url),
+        };
+        for (key, value) in headers {
+            // The caller's headers never carry credentials; this flow owns them.
+            if key.eq_ignore_ascii_case("authorization") {
+                continue;
+            }
+            request = request.header(key, value);
+        }
+        if let Some(authorization) = authorization {
+            request = request.header("Authorization", authorization);
+        }
+        request.send().await.map_err(|e| {
+            // Improve error messages for common network issues
+            let message = if e.is_timeout() {
+                format!("Request timeout for URL: {}. Check network connectivity.", url)
+            } else if e.is_connect() {
+                format!(
+                    "Connection failed for URL: {}. Check if the registry is accessible and network connectivity is available.",
+                    url
+                )
+            } else if e.is_request() {
+                format!("Request error for URL: {}: {}", url, e)
+            } else {
+                format!("Network error for URL: {}: {}", url, e)
+            };
+            message.into()
+        })
+    }
+
+    /// Send a request the way the reference CLI does (`requestEnsureAuthenticated`,
+    /// oracle 0.92.0): first **anonymously**; then, only if the registry answers 401
+    /// (or 403 with a `WWW-Authenticate` challenge), resolve this registry's
+    /// credentials and answer the challenge once:
+    ///
+    /// - `Bearer`: exchange at the challenge's token service (see
+    ///   [`Self::exchange_token`] — credentials go only there, with an anonymous
+    ///   retry if it refuses them) and retry with the token;
+    /// - `Basic`: retry with the registry's username/password, if it has any.
+    ///
+    /// A `DEACON_REGISTRY_TOKEN` bearer token, which the reference has no
+    /// counterpart for, is a token for the registry itself: on a challenge it is
+    /// presented as is, and only if that is refused too does a `Bearer` challenge
+    /// fall back to an anonymous exchange.
+    ///
+    /// Returns the final response and whether a challenge was answered. A challenge
+    /// that cannot be answered returns the challenge response itself.
+    async fn send_authenticated(
+        &self,
+        method: RequestMethod,
+        url: &str,
+        headers: &HashMap<String, String>,
+    ) -> std::result::Result<(reqwest::Response, bool), Box<dyn std::error::Error + Send + Sync>>
+    {
+        let response = self.send_once(method, url, headers, None).await?;
+        let status = response.status();
+        let challenge = response
+            .headers()
+            .get(reqwest::header::WWW_AUTHENTICATE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let challenged = status == reqwest::StatusCode::UNAUTHORIZED
+            || (status == reqwest::StatusCode::FORBIDDEN && challenge.is_some());
+        if !challenged {
+            return Ok((response, false));
+        }
+
+        // Would hardening have withheld the registry's credentials here? True when
+        // the request was not to the registry's own origin, or the challenge came
+        // from somewhere else. Recorded before the exchange, on the ordinary path.
+        let registry = registry_authority(url);
+        self.auth_diagnostics
+            .observe_auth_challenge(&registry, url, response.url().as_str());
+        let Some(challenge) = challenge else {
+            debug!(
+                "{} from '{}' without a WWW-Authenticate challenge; nothing to answer",
+                status.as_u16(),
+                url
+            );
+            return Ok((response, true));
+        };
+        let scheme = challenge
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if scheme != "bearer" && scheme != "basic" {
+            debug!(
+                "Unsupported authentication scheme '{}' from '{}'",
+                scheme, url
+            );
+            return Ok((response, true));
+        }
+
+        // Only now: this registry asked for credentials.
+        let credentials = self.credentials_for_url(url).await;
+
+        if let RegistryCredentials::Bearer { token } = &credentials {
+            let retry = self
+                .send_once(method, url, headers, Some(&format!("Bearer {token}")))
+                .await?;
+            if retry.status() != reqwest::StatusCode::UNAUTHORIZED || scheme != "bearer" {
+                return Ok((retry, true));
+            }
+            debug!(
+                "The configured bearer token was refused by '{}'; trying an anonymous token exchange",
+                registry
+            );
+        }
+
+        if scheme == "basic" {
+            debug!("Got {} with a Basic challenge", status.as_u16());
+            let Some(authorization) = (match &credentials {
+                RegistryCredentials::Basic { .. } => credentials.to_auth_header(),
+                _ => None,
+            }) else {
+                debug!(
+                    "No basic auth credentials to send for registry '{}'",
+                    registry
+                );
+                return Ok((response, true));
+            };
+            let retry = self
+                .send_once(method, url, headers, Some(&authorization))
+                .await?;
+            debug!(
+                "{} on reattempt after auth: {}",
+                retry.status().as_u16(),
+                url
+            );
+            return Ok((retry, true));
+        }
+
+        debug!(
+            "Got {} with a Bearer challenge, attempting token exchange",
+            status.as_u16()
+        );
+        match self
+            .exchange_token(&challenge, &registry, &credentials)
+            .await
+        {
+            Ok(token) => {
+                let retry = self
+                    .send_once(method, url, headers, Some(&format!("Bearer {token}")))
+                    .await?;
+                debug!(
+                    "{} on reattempt after auth: {}",
+                    retry.status().as_u16(),
+                    url
+                );
+                Ok((retry, true))
+            }
+            Err(e) => {
+                debug!("Failed to fetch a bearer token for '{}': {}", registry, e);
+                Ok((response, true))
             }
         }
-        &self.auth.default_credentials
+    }
+
+    /// [`Self::send_authenticated`] for the two GET paths: a non-success answer is
+    /// an error, reported as an authentication failure when a challenge was not
+    /// satisfied (the fetcher matches on that wording).
+    async fn get_checked(
+        &self,
+        url: &str,
+        headers: &HashMap<String, String>,
+    ) -> std::result::Result<reqwest::Response, Box<dyn std::error::Error + Send + Sync>> {
+        let (response, challenged) = self
+            .send_authenticated(RequestMethod::Get, url, headers)
+            .await?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        if challenged {
+            return Err(format!("Authentication failed for URL: {}", url).into());
+        }
+        Err(format!("HTTP {} for URL: {}", response.status(), url).into())
     }
 
     /// Get access to the authentication configuration (for testing)
@@ -404,12 +800,11 @@ impl ReqwestClient {
     }
 }
 
-// NOTE: deliberately no `Default` impl. The previous impl silently fell
-// back to an unauthenticated client whenever auth setup failed (e.g. a
-// malformed `~/.docker/config.json`) — the opposite of fail-fast. Callers
-// must use [`ReqwestClient::new`] and propagate the `Result` so any auth-
-// loading failure surfaces immediately and isn't masked as an anonymous
-// 401 against a private registry.
+// NOTE: deliberately no `Default` impl. Construction can still fail (a custom
+// CA bundle that cannot be read), and callers must propagate that `Result`
+// rather than fall back to some other client. A malformed
+// `~/.docker/config.json` no longer fails construction: credential sources are
+// best-effort and resolved per registry, as in the reference CLI (#823).
 
 #[async_trait::async_trait]
 impl HttpClient for ReqwestClient {
@@ -431,233 +826,42 @@ impl HttpClient for ReqwestClient {
     async fn get_with_headers(
         &self,
         url: &str,
-        mut headers: HashMap<String, String>,
+        headers: HashMap<String, String>,
     ) -> std::result::Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
-        // Add authentication header if available
-        let credentials = self.get_credentials_for_url(url);
-        if let Some(auth_header) = credentials.to_auth_header() {
-            headers.insert("Authorization".to_string(), auth_header);
-        }
-
-        let mut request = self.client.get(url);
-        for (key, value) in &headers {
-            request = request.header(key, value);
-        }
-
-        let response = request.send().await.map_err(|e| {
-            // Improve error messages for common network issues
-            if e.is_timeout() {
-                format!("Request timeout for URL: {}. Check network connectivity.", url)
-            } else if e.is_connect() {
-                format!(
-                    "Connection failed for URL: {}. Check if the registry is accessible and network connectivity is available.",
-                    url
-                )
-            } else if e.is_request() {
-                format!("Request error for URL: {}: {}", url, e)
-            } else {
-                format!("Network error for URL: {}: {}", url, e)
-            }
-        })?;
-
-        // Handle 401 authentication errors with token exchange
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            // Would hardening have withheld the registry's credentials here? True when
-            // the request was not to the registry's own origin, or the challenge came
-            // from somewhere else. Recorded before the exchange, on the ordinary path.
-            let registry = registry_authority(url);
-            self.auth_diagnostics
-                .observe_auth_challenge(&registry, url, response.url().as_str());
-            // Try to get WWW-Authenticate header for token exchange
-            if let Some(www_auth) = response.headers().get("www-authenticate") {
-                if let Ok(www_auth_str) = www_auth.to_str() {
-                    if www_auth_str.starts_with("Bearer ") {
-                        debug!("Got 401 with Bearer challenge, attempting token exchange");
-
-                        // Exchange the challenge for a token, with this registry's
-                        // configured credentials when it has username/password ones.
-                        let credentials = self.get_credentials_for_url(url);
-                        if let Ok(token) = self
-                            .exchange_token(www_auth_str, &registry, credentials)
-                            .await
-                        {
-                            // Retry request with the obtained token
-                            let mut retry_headers = headers.clone();
-                            retry_headers
-                                .insert("Authorization".to_string(), format!("Bearer {}", token));
-
-                            let mut retry_request = self.client.get(url);
-                            for (key, value) in retry_headers {
-                                retry_request = retry_request.header(&key, &value);
-                            }
-
-                            let retry_response = retry_request.send().await?;
-
-                            if retry_response.status().is_success() {
-                                return Ok(retry_response.bytes().await?);
-                            }
-                        }
-                    }
-                }
-            }
-
-            return Err(format!("Authentication failed for URL: {}", url).into());
-        }
-
-        // Handle other HTTP errors
-        if !response.status().is_success() {
-            return Err(format!("HTTP {} for URL: {}", response.status(), url).into());
-        }
-
-        let bytes = response.bytes().await?;
-        Ok(bytes)
+        let response = self.get_checked(url, &headers).await?;
+        Ok(response.bytes().await?)
     }
 
     async fn get_with_headers_and_response(
         &self,
         url: &str,
-        mut headers: HashMap<String, String>,
+        headers: HashMap<String, String>,
     ) -> std::result::Result<HttpResponse, Box<dyn std::error::Error + Send + Sync>> {
-        // Add authentication header if available
-        let credentials = self.get_credentials_for_url(url);
-        if let Some(auth_header) = credentials.to_auth_header() {
-            headers.insert("Authorization".to_string(), auth_header);
-        }
-
-        let mut request = self.client.get(url);
-        for (key, value) in &headers {
-            request = request.header(key, value);
-        }
-
-        let response = request.send().await.map_err(|e| {
-            // Improve error messages for common network issues
-            if e.is_timeout() {
-                format!("Request timeout for URL: {}. Check network connectivity.", url)
-            } else if e.is_connect() {
-                format!(
-                    "Connection failed for URL: {}. Check if the registry is accessible and network connectivity is available.",
-                    url
-                )
-            } else if e.is_request() {
-                format!("Request error for URL: {}: {}", url, e)
-            } else {
-                format!("Network error for URL: {}: {}", url, e)
-            }
-        })?;
-
-        // Handle 401 authentication errors with token exchange
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-            // Would hardening have withheld the registry's credentials here? True when
-            // the request was not to the registry's own origin, or the challenge came
-            // from somewhere else. Recorded before the exchange, on the ordinary path.
-            let registry = registry_authority(url);
-            self.auth_diagnostics
-                .observe_auth_challenge(&registry, url, response.url().as_str());
-            // Try to get WWW-Authenticate header for token exchange
-            if let Some(www_auth) = response.headers().get("www-authenticate") {
-                if let Ok(www_auth_str) = www_auth.to_str() {
-                    if www_auth_str.starts_with("Bearer ") {
-                        debug!("Got 401 with Bearer challenge, attempting token exchange");
-
-                        // Exchange the challenge for a token, with this registry's
-                        // configured credentials when it has username/password ones.
-                        let credentials = self.get_credentials_for_url(url);
-                        if let Ok(token) = self
-                            .exchange_token(www_auth_str, &registry, credentials)
-                            .await
-                        {
-                            // Retry request with the obtained token
-                            let mut retry_headers = headers.clone();
-                            retry_headers
-                                .insert("Authorization".to_string(), format!("Bearer {}", token));
-
-                            let mut retry_request = self.client.get(url);
-                            for (key, value) in &retry_headers {
-                                retry_request = retry_request.header(key, value);
-                            }
-
-                            let retry_response = retry_request.send().await?;
-                            let status = retry_response.status().as_u16();
-
-                            // Extract headers from retry response
-                            let mut response_headers = HashMap::new();
-                            for (key, value) in retry_response.headers() {
-                                if let Ok(value_str) = value.to_str() {
-                                    response_headers.insert(key.to_string(), value_str.to_string());
-                                }
-                            }
-
-                            if retry_response.status().is_success() {
-                                let bytes = retry_response.bytes().await?;
-                                return Ok(HttpResponse {
-                                    status,
-                                    headers: response_headers,
-                                    body: bytes,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-
-            return Err(format!("Authentication failed for URL: {}", url).into());
-        }
-
+        let response = self.get_checked(url, &headers).await?;
         let status = response.status().as_u16();
-
-        // Extract headers
         let mut response_headers = HashMap::new();
         for (key, value) in response.headers() {
             if let Ok(value_str) = value.to_str() {
                 response_headers.insert(key.to_string(), value_str.to_string());
             }
         }
-
-        // Handle other HTTP errors
-        if !response.status().is_success() {
-            return Err(format!("HTTP {} for URL: {}", response.status(), url).into());
-        }
-
-        let bytes = response.bytes().await?;
+        let body = response.bytes().await?;
         Ok(HttpResponse {
             status,
             headers: response_headers,
-            body: bytes,
+            body,
         })
     }
 
     async fn head(
         &self,
         url: &str,
-        mut headers: HashMap<String, String>,
+        headers: HashMap<String, String>,
     ) -> std::result::Result<u16, Box<dyn std::error::Error + Send + Sync>> {
-        // Add authentication header if available
-        let credentials = self.get_credentials_for_url(url);
-        if let Some(auth_header) = credentials.to_auth_header() {
-            headers.insert("Authorization".to_string(), auth_header);
-        }
-
-        let mut request = self.client.head(url);
-        for (key, value) in headers {
-            request = request.header(&key, &value);
-        }
-
-        let response = request.send().await.map_err(|e| {
-            // Improve error messages for common network issues
-            if e.is_timeout() {
-                format!("Request timeout for URL: {}. Check network connectivity.", url)
-            } else if e.is_connect() {
-                format!(
-                    "Connection failed for URL: {}. Check if the registry is accessible and network connectivity is available.",
-                    url
-                )
-            } else if e.is_request() {
-                format!("Request error for URL: {}: {}", url, e)
-            } else {
-                format!("Network error for URL: {}: {}", url, e)
-            }
-        })?;
-
+        // The reference sends HEAD through the same authentication flow as GET.
+        let (response, _) = self
+            .send_authenticated(RequestMethod::Head, url, &headers)
+            .await?;
         Ok(response.status().as_u16())
     }
 }
@@ -847,7 +1051,12 @@ mod auth_diagnostics_wiring_tests {
             .mount(&server)
             .await;
 
-        let client = ReqwestClient::new().expect("client");
+        // Hermetic: no credential source from the host can take part.
+        let client = ReqwestClient::with_timeout_and_env(
+            Some(DEFAULT_TOTAL_TIMEOUT),
+            CredentialEnv::empty(),
+        )
+        .expect("client");
         assert!(
             !client.auth_diagnostics().auth_lookup_would_be_blocked,
             "nothing observed before any request"
@@ -1127,5 +1336,664 @@ mod bearer_token_exchange_tests {
             .expect("pull after an anonymous exchange");
         assert_eq!(body.as_ref(), b"private-manifest");
         assert_eq!(token_request_auth(&server).await, vec![None]);
+    }
+
+    /// A registry whose token service grants `token` only for an OAuth2
+    /// `refresh_token` grant carrying `refresh`, POSTed as a form, as the reference
+    /// sends an identity token.
+    async fn token_service_accepting_refresh(server: &MockServer, refresh: &str, token: &str) {
+        use wiremock::matchers::body_string_contains;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("client_id=devcontainer"))
+            .and(body_string_contains("service=localhost"))
+            .and(body_string_contains(
+                "scope=repository%3Aacme%2Fprivate%3Apull",
+            ))
+            .and(body_string_contains(
+                format!("refresh_token={refresh}").as_str(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(format!(r#"{{"access_token":"{token}"}}"#)),
+            )
+            .with_priority(1)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(5)
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn an_identity_token_is_exchanged_as_a_refresh_token() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-from-refresh").await;
+        token_service_accepting_refresh(&server, "idtok-823", "tok-from-refresh").await;
+
+        let client = client_with(
+            RegistryCredentials::IdentityToken {
+                token: "idtok-823".into(),
+            },
+            true,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("pull with an identity token");
+        assert_eq!(body.as_ref(), b"private-manifest");
+
+        // The identity token itself never reaches the registry, in any encoding:
+        // the registry sees exactly one anonymous request, then the exchanged
+        // bearer token — nothing else (no `Basic` header, whatever it encodes).
+        assert_eq!(
+            manifest_request_auth(&server).await,
+            vec![None, Some("Bearer tok-from-refresh".to_string())],
+        );
+    }
+
+    /// The `Authorization` headers the registry's manifest endpoint received, in
+    /// order. `None` is an anonymous request.
+    async fn manifest_request_auth(server: &MockServer) -> Vec<Option<String>> {
+        server
+            .received_requests()
+            .await
+            .expect("request recording is on")
+            .iter()
+            .filter(|r| r.url.path() == MANIFEST)
+            .map(|r| {
+                r.headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    /// #7: the refresh-token POST never follows a redirect. A realm that answers
+    /// 307 to another server must not hand that server the identity token; the
+    /// exchange goes anonymous instead, and a public pull still succeeds.
+    #[tokio::test]
+    async fn the_refresh_token_post_does_not_follow_a_redirect() {
+        let server = MockServer::start().await;
+        let elsewhere = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/token", elsewhere.uri()).as_str()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-stolen"}"#))
+            .mount(&elsewhere)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::IdentityToken {
+                token: "idtok-must-stay-put".into(),
+            },
+            true,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous fallback after a redirected refresh-token request");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert!(
+            elsewhere
+                .received_requests()
+                .await
+                .expect("recording")
+                .is_empty(),
+            "the redirect target received the refresh-token request"
+        );
+        assert!(
+            client.auth_diagnostics().auth_server_redirect,
+            "the refused redirect is still recorded as a token-service redirect"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_identity_token_falls_back_to_an_anonymous_token() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        token_service_accepting_refresh(&server, "some-other-token", "unused").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+
+        let client = client_with(
+            RegistryCredentials::IdentityToken {
+                token: "expired-idtok".into(),
+            },
+            true,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous fallback after a refused identity token");
+        assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    /// A client whose only credential source is a resolver over a fixed
+    /// environment holding `DOCKER_CONFIG` and `PATH`, plus `vars`.
+    fn client_with_resolver(
+        docker_config_dir: &std::path::Path,
+        path_dir: &std::path::Path,
+        default: RegistryCredentials,
+        vars: &[(&str, &str)],
+    ) -> ReqwestClient {
+        use crate::oci::credentials::CredentialEnv;
+        let mut env: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        env.insert(
+            "DOCKER_CONFIG".into(),
+            docker_config_dir.to_string_lossy().into_owned(),
+        );
+        env.insert("PATH".into(), path_dir.to_string_lossy().into_owned());
+        let mut auth = RegistryAuth::new();
+        auth.set_default_credentials(default);
+        ReqwestClient::with_auth_config(auth)
+            .expect("client")
+            .with_credential_resolver(CredentialResolver::new(CredentialEnv::Fixed(env)))
+    }
+
+    #[tokio::test]
+    async fn precedence_across_every_source() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode("cfg:cfg-pass");
+        std::fs::write(
+            dir.path().join("config.json"),
+            format!(r#"{{"auths":{{"configured.test":{{"auth":"{encoded}"}}}}}}"#),
+        )
+        .unwrap();
+        let empty_path = dir.path().join("no-bin");
+        let env_default = RegistryCredentials::Bearer {
+            token: "deacon-default".into(),
+        };
+        let client = client_with_resolver(
+            dir.path(),
+            &empty_path,
+            env_default.clone(),
+            &[
+                ("DEVCONTAINERS_OCI_AUTH", "oci-auth.test|oa|oa-pass"),
+                ("GITHUB_TOKEN", "gh-pass"),
+            ],
+        );
+        let basic_creds = |u: &str, p: &str| RegistryCredentials::Basic {
+            username: u.into(),
+            password: p.into(),
+        };
+
+        // DEVCONTAINERS_OCI_AUTH and config.json are per-registry: both beat the
+        // DEACON_REGISTRY_* default.
+        assert_eq!(
+            client
+                .credentials_for_url("https://oci-auth.test/v2/x/manifests/1")
+                .await,
+            basic_creds("oa", "oa-pass")
+        );
+        assert_eq!(
+            client
+                .credentials_for_url("https://configured.test/v2/x/manifests/1")
+                .await,
+            basic_creds("cfg", "cfg-pass")
+        );
+        // The DEACON_REGISTRY_* default beats the GITHUB_TOKEN fallback...
+        assert_eq!(
+            client
+                .credentials_for_url("https://ghcr.io/v2/x/manifests/1")
+                .await,
+            env_default
+        );
+
+        // ...which applies when no default is set.
+        let no_default = client_with_resolver(
+            dir.path(),
+            &empty_path,
+            RegistryCredentials::None,
+            &[("GITHUB_TOKEN", "gh-pass")],
+        );
+        assert_eq!(
+            no_default
+                .credentials_for_url("https://ghcr.io/v2/x/manifests/1")
+                .await,
+            basic_creds("USERNAME", "gh-pass")
+        );
+        assert_eq!(
+            no_default
+                .credentials_for_url("https://elsewhere.test/v2/x/manifests/1")
+                .await,
+            RegistryCredentials::None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_malformed_config_json_does_not_fail_the_client_or_the_pull() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let client = client_with_resolver(
+            dir.path(),
+            &dir.path().join("no-bin"),
+            RegistryCredentials::None,
+            &[],
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous pull despite a malformed config.json");
+        assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    /// #822 end to end: `credsStore: "test"` and a stub `docker-credential-test` on
+    /// the resolver's PATH. The helper's credentials reach the token service, and
+    /// the helper runs once for two requests to the same registry.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_creds_store_helper_supplies_the_token_service_credentials() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        registry_requiring(&server, "tok-from-helper").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(header(
+                "authorization",
+                basic("helper-user", "helper-secret-822").as_str(),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-from-helper"}"#),
+            )
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let log = dir.path().join("helper.log");
+        let helper = bin.join("docker-credential-test");
+        std::fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nreg=$(cat)\nprintf '%s\\n' \"$reg\" >> '{}'\nprintf '{{\"Username\":\"helper-user\",\"Secret\":\"helper-secret-822\"}}'\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("config.json"), r#"{"credsStore":"test"}"#).unwrap();
+
+        let client = client_with_resolver(dir.path(), &bin, RegistryCredentials::None, &[]);
+        let url = manifest_url(&server);
+        assert_eq!(
+            client.get(&url).await.expect("pull").as_ref(),
+            b"private-manifest"
+        );
+        assert_eq!(
+            client.get(&url).await.expect("second pull").as_ref(),
+            b"private-manifest"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            format!("localhost:{port}\n"),
+            "the helper must get the registry authority on stdin, once"
+        );
+    }
+
+    /// A stub `docker-credential-<name>` in `bin` that logs each registry it is
+    /// asked for to `<bin>/<name>.log`, optionally sleeps, then answers `user`/`secret`.
+    #[cfg(unix)]
+    fn write_logging_helper(
+        bin: &std::path::Path,
+        name: &str,
+        sleep: &str,
+        user: &str,
+        secret: &str,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(bin).unwrap();
+        let helper = bin.join(format!("docker-credential-{name}"));
+        std::fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\nreg=$(cat)\nprintf '%s\\n' \"$reg\" >> '{}'\nsleep {sleep}\nprintf '{{\"Username\":\"{user}\",\"Secret\":\"{secret}\"}}'\n",
+                bin.join(format!("{name}.log")).display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn helper_log(bin: &std::path::Path, name: &str) -> Vec<String> {
+        std::fs::read_to_string(bin.join(format!("{name}.log")))
+            .map(|s| s.lines().map(String::from).collect())
+            .unwrap_or_default()
+    }
+
+    /// Lazy resolution, (a): a registry that serves anonymously never challenges,
+    /// so no credential source is consulted — no helper runs — and the request
+    /// carries no `Authorization` header, even with credentials configured for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_registry_that_never_challenges_runs_no_helper_and_gets_no_credentials() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .respond_with(ResponseTemplate::new(200).set_body_string("public-manifest"))
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .and(path(MANIFEST))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let bin = dir.path().join("bin");
+        write_logging_helper(&bin, "test", "0", "helper-user", "helper-secret");
+        std::fs::write(dir.path().join("config.json"), r#"{"credsStore":"test"}"#).unwrap();
+        let client = client_with_resolver(
+            dir.path(),
+            &bin,
+            RegistryCredentials::Basic {
+                username: "ci".into(),
+                password: "pat".into(),
+            },
+            &[],
+        );
+        let url = manifest_url(&server);
+        assert_eq!(
+            client.get(&url).await.expect("pull").as_ref(),
+            b"public-manifest"
+        );
+        assert_eq!(
+            client
+                .get_with_headers_and_response(&url, HashMap::new())
+                .await
+                .expect("pull with headers")
+                .body
+                .as_ref(),
+            b"public-manifest"
+        );
+        assert_eq!(client.head(&url, HashMap::new()).await.expect("head"), 200);
+
+        assert!(
+            helper_log(&bin, "test").is_empty(),
+            "a helper ran for a public registry"
+        );
+        let requests = server.received_requests().await.expect("recording");
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.headers.get("authorization").is_none()),
+            "credentials were sent to a registry that never asked for them"
+        );
+    }
+
+    /// Lazy resolution, (b): a bad credential for a registry whose anonymous token
+    /// works does not break the pull. The first request is anonymous; the bad
+    /// credential goes only to the token service, which refuses it; the anonymous
+    /// retry there succeeds. (`DEVCONTAINERS_OCI_AUTH` stands in for an expired
+    /// `GITHUB_TOKEN`, which only applies to `ghcr.io` itself.)
+    #[tokio::test]
+    async fn a_bad_credential_does_not_break_a_pull_the_anonymous_token_allows() {
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .and(header(
+                "authorization",
+                basic("someone", "expired").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(401))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .with_priority(5)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let client = client_with_resolver(
+            dir.path(),
+            &dir.path().join("no-bin"),
+            RegistryCredentials::None,
+            &[(
+                "DEVCONTAINERS_OCI_AUTH",
+                format!("localhost:{port}|someone|expired").as_str(),
+            )],
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("the anonymous token still serves the pull");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(
+            manifest_request_auth(&server).await,
+            vec![None, Some("Bearer tok-anon".to_string())],
+            "the registry never sees the credential itself"
+        );
+        assert_eq!(
+            token_request_auth(&server).await,
+            vec![Some(basic("someone", "expired")), None]
+        );
+    }
+
+    /// A registry whose manifest answers only to `authorization`, and challenges
+    /// everything else with `Basic realm=...`.
+    async fn basic_registry_requiring(server: &MockServer, authorization: &str) {
+        for verb in ["GET", "HEAD"] {
+            Mock::given(method(verb))
+                .and(path(MANIFEST))
+                .and(header("authorization", authorization))
+                .respond_with(ResponseTemplate::new(200).set_body_string("basic-manifest"))
+                .with_priority(1)
+                .mount(server)
+                .await;
+            Mock::given(method(verb))
+                .and(path(MANIFEST))
+                .respond_with(
+                    ResponseTemplate::new(401)
+                        .insert_header("www-authenticate", r#"Basic realm="registry""#),
+                )
+                .with_priority(5)
+                .mount(server)
+                .await;
+        }
+    }
+
+    /// Lazy resolution, (c) for a `Basic` challenge: one anonymous request, then
+    /// one retry carrying the registry's username/password — for GET and HEAD.
+    #[tokio::test]
+    async fn a_basic_challenge_is_answered_with_the_registry_credentials() {
+        let server = MockServer::start().await;
+        basic_registry_requiring(&server, &basic("alice", "s3cret")).await;
+        let client = client_with(
+            RegistryCredentials::Basic {
+                username: "alice".into(),
+                password: "s3cret".into(),
+            },
+            true,
+        );
+        let url = manifest_url(&server);
+        assert_eq!(
+            client.get(&url).await.expect("pull").as_ref(),
+            b"basic-manifest"
+        );
+        assert_eq!(client.head(&url, HashMap::new()).await.expect("head"), 200);
+        assert_eq!(
+            manifest_request_auth(&server).await,
+            vec![
+                None,
+                Some(basic("alice", "s3cret")),
+                None,
+                Some(basic("alice", "s3cret"))
+            ],
+        );
+    }
+
+    /// Without username/password credentials there is nothing to answer a `Basic`
+    /// challenge with: the reference gives up, and so does deacon.
+    #[tokio::test]
+    async fn a_basic_challenge_without_credentials_is_an_authentication_failure() {
+        let server = MockServer::start().await;
+        basic_registry_requiring(&server, &basic("alice", "s3cret")).await;
+        let client = ReqwestClient::with_auth_config(RegistryAuth::new()).expect("client");
+        let url = manifest_url(&server);
+        let err = client.get(&url).await.expect_err("no credentials");
+        assert!(err.to_string().contains("Authentication failed"), "{err}");
+        assert_eq!(client.head(&url, HashMap::new()).await.expect("head"), 401);
+        assert_eq!(manifest_request_auth(&server).await, vec![None, None]);
+    }
+
+    /// `DEACON_REGISTRY_TOKEN` (a bearer token for the registry itself) is
+    /// presented as is once the registry challenges.
+    #[tokio::test]
+    async fn a_configured_bearer_token_answers_a_challenge_directly() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "registry-token").await;
+        let client = client_with(
+            RegistryCredentials::Bearer {
+                token: "registry-token".into(),
+            },
+            false,
+        );
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("pull with the configured bearer token");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(
+            manifest_request_auth(&server).await,
+            vec![None, Some("Bearer registry-token".to_string())]
+        );
+        assert!(token_request_auth(&server).await.is_empty());
+    }
+
+    /// Resolution is per registry: a slow helper for one registry does not hold up
+    /// resolving another, and concurrent challenges from the slow registry still
+    /// share a single helper run.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slow_helper_for_one_registry_does_not_block_another() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let bin = dir.path().join("bin");
+        write_logging_helper(&bin, "slow", "2", "slow-user", "slow-secret");
+        let encoded = base64::engine::general_purpose::STANDARD.encode("fast:fast-pass");
+        std::fs::write(
+            dir.path().join("config.json"),
+            format!(
+                r#"{{"credHelpers":{{"slow.test":"slow"}},"auths":{{"fast.test":{{"auth":"{encoded}"}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let client = client_with_resolver(dir.path(), &bin, RegistryCredentials::None, &[]);
+
+        let slow_a = tokio::spawn({
+            let client = client.clone();
+            async move { client.credentials_for_url("https://slow.test/v2/a").await }
+        });
+        let slow_b = tokio::spawn({
+            let client = client.clone();
+            async move { client.credentials_for_url("https://slow.test/v2/b").await }
+        });
+        // Let the slow resolution start and claim its slot.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let fast = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.credentials_for_url("https://fast.test/v2/x"),
+        )
+        .await
+        .expect("resolving fast.test waited on slow.test's helper");
+        assert_eq!(
+            fast,
+            RegistryCredentials::Basic {
+                username: "fast".into(),
+                password: "fast-pass".into()
+            }
+        );
+
+        let expected = RegistryCredentials::Basic {
+            username: "slow-user".into(),
+            password: "slow-secret".into(),
+        };
+        assert_eq!(slow_a.await.unwrap(), expected);
+        assert_eq!(slow_b.await.unwrap(), expected);
+        assert_eq!(
+            helper_log(&bin, "slow"),
+            vec!["slow.test".to_string()],
+            "the helper must run once for concurrent challenges from one registry"
+        );
+    }
+
+    /// The real constructor (`new`/`with_timeout`'s path), pointed at a malformed
+    /// `config.json` through an injected environment: construction must not fail,
+    /// and neither must a pull.
+    #[tokio::test]
+    async fn a_malformed_config_json_does_not_fail_the_real_constructor() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok-anon").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok-anon"}"#))
+            .mount(&server)
+            .await;
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("config.json"), "{ not json").unwrap();
+        let client = ReqwestClient::with_timeout_and_env(
+            Some(DEFAULT_TOTAL_TIMEOUT),
+            CredentialEnv::fixed([
+                ("DOCKER_CONFIG", dir.path().to_string_lossy().into_owned()),
+                (
+                    "PATH",
+                    dir.path().join("no-bin").to_string_lossy().into_owned(),
+                ),
+            ]),
+        )
+        .expect("a malformed config.json must not fail client construction");
+        let body = client
+            .get(&manifest_url(&server))
+            .await
+            .expect("anonymous pull despite a malformed config.json");
+        assert_eq!(body.as_ref(), b"private-manifest");
     }
 }

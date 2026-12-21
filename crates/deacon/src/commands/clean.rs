@@ -9,6 +9,7 @@
 //! `trusted_workspaces.json`.
 
 use crate::cli::OutputFormat;
+use crate::commands::shared::stdout_document::write_stdout_document;
 use anyhow::{Context, Result, bail};
 use deacon_core::cleanup::{CleanupReport, CleanupRequest};
 use deacon_core::trust::user_data_root;
@@ -35,8 +36,7 @@ pub async fn run(args: CleanArgs) -> Result<()> {
             OutputFormat::Json => {
                 let json =
                     serde_json::to_string(&report).context("Failed to serialize clean report")?;
-                println!("{json}");
-                Ok(())
+                write_stdout_document(&json).context("Failed to write the clean report to stdout")
             }
             OutputFormat::Text => print_text(&report),
         },
@@ -88,7 +88,11 @@ fn fail_json(output: OutputFormat, err: anyhow::Error) -> Result<()> {
             "description": message,
         });
         if let Ok(json) = serde_json::to_string(&body) {
-            println!("{json}");
+            // `err` is what the caller reports; a closed stdout must not
+            // replace it with a panic (#867).
+            if let Err(write_err) = write_stdout_document(&json) {
+                tracing::warn!(error = %write_err, "could not write the JSON failure document to stdout");
+            }
         }
     }
     Err(err)

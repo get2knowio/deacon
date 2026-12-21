@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install cargo-deny
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
       with:
         # Pin deliberately; bump in lockstep with release.yml verify.
         tool: cargo-deny@0.22.3
@@ -30,13 +30,30 @@ jobs:
     - name: Run cargo deny
       run: cargo deny check
 
+    # cargo-deny judges the BUILT graph (cargo metadata, pruned to what
+    # compiles), so it skips crates that are only in Cargo.lock. Cargo writes
+    # some of those anyway: reqwest's `quinn?/ring` weak feature puts quinn,
+    # quinn-proto and quinn-udp in the lockfile without compiling them, and
+    # those entries carried eight advisories past `cargo deny check`. They
+    # still count: `cargo audit` on a checkout and `cargo audit bin` on the
+    # cargo-auditable release binary both read them. This step judges the
+    # lockfile the way those downstream scanners do.
+    - name: Install cargo-audit
+      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+      with:
+        # Pin deliberately; bump in lockstep with release.yml verify.
+        tool: cargo-audit@0.23.0
+
+    - name: Run cargo audit (whole lockfile)
+      run: cargo audit
+
   lint-scripts:
     name: Lint (shell + workflows)
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install actionlint
       # Pinned; shellcheck comes with the runner image.
@@ -59,15 +76,16 @@ jobs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
 
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       with:
+        toolchain: stable
         components: rustfmt,clippy
 
     - name: Cache cargo registry and target
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
@@ -114,13 +132,15 @@ jobs:
       issues: read
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
 
     - name: Cache cargo registry and target
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
@@ -162,16 +182,18 @@ jobs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
 
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     # Pin to the declared MSRV (rust-version in [workspace.package]). If this
     # job fails, either fix the offending code or bump rust-version in lockstep.
     - name: Install MSRV toolchain (1.95)
       id: msrv
-      uses: dtolnay/rust-toolchain@1.95
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: "1.95"
 
     - name: Cache cargo registry and target
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
@@ -218,13 +240,15 @@ jobs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
 
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
 
     - name: Cache cargo registry and target
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
@@ -236,7 +260,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Install cargo-nextest
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
       with:
         tool: cargo-nextest
 
@@ -267,7 +291,7 @@ jobs:
     # and therefore wrote no `target/parity/`.
     - name: Upload parity evidence
       if: failure()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: parity-evidence-fast-${{ matrix.os }}
         path: target/parity/
@@ -287,13 +311,15 @@ jobs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
 
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
 
     - name: Cache cargo registry and target
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
@@ -305,7 +331,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Install cargo-nextest
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
       with:
         tool: cargo-nextest
 
@@ -330,7 +356,7 @@ jobs:
     # Pinned, never floating: `29.6.2` is the exact engine the suite's capability pins were
     # measured on. Raising it is a deliberate, verify-first change, not a drift.
     - name: Pin a modern Docker engine (capability precondition)
-      uses: docker/setup-docker-action@v5
+      uses: docker/setup-docker-action@73d4724fbf5a35e09681793722cf06186c27f833 # v5.8.0
       with:
         version: v29.6.2
         set-host: true
@@ -389,7 +415,7 @@ jobs:
     # the first.
     - name: Upload parity evidence
       if: failure()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: parity-evidence-mvp-integration
         path: target/parity/
@@ -397,7 +423,7 @@ jobs:
 
     - name: Upload timing artifacts
       if: always()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: nextest-mvp-integration-timing
         path: artifacts/nextest/mvp-integration-timing.json
@@ -425,13 +451,15 @@ jobs:
         sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
 
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        toolchain: stable
 
     - name: Cache cargo registry and target
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry
@@ -443,7 +471,7 @@ jobs:
           ${{ runner.os }}-cargo-
 
     - name: Install cargo-nextest
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
       with:
         tool: cargo-nextest
 
@@ -783,7 +811,7 @@ jobs:
     # a distinct artifact name because two jobs of one run cannot share one.
     - name: Upload parity evidence
       if: failure()
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: parity-evidence-podman
         path: target/parity/

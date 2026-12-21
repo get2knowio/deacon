@@ -181,6 +181,39 @@ impl Drop for Output {
     }
 }
 
+/// Write `line` plus a trailing newline to stderr, best-effort.
+///
+/// The fallible replacement for `eprintln!` (#869). `eprintln!` panics when
+/// stderr is a pipe whose reader has gone away (Rust ignores `SIGPIPE`, so the
+/// write fails with `EPIPE` and the macro turns that into a panic, exit 101) —
+/// `deacon build ... 2>&1 | head -1` or a supervisor that closes the child's
+/// stderr then turned an ordinary failure into a crash. A failed write is
+/// dropped here: stderr is where a failure would be reported, so there is
+/// nowhere left to say it, and the caller's exit code and error must stand.
+///
+/// Normal-case bytes are identical to `eprintln!("{}", line)`.
+pub fn write_stderr_line(line: &str) {
+    let _ = write_line_to(&mut io::stderr().lock(), line);
+}
+
+/// Write `text` to stderr exactly as given (no newline is added), best-effort.
+///
+/// The fallible replacement for `eprint!` (#869); see [`write_stderr_line`].
+pub fn write_stderr_text(text: &str) {
+    let _ = write_text_to(&mut io::stderr().lock(), text);
+}
+
+fn write_text_to<W: Write>(writer: &mut W, text: &str) -> io::Result<()> {
+    writer.write_all(text.as_bytes())?;
+    writer.flush()
+}
+
+fn write_line_to<W: Write>(writer: &mut W, line: &str) -> io::Result<()> {
+    writer.write_all(line.as_bytes())?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +403,43 @@ mod tests {
 
         let result = mock_writer.get_output();
         assert_eq!(result, "Test message\n");
+    }
+
+    /// A writer whose reader has gone away, like a stderr pipe into `head -0`.
+    struct ClosedPipe;
+
+    impl Write for ClosedPipe {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    #[test]
+    fn stderr_line_bytes_match_eprintln() {
+        let mut out = Vec::new();
+        write_line_to(&mut out, "Error: boom").unwrap();
+        assert_eq!(out, b"Error: boom\n");
+    }
+
+    #[test]
+    fn stderr_text_is_written_verbatim() {
+        let mut out = Vec::new();
+        write_text_to(&mut out, "a\nb").unwrap();
+        assert_eq!(out, b"a\nb");
+    }
+
+    #[test]
+    fn a_closed_stderr_is_an_error_not_a_panic() {
+        assert_eq!(
+            write_line_to(&mut ClosedPipe, "x").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(
+            write_text_to(&mut ClosedPipe, "x").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
     }
 }

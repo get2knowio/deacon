@@ -24,6 +24,13 @@
 #   DEACON_SKIP_ATTESTATION - Set to "true" to skip the optional attestation
 #                         check. Ignored when DEACON_REQUIRE_ATTESTATION=true.
 #                         Checksum verification still always runs.
+#   DEACON_REQUIRE_SIGNATURE - Set to "true" to fail the install unless
+#                         `cosign verify-blob` verifies SHA256SUMS against its
+#                         Sigstore bundle (SHA256SUMS.sigstore.json), signed by
+#                         get2knowio/deacon/.github/workflows/release.yml
+#   DEACON_SKIP_SIGNATURE - Set to "true" to skip the optional signature check.
+#                         Ignored when DEACON_REQUIRE_SIGNATURE=true.
+#                         Checksum verification still always runs.
 #
 # Checksum verification is mandatory. If neither sha256sum nor shasum is
 # available, the installer exits non-zero and does not install a binary.
@@ -62,6 +69,12 @@ GITHUB_REPO="get2knowio/deacon"
 # Pin the releasing workflow. Measured against the v0.5.0 linux-gnu archive:
 # this value verifies, and .github/workflows/ci.yml does not.
 SIGNER_WORKFLOW="${GITHUB_REPO}/.github/workflows/release.yml"
+# Keyless Sigstore signature on SHA256SUMS: the certificate names the workflow
+# run that signed it. A tag push signs at refs/tags/<version>; a
+# workflow_dispatch rebuild runs the workflow from the default branch.
+SIGSTORE_OIDC_ISSUER="https://token.actions.githubusercontent.com"
+SIGNING_DEFAULT_BRANCH="main"
+CHECKSUMS_BUNDLE="SHA256SUMS.sigstore.json"
 BINARY_NAME="deacon"
 
 info() {
@@ -375,6 +388,86 @@ verify_attestation() {
 
     warn "Build attestation could not be verified. Continuing because the checksum matched."
     warn "Set DEACON_REQUIRE_ATTESTATION=true to make attestation failure fatal."
+    return 0
+}
+
+# Escape a literal for use inside a cosign (RE2) regular expression.
+# Pure bash: the installer does not depend on sed.
+re_escape() {
+    local s="$1" out="" c i
+    for ((i = 0; i < ${#s}; i++)); do
+        c="${s:i:1}"
+        case "$c" in
+            '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '\')
+                out+="\\${c}"
+                ;;
+            *)
+                out+="$c"
+                ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+# The only certificate identities allowed to sign SHA256SUMS for VERSION.
+signature_identity_regexp() {
+    local version="$1"
+    printf '^https://github\\.com/%s/\\.github/workflows/release\\.yml@refs/(tags/%s|heads/%s)$' \
+        "$(re_escape "$GITHUB_REPO")" "$(re_escape "$version")" "$(re_escape "$SIGNING_DEFAULT_BRANCH")"
+}
+
+# Optional Sigstore check of SHA256SUMS itself, when cosign is installed.
+# Checksums are never skipped. DEACON_REQUIRE_SIGNATURE=true makes a missing
+# cosign, a missing bundle, or a failed verify fatal. Releases published
+# before SHA256SUMS was signed have no bundle.
+verify_checksums_signature() {
+    local sums="$1"
+    local bundle_url="$2"
+    local version="$3"
+    local require="${DEACON_REQUIRE_SIGNATURE:-false}"
+    local bundle identity
+
+    if [[ "$require" != "true" && "${DEACON_SKIP_SIGNATURE:-false}" == "true" ]]; then
+        info "Skipping SHA256SUMS signature verification (DEACON_SKIP_SIGNATURE=true). Checksum was verified."
+        return 0
+    fi
+
+    if ! has_cmd cosign; then
+        if [[ "$require" == "true" ]]; then
+            error "DEACON_REQUIRE_SIGNATURE=true but cosign is not installed."
+            error "Install cosign (https://docs.sigstore.dev) and re-run, or unset DEACON_REQUIRE_SIGNATURE."
+            return 1
+        fi
+        info "cosign is not installed, so the Sigstore signature on SHA256SUMS was not checked."
+        return 0
+    fi
+
+    bundle="$(dirname "$sums")/${CHECKSUMS_BUNDLE}"
+    if ! (download "$bundle_url" "$bundle") 2>/dev/null; then
+        if [[ "$require" == "true" ]]; then
+            error "DEACON_REQUIRE_SIGNATURE=true but ${CHECKSUMS_BUNDLE} could not be downloaded for ${version}."
+            return 1
+        fi
+        warn "${version} has no ${CHECKSUMS_BUNDLE} (releases before Sigstore signing have none). Continuing because the checksum matched."
+        return 0
+    fi
+
+    identity=$(signature_identity_regexp "$version")
+    if cosign verify-blob --bundle "$bundle" \
+        --certificate-identity-regexp "$identity" \
+        --certificate-oidc-issuer "$SIGSTORE_OIDC_ISSUER" \
+        "$sums"; then
+        info "SHA256SUMS signature verified (signed by ${SIGNER_WORKFLOW})"
+        return 0
+    fi
+
+    if [[ "$require" == "true" ]]; then
+        error "Sigstore signature verification failed for SHA256SUMS"
+        return 1
+    fi
+
+    warn "SHA256SUMS signature could not be verified. Continuing because the checksum matched."
+    warn "Set DEACON_REQUIRE_SIGNATURE=true to make signature failure fatal."
     return 0
 }
 
@@ -711,6 +804,7 @@ main() {
                 echo "  --prerelease   Install the latest release including pre-releases"
                 echo "Checksum verification is mandatory (sha256sum or shasum)."
                 echo "DEACON_REQUIRE_ATTESTATION=true fails closed if gh attestation verify fails."
+                echo "DEACON_REQUIRE_SIGNATURE=true fails closed if cosign cannot verify SHA256SUMS."
                 echo "See the header of this script for supported environment variables."
                 exit 0
                 ;;
@@ -790,6 +884,7 @@ main() {
     local base_url="https://github.com/${GITHUB_REPO}/releases/download/${version}"
     local archive_url="${base_url}/${archive_name}"
     local checksum_url="${base_url}/SHA256SUMS"
+    local bundle_url="${base_url}/${CHECKSUMS_BUNDLE}"
 
     # Download archive
     local archive_path="$tmp_dir/$archive_name"
@@ -802,6 +897,7 @@ main() {
     local expected_checksum
     expected_checksum=$(lookup_expected_checksum "$archive_name" "$checksum_path") || exit 1
     verify_checksum "$archive_path" "$expected_checksum" || exit 1
+    verify_checksums_signature "$checksum_path" "$bundle_url" "$version" || exit 1
     verify_attestation "$archive_path" || exit 1
 
     # Extract archive

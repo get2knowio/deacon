@@ -1251,7 +1251,11 @@ async fn test_oci_install_env_secret_not_in_logs() {
         manifest_digest: "sha256:test-manifest-digest".to_string(),
     };
 
-    let client = ReqwestClient::new().unwrap();
+    let client = ReqwestClient::with_timeout_and_env(
+        Some(std::time::Duration::from_secs(300)),
+        deacon_core::oci::CredentialEnv::empty(),
+    )
+    .unwrap();
     let fetcher = FeatureFetcher::new(client).unwrap();
 
     // Capture all formatted tracing output through the same RedactingWriter pipeline

@@ -16,8 +16,8 @@ Vendor costs were **not measured** (see [Costs](#costs)).
 | macOS | Ad-hoc `codesign --sign -` in the release matrix | **Kept** (`release.yml`, step "Ad-hoc codesign (macOS)") | Non-identity. It keeps the stripped arm64 binary executable under AMFI. It is not notarization and must not be described as such. |
 | macOS | Installer quarantine strip | **Removed** | Spec FR-013. Gatekeeper behaves as designed. |
 | Windows | Authenticode | **Not configured** | No code-signing certificate or signing service. Owner decision pending. |
-| All | `SHA256SUMS` signature (GPG) | **Not configured** | `release.yml` job `checksums` hard-codes `SIGNING_ENABLED=false`; no key exists. |
-| All | Per-archive `.sha256`, aggregate `SHA256SUMS`, SPDX SBOMs, GitHub build attestations | **Shipped** | The verification path users have today. See Evidence. |
+| All | `SHA256SUMS` signature (keyless Sigstore, `SHA256SUMS.sigstore.json`) | **Shipped** | `release.yml` job `checksums` runs `cosign sign-blob` with the workflow's GitHub OIDC identity; `validate-release` and `promote-release` verify it, fail closed, before undraft. No key or secret exists to hold. The GPG option below is superseded. |
+| All | Per-archive `.sha256`, aggregate `SHA256SUMS`, SPDX SBOMs, GitHub build provenance and SBOM attestations | **Shipped** | The verification path users have today. See Evidence. |
 
 ## Options and what each needs
 
@@ -59,14 +59,16 @@ not here.
   per certificate. WinGet does not require Authenticode for a community manifest
   ([distribution-channels.md](distribution-channels.md)).
 
-### `SHA256SUMS` GPG signature
+### `SHA256SUMS` signature (decided: keyless Sigstore)
 
-- **Credentials**: a release GPG key (private key plus passphrase as CI secrets) and a
-  published public key.
-- **Workflow change**: set `SIGNING_ENABLED` from the presence of the secret in the `checksums`
-  job and produce `SHA256SUMS.asc`; the upload step already uploads it when present.
-- **Overlap**: GitHub build attestations already bind `SHA256SUMS` and every archive to this
-  repository and `release.yml`. The owner decides whether a second, key-based root adds value.
+- **Shipped**: `cosign sign-blob --bundle SHA256SUMS.sigstore.json` in the `checksums` job.
+  The certificate identity is `release.yml` in this repository at the tag (or the default
+  branch, for a `workflow_dispatch` rebuild); verification pins both plus the GitHub OIDC
+  issuer (`scripts/release/verify-checksums-signature.sh`).
+- **Why not GPG**: a GPG key needs a private key and passphrase in CI secrets, a published
+  public key, and rotation. Keyless signing needs none of that, and its record is public
+  in Sigstore's transparency log. The earlier `SIGNING_ENABLED=false` / `SHA256SUMS.asc`
+  placeholder was removed.
 
 ### Unsigned distribution (current)
 
@@ -92,7 +94,8 @@ pricing, and no price is recorded here. Items to price before deciding:
    under which account (individual or organization) and who holds the certificate.
 2. **Windows**: buy a certificate (and choose its key-storage route) or use a managed signing
    service, yes or no.
-3. **`SHA256SUMS`**: add a GPG signature in addition to attestations, yes or no.
+3. ~~**`SHA256SUMS`**: add a GPG signature in addition to attestations, yes or no.~~
+   Superseded: `SHA256SUMS` is signed keylessly with Sigstore (no key to hold).
 
 Until each answer is yes **and** the credentials exist in CI, the unsigned policy below stays
 in force and no document may describe a release as notarized or Authenticode-signed.
@@ -102,7 +105,7 @@ in force and no document may describe a release as notarized or Authenticode-sig
 Documentation MUST state:
 
 1. Current releases are **not** Apple-notarized and **not** Windows Authenticode-signed unless/until this record is updated after owner-enabled signing.
-2. Users verify with `SHA256SUMS` and optionally `gh attestation verify`.
+2. Users verify with `SHA256SUMS` and optionally `gh attestation verify` (provenance and SBOM) and `cosign verify-blob` on `SHA256SUMS.sigstore.json`.
 3. Gatekeeper / SmartScreen may warn; the project will not ship an automatic quarantine bypass.
 
 ## Evidence

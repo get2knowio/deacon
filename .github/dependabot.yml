@@ -40,16 +40,17 @@ updates:
       - dependencies
     cooldown:
       default-days: 7
+    # Every action is pinned to a full commit SHA with a `# <tag>` comment
+    # (enforced by scripts/check-action-pins.sh). Dependabot bumps the SHA and the
+    # comment together; one grouped PR a week keeps the pins current.
+    #
+    # dtolnay/rust-toolchain is pinned to a SHA of its `master` branch and is NOT
+    # ignored: the toolchain it installs is the step's `with: toolchain:` input
+    # (`stable`, or the MSRV that must equal `rust-version` in [workspace.package]),
+    # which Dependabot never edits. It used to be ignored because the MSRV was the
+    # action's ref (`@1.95`) and Dependabot read it as a version (PR #168 → @1.100,
+    # a Rust release that does not exist).
     groups:
-      actions-minor-patch:
-        update-types:
-          - minor
-          - patch
-    ignore:
-      # The MSRV-check job pins dtolnay/rust-toolchain@<rust-version> on purpose
-      # (see .github/workflows/ci.yml — it must equal `rust-version` in
-      # [workspace.package]). Dependabot reads that ref as an action version and
-      # tries to bump it (e.g. PR #168 → @1.100, a Rust release that doesn't even
-      # exist → 404). Raising the MSRV is a deliberate decision made in lockstep
-      # with Cargo.toml, never an automatic bump.
-      - dependency-name: dtolnay/rust-toolchain
+      github-actions:
+        patterns:
+          - "*"

@@ -1,6 +1,7 @@
 use crate::commands::shared::TerminalDimensions;
+use crate::commands::shared::stdout_document::{write_stdout_document, write_stdout_text};
 use crate::ui::spinner::{PlainSpinner, SpinnerEmitter};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use deacon_core::container_env_probe::ContainerProbeMode;
 
@@ -1122,13 +1123,87 @@ pub enum ConfigCommands {
     },
 }
 
+/// Marker appended to the one-line summary of every command in
+/// [`DEACON_ONLY_COMMANDS`], so `deacon --help` shows which commands are deacon's own.
+pub const DEACON_ONLY_MARKER: &str = "[deacon]";
+
+/// Commands the pinned reference CLI (`@devcontainers/cli`, version in
+/// `parity/oracle.json`) does not have, as space-separated paths from the root.
+///
+/// This is the single source for the `[deacon]` markers in `--help`, the sentence in
+/// `docs/CLI_REFERENCE.md`'s extension-limitations section, and the README / DIFFERENTIATORS
+/// catalog that cites it. A subcommand of a shared command is listed only when the
+/// subcommand itself is deacon-only (`templates pull`); the children of a deacon-only group
+/// (`config substitute`, `trust list`, …) inherit it from their parent and are not listed.
+///
+/// Verified against the yargs registrations in the reference's
+/// `dist/spec-node/devContainersSpecCLI.js`: `up`, `set-up`, `build`, `run-user-commands`,
+/// `read-configuration`, `outdated`, `upgrade`, `exec`, `features {…}` and
+/// `templates {apply, publish, metadata, generate-docs}`. Nothing else.
+pub const DEACON_ONLY_COMMANDS: &[&str] = &[
+    "config",
+    "templates pull",
+    "down",
+    "trust",
+    "settings",
+    "clean",
+    "doctor",
+];
+
+/// One-sentence legend printed after the top-level help.
+pub const DEACON_ONLY_LEGEND: &str =
+    "[deacon] marks commands the reference Dev Containers CLI (@devcontainers/cli) does not have.";
+
+/// Builder extension applied from `Cli`'s `#[command(...)]` attribute, so the markers are
+/// present on every `Cli::command()` — the one parsing uses, the one `--help` renders, and
+/// the one `docs/CLI_REFERENCE.md` is generated from.
+trait MarkDeaconOnly {
+    fn mark_deacon_only(self) -> Self;
+}
+
+impl MarkDeaconOnly for clap::Command {
+    fn mark_deacon_only(self) -> Self {
+        let mut cmd = self;
+        for path in DEACON_ONLY_COMMANDS {
+            let segments: Vec<&str> = path.split(' ').collect();
+            cmd = mark_command_path(cmd, &segments);
+        }
+        cmd.after_help(DEACON_ONLY_LEGEND)
+    }
+}
+
+/// Append [`DEACON_ONLY_MARKER`] to the `about` of the command at `path`. A path that does
+/// not resolve is left alone here (never a panic at startup); the unit test
+/// `deacon_only_table_matches_marked_commands` fails on it instead.
+fn mark_command_path(mut cmd: clap::Command, path: &[&str]) -> clap::Command {
+    let Some((first, rest)) = path.split_first() else {
+        return cmd;
+    };
+    // Edit in place rather than `Command::mut_subcommand`, which re-appends the child and so
+    // reorders `get_subcommands()` (and with it `docs/CLI_REFERENCE.md`).
+    if let Some(sub) = cmd.find_subcommand_mut(first) {
+        let taken = std::mem::take(sub);
+        *sub = if rest.is_empty() {
+            let about = match taken.get_about() {
+                Some(about) => format!("{about} {DEACON_ONLY_MARKER}"),
+                None => DEACON_ONLY_MARKER.to_string(),
+            };
+            taken.about(about)
+        } else {
+            mark_command_path(taken, rest)
+        };
+    }
+    cmd
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = env!("CARGO_PKG_NAME"),
     version,
     about = "Development container CLI",
     long_about = "Development container CLI\n\nImplements the Development Containers specification for creating and managing development environments.",
-    color = clap::ColorChoice::Auto
+    color = clap::ColorChoice::Auto,
+    mark_deacon_only()
 )]
 pub struct Cli {
     /// Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
@@ -1466,7 +1541,11 @@ fn print_automation_json_error(err: &anyhow::Error) {
         "description": description,
     });
     if let Ok(json) = serde_json::to_string(&body) {
-        println!("{json}");
+        // The caller is already returning `err`; a closed stdout must not
+        // replace it with a panic (#825).
+        if let Err(write_err) = write_stdout_document(&json) {
+            tracing::warn!(error = %write_err, "could not write the JSON failure document to stdout");
+        }
     }
 }
 
@@ -2029,7 +2108,12 @@ impl Cli {
                         // backslashes, or newlines is not hidden by JSON
                         // escaping and then recovered by a parser.
                         let json = result.to_redacted_pretty_json(&redaction_config)?;
-                        println!("{json}");
+                        // Everything `up` does — the container, lifecycle, the
+                        // `--auto-forward` forwarder — has already happened; a
+                        // reader that closed stdout early is reported as an
+                        // error, never a panic (#825).
+                        write_stdout_document(&json)
+                            .context("failed to write the up result document to stdout")?;
                         Ok(())
                     }
                     Err(e) => {
@@ -2043,7 +2127,11 @@ impl Cli {
 
                         // Same value-tree redaction as the success path.
                         let json = result.to_redacted_pretty_json(&redaction_config)?;
-                        println!("{json}");
+                        // The `up` failure below is the error that matters; a
+                        // closed stdout must not turn it into a panic (#825).
+                        if let Err(write_err) = write_stdout_document(&json) {
+                            tracing::warn!(error = %write_err, "could not write the up result document to stdout");
+                        }
 
                         // Extract message and description for exit error
                         let error_text = if let crate::commands::UpResult::Error(ref err) = result {
@@ -2481,7 +2569,8 @@ impl Cli {
                 match result {
                     Ok(()) => {
                         if json {
-                            println!(r#"{{"outcome":"success"}}"#);
+                            write_stdout_document(r#"{"outcome":"success"}"#)
+                                .context("failed to write the down result document to stdout")?;
                         }
                         Ok(())
                     }
@@ -2589,7 +2678,16 @@ impl Cli {
                 };
 
                 // Execute doctor command with redaction config
-                match deacon_core::doctor::run_doctor(json, bundle, context, redaction_config).await
+                // Stdout goes in as a fallible writer: a closed pipe is an
+                // ordinary error, not a `println!` panic (#867).
+                match deacon_core::doctor::run_doctor(
+                    json,
+                    bundle,
+                    context,
+                    redaction_config,
+                    &mut std::io::stdout(),
+                )
+                .await
                 {
                     Ok(()) => Ok(()),
                     Err(e) => Err(e.into()),
@@ -2622,8 +2720,10 @@ impl Cli {
             }
             None => {
                 // No subcommand provided - show help-like message
-                println!("Development container CLI");
-                println!("Run 'deacon --help' to see available commands.");
+                write_stdout_text(
+                    "Development container CLI\nRun 'deacon --help' to see available commands.\n",
+                )
+                .context("Failed to write to stdout")?;
                 Ok(())
             }
         }
@@ -2941,6 +3041,68 @@ mod tests {
             "id-label key=val should be accepted: {:?}",
             result.err()
         );
+    }
+
+    /// Every command in `DEACON_ONLY_COMMANDS` exists and carries the `[deacon]` marker,
+    /// and no command outside the table carries it — so the table and `--help` cannot drift.
+    #[test]
+    fn deacon_only_table_matches_marked_commands() {
+        use clap::CommandFactory;
+        fn walk(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+            for sub in cmd.get_subcommands() {
+                let path = if prefix.is_empty() {
+                    sub.get_name().to_string()
+                } else {
+                    format!("{prefix} {}", sub.get_name())
+                };
+                let about = sub.get_about().map(|a| a.to_string()).unwrap_or_default();
+                if about.ends_with(&format!(" {DEACON_ONLY_MARKER}")) || about == DEACON_ONLY_MARKER
+                {
+                    out.push(path.clone());
+                }
+                assert!(
+                    about.matches(DEACON_ONLY_MARKER).count() <= 1,
+                    "`{path}` carries the marker more than once: {about}"
+                );
+                walk(sub, &path, out);
+            }
+        }
+        let root = Cli::command();
+        let mut marked = Vec::new();
+        walk(&root, "", &mut marked);
+        let mut expected: Vec<String> =
+            DEACON_ONLY_COMMANDS.iter().map(|s| s.to_string()).collect();
+        for path in &expected {
+            let mut cur = &root;
+            for seg in path.split(' ') {
+                cur = cur.find_subcommand(seg).unwrap_or_else(|| {
+                    panic!("DEACON_ONLY_COMMANDS names `{path}`, which does not exist")
+                });
+            }
+        }
+        expected.sort();
+        marked.sort();
+        assert_eq!(
+            marked, expected,
+            "commands carrying the marker != DEACON_ONLY_COMMANDS"
+        );
+
+        let help = root.clone().render_help().to_string();
+        assert!(
+            help.contains(DEACON_ONLY_LEGEND),
+            "top-level help lacks the legend: {help}"
+        );
+        assert!(
+            help.contains("doctor")
+                && help.contains(&format!("support bundle creation {DEACON_ONLY_MARKER}"))
+        );
+        // Shared commands stay unmarked.
+        let up_about = root
+            .find_subcommand("up")
+            .and_then(|c| c.get_about())
+            .map(|a| a.to_string())
+            .unwrap_or_default();
+        assert!(!up_about.contains(DEACON_ONLY_MARKER));
     }
 
     /// BEAD-07-T06: --remote-env appears in --help, --env does not.

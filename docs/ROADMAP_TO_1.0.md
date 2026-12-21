@@ -190,7 +190,7 @@ All four have been addressed since May 2026:
 - ~~**No `CONTRIBUTING.md`** at top level~~ — `CONTRIBUTING.md` exists at the repository root.
 
 ### CI gaps
-- ~~No `cargo-audit` step.~~ / ~~No `cargo-deny` (license + advisory checks).~~ — `ci.yml` runs `cargo deny check` (`deny.toml` configures `[advisories]`, licenses, bans and sources), which subsumes `cargo-audit`.
+- ~~No `cargo-audit` step.~~ / ~~No `cargo-deny` (license + advisory checks).~~ — `ci.yml` runs `cargo deny check` (`deny.toml` configures `[advisories]`, licenses, bans and sources), followed by `cargo audit`, which also judges `Cargo.lock` entries cargo-deny prunes as never compiled.
 - ~~No artifact build/upload step (will come with `cargo-dist`).~~ — `release.yml` builds and uploads 8 targets.
 - Dependabot is configured (recent commit `bb4abf6`); good.
 

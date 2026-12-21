@@ -642,7 +642,7 @@ fn build_lifecycle_failure_replay(capture: bool, result: &ExecResult) -> Option<
 /// No-op unless [`build_lifecycle_failure_replay`] yields text.
 fn replay_captured_lifecycle_output(capture: bool, result: &ExecResult) {
     if let Some(text) = build_lifecycle_failure_replay(capture, result) {
-        eprint!("{}", text);
+        crate::io::write_stderr_text(&text);
     }
 }
 

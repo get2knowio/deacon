@@ -612,10 +612,9 @@ fn report_forward(
     ports_events: bool,
 ) {
     if spec.attributes.on_auto_forward != OnAutoForward::Silent {
-        eprintln!(
-            "{}",
-            forward_line(spec, host_port, preferred_port, remapped)
-        );
+        // Best-effort: the detached daemon must never panic on a closed
+        // stderr (#869).
+        crate::io::write_stderr_line(&forward_line(spec, host_port, preferred_port, remapped));
     }
     if ports_events {
         emit_port_event(&port_event(spec, Some(host_port), true));
@@ -625,10 +624,10 @@ fn report_forward(
 /// Report a withdrawn forward (FR-004, FR-020).
 fn report_unforward(af: &ActiveForward, ports_events: bool) {
     if af.spec.attributes.on_auto_forward != OnAutoForward::Silent {
-        eprintln!(
+        crate::io::write_stderr_line(&format!(
             "Unforwarded container {} (server stopped)",
             af.spec.container_port
-        );
+        ));
     }
     if ports_events {
         emit_port_event(&port_event(&af.spec, Some(af.host_port), false));
@@ -655,7 +654,15 @@ fn port_event(spec: &ForwardSpec, host_port: Option<u16>, forwarded: bool) -> Po
 /// Emit a `PORT_EVENT:` line to stdout (the daemon's stdout is its log file).
 fn emit_port_event(event: &PortEvent) {
     match serde_json::to_string(event) {
-        Ok(json) => println!("PORT_EVENT: {json}"),
+        Ok(json) => {
+            // The daemon's stdout is its log file. A failed write is logged,
+            // never a panic that would take the forwarder down (#867).
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            if let Err(e) = writeln!(stdout, "PORT_EVENT: {json}").and_then(|()| stdout.flush()) {
+                warn!(error = %e, "failed to write port event");
+            }
+        }
         Err(e) => warn!(error = %e, "failed to serialize port event"),
     }
 }

@@ -304,7 +304,7 @@ impl UpResult {
     #[allow(dead_code)] // TODO: Alternative to inline JSON emission in cli.rs
     pub fn emit(&self) -> Result<i32> {
         let json = serde_json::to_string_pretty(self)?;
-        println!("{}", json);
+        crate::commands::shared::stdout_document::write_stdout_document(&json)?;
 
         match self {
             UpResult::Success(_) => Ok(0),

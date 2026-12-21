@@ -391,3 +391,40 @@ RUN echo "Testing single tag JSON output"
 
     Ok(())
 }
+
+/// A reader that closes stdout early (`deacon up … | true`) must not make `up`
+/// panic while writing its result document (#825). `println!` turned the
+/// `EPIPE` into a panic: exit 101 plus a "failed printing to stdout" message,
+/// after everything `up` does had already happened. The failure path is used
+/// because it needs no container runtime: a workspace without a configuration
+/// fails before any runtime call, and still writes a JSON document.
+#[test]
+fn test_up_result_document_on_a_closed_stdout_does_not_panic() -> Result<()> {
+    let temp_dir = TempDir::new()?;
+
+    // A pipe whose read end is already gone, like the far side of `| true`.
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+
+    let output = Command::cargo_bin("deacon")?
+        .current_dir(&temp_dir)
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(temp_dir.path())
+        .stdout(writer)
+        .stderr(std::process::Stdio::piped())
+        .output()?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("panicked"),
+        "up panicked writing to a closed stdout:\n{stderr}"
+    );
+    // The configuration error is still the exit status, not a panic's 101.
+    assert_eq!(output.status.code(), Some(1), "stderr:\n{stderr}");
+    assert!(
+        stderr.contains("No devcontainer.json found"),
+        "the up failure must still be reported on stderr:\n{stderr}"
+    );
+    Ok(())
+}

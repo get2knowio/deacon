@@ -210,6 +210,22 @@ current code before "implementing" a deferral.
   `fs::rename` into place. A plain `fs::write` truncates-then-streams and a shorter
   payload over a longer file leaves trailing bytes → flaky "trailing characters" JSON
   parse errors. See `cache/disk.rs::save_index`.
+- **No `println!`/`print!` in the product crates** (#867): they panic (exit 101) when
+  stdout is a closed pipe (`deacon doctor | head -0`), because Rust ignores SIGPIPE.
+  Write a single document/line with `commands/shared/stdout_document::write_stdout_document`
+  (or `write_stdout_text` for pre-terminated text), or render into `&mut impl Write` handed
+  `io::stdout().lock()`, and propagate with `.context(...)` so a closed stdout exits 1. On a
+  path that is already returning an error (JSON failure documents), `warn!` the write error
+  and keep the original one. `deacon-core` takes a writer instead of printing
+  (`doctor::run_doctor(.., out)`). Enforced by clippy `disallowed_macros` (`clippy.toml`),
+  allowed workspace-wide and denied at the two product crate roots, so tests may print — and
+  NOT by `clippy::print_stdout`, which silently skips every `#[instrument]` function.
+  Guarded by `crates/deacon/tests/closed_stdout.rs`. **Same for `eprintln!`/`eprint!`**
+  (#869) on a closed stderr (`deacon build 2>&1 | head -1`): use the best-effort
+  `deacon_core::io::write_stderr_line`/`write_stderr_text`, which drop the message on a
+  failed write (nowhere left to report it) and never change the exit code or error. tracing's
+  fmt layer already ignores write errors (`log_internal_errors` is off). Banned by the same
+  lint; guarded by `crates/deacon/tests/closed_stderr.rs`.
 - `exec`'s positional `command: Vec<String>` uses `#[arg(trailing_var_arg, allow_hyphen_values)]`
   so `deacon exec node --version` passes `--version` to the command, not clap. Any new
   subcommand that runs an arbitrary user command should do the same.
@@ -879,14 +895,25 @@ re-triggers the check.
 - Test race conditions (reclassify to more conservative nextest group)
 - PR title using a disallowed type (`test`/`style`) — retitle to `chore`
 
-**MSRV / `dtolnay/rust-toolchain` dependabot gotcha:** the `MSRV (cargo check)` job pins
-`dtolnay/rust-toolchain@<rust-version>` (e.g. `@1.95`), where the ref IS the MSRV and MUST
-equal `rust-version` in root `Cargo.toml` `[workspace.package]`. dependabot reads that ref
-as an ordinary action version and tries to bump it — PR #168 pushed it to `@1.100`, a Rust
-release that doesn't exist (`rustup` 404), so the job could never pass. Such bumps are
-**ignored** in `.github/dependabot.yml` (github-actions ecosystem) and MUST NOT be merged.
-Raising the MSRV is a deliberate, in-lockstep decision (bump the pin AND `rust-version`
-together), never an automatic dependency bump.
+**Every GitHub Action is pinned to a full commit SHA** (`uses: owner/repo@<40-hex> # vX.Y.Z`).
+`scripts/check-action-pins.sh` (run by `scripts/lint-scripts.sh`, i.e. the CI
+`Lint (shell + workflows)` job) fails on any tag/branch ref; local `./…` and `docker://`
+refs are exempt. Resolve a new pin with
+`git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>' 'refs/tags/<tag>^{}'`
+(take the peeled `^{}` commit for an annotated tag) and keep the `# <tag>` comment —
+Dependabot (github-actions, one grouped weekly PR) bumps SHA and comment together.
+
+**MSRV / `dtolnay/rust-toolchain` gotcha:** the toolchain is the step's
+`with: toolchain:` input, NOT the action ref — the action is SHA-pinned to its `master`
+branch (`# master`). The `MSRV (cargo check)` job (and `release.yml`'s verify job) pass
+`toolchain: "1.95"`, which MUST equal `rust-version` in root `Cargo.toml`
+`[workspace.package]` (`check-action-pins.sh` enforces it; keep the value QUOTED — YAML
+reads a bare `1.100` as the float `1.1`). The MSRV used to be the ref (`@1.95`), and
+dependabot read it as an ordinary action version and bumped it — PR #168 pushed it to
+`@1.100`, a Rust release that doesn't exist (`rustup` 404). With the toolchain in `with:`,
+dependabot only ever moves the SHA, so the old ignore rule is gone. Raising the MSRV is a
+deliberate, in-lockstep decision (bump `toolchain:` AND `rust-version` together), never an
+automatic dependency bump.
 
 ## Release Process
 

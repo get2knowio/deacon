@@ -12,7 +12,10 @@ Install Deacon without removing the reference CLI:
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
 ```
 
-That installs the latest stable release (versioned archives for `v0.6.0` are linked from the README). From source:
+That installs the latest stable release. For manual installation, choose an archive from
+the [latest stable release](https://github.com/get2knowio/deacon/releases/latest).
+
+To build from source:
 
 ```bash
 git clone https://github.com/get2knowio/deacon.git
@@ -110,7 +113,7 @@ Dotfiles install runs inside the container, not on the host, so it does not go t
 
 Trust is stored in `{user data}/trusted_workspaces.json` (default `~/.deacon/`). Inspect or revoke it with `deacon trust list` and `deacon trust revoke`. The gate is Deacon-specific. The containers.dev spec does not require it.
 
-Registry credentials are a second gotcha: Deacon reads only `DEACON_REGISTRY_*` and `auths` entries in `~/.docker/config.json`, not credential helpers, `DEVCONTAINERS_OCI_AUTH` or the `GITHUB_TOKEN` fallback the reference CLI supports. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md).
+Registry credentials carry over: Deacon reads the reference CLI's sources in its order (`DEVCONTAINERS_OCI_AUTH`, `$DOCKER_CONFIG/config.json` credential helpers and `auths`, the platform default helper, and the `GITHUB_TOKEN` fallback for `ghcr.io`), plus its own `DEACON_REGISTRY_*` default. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) for the full order and the few small differences.
 
 Other non-interactive knobs: `DEACON_FORCE=true` for the installer, and clap's flag-over-env rules in [CLI_REFERENCE.md](CLI_REFERENCE.md#precedence).
 

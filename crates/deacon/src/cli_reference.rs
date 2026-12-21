@@ -7,7 +7,7 @@
 
 use clap::{Command, CommandFactory};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, DEACON_ONLY_COMMANDS, DEACON_ONLY_MARKER};
 
 /// Render the full reference document.
 ///
@@ -86,8 +86,23 @@ fn render_tree(root: &mut Command) -> String {
 
     out.push_str(ENV_ONLY);
     out.push_str(PRECEDENCE);
-    out.push_str(LIMITATIONS);
+    out.push_str(&limitations());
     out
+}
+
+/// The extension-limitations section, with its deacon-only sentence generated from
+/// [`DEACON_ONLY_COMMANDS`] so it cannot drift from the `[deacon]` markers in `--help`.
+fn limitations() -> String {
+    let list = DEACON_ONLY_COMMANDS
+        .iter()
+        .map(|c| format!("`{c}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sentence = format!(
+        "Commands the reference CLI does not have (marked `{DEACON_ONLY_MARKER}` in `--help`): {list}. \
+         The children of a deacon-only group (`config substitute`, `trust list`, …) are deacon-only too."
+    );
+    LIMITATIONS.replace("{deacon_only}", &sentence)
 }
 
 fn write_command(out: &mut String, cmd: &mut Command, heading: &str) {
@@ -153,6 +168,7 @@ These are read by the process, not declared as clap `env=` on a flag, so they do
 | `DEACON_NO_PROMPT` | When `1`, refuse interactive prompts (CI fail-closed on workspace trust) |
 | `DEACON_REGISTRY_TOKEN` | Bearer token for OCI registry pulls. Default for every registry. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) |
 | `DEACON_REGISTRY_USER` / `DEACON_REGISTRY_PASS` | Basic credentials for OCI registry pulls. Both required. Default for every registry; ignored when `DEACON_REGISTRY_TOKEN` is set |
+| `DEVCONTAINERS_OCI_AUTH`, `DOCKER_CONFIG`, `GITHUB_TOKEN` / `GITHUB_HOST` | Per-registry OCI credential sources shared with the reference CLI. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) for the full order |
 | `DEACON_CACHE_DIR` | Override the on-disk cache directory |
 | `DEACON_LOG` / `RUST_LOG` | Tracing filter. When set, takes precedence over `-v` / `-q` |
 
@@ -181,7 +197,7 @@ In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-command
 
 Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
 
-Commands the reference CLI does not have: `doctor`, `down`, `settings`, `clean`, `trust`.
+{deacon_only}
 
 Nothing in this reference is a platform support claim. Allowed wording is [docs/readiness/SUPPORT_TIERS.md](readiness/SUPPORT_TIERS.md). The evidence grid is [docs/readiness/PLATFORM_MATRIX.md](readiness/PLATFORM_MATRIX.md).
 "#;

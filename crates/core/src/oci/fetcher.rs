@@ -1898,7 +1898,11 @@ mod tests {
         }
 
         // Create a feature fetcher with a mock client
-        let client = crate::oci::client::ReqwestClient::new().unwrap();
+        let client = crate::oci::client::ReqwestClient::with_timeout_and_env(
+            Some(std::time::Duration::from_secs(300)),
+            crate::oci::CredentialEnv::empty(),
+        )
+        .unwrap();
         let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script and verify it fails
@@ -1946,7 +1950,11 @@ mod tests {
         }
 
         // Create a feature fetcher with a mock client
-        let client = crate::oci::client::ReqwestClient::new().unwrap();
+        let client = crate::oci::client::ReqwestClient::with_timeout_and_env(
+            Some(std::time::Duration::from_secs(300)),
+            crate::oci::CredentialEnv::empty(),
+        )
+        .unwrap();
         let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script and verify it succeeds
@@ -1987,7 +1995,11 @@ mod tests {
         }
 
         // Create a feature fetcher with a mock client
-        let client = crate::oci::client::ReqwestClient::new().unwrap();
+        let client = crate::oci::client::ReqwestClient::with_timeout_and_env(
+            Some(std::time::Duration::from_secs(300)),
+            crate::oci::CredentialEnv::empty(),
+        )
+        .unwrap();
         let fetcher = FeatureFetcher::new(client).unwrap();
 
         // Execute the install script with environment variables

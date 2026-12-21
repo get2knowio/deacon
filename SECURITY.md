@@ -273,6 +273,49 @@ Verify a download before you run it:
    `DEACON_REQUIRE_ATTESTATION=true` to make a failed or skipped check fatal.
    `DEACON_SKIP_ATTESTATION=true` skips only the optional check; it never
    skips the checksum. `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
+3. Optionally confirm the SBOM attestation, which binds the archive to its
+   SPDX SBOM (`sbom-vX.Y.Z-<target>.spdx.json`, the Rust crates in that
+   binary):
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3
+   ```
+
+   That proves *an* SBOM was attested for the archive. To prove the attested
+   SBOM is the `sbom-vX.Y.Z-<target>.spdx.json` you downloaded, which is
+   what the release pipeline itself checks before publishing, compare the
+   attested predicate with the file:
+
+   ```bash
+   gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3 --format json \
+     | jq -e --slurpfile shipped sbom-vX.Y.Z-<target>.spdx.json 'any(.[]; .verificationResult.statement.predicate == $shipped[0])'
+   ```
+
+   Native-target binaries are built with `cargo-auditable`, so
+   `cargo audit bin <path-to-deacon>` checks an installed binary against the
+   RustSec advisory database. The musl binaries are built with `cross` and
+   carry no embedded dependency list; their SBOM is derived from `Cargo.lock`
+   for that target.
+4. Optionally confirm the keyless Sigstore signature on `SHA256SUMS`
+   (releases after v0.6.0-rc.1; cosign v3):
+
+   ```bash
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity-regexp '^https://github\.com/get2knowio/deacon/\.github/workflows/release\.yml@refs/(tags/vX\.Y\.Z|heads/main)$' \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     SHA256SUMS
+   ```
+
+   The certificate must name this repository's release workflow running at
+   the version's tag (a tag push) or on `main` (a maintainer rebuild of that
+   tag). There is no long-lived signing key to steal or rotate; the
+   signature is recorded in Sigstore's public transparency log. `install.sh`
+   runs this check when `cosign` is on `PATH`; `DEACON_REQUIRE_SIGNATURE=true`
+   makes a failed or skipped check fatal, and `DEACON_SKIP_SIGNATURE=true`
+   skips only that check, never the checksum.
+
+The release workflow runs every one of these checks itself, fail closed,
+before it undrafts a release.
 
 The macOS release job may run `codesign --sign -` after stripping. That is an
 ad-hoc signature so arm64 macOS will execute the file. It is not a Developer
@@ -284,13 +327,25 @@ certificates and CI secrets. They are not configured. See
 
 ## Security-relevant CI gates
 
-- `cargo-deny` (advisories + bans + licenses + sources) runs on every PR
-  and on a daily schedule. See `.github/workflows/ci.yml` `security` job
-  and `deny.toml`.
+- `cargo-deny` (advisories + bans + licenses + sources) and `cargo audit`
+  run on every PR, on a daily schedule and in the release `verify` job. See
+  `.github/workflows/ci.yml` `security` job and `deny.toml`. They are not
+  redundant: `cargo-deny` judges the graph that compiles, `cargo audit` every
+  `Cargo.lock` entry — which is what `cargo audit bin` reports for a shipped
+  binary. `deny.toml` reports `unsound` advisories at every depth, not only
+  for direct dependencies.
 - CodeQL scanning runs on every PR and weekly. See
   `.github/workflows/codeql.yml`.
-- Release artifacts are attested via SLSA provenance. See
-  `.github/workflows/release.yml`.
+- OpenSSF Scorecard scores the repository's supply-chain practices (pinned
+  dependencies, token permissions, branch protection, signed releases, ...)
+  weekly, on every push to `main` and on branch-protection changes. Findings go
+  to GitHub code scanning and the public
+  [Scorecard viewer](https://scorecard.dev/viewer/?uri=github.com/get2knowio/deacon).
+  See `.github/workflows/scorecard.yml`.
+- Release artifacts carry SLSA build provenance and SBOM attestations,
+  `SHA256SUMS` is signed keylessly with Sigstore, and every SBOM must list
+  the binary's dependency graph or the build fails. See
+  `.github/workflows/release.yml` and `scripts/release/`.
 
 ## Coordinated disclosure
 

@@ -3,6 +3,16 @@
 # Source this file, or run: inventory.sh count | inventory.sh names <version>
 set -euo pipefail
 
+# SBOMs are SPDX JSON of this version. actions/attest derives the SBOM
+# attestation's predicate type from spdxVersion ("SPDX-2.3" ->
+# https://spdx.dev/Document/v2.3), and verify-attestations.sh asks for exactly
+# that type, so the two constants move together.
+SBOM_SPDX_VERSION="SPDX-2.3"
+SBOM_PREDICATE_TYPE="https://spdx.dev/Document/v2.3"
+# Keyless Sigstore bundle for SHA256SUMS (cosign sign-blob --bundle).
+CHECKSUMS_BUNDLE="SHA256SUMS.sigstore.json"
+export SBOM_SPDX_VERSION SBOM_PREDICATE_TYPE CHECKSUMS_BUNDLE
+
 # target and archive extension, one pair per line. Order matches release.yml.
 release_matrix_rows() {
   cat <<'EOF'
@@ -36,7 +46,7 @@ expected_asset_names() {
     # Per-target build toolchain note (the create-release runner is not the builder).
     printf 'RUSTC_VERSION-%s.txt\n' "$target"
   done < <(release_matrix_rows)
-  printf '%s\n' SHA256SUMS
+  printf '%s\n' SHA256SUMS "$CHECKSUMS_BUNDLE"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

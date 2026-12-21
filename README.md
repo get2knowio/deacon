@@ -15,6 +15,9 @@ A fast, focused Rust CLI for developers who use [dev containers](https://contain
   <a href="https://github.com/get2knowio/deacon/actions/workflows/codeql.yml?query=branch%3Amain">
     <img alt="CodeQL" src="https://github.com/get2knowio/deacon/actions/workflows/codeql.yml/badge.svg?branch=main" />
   </a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/get2knowio/deacon">
+    <img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/get2knowio/deacon/badge" />
+  </a>
   <img alt="MSRV" src="https://img.shields.io/badge/MSRV-1.95-blue.svg" />
   <a href="https://github.com/get2knowio/deacon/security/policy">
     <img alt="Security Policy" src="https://img.shields.io/badge/security-policy-blue.svg" />
@@ -56,17 +59,17 @@ irm https://get2knowio.github.io/deacon/install.ps1 | iex
 WinGet and Scoop packages were evaluated and were not submitted.
 
 ### Manual Download
-Download from [releases](https://github.com/get2knowio/deacon/releases/latest):
+Choose an archive from the [latest stable release](https://github.com/get2knowio/deacon/releases/latest)
+or the [full release list](https://github.com/get2knowio/deacon/releases) for pre-releases.
+Match the target in `deacon-<version>-<target>` to your system and download its checksum
+from the same release. See [Binary Authenticity & Code Signing](#binary-authenticity--code-signing).
 
-| Platform | Architecture | Download |
-|----------|--------------|----------|
-| Linux | x86_64 | [deacon-linux-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-x86_64-unknown-linux-gnu.tar.gz) |
-| Linux | ARM64 | [deacon-linux-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-aarch64-unknown-linux-gnu.tar.gz) |
-| Linux (musl) | x86_64 | [deacon-linux-musl-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-x86_64-unknown-linux-musl.tar.gz) |
-| macOS | x86_64 | [deacon-darwin-x86_64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-x86_64-apple-darwin.tar.gz) |
-| macOS | ARM64 (Apple Silicon) | [deacon-darwin-arm64.tar.gz](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-aarch64-apple-darwin.tar.gz) |
-| Windows | x86_64 | [deacon-windows-x86_64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-x86_64-pc-windows-msvc.zip) |
-| Windows | ARM64 | [deacon-windows-arm64.zip](https://github.com/get2knowio/deacon/releases/download/v0.6.0-rc.1/deacon-v0.6.0-rc.1-aarch64-pc-windows-msvc.zip) |
+| Platform | Targets | Archive |
+|----------|---------|---------|
+| Linux (glibc) | `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | `.tar.gz` |
+| Linux (musl) | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | `.tar.gz` |
+| macOS | `x86_64-apple-darwin`, `aarch64-apple-darwin` | `.tar.gz` |
+| Windows | `x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc` | `.zip` |
 
 ### From Source
 ```bash
@@ -84,12 +87,14 @@ The install script supports a `--prerelease` flag and these environment variable
 - `DEACON_FORCE=true` — Overwrite an existing binary without a prompt. With no terminal and without this variable, the installer exits instead of waiting.
 - `DEACON_REQUIRE_ATTESTATION=true` — Fail unless `gh attestation verify` succeeds for the archive against `get2knowio/deacon` and `.github/workflows/release.yml`
 - `DEACON_SKIP_ATTESTATION=true` — Skip the optional attestation check. Ignored when require is set. Checksum verification still runs.
+- `DEACON_REQUIRE_SIGNATURE=true` — (`install.sh`) Fail unless `cosign verify-blob` verifies `SHA256SUMS` against its Sigstore bundle, signed by `.github/workflows/release.yml` in `get2knowio/deacon`. Without it, the check runs only when `cosign` is on `PATH`, and a failure is a warning.
+- `DEACON_SKIP_SIGNATURE=true` — (`install.sh`) Skip the optional signature check. Ignored when require is set. Checksum verification still runs.
 
 Checksum verification is mandatory. If `sha256sum` and `shasum` are both missing (or `Get-FileHash` in PowerShell), the installer exits non-zero and does not write a binary. A digest mismatch does the same and leaves a previous binary in place. The installer does not clear the macOS quarantine attribute. Current releases are not Apple-notarized and not Authenticode-signed; see `SECURITY.md`.
 
 ```bash
 # Install a specific version
-curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.6.0-rc.1 bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=0.5.0 bash
 
 # Install the latest pre-release
 curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash -s -- --prerelease
@@ -107,7 +112,7 @@ deacon up
 deacon exec -- npm install
 
 # Stop and remove the container
-deacon down
+deacon down --remove
 ```
 
 Coming from `@devcontainers/cli`: [docs/MIGRATION.md](docs/MIGRATION.md).
@@ -120,6 +125,42 @@ Verify installation:
 ```bash
 deacon --version
 ```
+
+## What deacon adds beyond the reference CLI
+
+deacon covers the consumer surface of `@devcontainers/cli` (pinned at the version in
+[`parity/oracle.json`](parity/oracle.json)) and adds the commands below, which the reference
+does not have. `deacon --help` marks each with `[deacon]`. The list lives in one table,
+`DEACON_ONLY_COMMANDS` in `crates/deacon/src/cli.rs`, so the help markers and
+[docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) cannot drift from each other.
+
+| Command | What it adds |
+|---|---|
+| `down` | Stop the workspace's container or Compose project, and remove it with `--remove` |
+| `doctor` | Host, runtime, BuildKit and Compose diagnostics (`--json`), plus a redacted support bundle |
+| `config substitute` | Preview variable substitution over a configuration without running anything |
+| `templates pull` | Pull a template from an OCI registry without applying it |
+| `trust list` / `revoke` / `check` | Inspect and revoke persisted [workspace trust](#workspace-trust) |
+| `settings` | Read and write machine-owner settings and [profiles](#user-profiles---profile) |
+| `clean` | Inspect, and optionally delete, deacon-owned cache, forwarder and lifecycle state |
+
+Notable flags the reference does not have:
+
+- `--trust-workspace` / `--trust-workspace-persist`: opt in to the host-side `initializeCommand`, which deacon gates by default.
+- `--runtime docker|podman` (`DEACON_CONTAINER_RUNTIME`): select the runtime explicitly; Podman gets rootless handling.
+- `--profile` and `--merge-config`: overlay machine-owner profiles and configuration fragments on the workspace config.
+- `--control-manifest`: an opt-in Feature deny/advisory list. The reference always fetches a hard-coded one.
+- `--no-redact`: turns off secret redaction, which is on by default.
+- `up --auto-forward`, `up --forward-port`, `up --inject-host-ca`, `up --ignore-host-requirements`.
+- `build --scan-image` / `--fail-on-scan`, `outdated --fail-on-outdated`.
+- `--secrets-file` also accepts a `.env` (`KEY=VALUE`) file. The reference takes JSON only.
+
+Why each one is worth having: [docs/DIFFERENTIATORS.md](docs/DIFFERENTIATORS.md). The
+authoritative per-behavior record, including every documented divergence:
+[parity/SPEC_STATUS.md](parity/SPEC_STATUS.md). Command-by-command mapping:
+[docs/MIGRATION.md](docs/MIGRATION.md). A `--compat` mode that would let deacon stand in
+for `devcontainer` unchanged is tracked in
+[#874](https://github.com/get2knowio/deacon/issues/874).
 
 ## Auto-forward ports (`up --auto-forward`)
 
@@ -264,7 +305,7 @@ unchanged.
 | Command | Description |
 |---------|-------------|
 | `up` | Create and start a dev container (features installed at build time via BuildKit) |
-| `down` | Stop and remove a dev container or compose project |
+| `down` | Stop a dev container or Compose project, with optional removal through `--remove` |
 | `exec` | Execute a command in a running container |
 | `build` | Build a dev container image (with feature layering for Dockerfile configs) |
 | `read-configuration` | Resolve and output `devcontainer.json` (with extends + variable substitution) |
@@ -753,7 +794,7 @@ The project supports both traditional `cargo test` and parallel execution via [c
 # Run all tests serially (default)
 make test
 
-# Fast feedback loop: unit + bins + examples + doctests (no integration)
+# Cargo unit, binary, example, and documentation tests (no integration)
 make test-fast
 
 # Development fast loop: fmt-check + clippy + fast tests
@@ -791,7 +832,8 @@ make test-nextest-ci
 
 Timing data is automatically captured in `artifacts/nextest/` for performance analysis.
 
-**Fallback Behavior**: If cargo-nextest is not installed, the Make targets will fail with clear installation instructions. Always keep the standard `make test` working as a fallback.
+The nextest Make targets install `cargo-nextest` with Cargo if it is missing. `make test`
+is also available for running the serial suite.
 
 #### Test Classification Checklist
 
@@ -874,30 +916,72 @@ See the [containers.dev specification](https://containers.dev) and the [referenc
 
 Release archives (tar.gz / zip) are **not** Apple-notarized and **not** Windows
 Authenticode-signed (macOS binaries carry only an ad-hoc `codesign -s -` signature so arm64
-will execute them). Every release publishes a per-archive `.sha256`, an aggregate
-`SHA256SUMS`, SPDX SBOMs (`sbom-<version>-<target>.spdx.json`), and a GitHub build
-provenance attestation (SLSA) covering every archive and `SHA256SUMS`. Verify before you run:
+will execute them). Every release publishes:
+
+- a per-archive `.sha256` and an aggregate `SHA256SUMS`;
+- `SHA256SUMS.sigstore.json`, a keyless [Sigstore](https://www.sigstore.dev) signature
+  over `SHA256SUMS`, whose certificate names the release workflow run that made it;
+- an SPDX 2.3 SBOM per target (`sbom-<version>-<target>.spdx.json`) listing the Rust
+  crates in that binary. Native targets are built with
+  [`cargo-auditable`](https://github.com/rust-secure-code/cargo-auditable), which embeds the
+  dependency list in the binary; the SBOM is read from it, and `cargo audit bin deacon`
+  scans an installed binary. The two musl targets are built with `cross`, so their SBOM
+  comes from `Cargo.lock` for that target (a superset that also names compile-time
+  proc-macro crates);
+- GitHub artifact attestations: SLSA build provenance for every archive and `SHA256SUMS`,
+  and an SBOM attestation binding each archive to its SBOM.
+
+Verify before you run:
 
 ```bash
-VERSION=v0.6.0-rc.1
-ARCHIVE="deacon-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+VERSION=v0.5.0
+TARGET=x86_64-unknown-linux-gnu
+ARCHIVE="deacon-${VERSION}-${TARGET}.tar.gz"
 BASE="https://github.com/get2knowio/deacon/releases/download/${VERSION}"
 curl -fLO "${BASE}/${ARCHIVE}"
 curl -fLO "${BASE}/SHA256SUMS"
 
-# Match the exact basename, not a substring. No match fails the check.
-grep "  ${ARCHIVE}\$" SHA256SUMS | sha256sum -c -
+# Select the checksum for the exact archive basename.
+awk -v archive="$ARCHIVE" '$2 == archive' SHA256SUMS | sha256sum -c -
 # Equivalent: sha256sum -c --ignore-missing SHA256SUMS
 
 # Provenance: archive digest, this repository, and the release workflow.
 gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
   --signer-workflow get2knowio/deacon/.github/workflows/release.yml
+
+# SBOM attestation (releases after v0.6.0-rc.1): the same archive, bound to its
+# SPDX SBOM. The jq step confirms the attested SBOM is the file published next
+# to the archive.
+SBOM="sbom-${VERSION}-${TARGET}.spdx.json"
+curl -fLO "${BASE}/${SBOM}"
+gh attestation verify "${ARCHIVE}" --repo get2knowio/deacon \
+  --signer-workflow get2knowio/deacon/.github/workflows/release.yml \
+  --predicate-type https://spdx.dev/Document/v2.3 --format json \
+  | jq -e --slurpfile shipped "${SBOM}" \
+      'any(.[]; .verificationResult.statement.predicate == $shipped[0])'
 ```
 
-The installers always verify the checksum, and run the attestation check when `gh` is on `PATH` (see the installer options above). Not yet in place,
-and not tracked by an issue (open one if you need them prioritized): a GPG signature for
-`SHA256SUMS`, macOS Developer ID + notarization, and Windows Authenticode. The decision record
-is [`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).
+For releases after v0.6.0-rc.1, `SHA256SUMS` is also signed. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/) v3:
+
+```bash
+curl -fLO "${BASE}/SHA256SUMS.sigstore.json"
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp "^https://github\.com/get2knowio/deacon/\.github/workflows/release\.yml@refs/(tags/${VERSION//./\\.}|heads/main)\$" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+```
+
+The identity is the release workflow at the version's tag (a tag push) or on `main` (a
+maintainer re-running the workflow for that tag). No long-lived signing key exists: the
+signature is tied to the workflow's GitHub OIDC identity and logged in Sigstore's public
+transparency log.
+
+`install.sh` always verifies the checksum, verifies the `SHA256SUMS` signature when `cosign`
+is on `PATH`, and runs the attestation check when `gh` is on `PATH` (see the installer
+options above). Not yet in place: macOS Developer ID + notarization and Windows Authenticode.
+The decision record is
+[`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).
 
 For a comparison build, each release records the `rustc -Vv` it used. `v0.5.0` ships one
 `RUSTC_VERSION.txt`; releases after it ship one note per target,
@@ -923,7 +1007,7 @@ CI runs via GitHub Actions and uses the Makefile + cargo-nextest:
 
 The jobs in `.github/workflows/ci.yml` (on pushes and PRs to `main`, plus a nightly schedule):
 
-- `Security (cargo deny)`: `cargo deny check`
+- `Security (cargo deny)`: `cargo deny check`, then `cargo audit` over the whole `Cargo.lock`
 - `Lint (fmt + clippy)`: rustfmt check, `cargo check --workspace --all-targets`, clippy with `--all-features -D warnings`, the installer script tests, and doctests
 - `Lint (shell + workflows)`: `scripts/lint-scripts.sh` (shellcheck + actionlint)
 - `Ledger (issue coverage)`: every open parity issue has a `parity/SPEC_STATUS.md` row
