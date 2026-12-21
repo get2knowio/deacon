@@ -153,7 +153,7 @@ fn collect_files(
 pub fn case_hash(case: &TestCase, fixture_hashes: &[String]) -> String {
     // Build the canonical input document explicitly so the field set is a deliberate,
     // reviewable allow-list rather than "whatever the record happens to carry".
-    let input = match serde_json::json!({
+    let mut input = match serde_json::json!({
         "operations": case.operations,
         "oracleType": case.oracle_type,
         "expected": case.expected,
@@ -165,6 +165,15 @@ pub fn case_hash(case: &TestCase, fixture_hashes: &[String]) -> String {
         // than unwrapped (constitution V — panic-free).
         _ => Map::new(),
     };
+    // The case-local registry is an input (#882): what it publishes is what the CLI
+    // fetches. Added ONLY when declared, so every case without one keeps the hash it had —
+    // a `null` key here would re-hash the whole corpus for a field none of it uses.
+    if let Some(decl) = &case.local_registry {
+        input.insert(
+            "localRegistry".to_string(),
+            serde_json::to_value(decl).unwrap_or(Value::Null),
+        );
+    }
     sha256_hex(&canonical_bytes(&Value::Object(input)))
 }
 
@@ -182,6 +191,12 @@ pub fn hashes_for_case(
         .iter()
         .flat_map(|op| op.fixtures.iter().cloned())
         .collect();
+    // The fixtures a local registry publishes from are inputs too (#882): editing the
+    // served Feature's `install.sh` must move the hash exactly as editing the workspace's
+    // `devcontainer.json` does.
+    if let Some(decl) = &case.local_registry {
+        ids.extend(crate::local_registry::declaration_fixture_ids(decl));
+    }
     ids.sort();
     ids.dedup();
 
@@ -221,6 +236,58 @@ mod tests {
             }],
             ..TestCase::default()
         }
+    }
+
+    #[test]
+    fn a_local_registry_feeds_the_case_hash_only_when_declared() {
+        let plain = declarative_case();
+        let base = case_hash(&plain, &[]);
+        // An undeclared registry must not move any existing hash, and `stopRegistryBefore`
+        // left at its default must serialize to nothing.
+        let mut with_flag_off = plain.clone();
+        with_flag_off.operations[0].stop_registry_before = false;
+        assert_eq!(case_hash(&with_flag_off, &[]), base);
+
+        let mut declared = plain.clone();
+        let mut decl = crate::model::LocalRegistryDeclaration::default();
+        decl.features
+            .insert("feat/marker".to_string(), "fx-a/marker".to_string());
+        declared.local_registry = Some(decl.clone());
+        let with_registry = case_hash(&declared, &[]);
+        assert_ne!(with_registry, base, "the declaration is an input");
+
+        decl.features
+            .insert("feat/marker".to_string(), "fx-b/marker".to_string());
+        declared.local_registry = Some(decl);
+        assert_ne!(
+            case_hash(&declared, &[]),
+            with_registry,
+            "its content is an input"
+        );
+
+        let mut stopping = declared.clone();
+        stopping.operations[0].stop_registry_before = true;
+        assert_ne!(case_hash(&stopping, &[]), case_hash(&declared, &[]));
+    }
+
+    #[test]
+    fn the_published_fixture_bytes_feed_the_case_hash() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let feature = root.path().join("fx-feat/marker");
+        std::fs::create_dir_all(&feature).expect("mkdir");
+        std::fs::write(feature.join("install.sh"), "echo a\n").expect("write");
+        let mut case = declarative_case();
+        let mut decl = crate::model::LocalRegistryDeclaration::default();
+        decl.features
+            .insert("feat/marker".to_string(), "fx-feat/marker".to_string());
+        case.local_registry = Some(decl);
+        let (before, _) = hashes_for_case(&case, root.path()).expect("hash");
+        std::fs::write(feature.join("install.sh"), "echo b\n").expect("write");
+        let (after, _) = hashes_for_case(&case, root.path()).expect("hash");
+        assert_ne!(
+            before, after,
+            "editing the served Feature must move the hash"
+        );
     }
 
     #[test]

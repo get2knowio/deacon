@@ -25,6 +25,7 @@ pub mod driver;
 pub mod evidence;
 pub mod exec;
 pub mod load;
+pub mod local_registry;
 pub mod model;
 pub mod normalize;
 pub mod observe;
@@ -206,6 +207,20 @@ pub enum HarnessError {
          vacuously."
     )]
     ObservationFault { case: String, cause: String },
+
+    /// The case-local OCI registry a `localRegistry` case declares could not be packaged,
+    /// started, stopped or re-started ([`crate::local_registry`]).
+    ///
+    /// Its own variant rather than a Docker or network one: the registry is the harness's
+    /// own in-process fixture, so a failure here is never the environment's and never the
+    /// CLI's — and an operation that ran without the registry it was promised would measure
+    /// a fetch failure while looking like it measured a rebuild.
+    #[error(
+        "conformance case `{case}`: the local OCI registry failed: {cause}. Remedy: fix the \
+         case's `localRegistry` declaration or the Feature fixture it publishes — a case must \
+         never run against a registry that is not serving what it declares."
+    )]
+    LocalRegistry { case: String, cause: String },
 
     /// No committed snapshot exists for the current platform — a coverage gap, distinct
     /// from stale and from a silent skip (FR-016a).

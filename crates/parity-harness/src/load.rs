@@ -222,6 +222,43 @@ impl Registry {
                     }
                 }
             }
+            // The case-local registry (#882): a malformed declaration, or a stop / token
+            // with no registry to address, is an authoring error refused here — in every
+            // lane — rather than at run time where only a daemon-equipped lane would see it.
+            let mut registry_error = |message: String| {
+                errors.push(SchemaError {
+                    path: dir.join("cases"),
+                    message: format!("case `{}`: {message}", case.id),
+                });
+            };
+            match &case.local_registry {
+                Some(decl) => {
+                    for problem in crate::local_registry::validate_declaration(decl) {
+                        registry_error(problem);
+                    }
+                }
+                None => {
+                    let token = crate::local_registry::REGISTRY_TOKEN;
+                    for op in &case.operations {
+                        if op.stop_registry_before {
+                            registry_error(format!(
+                                "operation `{}` declares `stopRegistryBefore` but the case \
+                                 declares no `localRegistry` to stop",
+                                op.id
+                            ));
+                        }
+                        if op.argv.iter().any(|a| a.contains(token))
+                            || op.env.values().any(|v| v.contains(token))
+                        {
+                            registry_error(format!(
+                                "operation `{}` uses `{token}` but the case declares no \
+                                 `localRegistry` for it to name",
+                                op.id
+                            ));
+                        }
+                    }
+                }
+            }
             for ad in &case.allowed_differences {
                 let id = match ad.resolved_id() {
                     Ok(id) => id,
@@ -294,6 +331,81 @@ mod tests {
             !registry.allowlist.is_empty(),
             "the committed allowlist is not empty; an empty one here would mean the file \
              moved and `load_allowlist` silently returned nothing"
+        );
+    }
+
+    /// Write a one-case data root and return its load result.
+    fn load_one(case_json: &str) -> Result<Registry, LoadError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("cases")).expect("cases dir");
+        std::fs::write(
+            dir.path().join("cases/probe.json"),
+            format!(r#"{{"schemaVersion":1,"records":[{case_json}]}}"#),
+        )
+        .expect("write case");
+        std::fs::write(
+            dir.path().join("ALLOWLIST.json"),
+            r#"{"schemaVersion":1,"records":[]}"#,
+        )
+        .expect("write allowlist");
+        Registry::load(dir.path())
+    }
+
+    #[test]
+    fn local_registry_authoring_errors_fail_to_load() {
+        // A well-formed declaration loads, and round-trips its stop flag.
+        let ok = load_one(
+            r#"{"id":"case-ok","behaviors":["bhv-x"],"oracleType":"spec-expectation",
+                "resourceGroup":"docker-shared",
+                "localRegistry":{"features":{"feat/marker":"fx-a/features/marker"}},
+                "operations":[
+                  {"id":"op-1","subcommand":"up","argv":["--workspace-folder","${WORKSPACE}"]},
+                  {"id":"op-2","subcommand":"up","stopRegistryBefore":true,
+                   "argv":["--workspace-folder","${WORKSPACE}"]}],
+                "expected":[]}"#,
+        )
+        .expect("a well-formed local registry case loads");
+        assert!(ok.cases[0].operations[1].stop_registry_before);
+        assert!(ok.cases[0].local_registry.is_some());
+
+        // A stop with nothing to stop.
+        let msg = load_one(
+            r#"{"id":"case-stop","behaviors":["bhv-x"],"oracleType":"spec-expectation",
+                "operations":[{"id":"op-1","subcommand":"up","stopRegistryBefore":true}],
+                "expected":[]}"#,
+        )
+        .expect_err("stopRegistryBefore without a registry must fail")
+        .to_string();
+        assert!(msg.contains("stopRegistryBefore"), "{msg}");
+
+        // The token with nothing to name.
+        let msg = load_one(
+            r#"{"id":"case-token","behaviors":["bhv-x"],"oracleType":"spec-expectation",
+                "operations":[{"id":"op-1","subcommand":"read-configuration",
+                  "argv":["--registry","${REGISTRY}/feat/x:1"]}],
+                "expected":[]}"#,
+        )
+        .expect_err("${REGISTRY} without a registry must fail")
+        .to_string();
+        assert!(msg.contains("${REGISTRY}"), "{msg}");
+
+        // A path that escapes the fixture tree, and an unknown key in the declaration.
+        let msg = load_one(
+            r#"{"id":"case-escape","behaviors":["bhv-x"],"oracleType":"spec-expectation",
+                "localRegistry":{"features":{"feat/x":"../outside"}},
+                "operations":[{"id":"op-1","subcommand":"up"}],"expected":[]}"#,
+        )
+        .expect_err("an escaping path must fail")
+        .to_string();
+        assert!(msg.contains("feat/x"), "{msg}");
+        assert!(
+            load_one(
+                r#"{"id":"case-typo","behaviors":["bhv-x"],"oracleType":"spec-expectation",
+                    "localRegistry":{"feature":{"feat/x":"fx-a"}},
+                    "operations":[{"id":"op-1","subcommand":"up"}],"expected":[]}"#,
+            )
+            .is_err(),
+            "deny_unknown_fields must reject a misspelled key"
         );
     }
 

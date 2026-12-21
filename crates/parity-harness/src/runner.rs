@@ -12,6 +12,7 @@
 //! temp workspace + RAII cleanup for Docker-backed cases lands in US5 (`workspace.rs`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::model::{
@@ -23,6 +24,7 @@ use crate::evidence::{
     CaseVerdict, ChannelVerdict, NormalizedChannelEvidence, Outcome, RawChannelEvidence,
 };
 use crate::exec::{ExecKind, Side, run_and_capture};
+use crate::local_registry::{LocalRegistry, REGISTRY_TOKEN, RegistryContent};
 use crate::observe::{ProcessOutcome, RunContext, cli_process, observer_for};
 use crate::oracle::VerifiedOracle;
 use crate::workspace::DockerWorkspace;
@@ -147,15 +149,112 @@ async fn run_case_unbounded(
     })
 }
 
+/// Package and start the case-local registry a case declares (#882), or `None` for a case
+/// that declares none.
+///
+/// ONE registry per case, started before the first operation and stopped when the caller
+/// drops it: a live-differential hands the same instance to both sides, so both see the
+/// same `localhost:<port>` — [`execute_ops`] re-starts it on that port if the first side
+/// stopped it. Packaging reads the fixture tree and is offloaded off the executor.
+pub(crate) async fn start_case_registry(
+    case: &TestCase,
+    cfg: &RunConfig<'_>,
+) -> Result<Option<Arc<LocalRegistry>>, HarnessError> {
+    let Some(decl) = case.local_registry.clone() else {
+        return Ok(None);
+    };
+    let fixtures_root = cfg.fixtures_root.to_path_buf();
+    let case_id = case.id.clone();
+    tokio::task::spawn_blocking(move || {
+        let content =
+            RegistryContent::from_declaration(&decl, &fixtures_root).map_err(|cause| {
+                HarnessError::LocalRegistry {
+                    case: case_id.clone(),
+                    cause,
+                }
+            })?;
+        LocalRegistry::start(content)
+            .map(|r| Some(Arc::new(r)))
+            .map_err(|e| HarnessError::LocalRegistry {
+                case: case_id,
+                cause: format!("could not bind a loopback port: {e}"),
+            })
+    })
+    .await
+    .map_err(blocking_join_err)?
+}
+
+/// Run a blocking registry transition (`stop` / `ensure_serving`) off the executor.
+async fn registry_transition(
+    case: &TestCase,
+    registry: &Arc<LocalRegistry>,
+    serve: bool,
+) -> Result<(), HarnessError> {
+    let registry = Arc::clone(registry);
+    let case_id = case.id.clone();
+    tokio::task::spawn_blocking(move || {
+        if serve {
+            registry
+                .ensure_serving()
+                .map_err(|e| HarnessError::LocalRegistry {
+                    case: case_id,
+                    cause: format!(
+                        "could not re-bind {} for this side: {e}. Both sides must see the same \
+                         port, so this is reported rather than moved to another one",
+                        registry.host()
+                    ),
+                })
+        } else {
+            registry.stop();
+            Ok(())
+        }
+    })
+    .await
+    .map_err(blocking_join_err)?
+}
+
 /// Run every operation of `case` against `program` on `side`, returning a
 /// [`RunContext`] carrying each operation's [`ProcessOutcome`]. Shared by the
 /// spec-expectation (deacon only) and live-differential (deacon + oracle) paths.
+///
+/// `registry` is the case-local registry from [`start_case_registry`]; it is required iff
+/// the case declares `localRegistry`, and is (re-)started before this side's first
+/// operation.
 pub(crate) async fn execute_ops(
     side: Side,
     program: &Path,
     case: &TestCase,
     cfg: &RunConfig<'_>,
+    registry: Option<&Arc<LocalRegistry>>,
 ) -> Result<(RunContext, Option<DockerWorkspace>), HarnessError> {
+    // The registry this side addresses, serving from before the first operation. A case
+    // that declares one and was handed none (or the reverse) is a harness wiring bug, and
+    // running anyway would substitute nothing and fetch from nowhere.
+    let registry_host: Option<String> = match (&case.local_registry, registry) {
+        (Some(_), Some(registry)) => {
+            registry_transition(case, registry, true).await?;
+            Some(registry.host())
+        }
+        (None, None) => None,
+        (declared, _) => {
+            return Err(HarnessError::LocalRegistry {
+                case: case.id.clone(),
+                cause: format!(
+                    "the runner was {} a registry for a case that {} one",
+                    if declared.is_some() {
+                        "not handed"
+                    } else {
+                        "handed"
+                    },
+                    if declared.is_some() {
+                        "declares"
+                    } else {
+                        "does not declare"
+                    }
+                ),
+            });
+        }
+    };
     // Docker-backed cases run in an ISOLATED external temp workspace (US5) so their
     // container identity + labels are unique (collision-safe) and an RAII guard reclaims
     // every resource on success AND unwind.
@@ -206,6 +305,8 @@ pub(crate) async fn execute_ops(
             .map(|id| cfg.fixtures_root.join(id))
             .collect();
         let deacon_path = cfg.deacon_path.to_path_buf();
+        let host_for_copy = registry_host.clone();
+        let case_id = case.id.clone();
         let ws = tokio::task::spawn_blocking(move || -> Result<DockerWorkspace, HarnessError> {
             let ws = if docker_case {
                 DockerWorkspace::new(Some(&deacon_path))
@@ -225,6 +326,34 @@ pub(crate) async fn execute_ops(
                         path: dir.join(format!("<materialize failed: {e}>")),
                     })?;
             }
+            // `${REGISTRY}` in the workspace COPY (#882), never in the committed fixture —
+            // which `FixtureIntegrity` below proves. A fixture using the token in a case
+            // that declares no registry would hand the CLI a literal `${REGISTRY}` and
+            // test something nobody wrote, so that is refused.
+            let registry_err = |cause: String| HarnessError::LocalRegistry {
+                case: case_id.clone(),
+                cause,
+            };
+            match &host_for_copy {
+                Some(host) => {
+                    crate::local_registry::substitute_in_tree(ws.path(), host).map_err(|e| {
+                        registry_err(format!(
+                            "could not substitute {REGISTRY_TOKEN} in the workspace copy: {e}"
+                        ))
+                    })?;
+                }
+                None => {
+                    let using = crate::local_registry::files_containing_token(ws.path())
+                        .map_err(|e| registry_err(format!("could not scan the workspace: {e}")))?;
+                    if let Some(first) = using.first() {
+                        return Err(registry_err(format!(
+                            "{} uses {REGISTRY_TOKEN} but the case declares no \
+                             `localRegistry`",
+                            first.strip_prefix(ws.path()).unwrap_or(first).display()
+                        )));
+                    }
+                }
+            }
             Ok(ws)
         })
         .await
@@ -238,13 +367,15 @@ pub(crate) async fn execute_ops(
     // caught here rather than found later as an unexplained modified file (#680). With
     // isolation unconditional this should never fire — which is the point: the copy is
     // the fix, and this is the proof the copy is working.
-    let fixture_guard =
-        crate::workspace::FixtureIntegrity::capture(cfg.fixtures_root, &unique_fixture_ids(case))
-            .map_err(|e| HarnessError::FixtureMissing {
-            path: cfg
-                .fixtures_root
-                .join(format!("<could not fingerprint fixtures: {e}>")),
-        })?;
+    let fixture_guard = crate::workspace::FixtureIntegrity::capture(
+        cfg.fixtures_root,
+        &integrity_fixture_ids(case),
+    )
+    .map_err(|e| HarnessError::FixtureMissing {
+        path: cfg
+            .fixtures_root
+            .join(format!("<could not fingerprint fixtures: {e}>")),
+    })?;
 
     // The tag a `build` operation writes to, when the case asks for one. Registered for
     // reclamation up front so an image survives no longer than its case even if the run
@@ -286,6 +417,7 @@ pub(crate) async fn execute_ops(
             true,
             image_tag.as_deref(),
             container_id.as_deref(),
+            registry_host.as_deref(),
         )?;
         let mut full: Vec<String> = subcommand_tokens(&op.subcommand);
         full.extend(argv);
@@ -305,6 +437,22 @@ pub(crate) async fn execute_ops(
             tokio::task::spawn_blocking(move || stop_running_containers(&case_id, &ws_for_stop))
                 .await
                 .map_err(blocking_join_err)??;
+        }
+
+        // The registry-side twin (#882): the registry REFUSES connections from here on for
+        // this side, so this operation can only succeed without fetching a Feature.
+        if op.stop_registry_before {
+            let Some(registry) = registry else {
+                return Err(shape_error(
+                    case,
+                    &format!(
+                        "operation {:?} declares `stopRegistryBefore` but the case declares no \
+                         `localRegistry`",
+                        op.id
+                    ),
+                ));
+            };
+            registry_transition(case, registry, false).await?;
         }
 
         // Give this side a private TMPDIR before anything the case declares, so a case
@@ -332,7 +480,13 @@ pub(crate) async fn execute_ops(
         for key in ["TMPDIR", "TMP", "TEMP"] {
             env.push((key.to_string(), side_tmp.clone()));
         }
-        env.extend(substitute_env(case, op, &workspace, true)?);
+        env.extend(substitute_env(
+            case,
+            op,
+            &workspace,
+            true,
+            registry_host.as_deref(),
+        )?);
 
         let raw_case = format!("{}__{}", case.id, op.id);
         let inv = run_and_capture(
@@ -494,6 +648,7 @@ pub(crate) async fn execute_ops(
     ctx.workspace_containers = workspace_container_census;
     ctx.image_inspect = image_inspect;
     ctx.image_tag = image_tag;
+    ctx.registry_host = registry_host;
     for (op_id, outcome) in outcomes {
         ctx.record_outcome(op_id, outcome);
     }
@@ -520,6 +675,20 @@ fn unique_fixture_ids(case: &TestCase) -> Vec<String> {
         .iter()
         .flat_map(|op| op.fixtures.iter().cloned())
         .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// [`unique_fixture_ids`] plus the fixtures a case-local registry publishes from (#882) —
+/// everything whose committed bytes the case reads, and so everything the integrity guard
+/// must fingerprint. Kept separate from the materialized set: a published Feature is served,
+/// not copied into the workspace.
+fn integrity_fixture_ids(case: &TestCase) -> Vec<String> {
+    let mut ids = unique_fixture_ids(case);
+    if let Some(decl) = &case.local_registry {
+        ids.extend(crate::local_registry::declaration_fixture_ids(decl));
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -852,11 +1021,14 @@ pub(crate) fn capture_channel(
     // The token policy is per-channel and lives in the normalizer, not here (Constitution
     // VIII): `chan-container-state` also tokenizes the workspace BASENAME, since each side
     // runs in its own temp workspace and the container-side paths carry only that name.
-    let tokens = crate::normalize::tokens_for_channel(
+    let mut tokens = crate::normalize::tokens_for_channel(
         &exp.channel,
         &ctx.workspace,
         ctx.image_tag.as_deref(),
     );
+    if let Some(host) = &ctx.registry_host {
+        crate::normalize::register_registry_host(&mut tokens, host);
+    }
     let normalized = crate::normalize::normalize_channel(&exp.channel, &raw, &tokens, ctx.side);
     Ok((raw, normalized))
 }
@@ -882,7 +1054,9 @@ pub async fn collect_spec_evidence(
     // `ws` (the RAII cleanup guard) is held until after every channel is captured, then
     // released to reclaim the container/network/volume/temp dir (FR-039) — off the async
     // executor, since reclamation shells out to `deacon down` + several `docker` calls.
-    let (ctx, ws) = execute_ops(Side::Deacon, cfg.deacon_path, case, cfg).await?;
+    let registry = start_case_registry(case, cfg).await?;
+    let (ctx, ws) =
+        execute_ops(Side::Deacon, cfg.deacon_path, case, cfg, registry.as_ref()).await?;
     let mut evidence = crate::evidence::CaseEvidence::new();
     for exp in &case.expected {
         let (raw, normalized) = capture_channel(case, exp, &ctx)?;
@@ -900,7 +1074,8 @@ pub async fn collect_evidence_on(
     case: &TestCase,
     cfg: &RunConfig<'_>,
 ) -> Result<crate::evidence::CaseEvidence, HarnessError> {
-    let (ctx, ws) = execute_ops(side, program, case, cfg).await?;
+    let registry = start_case_registry(case, cfg).await?;
+    let (ctx, ws) = execute_ops(side, program, case, cfg, registry.as_ref()).await?;
     let mut evidence = crate::evidence::CaseEvidence::new();
     for exp in &case.expected {
         let (raw, normalized) = capture_channel(case, exp, &ctx)?;
@@ -978,7 +1153,8 @@ fn tokenized_argv(case: &TestCase) -> Vec<String> {
         argv.push(
             a.replace(WORKSPACE_TOKEN, "<WORKSPACE>")
                 .replace(IMAGE_TAG_TOKEN, "<IMAGE_TAG>")
-                .replace(CONTAINER_ID_TOKEN, "<CONTAINER_ID>"),
+                .replace(CONTAINER_ID_TOKEN, "<CONTAINER_ID>")
+                .replace(REGISTRY_TOKEN, crate::local_registry::REGISTRY_NORMALIZED),
         );
     }
     argv
@@ -1224,10 +1400,21 @@ fn substitute_env(
     op: &Operation,
     workspace: &Path,
     workspace_is_rooted: bool,
+    registry_host: Option<&str>,
 ) -> Result<Vec<(String, String)>, HarnessError> {
     let ws = workspace.to_string_lossy();
     let mut out = Vec::with_capacity(op.env.len());
     for (key, value) in &op.env {
+        if value.contains(REGISTRY_TOKEN) && registry_host.is_none() {
+            return Err(shape_error(
+                case,
+                &format!(
+                    "operation {:?} sets {key} to a value using {REGISTRY_TOKEN} but the case \
+                     declares no `localRegistry`",
+                    op.id
+                ),
+            ));
+        }
         if value.contains(WORKSPACE_TOKEN) && op.fixtures.is_empty() && !workspace_is_rooted {
             return Err(shape_error(
                 case,
@@ -1238,7 +1425,11 @@ fn substitute_env(
                 ),
             ));
         }
-        out.push((key.clone(), value.replace(WORKSPACE_TOKEN, &ws)));
+        let mut value = value.replace(WORKSPACE_TOKEN, &ws);
+        if let Some(host) = registry_host {
+            value = value.replace(REGISTRY_TOKEN, host);
+        }
+        out.push((key.clone(), value));
     }
     Ok(out)
 }
@@ -1253,6 +1444,7 @@ fn substitute_argv(
     workspace_is_rooted: bool,
     image_tag: Option<&str>,
     container_id: Option<&str>,
+    registry_host: Option<&str>,
 ) -> Result<Vec<String>, HarnessError> {
     let ws = workspace.to_string_lossy();
     let mut out = Vec::with_capacity(op.argv.len());
@@ -1295,7 +1487,22 @@ fn substitute_argv(
                 ),
             ));
         }
+        // `${REGISTRY}` names the case-local registry (#882); with none declared the CLI
+        // would receive the literal token and fail for a reason nobody wrote.
+        if arg.contains(REGISTRY_TOKEN) && registry_host.is_none() {
+            return Err(shape_error(
+                case,
+                &format!(
+                    "operation {:?} uses {REGISTRY_TOKEN} but the case declares no \
+                     `localRegistry`",
+                    op.id
+                ),
+            ));
+        }
         let mut arg = arg.replace(WORKSPACE_TOKEN, &ws);
+        if let Some(host) = registry_host {
+            arg = arg.replace(REGISTRY_TOKEN, host);
+        }
         if let Some(tag) = image_tag {
             arg = arg.replace(IMAGE_TAG_TOKEN, tag);
         }
@@ -1353,8 +1560,14 @@ mod tests {
             &[("DEACON_CONTROL_MANIFEST", "${WORKSPACE}/manifest.json")],
             &["fx-x"],
         );
-        let out = substitute_env(&case, &case.operations[0], Path::new("/tmp/ws"), false)
-            .expect("a fixture roots the token");
+        let out = substitute_env(
+            &case,
+            &case.operations[0],
+            Path::new("/tmp/ws"),
+            false,
+            None,
+        )
+        .expect("a fixture roots the token");
         assert_eq!(
             out,
             vec![(
@@ -1369,12 +1582,18 @@ mod tests {
         // Same fail-loud rule argv has: passing a literal `${WORKSPACE}` to the CLI
         // would test something nobody wrote.
         let case = case_with_env(&[("DEACON_CACHE_DIR", "${WORKSPACE}/cache")], &[]);
-        let err = substitute_env(&case, &case.operations[0], Path::new("/tmp/ws"), false)
-            .expect_err("a token with no fixture must fail loud");
+        let err = substitute_env(
+            &case,
+            &case.operations[0],
+            Path::new("/tmp/ws"),
+            false,
+            None,
+        )
+        .expect_err("a token with no fixture must fail loud");
         assert!(err.to_string().contains("DEACON_CACHE_DIR"), "{err}");
 
         // A rooted (isolated Docker) workspace resolves it with no fixture declared.
-        let ok = substitute_env(&case, &case.operations[0], Path::new("/tmp/ws"), true)
+        let ok = substitute_env(&case, &case.operations[0], Path::new("/tmp/ws"), true, None)
             .expect("a rooted workspace roots the token");
         assert_eq!(ok[0].1, "/tmp/ws/cache");
     }
@@ -1384,7 +1603,14 @@ mod tests {
         // `env` is a BTreeMap, so two authorings that differ only in written order
         // produce the same pairs — and therefore the same `caseHash`.
         let case = case_with_env(&[("B_VAR", "2"), ("A_VAR", "1")], &["fx-x"]);
-        let out = substitute_env(&case, &case.operations[0], Path::new("/tmp/ws"), false).unwrap();
+        let out = substitute_env(
+            &case,
+            &case.operations[0],
+            Path::new("/tmp/ws"),
+            false,
+            None,
+        )
+        .unwrap();
         assert_eq!(
             out,
             vec![
@@ -1397,7 +1623,14 @@ mod tests {
     #[test]
     fn an_operation_without_env_contributes_no_pairs() {
         let case = case_with_op(&["--workspace-folder", "${WORKSPACE}"], &["fx-x"]);
-        let out = substitute_env(&case, &case.operations[0], Path::new("/tmp/ws"), false).unwrap();
+        let out = substitute_env(
+            &case,
+            &case.operations[0],
+            Path::new("/tmp/ws"),
+            false,
+            None,
+        )
+        .unwrap();
         assert!(out.is_empty(), "the default must add nothing to the child");
     }
 
@@ -1412,6 +1645,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .expect_err("token with no fixture must fail loud");
         assert!(matches!(err, HarnessError::NormalizationFailed { .. }));
@@ -1421,6 +1655,7 @@ mod tests {
             &case.operations[0],
             Path::new("/tmp/ws"),
             true,
+            None,
             None,
             None,
         )
@@ -1435,12 +1670,20 @@ mod tests {
         // No container observed yet → fail loud. Expanding the token to nothing would turn
         // a container-addressed invocation into a workspace-addressed one, which is the
         // opposite of what such a case asserts.
-        let err = substitute_argv(&case, op, Path::new("/tmp/ws"), false, None, None)
+        let err = substitute_argv(&case, op, Path::new("/tmp/ws"), false, None, None, None)
             .expect_err("an unresolvable ${CONTAINER_ID} must fail loud");
         assert!(err.to_string().contains("no earlier operation"), "{err}");
 
-        let ok = substitute_argv(&case, op, Path::new("/tmp/ws"), false, None, Some("abc123"))
-            .expect("a container observed by an earlier op resolves the token");
+        let ok = substitute_argv(
+            &case,
+            op,
+            Path::new("/tmp/ws"),
+            false,
+            None,
+            Some("abc123"),
+            None,
+        )
+        .expect("a container observed by an earlier op resolves the token");
         assert_eq!(ok, vec!["--container-id", "abc123"]);
     }
 
@@ -1454,6 +1697,7 @@ mod tests {
             false,
             None,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(out, vec!["--workspace-folder", "/tmp/ws"]);
@@ -1465,7 +1709,7 @@ mod tests {
         let op = &case.operations[0];
         // No tag available (a non-Docker case) → fail loud rather than pass the literal
         // token through and create an image nothing reclaims.
-        let err = substitute_argv(&case, op, Path::new("/tmp/ws"), false, None, None)
+        let err = substitute_argv(&case, op, Path::new("/tmp/ws"), false, None, None, None)
             .expect_err("an unresolvable ${IMAGE_TAG} must fail loud");
         assert!(err.to_string().contains("docker group"), "{err}");
 
@@ -1476,9 +1720,40 @@ mod tests {
             false,
             Some("dcr-1-0-img:latest"),
             None,
+            None,
         )
         .expect("a docker case resolves the tag");
         assert_eq!(ok, vec!["--image-name", "dcr-1-0-img:latest"]);
+    }
+
+    #[test]
+    fn the_registry_token_resolves_only_when_a_registry_is_declared() {
+        let case = case_with_op(&["--feature", "${REGISTRY}/feat/x:1"], &["fx-x"]);
+        let op = &case.operations[0];
+        let err = substitute_argv(&case, op, Path::new("/tmp/ws"), false, None, None, None)
+            .expect_err("an unresolvable ${REGISTRY} must fail loud");
+        assert!(err.to_string().contains("localRegistry"), "{err}");
+        let ok = substitute_argv(
+            &case,
+            op,
+            Path::new("/tmp/ws"),
+            false,
+            None,
+            None,
+            Some("localhost:4321"),
+        )
+        .expect("a declared registry resolves the token");
+        assert_eq!(ok, vec!["--feature", "localhost:4321/feat/x:1"]);
+
+        let case = case_with_env(&[("FEATURE", "${REGISTRY}/feat/x:1")], &["fx-x"]);
+        let op = &case.operations[0];
+        assert!(substitute_env(&case, op, Path::new("/tmp/ws"), false, None).is_err());
+        let out = substitute_env(&case, op, Path::new("/tmp/ws"), false, Some("localhost:9"))
+            .expect("resolves");
+        assert_eq!(
+            out,
+            vec![("FEATURE".to_string(), "localhost:9/feat/x:1".to_string())]
+        );
     }
 
     #[test]
