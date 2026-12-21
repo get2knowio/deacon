@@ -802,6 +802,26 @@ pub trait DockerLifecycle: Docker + ContainerOps {
     ) -> Result<ContainerResult>;
 }
 
+/// Bring an EXISTING container back for `up`: start it (a no-op for one already running)
+/// and confirm it is running, without creating anything (#882).
+///
+/// The reference's `startExistingContainer` (`singleContainer.ts:303`): `docker start`, then
+/// re-find. Not gated on the runtime's `start` event, for the reason the reuse branch of
+/// [`DockerLifecycle::up`] gives — a container that is already running emits none.
+pub async fn start_existing_container<D>(docker: &D, container_id: &str) -> Result<ContainerResult>
+where
+    D: Docker + ContainerOps + ?Sized,
+{
+    docker.start_container(container_id).await?;
+    ensure_container_running(docker, container_id).await?;
+    let image_id = docker.get_container_image(container_id).await?;
+    Ok(ContainerResult {
+        container_id: container_id.to_string(),
+        reused: true,
+        image_id,
+    })
+}
+
 async fn ensure_container_running<D: Docker + ?Sized>(
     docker: &D,
     container_id: &str,

@@ -750,7 +750,7 @@ where
                 docker_client,
                 config_ctx.workspace_folder.as_path(),
                 &config_ctx.config,
-                Some(config_ctx.config_path.as_path()),
+                Some(config_ctx.identity_config_path.as_path()),
                 config_dir,
                 args.service.as_deref(),
                 &args.docker_path,
@@ -985,6 +985,7 @@ mod id_label_pick_tests {
         IdLabelMatch {
             id: id.to_string(),
             config_hash: hash.map(str::to_string),
+            running: true,
         }
     }
 

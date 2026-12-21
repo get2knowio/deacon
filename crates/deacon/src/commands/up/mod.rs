@@ -71,7 +71,7 @@ use args::{build_options_from_args, normalize_and_validate_args, parse_remote_en
 use compose::execute_compose_up;
 use container::execute_container_up;
 use helpers::discover_id_labels_from_config;
-use image_build::{build_image_from_config, extract_build_config_from_devcontainer};
+use image_build::extract_build_config_from_devcontainer;
 use merged_config::merge_image_metadata_into_config;
 
 /// Environment variable name for controlling PTY allocation in JSON log mode.
@@ -211,6 +211,7 @@ pub(crate) async fn execute_up_with_runtime(
         raw_config,
         workspace_folder,
         config_path,
+        identity_config_path,
         ..
     } = load_config(ConfigLoadArgs {
         workspace_folder: args.workspace_folder.as_deref(),
@@ -503,44 +504,16 @@ pub(crate) async fn execute_up_with_runtime(
         config = substituted;
     }
 
-    // Build image from Dockerfile if needed (when no image specified but build object present)
-    // T007: Pass build_options to apply cache-from/cache-to/buildx settings
-    //
-    // With Features declared, this build is deliberately NOT run here: the Feature
-    // stage is spliced onto the end of the user's own Dockerfile and both are built
-    // in one BuildKit invocation further down. Building the base to a daemon-local
-    // tag first and then `FROM`-ing it is what forced deacon to pin the
-    // docker-driver builder, since no other driver can read that store (#391/#595).
-    let features_declared = config
-        .features()
-        .as_object()
-        .is_some_and(|features| !features.is_empty());
-    let mut deferred_dockerfile_build = None;
-    if config.image.is_none() && !config.uses_compose() {
-        if let Some(build_config) = extract_build_config_from_devcontainer(&config, &config_path)? {
-            if features_declared {
-                debug!(
-                    "Deferring the Dockerfile build so the Feature stage can be built with it \
-                     in one invocation"
-                );
-                deferred_dockerfile_build = Some(build_config);
-            } else {
-                info!("Building image from Dockerfile configuration");
-                let built_image_id = {
-                    // Pause the spinner so the build's streaming renderer owns stderr.
-                    let _pause = crate::commands::shared::progress::SpinnerPause::new(
-                        &args.progress_tracker,
-                    );
-                    build_image_from_config(&build_config, &build_options, &runtime.cli_docker())
-                        .await?
-                };
-
-                // Update config to use the built image
-                config.image = Some(built_image_id.clone());
-                info!("Successfully built image: {}", built_image_id);
-            }
-        }
-    }
+    // The Dockerfile shape's build description. NOT built here: `execute_container_up`
+    // looks for the workspace's existing container first and builds only when there is
+    // none, as the reference does (#882) — and, with Features declared, splices the
+    // Feature stage onto the end of the user's own Dockerfile so both build in one
+    // BuildKit invocation (#391/#595).
+    let dockerfile_build = if config.image.is_none() && !config.uses_compose() {
+        extract_build_config_from_devcontainer(&config, &config_path)?
+    } else {
+        None
+    };
 
     // Create container identity for state tracking and labels. Built from the
     // as-loaded `identity_config` (see snapshot above) so the stamped labels
@@ -565,7 +538,7 @@ pub(crate) async fn execute_up_with_runtime(
         workspace_folder.as_path(),
         &identity_config,
         args.container_name.clone(),
-        Some(config_path.as_path()),
+        Some(identity_config_path.as_path()),
     );
     // Stamp informational CA labels (016, T029) so exec/run-user-commands can
     // re-apply the CA env vars on reconnect. These do NOT feed the identity
@@ -623,7 +596,7 @@ pub(crate) async fn execute_up_with_runtime(
             &cache_folder,
             &build_options,
             host_ca_set.as_ref(),
-            deferred_dockerfile_build.as_ref(),
+            dockerfile_build.as_ref(),
             &mut container_in_hand,
         )
         .await

@@ -1892,6 +1892,8 @@ pub struct IdLabelMatch {
     /// Its `devcontainer.configHash` label, when it carries one: deacon's record of the
     /// configuration it was created from. Absent on a container another tool created.
     pub config_hash: Option<String>,
+    /// Whether the daemon listed it as running.
+    pub running: bool,
 }
 
 /// The RUNNING containers this identity's id labels name: `devcontainer.local_folder` and
@@ -1924,6 +1926,31 @@ pub async fn find_running_by_id_labels<D>(
 where
     D: crate::docker::Docker + ?Sized,
 {
+    find_by_id_labels(docker, identity, IdLabelStates::RunningOnly).await
+}
+
+/// Which container states [`find_by_id_labels`] accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdLabelStates {
+    /// Only running containers: what `exec` can attach to.
+    RunningOnly,
+    /// Any container the daemon still has, stopped ones included, except one it is already
+    /// removing: what `up` starts again rather than recreating (#882). The reference's
+    /// `findDevContainer` filters exactly `State.Status !== 'removing'`.
+    AnyButRemoving,
+}
+
+/// The containers this identity's id labels name, in the daemon's listing order (newest
+/// first), filtered by `states`. See [`find_running_by_id_labels`] for the lookup itself.
+#[instrument(skip(docker))]
+pub async fn find_by_id_labels<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    states: IdLabelStates,
+) -> Result<Option<Vec<IdLabelMatch>>>
+where
+    D: crate::docker::Docker + ?Sized,
+{
     let (Some(local_folder), Some(config_file)) = (
         identity.local_folder.as_ref(),
         identity.config_file.as_ref(),
@@ -1936,7 +1963,11 @@ where
 
     let mut found = Vec::new();
     for candidate in docker.list_containers(Some(&selector)).await? {
-        if candidate.state != "running" {
+        let accepted = match states {
+            IdLabelStates::RunningOnly => candidate.state == "running",
+            IdLabelStates::AnyButRemoving => candidate.state != "removing",
+        };
+        if !accepted {
             continue;
         }
         let Some(inspected) = docker.inspect_container(&candidate.id).await? else {
@@ -1950,6 +1981,7 @@ where
             continue;
         }
         found.push(IdLabelMatch {
+            running: candidate.state == "running",
             id: candidate.id,
             config_hash: inspected.labels.get(LABEL_CONFIG_HASH).cloned(),
         });
@@ -2277,6 +2309,54 @@ mod supersede_tests {
         format!("{LABEL_LOCAL_FOLDER}={WS}")
     }
 
+    /// #882: `up` asks for every container the document names, stopped ones included, so
+    /// it starts the existing container again instead of creating a new one — but never
+    /// one the daemon is already removing, which is the reference's only exclusion.
+    #[tokio::test]
+    async fn id_label_lookup_for_up_includes_stopped_but_not_removing() {
+        let docker = RecordingDocker {
+            listings: vec![(
+                id_label_selector(),
+                vec![
+                    info("stopped", "exited", &[(LABEL_CONFIG_HASH, "cfgold00")]),
+                    info("going-away", "removing", &[]),
+                    info("live", "running", &[(LABEL_CONFIG_HASH, "cfgnew00")]),
+                    info_raw(
+                        "sibling-document",
+                        "exited",
+                        &[(LABEL_CONFIG_FILE, SIBLING_CONFIG)],
+                    ),
+                ],
+            )],
+            ..Default::default()
+        };
+
+        let found = find_by_id_labels(
+            &docker,
+            &identity_for(Some(WS)),
+            IdLabelStates::AnyButRemoving,
+        )
+        .await
+        .unwrap()
+        .expect("an identity with both labels is looked up");
+
+        assert_eq!(
+            found,
+            vec![
+                IdLabelMatch {
+                    id: "stopped".to_string(),
+                    config_hash: Some("cfgold00".to_string()),
+                    running: false,
+                },
+                IdLabelMatch {
+                    id: "live".to_string(),
+                    config_hash: Some("cfgnew00".to_string()),
+                    running: true,
+                },
+            ]
+        );
+    }
+
     /// #798: the lookup finds the running container for THIS document whatever
     /// configuration created it, asks the daemon by workspace alone (never `configHash`,
     /// which an edit moves, and never `source=deacon`, which another tool's container
@@ -2320,10 +2400,12 @@ mod supersede_tests {
                 IdLabelMatch {
                     id: "edited-since".to_string(),
                     config_hash: Some("cfgold00".to_string()),
+                    running: true,
                 },
                 IdLabelMatch {
                     id: "reference-made".to_string(),
                     config_hash: None,
+                    running: true,
                 },
             ]
         );
