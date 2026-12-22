@@ -9,6 +9,24 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Fixed
+
+- **`up` reattaches to the existing dev container instead of rebuilding it**
+  ([#882](https://github.com/get2knowio/deacon/issues/882),
+  [#883](https://github.com/get2knowio/deacon/issues/883)). `up` now finds the
+  workspace's container by its `devcontainer.local_folder` +
+  `devcontainer.config_file` labels **before** resolving Features or building, as
+  the reference CLI does, and starts it if it is stopped. An edit to
+  `devcontainer.json` — or a `${localEnv:…}` value that differs per shell — no
+  longer provisions a new container and reinstalls every Feature; a warning names
+  `--remove-existing-container` for when you want the rebuild. Compose finds the
+  existing project the same way and adopts its name, so an edit no longer brings up
+  a second project; a stopped project is started without recreating anything.
+  `--remove-existing-container` on Compose now removes the project's containers
+  (it used to only stop them) and keeps its named volumes.
+- **A `localhost` registry is reached over plain HTTP**, as the reference CLI does;
+  deacon always used HTTPS.
+
 ### Security
 
 - **Every GitHub Action is pinned to a commit SHA.** All 99 `uses:` lines in
@@ -31,6 +49,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
   direct dependencies by default. `deny.toml` sets `unsound = "all"`, and CI's
   `security` job and the release `verify` job add `cargo audit` (pinned
   `cargo-audit@0.23.0`).
+- **The installers verify the SBOM attestation too**
+  ([#886](https://github.com/get2knowio/deacon/pull/886)). `install.sh` and
+  `install.ps1` used to check only the archive's build provenance; they now
+  also run `gh attestation verify --predicate-type https://spdx.dev/Document/v2.3`,
+  under the same `DEACON_REQUIRE_ATTESTATION` / `DEACON_SKIP_ATTESTATION` rules.
+  Releases through v0.6.0-rc.1 carry no SBOM attestation; the installers tell
+  them by their missing `SHA256SUMS.sigstore.json` and check provenance only.
 
 ## [0.6.0] - 2026-12-15
 
