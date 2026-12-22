@@ -181,4 +181,79 @@ $env:DEACON_FORCE = 'true'
 & $Install
 Assert-Version $bin 'deacon 0.0.2'
 Write-Host 'ok: pwsh upgrade replaces the previous binary'
+
+# --- Attestations: build provenance, then the SBOM attestation ---
+# A fake gh on PATH logs its arguments and answers from GH_EXIT, or from
+# GH_SBOM_EXIT for the call that names a predicate type (the SBOM check).
+$ghDir = Join-Path ([System.IO.Path]::GetTempPath()) ("deacon-ps1-gh-" + [guid]::NewGuid().ToString('n'))
+New-Item -ItemType Directory -Path $ghDir | Out-Null
+if ($env:OS -eq 'Windows_NT') {
+    Set-Content -LiteralPath (Join-Path $ghDir 'gh.cmd') -Value @(
+        '@echo off',
+        'echo %*>>"%GH_LOG%"',
+        'echo %* | findstr /C:"--predicate-type" >nul && exit /b %GH_SBOM_EXIT%',
+        'exit /b %GH_EXIT%'
+    )
+} else {
+    $ghStub = Join-Path $ghDir 'gh'
+    Set-Content -LiteralPath $ghStub -Value @(
+        '#!/bin/sh',
+        'printf ''%s\n'' "$*" >>"$GH_LOG"',
+        'case " $* " in *" --predicate-type "*) exit "$GH_SBOM_EXIT" ;; esac',
+        'exit "$GH_EXIT"'
+    )
+    & chmod +x $ghStub
+    if ($LASTEXITCODE -ne 0) { throw "chmod +x failed for $ghStub" }
+}
+$savedPath = $env:PATH
+$env:PATH = $ghDir + [System.IO.Path]::PathSeparator + $env:PATH
+Remove-Item Env:DEACON_SKIP_ATTESTATION -ErrorAction SilentlyContinue
+$env:DEACON_REQUIRE_ATTESTATION = 'true'
+$env:DEACON_FORCE = 'true'
+
+function Invoke-AttestedInstall([string]$Version, [bool]$WithBundle, [int]$GhExit, [int]$SbomExit) {
+    $f = New-Fixture $Version "deacon $($Version.TrimStart('v'))"
+    if ($WithBundle) {
+        Set-Content -LiteralPath (Join-Path (Join-Path $f 'assets') 'SHA256SUMS.sigstore.json') -Value '{}'
+    }
+    $env:DEACON_FIXTURE_ROOT = $f
+    $env:DEACON_VERSION = $Version
+    $env:GH_EXIT = "$GhExit"
+    $env:GH_SBOM_EXIT = "$SbomExit"
+    $env:GH_LOG = Join-Path $f 'gh.log'
+    $failed = $false
+    try { & $Install } catch { $failed = $true }
+    $log = @()
+    if (Test-Path -LiteralPath $env:GH_LOG) { $log = @(Get-Content -LiteralPath $env:GH_LOG) }
+    return [pscustomobject]@{ Failed = $failed; Log = $log }
+}
+
+try {
+    $r = Invoke-AttestedInstall 'v0.0.3' $true 0 0
+    if ($r.Failed) { throw 'required attestations that verify should install' }
+    if ($r.Log.Count -ne 2) { throw "expected two gh attestation calls, got: $($r.Log -join ' | ')" }
+    $sbomCall = @($r.Log | Where-Object { $_ -match '--predicate-type https://spdx\.dev/Document/v2\.3' })
+    if ($sbomCall.Count -ne 1 -or $sbomCall[0] -notmatch '--signer-workflow get2knowio/deacon/\.github/workflows/release\.yml') {
+        throw "SBOM attestation call missing or not pinned to the release workflow: $($r.Log -join ' | ')"
+    }
+    Assert-Version $bin 'deacon 0.0.3'
+    Write-Host 'ok: pwsh verifies provenance and the SBOM attestation'
+
+    $r = Invoke-AttestedInstall 'v0.0.4' $true 0 1
+    if (-not $r.Failed) { throw 'a failed SBOM attestation should refuse the install when required' }
+    Assert-Version $bin 'deacon 0.0.3'
+    Write-Host 'ok: pwsh required SBOM attestation failure does not install'
+
+    $r = Invoke-AttestedInstall 'v0.0.5' $false 0 1
+    if ($r.Failed) { throw 'a release without a Sigstore bundle should install on provenance alone' }
+    if ($r.Log.Count -ne 1 -or $r.Log[0] -match '--predicate-type') {
+        throw "a pre-SBOM release should get the provenance check only: $($r.Log -join ' | ')"
+    }
+    Assert-Version $bin 'deacon 0.0.5'
+    Write-Host 'ok: pwsh release without a bundle predates SBOM attestations'
+} finally {
+    $env:PATH = $savedPath
+    Remove-Item Env:DEACON_REQUIRE_ATTESTATION, Env:GH_EXIT, Env:GH_SBOM_EXIT, Env:GH_LOG -ErrorAction SilentlyContinue
+}
+
 Write-Host 'pwsh installer tests passed'

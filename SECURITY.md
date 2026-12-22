@@ -281,6 +281,12 @@ Verify a download before you run it:
    gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3
    ```
 
+   The installers run this check too, right after the build attestation and
+   under the same `DEACON_REQUIRE_ATTESTATION` / `DEACON_SKIP_ATTESTATION`
+   rules. Releases through v0.6.0-rc.1 have no SBOM attestation; the
+   installers recognize them by their missing `SHA256SUMS.sigstore.json`
+   (both shipped together) and check provenance only.
+
    That proves *an* SBOM was attested for the archive. To prove the attested
    SBOM is the `sbom-vX.Y.Z-<target>.spdx.json` you downloaded, which is
    what the release pipeline itself checks before publishing, compare the

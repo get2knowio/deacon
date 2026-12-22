@@ -30,6 +30,8 @@ Windows-produced `SHA256SUMS` lines may end in CR (measured on `v0.5.0`). Verifi
 
 Trust root: repository `get2knowio/deacon` via GitHub Artifact Attestations. Verification passes `--signer-workflow get2knowio/deacon/.github/workflows/release.yml`. `--repo` alone accepts any workflow in the repository; that is not this trust root.
 
+"Attestation" in the table above is two checks, made one after the other under the same mode: the SLSA build provenance (`gh attestation verify`'s default predicate type) and the SPDX SBOM attestation (`--predicate-type https://spdx.dev/Document/v2.3`). A release without `SHA256SUMS.sigstore.json` predates SBOM attestations (the two shipped in the same release-pipeline change; every release through v0.6.0-rc.1 has provenance only), so for it the SBOM check is not made and that is reported, not treated as a failure, even when attestation is required.
+
 Clarification intent: never silently skip **checksums**; attestation knobs allow CI qualification to require provenance without mandating `gh` on every end-user machine.
 
 ## Forbidden
