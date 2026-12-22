@@ -20,9 +20,12 @@
 #   DEACON_NO_MODIFY_PATH - Set to "true" to skip PATH modification suggestions
 #   DEACON_REQUIRE_ATTESTATION - Set to "true" to fail the install unless
 #                         `gh attestation verify` succeeds for the archive
-#                         against get2knowio/deacon/.github/workflows/release.yml
+#                         against get2knowio/deacon/.github/workflows/release.yml:
+#                         its SLSA build provenance and, for releases that
+#                         carry one (those with SHA256SUMS.sigstore.json), its
+#                         SPDX SBOM attestation
 #   DEACON_SKIP_ATTESTATION - Set to "true" to skip the optional attestation
-#                         check. Ignored when DEACON_REQUIRE_ATTESTATION=true.
+#                         checks. Ignored when DEACON_REQUIRE_ATTESTATION=true.
 #                         Checksum verification still always runs.
 #   DEACON_REQUIRE_SIGNATURE - Set to "true" to fail the install unless
 #                         `cosign verify-blob` verifies SHA256SUMS against its
@@ -75,6 +78,9 @@ SIGNER_WORKFLOW="${GITHUB_REPO}/.github/workflows/release.yml"
 SIGSTORE_OIDC_ISSUER="https://token.actions.githubusercontent.com"
 SIGNING_DEFAULT_BRANCH="main"
 CHECKSUMS_BUNDLE="SHA256SUMS.sigstore.json"
+# The predicate type of the per-archive SBOM attestation (actions/attest-sbom
+# over the archive, with the published sbom-*.spdx.json as its predicate).
+SBOM_PREDICATE_TYPE="https://spdx.dev/Document/v2.3"
 BINARY_NAME="deacon"
 
 info() {
@@ -354,10 +360,19 @@ verify_checksum() {
     return 0
 }
 
-# Optional GitHub Artifact Attestation check. Checksums are never skipped.
+# Optional GitHub Artifact Attestation checks. Checksums are never skipped.
 # DEACON_REQUIRE_ATTESTATION=true makes a missing tool or a failed verify fatal.
+#
+# Two attestations, both pinned to the release workflow: the SLSA build
+# provenance (gh's default predicate type) and the SPDX SBOM attestation.
+# The SBOM attestation shipped in the same release-pipeline change as the
+# Sigstore-signed SHA256SUMS, so a release without SHA256SUMS.sigstore.json
+# predates it and carries provenance only (every release through v0.6.0-rc.1);
+# that is said out loud rather than treated as a failure, so requiring
+# attestations still installs older versions.
 verify_attestation() {
     local archive="$1"
+    local sbom_attested="$2"
     local require="${DEACON_REQUIRE_ATTESTATION:-false}"
 
     if [[ "$require" != "true" && "${DEACON_SKIP_ATTESTATION:-false}" == "true" ]]; then
@@ -378,15 +393,31 @@ verify_attestation() {
 
     if gh attestation verify "$archive" --repo "$GITHUB_REPO" --signer-workflow "$SIGNER_WORKFLOW"; then
         info "Attestation verified for $(basename "$archive")"
+    elif [[ "$require" == "true" ]]; then
+        error "Attestation verification failed for $(basename "$archive")"
+        return 1
+    else
+        warn "Build attestation could not be verified. Continuing because the checksum matched."
+        warn "Set DEACON_REQUIRE_ATTESTATION=true to make attestation failure fatal."
+    fi
+
+    if [[ "$sbom_attested" != "true" ]]; then
+        info "This release predates SBOM attestations (no ${CHECKSUMS_BUNDLE}), so none was checked."
+        return 0
+    fi
+
+    if gh attestation verify "$archive" --repo "$GITHUB_REPO" --signer-workflow "$SIGNER_WORKFLOW" \
+        --predicate-type "$SBOM_PREDICATE_TYPE"; then
+        info "SBOM attestation verified for $(basename "$archive")"
         return 0
     fi
 
     if [[ "$require" == "true" ]]; then
-        error "Attestation verification failed for $(basename "$archive")"
+        error "SBOM attestation verification failed for $(basename "$archive")"
         return 1
     fi
 
-    warn "Build attestation could not be verified. Continuing because the checksum matched."
+    warn "SBOM attestation could not be verified. Continuing because the checksum matched."
     warn "Set DEACON_REQUIRE_ATTESTATION=true to make attestation failure fatal."
     return 0
 }
@@ -422,10 +453,10 @@ signature_identity_regexp() {
 # before SHA256SUMS was signed have no bundle.
 verify_checksums_signature() {
     local sums="$1"
-    local bundle_url="$2"
+    local bundle="$2"
     local version="$3"
     local require="${DEACON_REQUIRE_SIGNATURE:-false}"
-    local bundle identity
+    local identity
 
     if [[ "$require" != "true" && "${DEACON_SKIP_SIGNATURE:-false}" == "true" ]]; then
         info "Skipping SHA256SUMS signature verification (DEACON_SKIP_SIGNATURE=true). Checksum was verified."
@@ -442,8 +473,7 @@ verify_checksums_signature() {
         return 0
     fi
 
-    bundle="$(dirname "$sums")/${CHECKSUMS_BUNDLE}"
-    if ! (download "$bundle_url" "$bundle") 2>/dev/null; then
+    if [[ -z "$bundle" ]]; then
         if [[ "$require" == "true" ]]; then
             error "DEACON_REQUIRE_SIGNATURE=true but ${CHECKSUMS_BUNDLE} could not be downloaded for ${version}."
             return 1
@@ -897,8 +927,18 @@ main() {
     local expected_checksum
     expected_checksum=$(lookup_expected_checksum "$archive_name" "$checksum_path") || exit 1
     verify_checksum "$archive_path" "$expected_checksum" || exit 1
-    verify_checksums_signature "$checksum_path" "$bundle_url" "$version" || exit 1
-    verify_attestation "$archive_path" || exit 1
+
+    # The Sigstore bundle is fetched once and serves two checks: cosign verifies
+    # SHA256SUMS with it, and its presence marks a release that also carries
+    # SBOM attestations. A release without one predates both.
+    local bundle_path="$tmp_dir/${CHECKSUMS_BUNDLE}"
+    local sbom_attested="true"
+    if ! (download "$bundle_url" "$bundle_path") 2>/dev/null; then
+        bundle_path=""
+        sbom_attested="false"
+    fi
+    verify_checksums_signature "$checksum_path" "$bundle_path" "$version" || exit 1
+    verify_attestation "$archive_path" "$sbom_attested" || exit 1
 
     # Extract archive
     info "Extracting archive..."

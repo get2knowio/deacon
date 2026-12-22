@@ -6,7 +6,8 @@
 .DESCRIPTION
     Same verification contract as scripts/install.sh: mandatory SHA256,
     exact archive basename, safe extract, atomic replace, and optional
-    GitHub Artifact Attestation verification. Does not clear Mark-of-the-Web
+    GitHub Artifact Attestation verification (build provenance and, for
+    releases that carry one, the SBOM attestation). Does not clear Mark-of-the-Web
     or any quarantine attribute.
 
 .NOTES
@@ -19,6 +20,8 @@ $ErrorActionPreference = 'Stop'
 
 $Script:GitHubRepo = 'get2knowio/deacon'
 $Script:BinaryName = 'deacon'
+$Script:ChecksumsBundle = 'SHA256SUMS.sigstore.json'
+$Script:SbomPredicateType = 'https://spdx.dev/Document/v2.3'
 
 function Write-DeaconInfo([string]$Message) { Write-Host "info: $Message" }
 function Write-DeaconWarn([string]$Message) { Write-Warning $Message }
@@ -162,7 +165,12 @@ function Get-DeaconFileHash([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
-function Invoke-DeaconAttestation([string]$Archive) {
+# Two attestations, both pinned to the release workflow: the SLSA build
+# provenance (gh's default predicate type) and the SPDX SBOM attestation. The
+# SBOM attestation shipped with the Sigstore-signed SHA256SUMS, so a release
+# without SHA256SUMS.sigstore.json predates it (every release through
+# v0.6.0-rc.1) and only provenance is checked; that is not a failure.
+function Invoke-DeaconAttestation([string]$Archive, [bool]$SbomAttested) {
     $require = $env:DEACON_REQUIRE_ATTESTATION -eq 'true'
     if (-not $require -and $env:DEACON_SKIP_ATTESTATION -eq 'true') {
         Write-DeaconInfo 'Skipping attestation verification (DEACON_SKIP_ATTESTATION=true). Checksum was verified.'
@@ -184,6 +192,19 @@ function Invoke-DeaconAttestation([string]$Archive) {
         Write-DeaconWarn 'Set DEACON_REQUIRE_ATTESTATION=true to make attestation failure fatal.'
     } else {
         Write-DeaconInfo "Attestation verified for $(Split-Path -Leaf $Archive)"
+    }
+
+    if (-not $SbomAttested) {
+        Write-DeaconInfo "This release predates SBOM attestations (no $Script:ChecksumsBundle), so none was checked."
+        return
+    }
+    & gh attestation verify $Archive --repo $Script:GitHubRepo --signer-workflow $signer --predicate-type $Script:SbomPredicateType
+    if ($LASTEXITCODE -ne 0) {
+        if ($require) { throw "SBOM attestation verification failed for $(Split-Path -Leaf $Archive)" }
+        Write-DeaconWarn 'SBOM attestation could not be verified. Continuing because the checksum matched.'
+        Write-DeaconWarn 'Set DEACON_REQUIRE_ATTESTATION=true to make attestation failure fatal.'
+    } else {
+        Write-DeaconInfo "SBOM attestation verified for $(Split-Path -Leaf $Archive)"
     }
 }
 
@@ -343,7 +364,15 @@ function Install-Deacon {
             throw "Checksum verification failed! Expected: $expected Actual: $actual"
         }
         Write-DeaconInfo 'Checksum verified successfully'
-        Invoke-DeaconAttestation $archivePath
+
+        # A release with a Sigstore bundle also carries SBOM attestations.
+        $sbomAttested = $true
+        try {
+            Save-DeaconFile "$base/$Script:ChecksumsBundle" (Join-Path $tmp $Script:ChecksumsBundle)
+        } catch {
+            $sbomAttested = $false
+        }
+        Invoke-DeaconAttestation $archivePath $sbomAttested
 
         $extractDir = Join-Path $tmp 'extract'
         New-Item -ItemType Directory -Path $extractDir | Out-Null
