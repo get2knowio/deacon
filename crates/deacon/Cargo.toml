@@ -36,6 +36,11 @@ regex.workspace = true
 workspace = true
 
 [dev-dependencies]
+# The concurrent Feature-fetch test implements `deacon_core::oci::HttpClient`,
+# whose methods are `#[async_trait]` and return `bytes::Bytes`. Same versions as
+# deacon-core, so no second copy enters the graph.
+async-trait = "0.1"
+bytes = "1.0"
 assert_cmd.workspace = true
 predicates = "3.1"
 zip.workspace = true

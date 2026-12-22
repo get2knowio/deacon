@@ -1266,6 +1266,99 @@ fn already_installed(
 ///
 /// The pin is a LOOKUP KEY, not an after-the-fact comparison: see
 /// [`deacon_core::oci::FeatureFetcher::fetch_feature_pinned`].
+/// How many Feature fetches run at once. Fetches are network-bound (a manifest
+/// GET and a layer GET each), so overlapping them is where the time goes; the
+/// bound keeps a configuration with dozens of Features from opening dozens of
+/// registry connections at once.
+const FEATURE_FETCH_CONCURRENCY: usize = 8;
+
+/// One Feature to fetch: the key its result is stored under, the reference to
+/// fetch, and the id as the user wrote it (which is what a lockfile pin and an
+/// error message are keyed on).
+struct FeatureFetch<'a> {
+    canonical_id: &'a str,
+    feature_ref: &'a FeatureRef,
+    user_feature_id: &'a str,
+}
+
+/// Fetch several Features concurrently, at most [`FEATURE_FETCH_CONCURRENCY`]
+/// at a time, returning every outcome in INPUT order.
+///
+/// Concurrency changes only when the network work happens. Callers consume the
+/// outcomes in input order, so which Feature's failure is reported, and the
+/// order the downloads land in, are what the one-at-a-time loop produced. The
+/// fetcher is safe to share: credentials resolve once per registry behind a
+/// `OnceCell`, and a cache entry is extracted into a uniquely named staging
+/// directory and published atomically, so two references to the same layer
+/// cannot corrupt each other's cache entry.
+async fn fetch_features_concurrently<C: deacon_core::oci::HttpClient>(
+    fetcher: &deacon_core::oci::FeatureFetcher<C>,
+    fetches: &[FeatureFetch<'_>],
+    pins: &LockfilePins,
+) -> Vec<Result<DownloadedFeature>> {
+    use futures::stream::{self, StreamExt};
+    stream::iter(fetches)
+        .map(|f| async move {
+            fetch_feature_honoring_pins(fetcher, f.feature_ref, f.user_feature_id, pins)
+                .await
+                .map_err(|e| pinned_fetch_error(e, f.user_feature_id, pins))
+        })
+        .buffered(FEATURE_FETCH_CONCURRENCY)
+        .collect()
+        .await
+}
+
+/// Fetch concurrently the OCI dependencies in one Feature's `dependsOn` that are
+/// not downloaded yet, keyed by canonical reference. Every outcome is kept,
+/// failures included: the caller takes one only where it would have fetched that
+/// dependency itself, so this reports nothing on its own. A key that does not
+/// parse as an OCI reference is left out; the caller reports it as before.
+async fn prefetch_dependencies<C: deacon_core::oci::HttpClient>(
+    fetcher: &deacon_core::oci::FeatureFetcher<C>,
+    deps: &[(String, serde_json::Value)],
+    downloaded_features: &HashMap<String, DownloadedFeature>,
+    pins: &LockfilePins,
+) -> HashMap<String, Result<DownloadedFeature>> {
+    let mut wanted: Vec<(String, FeatureRef, &str)> = Vec::new();
+    for (dep_key, _) in deps {
+        if dep_key.starts_with("./") || dep_key.starts_with("../") || dep_key.starts_with('/') {
+            continue; // local: nothing to fetch
+        }
+        let Ok(canonical_dep) = canonicalize_user_feature_id(dep_key) else {
+            continue;
+        };
+        let Ok((registry_url, namespace, name, tag)) = parse_registry_reference(&canonical_dep)
+        else {
+            continue;
+        };
+        let dep_ref = FeatureRef::new(registry_url, namespace, name, tag);
+        let canonical = dep_ref.reference();
+        if downloaded_features.contains_key(&canonical)
+            || wanted.iter().any(|(c, _, _)| *c == canonical)
+        {
+            continue;
+        }
+        wanted.push((canonical, dep_ref, dep_key.as_str()));
+    }
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let fetches: Vec<FeatureFetch<'_>> = wanted
+        .iter()
+        .map(|(canonical, feature_ref, user_id)| FeatureFetch {
+            canonical_id: canonical.as_str(),
+            feature_ref,
+            user_feature_id: user_id,
+        })
+        .collect();
+    let outcomes = fetch_features_concurrently(fetcher, &fetches, pins).await;
+    wanted
+        .into_iter()
+        .map(|(canonical, _, _)| canonical)
+        .zip(outcomes)
+        .collect()
+}
+
 async fn fetch_feature_honoring_pins<C: deacon_core::oci::HttpClient>(
     fetcher: &deacon_core::oci::FeatureFetcher<C>,
     feature_ref: &FeatureRef,
@@ -1496,19 +1589,30 @@ async fn resolve_and_stage_features(
         requested.len() - downloaded_features.len(),
         downloaded_features.len()
     );
-    for entry in &requested {
-        if downloaded_features.contains_key(&entry.canonical_id) {
-            continue; // local feature — nothing to fetch
-        }
-        let user_id = user_id_by_canonical
-            .get(&entry.canonical_id)
-            .map(String::as_str)
-            .unwrap_or(entry.canonical_id.as_str());
-        let downloaded = fetch_feature_honoring_pins(&fetcher, &entry.feature_ref, user_id, &pins)
-            .await
-            .map_err(|e| pinned_fetch_error(e, user_id, &pins))?;
-        downloaded_features.insert(entry.canonical_id.clone(), downloaded);
+    //
+    // Fetched concurrently. Two instances of one Feature (same reference, different
+    // options) share a canonical id and are fetched once, as before.
+    let mut seen_fetch: HashSet<&str> = HashSet::new();
+    let declared_fetches: Vec<FeatureFetch<'_>> = requested
+        .iter()
+        .filter(|entry| !downloaded_features.contains_key(&entry.canonical_id)) // local: nothing to fetch
+        .filter(|entry| seen_fetch.insert(entry.canonical_id.as_str()))
+        .map(|entry| FeatureFetch {
+            canonical_id: entry.canonical_id.as_str(),
+            feature_ref: &entry.feature_ref,
+            user_feature_id: user_id_by_canonical
+                .get(&entry.canonical_id)
+                .map(String::as_str)
+                .unwrap_or(entry.canonical_id.as_str()),
+        })
+        .collect();
+    let declared_outcomes = fetch_features_concurrently(&fetcher, &declared_fetches, &pins).await;
+    let mut declared_downloads = Vec::with_capacity(declared_outcomes.len());
+    for (fetch, outcome) in declared_fetches.iter().zip(declared_outcomes) {
+        declared_downloads.push((fetch.canonical_id.to_string(), outcome?));
     }
+    drop(declared_fetches);
+    downloaded_features.extend(declared_downloads);
 
     // Auto-install transitive `dependsOn` (HARD) dependencies.
     //
@@ -1543,6 +1647,15 @@ async fn resolve_and_stage_features(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         deps.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // Prefetch this Feature's OCI dependencies concurrently. The loop below is
+        // unchanged and still decides, one dependency at a time, whether to fetch;
+        // where it would, it takes the prefetched OUTCOME instead. A prefetched
+        // failure therefore surfaces only where the one-at-a-time loop would have
+        // fetched and failed, and a dependency the loop skips (already installed)
+        // is never reported, only fetched for nothing.
+        let mut prefetched =
+            prefetch_dependencies(&fetcher, &deps, &downloaded_features, &pins).await;
 
         for (dep_key, dep_options_value) in deps {
             let dep_options = parse_feature_options(&dep_options_value);
@@ -1623,10 +1736,12 @@ async fn resolve_and_stage_features(
                     "Auto-installing transitive dependsOn feature"
                 );
                 if !downloaded_features.contains_key(&dep_canonical) {
-                    let downloaded =
-                        fetch_feature_honoring_pins(&fetcher, &dep_ref, &dep_key, &pins)
+                    let downloaded = match prefetched.remove(&dep_canonical) {
+                        Some(outcome) => outcome?,
+                        None => fetch_feature_honoring_pins(&fetcher, &dep_ref, &dep_key, &pins)
                             .await
-                            .map_err(|e| pinned_fetch_error(e, &dep_key, &pins))?;
+                            .map_err(|e| pinned_fetch_error(e, &dep_key, &pins))?,
+                    };
                     downloaded_features.insert(dep_canonical.clone(), downloaded);
                 }
                 (dep_canonical, dep_ref)
@@ -2685,5 +2800,120 @@ mod local_feature_resolution_tests {
             !msg.contains("registry"),
             "error must NOT misclassify the local path as an OCI ref, got: {msg}"
         );
+    }
+}
+
+#[cfg(test)]
+mod concurrent_fetch_tests {
+    use super::*;
+    use deacon_core::oci::{FeatureFetcher, HttpClient, HttpResponse};
+    use deacon_core::retry::{JitterStrategy, RetryConfig};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    type HttpResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// A registry that answers every request with an error naming the URL, after a
+    /// delay, and records how many requests were in flight at once. The FIRST
+    /// Feature's requests are the slowest, so an implementation that reported
+    /// outcomes in completion order would put it last.
+    #[derive(Default)]
+    struct SlowRegistry {
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+    }
+
+    impl SlowRegistry {
+        async fn answer(&self, url: &str) -> HttpResult<()> {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+            let delay = if url.contains("/acme/f0/") { 300 } else { 60 };
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Err(format!("unreachable: {url}").into())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for SlowRegistry {
+        async fn get(&self, url: &str) -> HttpResult<bytes::Bytes> {
+            self.answer(url).await.map(|_| bytes::Bytes::new())
+        }
+        async fn get_with_headers(
+            &self,
+            url: &str,
+            _headers: HashMap<String, String>,
+        ) -> HttpResult<bytes::Bytes> {
+            self.answer(url).await.map(|_| bytes::Bytes::new())
+        }
+        async fn get_with_headers_and_response(
+            &self,
+            url: &str,
+            _headers: HashMap<String, String>,
+        ) -> HttpResult<HttpResponse> {
+            self.answer(url).await?;
+            unreachable!("answer always fails")
+        }
+        async fn head(&self, url: &str, _headers: HashMap<String, String>) -> HttpResult<u16> {
+            self.answer(url).await.map(|_| 404)
+        }
+    }
+
+    #[tokio::test]
+    async fn fetches_overlap_bounded_and_report_in_declaration_order() {
+        let cache = tempfile::tempdir().unwrap();
+        let no_retries = RetryConfig::new(
+            0,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            JitterStrategy::default(),
+        );
+        let fetcher = FeatureFetcher::with_retry_config(
+            SlowRegistry::default(),
+            cache.path().to_path_buf(),
+            no_retries,
+        );
+        let refs: Vec<(String, FeatureRef)> = (0..12)
+            .map(|i| {
+                let r = FeatureRef::new(
+                    "ghcr.io".to_string(),
+                    "acme".to_string(),
+                    format!("f{i}"),
+                    Some("1".to_string()),
+                );
+                (r.reference(), r)
+            })
+            .collect();
+        let fetches: Vec<FeatureFetch<'_>> = refs
+            .iter()
+            .map(|(id, r)| FeatureFetch {
+                canonical_id: id,
+                feature_ref: r,
+                user_feature_id: id,
+            })
+            .collect();
+
+        let outcomes =
+            fetch_features_concurrently(&fetcher, &fetches, &LockfilePins::default()).await;
+
+        assert_eq!(outcomes.len(), 12);
+        for (i, outcome) in outcomes.iter().enumerate() {
+            let err = format!("{:#}", outcome.as_ref().expect_err("every fetch fails"));
+            assert!(
+                err.contains(&format!("/acme/f{i}/")),
+                "outcome {i} must be feature f{i}'s, got: {err}"
+            );
+        }
+        let max = fetcher_client_max_in_flight(&fetcher);
+        assert!(max > 1, "fetches must overlap, max in flight was {max}");
+        assert!(
+            max <= FEATURE_FETCH_CONCURRENCY,
+            "at most {FEATURE_FETCH_CONCURRENCY} at once, max in flight was {max}"
+        );
+    }
+
+    fn fetcher_client_max_in_flight(fetcher: &FeatureFetcher<SlowRegistry>) -> usize {
+        fetcher.client().max_in_flight.load(Ordering::SeqCst)
     }
 }
