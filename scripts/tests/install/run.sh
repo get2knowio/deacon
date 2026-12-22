@@ -82,6 +82,10 @@ reset_env() {
   unset DEACON_VERSION DEACON_PRERELEASE DEACON_FORCE DEACON_REQUIRE_ATTESTATION \
     DEACON_SKIP_ATTESTATION DEACON_TEST_FAILPOINT GH_EXIT GH_SBOM_EXIT GH_LOG \
     DEACON_REQUIRE_SIGNATURE DEACON_SKIP_SIGNATURE COSIGN_EXIT COSIGN_LOG || true
+  # Attestations are required by default (#871), and most cases here test
+  # something else on a sandbox without gh. They opt out the way a user would;
+  # the attestation section below clears this and tests the default itself.
+  export DEACON_SKIP_ATTESTATION=true
 }
 
 new_root() {
@@ -344,58 +348,95 @@ expect_fail_install "unsupported OS errors before install" "$ub:$SANDBOX_HASH" "
 [[ ! -e "$dest/deacon" ]]
 grep -q 'Unsupported operating system' "$dest/stderr"
 
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true GH_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_fail_install "required attestation failure does not install" "$SANDBOX_GH" "$fix" "$dest"
-[[ ! -e "$dest/deacon" ]]
-grep -q 'attestation verify' "$GH_LOG"
+# --- Attestations: required by default (#871) ---
+# Every combination the issue names: gh present or absent, each verify passing
+# or failing, and the default against each opt-in and opt-out variable. Two
+# checks run: build provenance, then (for a release carrying
+# SHA256SUMS.sigstore.json, which the SBOM attestation shipped with) the SBOM
+# attestation. The fake gh answers GH_EXIT, or GH_SBOM_EXIT for the SBOM call.
 
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 GH_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "optional attestation failure still installs after checksum" "$SANDBOX_GH" "$fix" "$dest"
-[[ "$("$dest/deacon" --version)" == "deacon 0.0.1" ]]
-grep -q 'Continuing because the checksum matched' "$dest/stderr"
+mk_bundle() {
+  printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n' >"$1/SHA256SUMS.sigstore.json"
+}
 
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true
-expect_fail_install "required attestation without gh fails" "$SANDBOX_HASH" "$fix" "$dest"
-grep -q 'gh is not installed' "$dest/stderr"
-[[ ! -e "$dest/deacon" ]]
+gh_calls() {
+  grep -c 'attestation verify' "$GH_LOG" || true
+}
 
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true GH_EXIT=0
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "required attestation success installs" "$SANDBOX_GH" "$fix" "$dest"
-grep -q 'attestation verify' "$GH_LOG"
-grep -q -- '--signer-workflow' "$GH_LOG"
-grep -q 'get2knowio/deacon/.github/workflows/release.yml' "$GH_LOG"
+# att_case NAME SANDBOX bundle|no-bundle ok|fail [VAR=VALUE...]
+# Starts from the user's default (no attestation variable set).
+att_case() {
+  local name="$1" sandbox="$2" bundle="$3" expect="$4"
+  shift 4
+  reset_env
+  unset DEACON_SKIP_ATTESTATION
+  fix=$(new_root)
+  mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
+  if [[ "$bundle" == bundle ]]; then
+    mk_bundle "$fix/assets"
+  fi
+  dest=$(mktemp -d)
+  GH_LOG=$(mktemp)
+  export DEACON_VERSION=v0.0.1 GH_LOG
+  if [[ $# -gt 0 ]]; then
+    # The arguments are VAR=VALUE pairs, exported as given.
+    # shellcheck disable=SC2163
+    export "$@"
+  fi
+  if [[ "$expect" == ok ]]; then
+    expect_ok_install "$name" "$sandbox" "$fix" "$dest"
+    [[ "$("$dest/deacon" --version)" == "deacon 0.0.1" ]]
+  else
+    expect_fail_install "$name" "$sandbox" "$fix" "$dest"
+    [[ ! -e "$dest/deacon" ]]
+  fi
+}
 
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_SKIP_ATTESTATION=true GH_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "skip attestation does not invoke gh" "$SANDBOX_GH" "$fix" "$dest"
+# Default: required.
+att_case "default without gh refuses and names the opt-out" "$SANDBOX_HASH" bundle fail
+grep -q 'GitHub CLI (gh) is needed' "$dest/stderr"
+grep -q 'DEACON_SKIP_ATTESTATION=true' "$dest/stderr"
+
+att_case "default with both attestations verified installs" "$SANDBOX_GH" bundle ok GH_EXIT=0
+[[ "$(gh_calls)" == 2 ]]
+grep -q -- '--predicate-type https://spdx.dev/Document/v2.3' "$GH_LOG"
+[[ "$(grep -c -- '--signer-workflow get2knowio/deacon/.github/workflows/release.yml' "$GH_LOG")" == 2 ]]
+grep -q 'SBOM attestation verified' "$dest/stdout"
+
+att_case "default refuses when build provenance fails" "$SANDBOX_GH" bundle fail GH_EXIT=1
+[[ "$(gh_calls)" == 1 ]]
+grep -q 'Build attestation verification failed' "$dest/stderr"
+grep -q 'gh auth login' "$dest/stderr"
+grep -q 'DEACON_SKIP_ATTESTATION=true' "$dest/stderr"
+
+att_case "default refuses when the SBOM attestation fails" "$SANDBOX_GH" bundle fail GH_EXIT=0 GH_SBOM_EXIT=1
+grep -q 'SBOM attestation verification failed' "$dest/stderr"
+grep -q 'DEACON_SKIP_ATTESTATION=true' "$dest/stderr"
+
+att_case "default installs a pre-SBOM release on provenance alone" "$SANDBOX_GH" no-bundle ok GH_EXIT=0 GH_SBOM_EXIT=1
+[[ "$(gh_calls)" == 1 ]]
+grep -q 'predates SBOM attestations' "$dest/stdout"
+
+# DEACON_REQUIRE_ATTESTATION=false: check when gh is present, warn on failure.
+att_case "require=false without gh installs with a warning" "$SANDBOX_HASH" bundle ok DEACON_REQUIRE_ATTESTATION=false
+grep -q 'Attestations NOT verified' "$dest/stderr"
+
+att_case "require=false with failing provenance installs with a warning" "$SANDBOX_GH" bundle ok DEACON_REQUIRE_ATTESTATION=false GH_EXIT=1 GH_SBOM_EXIT=0
+grep -q 'Build attestation could not be verified' "$dest/stderr"
+
+att_case "require=false with failing SBOM attestation installs with a warning" "$SANDBOX_GH" bundle ok DEACON_REQUIRE_ATTESTATION=false GH_EXIT=0 GH_SBOM_EXIT=1
+grep -q 'SBOM attestation could not be verified' "$dest/stderr"
+
+att_case "require=false with both verified installs" "$SANDBOX_GH" bundle ok DEACON_REQUIRE_ATTESTATION=false GH_EXIT=0
+[[ "$(gh_calls)" == 2 ]]
+
+# DEACON_SKIP_ATTESTATION=true: checksum only, never gh, always a warning.
+att_case "skip with gh installs without invoking it" "$SANDBOX_GH" bundle ok DEACON_SKIP_ATTESTATION=true GH_EXIT=1
 [[ ! -s "$GH_LOG" ]]
+grep -q 'Attestations NOT verified (DEACON_SKIP_ATTESTATION=true)' "$dest/stderr"
+
+att_case "skip without gh installs" "$SANDBOX_HASH" bundle ok DEACON_SKIP_ATTESTATION=true
+grep -q 'Attestations NOT verified' "$dest/stderr"
 
 reset_env
 fix=$(new_root)
@@ -406,84 +447,15 @@ dest=$(mktemp -d)
 export DEACON_VERSION=v0.0.1 DEACON_SKIP_ATTESTATION=true
 expect_fail_install "skip attestation does not skip checksums" "$SANDBOX_GH" "$fix" "$dest"
 
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true DEACON_SKIP_ATTESTATION=true GH_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_fail_install "require attestation wins over skip" "$SANDBOX_GH" "$fix" "$dest"
+# DEACON_REQUIRE_ATTESTATION=true: required, and wins over skip.
+att_case "require=true without gh refuses" "$SANDBOX_HASH" bundle fail DEACON_REQUIRE_ATTESTATION=true
+grep -q 'GitHub CLI (gh) is needed' "$dest/stderr"
+
+att_case "require=true with both verified installs" "$SANDBOX_GH" bundle ok DEACON_REQUIRE_ATTESTATION=true GH_EXIT=0
+[[ "$(gh_calls)" == 2 ]]
+
+att_case "require=true wins over skip" "$SANDBOX_GH" bundle fail DEACON_REQUIRE_ATTESTATION=true DEACON_SKIP_ATTESTATION=true GH_EXIT=1
 [[ -s "$GH_LOG" ]]
-[[ ! -e "$dest/deacon" ]]
-
-# --- SBOM attestation (a second `gh attestation verify`, SPDX predicate) ---
-# Only a release carrying SHA256SUMS.sigstore.json has SBOM attestations: the
-# two shipped in the same release-pipeline change. The helper is defined here
-# because the signature section below needs it too.
-mk_bundle() {
-  printf '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n' >"$1/SHA256SUMS.sigstore.json"
-}
-
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-mk_bundle "$fix/assets"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true GH_EXIT=0
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "required SBOM attestation success installs" "$SANDBOX_GH" "$fix" "$dest"
-[[ "$(grep -c 'attestation verify' "$GH_LOG")" == 2 ]]
-grep -q -- '--predicate-type https://spdx.dev/Document/v2.3' "$GH_LOG"
-[[ "$(grep -- '--predicate-type' "$GH_LOG" | grep -c -- '--signer-workflow get2knowio/deacon/.github/workflows/release.yml')" == 1 ]]
-grep -q 'SBOM attestation verified' "$dest/stdout"
-
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-mk_bundle "$fix/assets"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true GH_EXIT=0 GH_SBOM_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_fail_install "required SBOM attestation failure does not install" "$SANDBOX_GH" "$fix" "$dest"
-grep -q 'SBOM attestation verification failed' "$dest/stderr"
-[[ ! -e "$dest/deacon" ]]
-
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-mk_bundle "$fix/assets"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 GH_EXIT=0 GH_SBOM_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "optional SBOM attestation failure still installs after checksum" "$SANDBOX_GH" "$fix" "$dest"
-grep -q 'SBOM attestation could not be verified' "$dest/stderr"
-
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_REQUIRE_ATTESTATION=true GH_EXIT=0 GH_SBOM_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "a release without a Sigstore bundle predates SBOM attestations" "$SANDBOX_GH" "$fix" "$dest"
-[[ "$(grep -c 'attestation verify' "$GH_LOG")" == 1 ]]
-if grep -q -- '--predicate-type' "$GH_LOG"; then echo 'FAIL: SBOM attestation checked on a pre-SBOM release' >&2; exit 1; fi
-grep -q 'predates SBOM attestations' "$dest/stdout"
-
-reset_env
-fix=$(new_root)
-mk_archive "$fix/assets" v0.0.1 "deacon 0.0.1"
-mk_bundle "$fix/assets"
-dest=$(mktemp -d)
-export DEACON_VERSION=v0.0.1 DEACON_SKIP_ATTESTATION=true GH_EXIT=1
-GH_LOG=$(mktemp)
-export GH_LOG
-expect_ok_install "skip attestation skips the SBOM attestation too" "$SANDBOX_GH" "$fix" "$dest"
-[[ ! -s "$GH_LOG" ]]
 
 # --- Optional Sigstore signature on SHA256SUMS (cosign) ---
 # mk_bundle (defined above) writes a placeholder bundle; the fake cosign decides the verdict.

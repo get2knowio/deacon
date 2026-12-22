@@ -207,8 +207,9 @@ if ($env:OS -eq 'Windows_NT') {
 }
 $savedPath = $env:PATH
 $env:PATH = $ghDir + [System.IO.Path]::PathSeparator + $env:PATH
-Remove-Item Env:DEACON_SKIP_ATTESTATION -ErrorAction SilentlyContinue
-$env:DEACON_REQUIRE_ATTESTATION = 'true'
+# From here on no attestation variable is set: the cases test the DEFAULT,
+# which requires attestations (#871), and opt out per case where they say so.
+Remove-Item Env:DEACON_SKIP_ATTESTATION, Env:DEACON_REQUIRE_ATTESTATION -ErrorAction SilentlyContinue
 $env:DEACON_FORCE = 'true'
 
 function Invoke-AttestedInstall([string]$Version, [bool]$WithBundle, [int]$GhExit, [int]$SbomExit) {
@@ -251,9 +252,55 @@ try {
     }
     Assert-Version $bin 'deacon 0.0.5'
     Write-Host 'ok: pwsh release without a bundle predates SBOM attestations'
+
+    $r = Invoke-AttestedInstall 'v0.0.6' $true 1 0
+    if (-not $r.Failed) { throw 'a failed build attestation must refuse the install by default' }
+    Assert-Version $bin 'deacon 0.0.5'
+    Write-Host 'ok: pwsh default refuses when build provenance fails'
+
+    # No gh at all: an empty PATH. The refusal comes before extraction, so
+    # nothing else on PATH is needed to reach it.
+    $emptyDir = Join-Path ([System.IO.Path]::GetTempPath()) ("deacon-ps1-nopath-" + [guid]::NewGuid().ToString('n'))
+    New-Item -ItemType Directory -Path $emptyDir | Out-Null
+    $f = New-Fixture 'v0.0.7' 'deacon 0.0.7' # needs tar and chmod, so before PATH empties
+    $env:DEACON_FIXTURE_ROOT = $f
+    $env:DEACON_VERSION = 'v0.0.7'
+    $withGh = $env:PATH
+    $env:PATH = $emptyDir
+    $noGhMessage = ''
+    try {
+        try { & $Install; $noGhMessage = '<installed>' } catch { $noGhMessage = "$_" }
+    } finally {
+        $env:PATH = $withGh
+    }
+    if ($noGhMessage -eq '<installed>') { throw 'installing without gh must be refused by default' }
+    if ($noGhMessage -notmatch 'DEACON_SKIP_ATTESTATION') { throw "the refusal must name the opt-out: $noGhMessage" }
+    Assert-Version $bin 'deacon 0.0.5'
+    Write-Host 'ok: pwsh default without gh refuses and names the opt-out'
+
+    $env:DEACON_SKIP_ATTESTATION = 'true'
+    $r = Invoke-AttestedInstall 'v0.0.8' $true 1 1
+    Remove-Item Env:DEACON_SKIP_ATTESTATION
+    if ($r.Failed -or $r.Log.Count -ne 0) { throw "skip must install without invoking gh: $($r.Log -join ' | ')" }
+    Assert-Version $bin 'deacon 0.0.8'
+    Write-Host 'ok: pwsh skip installs on the checksum alone without invoking gh'
+
+    $env:DEACON_REQUIRE_ATTESTATION = 'false'
+    $r = Invoke-AttestedInstall 'v0.0.9' $true 1 1
+    Remove-Item Env:DEACON_REQUIRE_ATTESTATION
+    if ($r.Failed) { throw 'require=false must install with a warning when verification fails' }
+    Assert-Version $bin 'deacon 0.0.9'
+    Write-Host 'ok: pwsh require=false installs with a warning when verification fails'
+
+    $env:DEACON_REQUIRE_ATTESTATION = 'true'
+    $env:DEACON_SKIP_ATTESTATION = 'true'
+    $r = Invoke-AttestedInstall 'v0.0.10' $true 1 0
+    Remove-Item Env:DEACON_REQUIRE_ATTESTATION, Env:DEACON_SKIP_ATTESTATION
+    if (-not $r.Failed -or $r.Log.Count -eq 0) { throw 'require=true must win over skip' }
+    Write-Host 'ok: pwsh require=true wins over skip'
 } finally {
     $env:PATH = $savedPath
-    Remove-Item Env:DEACON_REQUIRE_ATTESTATION, Env:GH_EXIT, Env:GH_SBOM_EXIT, Env:GH_LOG -ErrorAction SilentlyContinue
+    Remove-Item Env:DEACON_REQUIRE_ATTESTATION, Env:DEACON_SKIP_ATTESTATION, Env:GH_EXIT, Env:GH_SBOM_EXIT, Env:GH_LOG -ErrorAction SilentlyContinue
 }
 
 Write-Host 'pwsh installer tests passed'

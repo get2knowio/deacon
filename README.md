@@ -35,6 +35,12 @@ curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
 
 The default install is the latest stable release. `--prerelease` is optional and installs the newest release including pre-releases.
 
+The installer verifies that this repository's release workflow built the archive, with `gh attestation verify`, and installs nothing if it cannot. So it needs the [GitHub CLI](https://cli.github.com) (`gh`) on `PATH`. Without it, either install `gh` or opt out explicitly, which installs on the checksum alone:
+
+```bash
+curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_SKIP_ATTESTATION=true bash
+```
+
 <details>
 <summary>Other installation methods</summary>
 
@@ -85,8 +91,9 @@ The install script supports a `--prerelease` flag and these environment variable
 - `DEACON_VERSION` — Specific version (default: latest stable)
 - `DEACON_INSTALL_DIR` — Install directory (default: `~/.local/bin`)
 - `DEACON_FORCE=true` — Overwrite an existing binary without a prompt. With no terminal and without this variable, the installer exits instead of waiting.
-- `DEACON_REQUIRE_ATTESTATION=true` — Fail unless `gh attestation verify` succeeds for the archive against `get2knowio/deacon` and `.github/workflows/release.yml`: its build provenance and its SBOM attestation. Releases through v0.6.0-rc.1 have no SBOM attestation (they also have no `SHA256SUMS.sigstore.json`, which is how the installer tells), so for those only provenance is checked.
-- `DEACON_SKIP_ATTESTATION=true` — Skip the optional attestation checks. Ignored when require is set. Checksum verification still runs.
+- Attestations are **required by default**: the install fails unless `gh attestation verify` succeeds for the archive against `get2knowio/deacon` and `.github/workflows/release.yml`, for its build provenance and its SBOM attestation, and it fails if `gh` is not installed. Releases through v0.6.0-rc.1 have no SBOM attestation (they also have no `SHA256SUMS.sigstore.json`, which is how the installer tells), so for those only provenance is checked.
+- `DEACON_SKIP_ATTESTATION=true` — Skip the attestation checks and install on the checksum alone, with a warning. Checksum verification still runs.
+- `DEACON_REQUIRE_ATTESTATION=false` — Check attestations only when `gh` is installed, and warn instead of failing when a check fails. `DEACON_REQUIRE_ATTESTATION=true` keeps the default and wins over `DEACON_SKIP_ATTESTATION`.
 - `DEACON_REQUIRE_SIGNATURE=true` — (`install.sh`) Fail unless `cosign verify-blob` verifies `SHA256SUMS` against its Sigstore bundle, signed by `.github/workflows/release.yml` in `get2knowio/deacon`. Without it, the check runs only when `cosign` is on `PATH`, and a failure is a warning.
 - `DEACON_SKIP_SIGNATURE=true` — (`install.sh`) Skip the optional signature check. Ignored when require is set. Checksum verification still runs.
 
@@ -978,7 +985,7 @@ signature is tied to the workflow's GitHub OIDC identity and logged in Sigstore'
 transparency log.
 
 `install.sh` always verifies the checksum, verifies the `SHA256SUMS` signature when `cosign`
-is on `PATH`, and runs the provenance and SBOM attestation checks when `gh` is on `PATH` (see the installer
+is on `PATH`, and requires the provenance and SBOM attestation checks by default (see the installer
 options above). Not yet in place: macOS Developer ID + notarization and Windows Authenticode.
 The decision record is
 [`signing-decision.md`](specs/021-release-integrity/contracts/signing-decision.md).

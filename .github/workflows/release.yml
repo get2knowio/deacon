@@ -235,6 +235,7 @@ jobs:
             {
               printf "%s\n\n" "$BODY"
               echo "## Install"
+              echo "- Installer: \`curl -fsSL https://get2knowio.github.io/deacon/install.sh | DEACON_VERSION=${VERSION} bash\`. It requires the archive's attestations by default, verified with the GitHub CLI (\`gh\`), and installs nothing without them; \`DEACON_SKIP_ATTESTATION=true\` opts out and installs on the checksum alone."
               echo "- Linux/macOS: download the archive for your platform from Assets, extract, and place 'deacon' in your PATH."
               echo "- Windows: download the .zip, extract 'deacon.exe' and add its location to your PATH."
               echo
