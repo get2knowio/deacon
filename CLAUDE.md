@@ -485,7 +485,7 @@ difference and owes no row.
 cleanly, so verify parity changes for real rather than reasoning about them:
 
 ```bash
-npm install -g @devcontainers/cli@0.92.0
+npm install -g @devcontainers/cli@0.93.0
 cargo nextest run --profile parity
 ```
 
