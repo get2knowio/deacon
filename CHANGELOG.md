@@ -9,6 +9,22 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Added
+
+- **`run-user-commands` accepts and implements the reference CLI's
+  `--remote-env`, `--dotfiles-repository`, `--dotfiles-install-command`,
+  `--dotfiles-target-path` and `--mount-workspace-git-root`**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)), which it used to
+  refuse with `error: unexpected argument`. `--remote-env NAME=value`
+  (repeatable) reaches the hooks and the dotfiles installer; as in the reference,
+  a `remoteEnv` entry in the configuration for the same name takes precedence,
+  and a value with no name before `=` fails the run with `Unmatched argument
+  format: remote-env must match <name>=<value>`. Dotfiles are installed between
+  `postCreateCommand` and `postStartCommand`, exactly as on `up`.
+  `--mount-workspace-git-root false` roots the container workspace folder at the
+  workspace folder where the container's workspace mount does not already decide
+  it.
+
 ### Changed
 
 - **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
