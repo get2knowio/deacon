@@ -2,7 +2,11 @@
 
 use bytes::Bytes;
 
-use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupKind};
+use super::auth_diagnostics::{
+    OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupKind, host_of,
+    is_allowed_token_service_realm, is_oci_registry_origin,
+};
+use super::auth_policy::OciAuthPolicy;
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -167,6 +171,9 @@ pub struct ReqwestClient {
     /// Shared so a clone of this client reports into the same accumulator; the
     /// snapshot is read once after resolution finishes.
     auth_diagnostics: Arc<OciAuthDiagnostics>,
+    /// `--oci-auth-hardening` and its trusted cross-origin mappings; the
+    /// invocation's policy unless [`Self::with_auth_policy`] set one.
+    auth_policy: OciAuthPolicy,
 }
 
 /// Default total request timeout for OCI HTTP operations.
@@ -235,6 +242,7 @@ impl ReqwestClient {
         &self,
         www_authenticate: &str,
         registry: &str,
+        challenge_authority: &str,
         credentials: &RegistryCredentials,
     ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
         // Parse Bearer challenge: Bearer realm="...",service="...",scope="..."
@@ -262,9 +270,31 @@ impl ReqwestClient {
 
         // Would hardening refuse to contact this token service? Recorded here, where
         // the realm is first known, and NOT gated on any flag — the reference records
-        // it on the ordinary path too (#755).
-        self.auth_diagnostics
-            .observe_token_service_realm(registry, &realm);
+        // it on the ordinary path too (#755). Judged against the authority the
+        // challenge came from, as the reference judges it.
+        self.auth_diagnostics.observe_token_service_realm(
+            challenge_authority,
+            &realm,
+            &self.auth_policy,
+        );
+        // With hardening on, it does refuse (#894).
+        if self.auth_policy.hardening()
+            && !is_allowed_token_service_realm(&realm, challenge_authority, &self.auth_policy)
+        {
+            let hint = match reqwest::Url::parse(&realm) {
+                Ok(url) if url.scheme() == "https" => format!(
+                    " Use '--allow-cross-origin-auth-host {}={}' to trust this registry-to-auth-host mapping.",
+                    challenge_authority,
+                    host_of(&realm).unwrap_or_default()
+                ),
+                _ => String::new(),
+            };
+            let message = format!(
+                "Registry '{challenge_authority}' requested authentication from untrusted realm '{realm}'.{hint}"
+            );
+            warn!("{message}");
+            return Err(message.into());
+        }
 
         // Build token URL
         let mut token_url = realm.clone();
@@ -359,11 +389,12 @@ impl ReqwestClient {
             Some(authorization) => {
                 debug!("Requesting bearer token with credentials at: {}", token_url);
                 let response = self
-                    .client
+                    .token_client()
                     .get(&token_url)
                     .header("Authorization", authorization)
                     .send()
                     .await?;
+                self.refuse_token_redirect(&response, &token_url)?;
                 self.auth_diagnostics
                     .observe_token_request(&token_url, response.url().as_str());
                 let status = response.status();
@@ -415,7 +446,8 @@ impl ReqwestClient {
         token_url: &str,
     ) -> std::result::Result<reqwest::Response, Box<dyn std::error::Error + Send + Sync>> {
         debug!("Requesting anonymous bearer token at: {}", token_url);
-        let response = self.client.get(token_url).send().await?;
+        let response = self.token_client().get(token_url).send().await?;
+        self.refuse_token_redirect(&response, token_url)?;
         // Was the token request redirected? `Response::url()` is the FINAL url after
         // reqwest followed redirects, so a difference from what we asked for is the
         // faithful stand-in for the reference's `response.redirected`.
@@ -496,6 +528,7 @@ impl ReqwestClient {
             resolver: Some(Arc::new(CredentialResolver::new(env))),
             resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
+            auth_policy: OciAuthPolicy::invocation(),
         })
     }
 
@@ -515,6 +548,7 @@ impl ReqwestClient {
             resolver: None,
             resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
+            auth_policy: OciAuthPolicy::invocation(),
         })
     }
 
@@ -539,6 +573,39 @@ impl ReqwestClient {
     pub fn with_auth_diagnostics(mut self, diagnostics: Arc<OciAuthDiagnostics>) -> Self {
         self.auth_diagnostics = diagnostics;
         self
+    }
+
+    /// Apply `policy` instead of the invocation's (see [`OciAuthPolicy`]).
+    pub fn with_auth_policy(mut self, policy: OciAuthPolicy) -> Self {
+        self.auth_policy = policy;
+        self
+    }
+
+    /// The client token requests go through: under hardening, the one that never
+    /// follows redirects (the reference fetches tokens with `maxRedirects: 0`).
+    fn token_client(&self) -> &reqwest::Client {
+        if self.auth_policy.hardening() {
+            &self.no_redirect_client
+        } else {
+            &self.client
+        }
+    }
+
+    /// Under hardening, a redirected token request is a failure, not a hop.
+    fn refuse_token_redirect(
+        &self,
+        response: &reqwest::Response,
+        token_url: &str,
+    ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if self.auth_policy.hardening() && response.status().is_redirection() {
+            return Err(format!(
+                "{}: the token request to '{}' was redirected, and OCI auth hardening does not follow token redirects",
+                response.status().as_u16(),
+                token_url
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// The credentials for the registry `url` names.
@@ -688,6 +755,13 @@ impl ReqwestClient {
         let registry = registry_authority(url);
         self.auth_diagnostics
             .observe_auth_challenge(&registry, url, response.url().as_str());
+        // Under hardening the registry's credentials go out only when the request
+        // went to the registry's own origin AND the challenge came from there too
+        // (the reference's `requestCanUseCredentials && challengeFromRegistry`).
+        let challenge_authority = registry_authority(response.url().as_str());
+        let forward_credentials = !self.auth_policy.hardening()
+            || (is_oci_registry_origin(url, &registry)
+                && is_oci_registry_origin(response.url().as_str(), &registry));
         let Some(challenge) = challenge else {
             debug!(
                 "{} from '{}' without a WWW-Authenticate challenge; nothing to answer",
@@ -709,8 +783,13 @@ impl ReqwestClient {
             return Ok((response, true));
         }
 
-        // Only now: this registry asked for credentials.
-        let credentials = self.credentials_for_url(url).await;
+        // Only now: this registry asked for credentials. Not even looked up when
+        // hardening would withhold them, as in the reference.
+        let credentials = if forward_credentials {
+            self.credentials_for_url(url).await
+        } else {
+            RegistryCredentials::None
+        };
 
         if let RegistryCredentials::Bearer { token } = &credentials {
             let retry = self
@@ -727,6 +806,13 @@ impl ReqwestClient {
 
         if scheme == "basic" {
             debug!("Got {} with a Basic challenge", status.as_u16());
+            if !forward_credentials {
+                warn!(
+                    "Refusing to send registry '{}' credentials to '{}'.",
+                    registry, challenge_authority
+                );
+                return Ok((response, true));
+            }
             let Some(authorization) = (match &credentials {
                 RegistryCredentials::Basic { .. } => credentials.to_auth_header(),
                 _ => None,
@@ -753,7 +839,7 @@ impl ReqwestClient {
             status.as_u16()
         );
         match self
-            .exchange_token(&challenge, &registry, &credentials)
+            .exchange_token(&challenge, &registry, &challenge_authority, &credentials)
             .await
         {
             Ok(token) => {
@@ -1815,6 +1901,215 @@ mod bearer_token_exchange_tests {
         assert_eq!(
             token_request_auth(&server).await,
             vec![Some(basic("someone", "expired")), None]
+        );
+    }
+
+    // ---- `--oci-auth-hardening` (#894) ----------------------------------------
+    //
+    // Each case runs twice, without and with hardening, and asserts the two differ
+    // where the reference says they do: a test that passed both ways would cover
+    // nothing.
+
+    fn alice() -> RegistryCredentials {
+        RegistryCredentials::Basic {
+            username: "alice".into(),
+            password: "s3cret".into(),
+        }
+    }
+
+    fn hardened(client: ReqwestClient, on: bool) -> ReqwestClient {
+        client.with_auth_policy(if on {
+            OciAuthPolicy::hardened()
+        } else {
+            OciAuthPolicy::default()
+        })
+    }
+
+    /// A token service on another authority (here, another port of `localhost`,
+    /// over HTTP) is contacted normally, and refused under hardening: no request
+    /// reaches it and the pull is an authentication failure.
+    #[tokio::test]
+    async fn hardening_refuses_a_token_service_on_another_authority() {
+        for on in [false, true] {
+            let registry = MockServer::start().await;
+            let tokens = MockServer::start().await;
+            let token_port = tokens.address().port();
+            Mock::given(method("GET"))
+                .and(path(MANIFEST))
+                .and(header("authorization", "Bearer tok"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("private-manifest"))
+                .with_priority(1)
+                .mount(&registry)
+                .await;
+            Mock::given(method("GET"))
+                .and(path(MANIFEST))
+                .respond_with(
+                    ResponseTemplate::new(401).insert_header(
+                        "www-authenticate",
+                        format!(
+                            r#"Bearer realm="http://localhost:{token_port}/token",service="s""#
+                        )
+                        .as_str(),
+                    ),
+                )
+                .with_priority(5)
+                .mount(&registry)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok"}"#))
+                .mount(&tokens)
+                .await;
+
+            let client = hardened(client_with(alice(), true), on);
+            let result = client.get(&manifest_url(&registry)).await;
+            let token_requests = token_request_auth(&tokens).await;
+            if on {
+                assert!(result.is_err(), "the untrusted realm was used");
+                assert!(
+                    token_requests.is_empty(),
+                    "hardening contacted {token_requests:?}"
+                );
+            } else {
+                assert_eq!(result.expect("pull").as_ref(), b"private-manifest");
+                assert_eq!(token_requests, vec![Some(basic("alice", "s3cret"))]);
+            }
+            // Recorded either way: the diagnostic is not gated on the flag.
+            assert!(client.auth_diagnostics().auth_lookup_would_be_blocked);
+        }
+    }
+
+    /// A token request that redirects is followed normally, and is a failure
+    /// under hardening: the redirect target never hears from deacon.
+    #[tokio::test]
+    async fn hardening_does_not_follow_a_token_redirect() {
+        for on in [false, true] {
+            let registry = MockServer::start().await;
+            let elsewhere = MockServer::start().await;
+            registry_requiring(&registry, "tok").await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .respond_with(
+                    ResponseTemplate::new(307)
+                        .insert_header("location", format!("{}/token", elsewhere.uri()).as_str()),
+                )
+                .mount(&registry)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok"}"#))
+                .mount(&elsewhere)
+                .await;
+
+            let client = hardened(
+                ReqwestClient::with_auth_config(RegistryAuth::new()).expect("client"),
+                on,
+            );
+            let result = client.get(&manifest_url(&registry)).await;
+            let followed = token_request_auth(&elsewhere).await.len();
+            if on {
+                assert!(result.is_err(), "a redirected token request was used");
+                assert_eq!(followed, 0, "hardening followed the token redirect");
+            } else {
+                assert_eq!(result.expect("pull").as_ref(), b"private-manifest");
+                assert_eq!(followed, 1);
+            }
+        }
+    }
+
+    /// A registry request redirected to another authority, which answers with a
+    /// `Bearer` challenge: normally the registry's credentials go to that token
+    /// service; under hardening the exchange is anonymous.
+    #[tokio::test]
+    async fn hardening_withholds_credentials_from_a_challenge_that_came_from_elsewhere() {
+        for on in [false, true] {
+            let registry = MockServer::start().await;
+            let elsewhere = MockServer::start().await;
+            let port = elsewhere.address().port();
+            Mock::given(method("GET"))
+                .and(path(MANIFEST))
+                .respond_with(ResponseTemplate::new(307).insert_header(
+                    "location",
+                    format!("http://localhost:{port}{MANIFEST}").as_str(),
+                ))
+                .mount(&registry)
+                .await;
+            registry_requiring(&elsewhere, "tok").await;
+            Mock::given(method("GET"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok"}"#))
+                .mount(&elsewhere)
+                .await;
+
+            let client = hardened(client_with(alice(), true), on);
+            let _ = client.get(&manifest_url(&registry)).await;
+            let expected = if on {
+                vec![None]
+            } else {
+                vec![Some(basic("alice", "s3cret"))]
+            };
+            assert_eq!(
+                token_request_auth(&elsewhere).await,
+                expected,
+                "hardening={on}"
+            );
+        }
+    }
+
+    /// The same, with a `Basic` challenge: normally answered with the registry's
+    /// credentials (a second request to the registry); under hardening refused
+    /// without a retry.
+    #[tokio::test]
+    async fn hardening_refuses_basic_credentials_for_a_challenge_from_elsewhere() {
+        for on in [false, true] {
+            let registry = MockServer::start().await;
+            let elsewhere = MockServer::start().await;
+            let port = elsewhere.address().port();
+            Mock::given(method("GET"))
+                .and(path(MANIFEST))
+                .respond_with(ResponseTemplate::new(307).insert_header(
+                    "location",
+                    format!("http://localhost:{port}{MANIFEST}").as_str(),
+                ))
+                .mount(&registry)
+                .await;
+            basic_registry_requiring(&elsewhere, &basic("alice", "s3cret")).await;
+
+            let client = hardened(client_with(alice(), true), on);
+            let _ = client.get(&manifest_url(&registry)).await;
+            let registry_requests = manifest_request_auth(&registry).await;
+            let expected = if on {
+                vec![None]
+            } else {
+                vec![None, Some(basic("alice", "s3cret"))]
+            };
+            assert_eq!(registry_requests, expected, "hardening={on}");
+        }
+    }
+
+    /// Hardening changes nothing for a registry that keeps its token service on
+    /// its own origin: credentials still reach it.
+    #[tokio::test]
+    async fn hardening_keeps_a_same_origin_token_exchange() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok").await;
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok"}"#))
+            .mount(&server)
+            .await;
+        let client = hardened(client_with(alice(), true), true);
+        assert_eq!(
+            client
+                .get(&manifest_url(&server))
+                .await
+                .expect("pull")
+                .as_ref(),
+            b"private-manifest"
+        );
+        assert_eq!(
+            token_request_auth(&server).await,
+            vec![Some(basic("alice", "s3cret"))]
         );
     }
 

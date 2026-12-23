@@ -260,6 +260,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -553,20 +559,23 @@ Options:
       --dotfiles-target-path <DOTFILES_TARGET_PATH>
           Dotfiles target path inside container
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
       --omit-config-remote-env-from-metadata
           Omit config remoteEnv from image metadata
 
-      --terminal-columns <TERMINAL_COLUMNS>
-          Terminal columns for output formatting (requires --terminal-rows)
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --include-configuration
           Include configuration in JSON output
 
-      --terminal-rows <TERMINAL_ROWS>
-          Terminal rows for output formatting (requires --terminal-columns)
-
       --include-merged-configuration
           Include merged configuration in JSON output
+
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
 
       --gpu-availability <GPU_MODE>
           GPU availability handling for container operations
@@ -579,6 +588,9 @@ Options:
           
           [default: detect]
           [alias: --gpu-mode]
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
 
       --update-remote-user-uid-default <UPDATE_REMOTE_USER_UID_DEFAULT>
           Update remote user UID default behavior (never, on, off)
@@ -919,6 +931,12 @@ Options:
       --docker-arg <VALUE>
           Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -1187,6 +1205,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -1443,6 +1467,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -1661,6 +1691,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -1909,6 +1945,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2134,6 +2176,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -2377,6 +2425,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2605,6 +2659,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2831,6 +2891,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -3081,6 +3147,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -3324,6 +3396,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -3576,6 +3654,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -3804,6 +3888,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -4035,6 +4125,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -4273,6 +4369,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -4510,6 +4612,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -4739,6 +4847,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -4970,6 +5084,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -5206,6 +5326,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -5433,6 +5559,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -5664,6 +5796,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -5915,6 +6053,12 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -6143,6 +6287,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -6377,6 +6527,12 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)

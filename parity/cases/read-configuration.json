@@ -5162,6 +5162,158 @@
         "tempdir": true
       },
       "notes": "The `live-differential` twin of `case-readconfig-upstream-env-name-missing-left-literal`. Its sibling pins deacon's answer and gates every pull request; this one re-measures the difference every nightly run.\n\n**Both declared channels carry a tolerance, which is unusual enough to justify.** The reference exits 1 and prints NO result document at all, so there is no narrower path to name — the difference is the whole operation, not a key inside it. What makes the twin worth landing anyway is that the tolerances are self-invalidating: the day upstream surfaces the diagnostic its own code composes, or stops failing a whole configuration over one malformed token, this record fails as STALE rather than quietly outliving the difference it describes. That failure is the signal to reopen the choice recorded in `bhv-readconfig-env-name-missing-left-literal`.\n\nMEASURED at oracle 0.87.0: reference exit 1, empty stdout, nothing on stderr past its version banner; deacon exit 0 with the three tokens reported unchanged."
+    },
+    {
+      "id": "case-readconfig-cross-origin-auth-host-requires-hardening",
+      "behaviors": [
+        "bhv-oci-auth-flags-validated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--allow-cross-origin-auth-host",
+            "reg.example=auth.example"
+          ],
+          "fixtures": [
+            "fx-readconfig-basic"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "--allow-cross-origin-auth-host requires --oci-auth-hardening."
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "equals": ""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
+    },
+    {
+      "id": "case-readconfig-cross-origin-auth-host-needs-one-equals",
+      "behaviors": [
+        "bhv-oci-auth-flags-validated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--oci-auth-hardening",
+            "--allow-cross-origin-auth-host",
+            "reg.example"
+          ],
+          "fixtures": [
+            "fx-readconfig-basic"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Invalid cross-origin auth host 'reg.example'. Expected '<registry-host>=<auth-host>'."
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "equals": ""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
+    },
+    {
+      "id": "case-readconfig-cross-origin-auth-host-needs-bare-authorities",
+      "behaviors": [
+        "bhv-oci-auth-flags-validated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--oci-auth-hardening",
+            "--allow-cross-origin-auth-host",
+            "reg.example=auth.example/token"
+          ],
+          "fixtures": [
+            "fx-readconfig-basic"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Invalid authority 'auth.example/token'."
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "equals": ""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
     }
   ]
 }
