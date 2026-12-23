@@ -361,6 +361,15 @@ pub enum Commands {
         /// Mutually exclusive with --no-lockfile.
         #[arg(long)]
         frozen_lockfile: bool,
+        /// Deprecated reference-CLI flag, accepted for compatibility: lockfiles are
+        /// written by default. Prints a deprecation warning and has no effect
+        /// (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_lockfile: bool,
+        /// Deprecated reference-CLI alias for `--frozen-lockfile`; prints a
+        /// deprecation warning (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_frozen_lockfile: bool,
         /// Omit the `# syntax=` directive from the generated Feature Dockerfile,
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
@@ -547,6 +556,15 @@ pub enum Commands {
         /// Mutually exclusive with --no-lockfile.
         #[arg(long)]
         frozen_lockfile: bool,
+        /// Deprecated reference-CLI flag, accepted for compatibility: lockfiles are
+        /// written by default. Prints a deprecation warning and has no effect
+        /// (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_lockfile: bool,
+        /// Deprecated reference-CLI alias for `--frozen-lockfile`; prints a
+        /// deprecation warning (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_frozen_lockfile: bool,
         /// Omit the `# syntax=` directive from the generated Feature Dockerfile,
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
@@ -1516,6 +1534,42 @@ fn warn_if_skip_feature_auto_mapping(enabled: bool) {
     }
 }
 
+/// Fold the reference CLI's deprecated lockfile flags into deacon's pair and
+/// check every combination the reference rejects (#894).
+///
+/// The reference accepts `--experimental-lockfile` (a no-op: lockfiles are on by
+/// default) and `--experimental-frozen-lockfile` (an alias for
+/// `--frozen-lockfile`) on `up` and `build`, warns about each on stderr with the
+/// wording below, and refuses either beside `--no-lockfile`. Returns the
+/// effective `frozen_lockfile`.
+fn resolve_lockfile_flags(
+    no_lockfile: bool,
+    frozen_lockfile: bool,
+    experimental_lockfile: bool,
+    experimental_frozen_lockfile: bool,
+) -> Result<bool> {
+    if no_lockfile && frozen_lockfile {
+        anyhow::bail!("--no-lockfile and --frozen-lockfile are mutually exclusive.");
+    }
+    if no_lockfile && experimental_frozen_lockfile {
+        anyhow::bail!("--no-lockfile and --experimental-frozen-lockfile are mutually exclusive.");
+    }
+    if no_lockfile && experimental_lockfile {
+        anyhow::bail!("--no-lockfile and --experimental-lockfile are mutually exclusive.");
+    }
+    if experimental_lockfile {
+        deacon_core::io::write_stderr_line(
+            "Warning: --experimental-lockfile is deprecated. Lockfiles are now enabled by default.",
+        );
+    }
+    if experimental_frozen_lockfile {
+        deacon_core::io::write_stderr_line(
+            "Warning: --experimental-frozen-lockfile is deprecated. Use --frozen-lockfile instead.",
+        );
+    }
+    Ok(frozen_lockfile || experimental_frozen_lockfile)
+}
+
 /// Resolve the host-CA activation decision at the CLI tier (016, T013/T045).
 ///
 /// Precedence: `--inject-host-ca` flag > `DEACON_INJECT_HOST_CA` env >
@@ -1944,6 +1998,8 @@ impl Cli {
                 skip_feature_auto_mapping,
                 no_lockfile,
                 frozen_lockfile,
+                experimental_lockfile,
+                experimental_frozen_lockfile,
                 omit_syntax_directive,
                 dotfiles_repository,
                 dotfiles_install_command,
@@ -1967,14 +2023,15 @@ impl Cli {
                 warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
-                if no_lockfile && frozen_lockfile {
-                    return fail_if_json(
-                        true,
-                        anyhow::anyhow!(
-                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
-                        ),
-                    );
-                }
+                let frozen_lockfile = match resolve_lockfile_flags(
+                    no_lockfile,
+                    frozen_lockfile,
+                    experimental_lockfile,
+                    experimental_frozen_lockfile,
+                ) {
+                    Ok(frozen) => frozen,
+                    Err(err) => return fail_if_json(true, err),
+                };
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
@@ -2201,6 +2258,8 @@ impl Cli {
                 skip_feature_auto_mapping,
                 no_lockfile,
                 frozen_lockfile,
+                experimental_lockfile,
+                experimental_frozen_lockfile,
                 omit_syntax_directive,
                 inject_host_ca,
             }) => {
@@ -2210,14 +2269,15 @@ impl Cli {
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
                 let json_output = matches!(output_format, OutputFormat::Json);
-                if no_lockfile && frozen_lockfile {
-                    return fail_if_json(
-                        json_output,
-                        anyhow::anyhow!(
-                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
-                        ),
-                    );
-                }
+                let frozen_lockfile = match resolve_lockfile_flags(
+                    no_lockfile,
+                    frozen_lockfile,
+                    experimental_lockfile,
+                    experimental_frozen_lockfile,
+                ) {
+                    Ok(frozen) => frozen,
+                    Err(err) => return fail_if_json(json_output, err),
+                };
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
@@ -2772,6 +2832,42 @@ mod tests {
                 assert!(cli.terminal_rows.is_none());
             },
         );
+    }
+
+    /// #894: the reference's deprecated lockfile flags fold into deacon's pair,
+    /// and each is refused beside `--no-lockfile` with the reference's sentence.
+    #[test]
+    fn experimental_lockfile_flags_fold_into_the_lockfile_pair() {
+        // (no, frozen, experimental, experimental_frozen) -> effective frozen
+        assert!(!resolve_lockfile_flags(false, false, false, false).unwrap());
+        assert!(!resolve_lockfile_flags(false, false, true, false).unwrap());
+        assert!(resolve_lockfile_flags(false, false, false, true).unwrap());
+        assert!(resolve_lockfile_flags(false, true, true, true).unwrap());
+        for (flags, flag) in [
+            ((true, true, false, false), "--frozen-lockfile"),
+            ((true, false, false, true), "--experimental-frozen-lockfile"),
+            ((true, false, true, false), "--experimental-lockfile"),
+        ] {
+            let err = resolve_lockfile_flags(flags.0, flags.1, flags.2, flags.3).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("--no-lockfile and {flag} are mutually exclusive.")
+            );
+        }
+    }
+
+    /// #894: both hidden flags parse on `up` and `build`.
+    #[test]
+    fn experimental_lockfile_flags_parse_on_up_and_build() {
+        for sub in ["up", "build"] {
+            let cli = Cli::try_parse_from([
+                "deacon",
+                sub,
+                "--experimental-lockfile",
+                "--experimental-frozen-lockfile",
+            ]);
+            assert!(cli.is_ok(), "{sub}: {:?}", cli.err());
+        }
     }
 
     #[test]

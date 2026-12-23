@@ -523,18 +523,12 @@ Options:
           
           [env: DEACON_WORKSPACE_TRUST=]
 
-      --dotfiles-repository <DOTFILES_REPOSITORY>
-          Dotfiles repository URL
-
       --trust-workspace
           Trust the current workspace for this invocation only.
           
           Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
-
-      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
-          Dotfiles installation command
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
@@ -550,20 +544,26 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --dotfiles-target-path <DOTFILES_TARGET_PATH>
-          Dotfiles target path inside container
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles repository URL
 
-      --omit-config-remote-env-from-metadata
-          Omit config remoteEnv from image metadata
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles installation command
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
-      --include-configuration
-          Include configuration in JSON output
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Dotfiles target path inside container
 
       --terminal-rows <TERMINAL_ROWS>
           Terminal rows for output formatting (requires --terminal-columns)
+
+      --omit-config-remote-env-from-metadata
+          Omit config remoteEnv from image metadata
+
+      --include-configuration
+          Include configuration in JSON output
 
       --include-merged-configuration
           Include merged configuration in JSON output
@@ -916,14 +916,14 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
-
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
       --terminal-rows <TERMINAL_ROWS>
           Terminal rows for output formatting (requires --terminal-columns)
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
   -h, --help
           Print help (see a summary with '-h')
