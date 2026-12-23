@@ -27,10 +27,10 @@ cargo build --release
 The reference CLI stays on `PATH` as `devcontainer`:
 
 ```bash
-npm install -g @devcontainers/cli@0.92.0
+npm install -g @devcontainers/cli@0.93.0
 ```
 
-`0.92.0` is the oracle pin in `parity/oracle.json`. Use a different tag only if you mean to.
+`0.93.0` is the oracle pin in `parity/oracle.json`. Use a different tag only if you mean to.
 
 ## Config reuse
 
@@ -46,7 +46,7 @@ A file named `devcontainer.json` sitting directly in the workspace root is **not
 
 ## Command map
 
-Checked against the commands `@devcontainers/cli@0.92.0` registers and the cases in
+Checked against the commands `@devcontainers/cli@0.93.0` registers and the cases in
 [`parity/cases/`](../parity/cases/).
 
 | Reference | Deacon |

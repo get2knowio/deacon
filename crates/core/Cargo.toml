@@ -77,7 +77,7 @@ process-wrap = { version = "11.0.0", default-features = false, features = ["toki
 [dev-dependencies]
 tokio-test = "0.4"
 wiremock = "0.6"
-testcontainers = "0.28"
+testcontainers = "0.29"
 temp-env.workspace = true
 
 [lints]

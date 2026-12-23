@@ -1,6 +1,6 @@
 # Does deacon behave like the DevContainers CLI?
 
-Compared against **`@devcontainers/cli` 0.92.0** and the [containers.dev spec]
+Compared against **`@devcontainers/cli` 0.93.0** and the [containers.dev spec]
 (https://github.com/devcontainers/spec) at commit `c95ffeed`.
 
 The header names the **active** pin (`parity/oracle.json`). Rows below keep the

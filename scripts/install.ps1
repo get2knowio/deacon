@@ -5,13 +5,17 @@
 
 .DESCRIPTION
     Same verification contract as scripts/install.sh: mandatory SHA256,
-    exact archive basename, safe extract, atomic replace, and optional
-    GitHub Artifact Attestation verification. Does not clear Mark-of-the-Web
+    exact archive basename, safe extract, atomic replace, and required
+    GitHub Artifact Attestation verification (build provenance and, for
+    releases that carry one, the SBOM attestation). Does not clear Mark-of-the-Web
     or any quarantine attribute.
 
 .NOTES
     DEACON_VERSION, DEACON_PRERELEASE, DEACON_INSTALL_DIR, DEACON_FORCE,
     DEACON_NO_MODIFY_PATH, DEACON_REQUIRE_ATTESTATION, DEACON_SKIP_ATTESTATION.
+    Attestations are required by default: without gh, or when a verify fails,
+    nothing is installed unless DEACON_SKIP_ATTESTATION=true (checksum only)
+    or DEACON_REQUIRE_ATTESTATION=false (check when gh is present).
     DEACON_FIXTURE_ROOT and DEACON_TEST_FAILPOINT are reserved for hermetic tests.
 #>
 
@@ -19,6 +23,8 @@ $ErrorActionPreference = 'Stop'
 
 $Script:GitHubRepo = 'get2knowio/deacon'
 $Script:BinaryName = 'deacon'
+$Script:ChecksumsBundle = 'SHA256SUMS.sigstore.json'
+$Script:SbomPredicateType = 'https://spdx.dev/Document/v2.3'
 
 function Write-DeaconInfo([string]$Message) { Write-Host "info: $Message" }
 function Write-DeaconWarn([string]$Message) { Write-Warning $Message }
@@ -162,28 +168,65 @@ function Get-DeaconFileHash([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
 }
 
-function Invoke-DeaconAttestation([string]$Archive) {
-    $require = $env:DEACON_REQUIRE_ATTESTATION -eq 'true'
-    if (-not $require -and $env:DEACON_SKIP_ATTESTATION -eq 'true') {
-        Write-DeaconInfo 'Skipping attestation verification (DEACON_SKIP_ATTESTATION=true). Checksum was verified.'
+# Attestations are REQUIRED by default (#871): a checksum from the same release
+# proves the download is intact, not that the release workflow built it. A
+# missing gh or a failed verify stops the install unless the user opted out
+# explicitly: DEACON_SKIP_ATTESTATION=true (checksum only, with a warning) or
+# DEACON_REQUIRE_ATTESTATION=false (check when gh is present, warn on failure).
+# DEACON_REQUIRE_ATTESTATION=true wins over skip.
+#
+# Two attestations, both pinned to the release workflow: the SLSA build
+# provenance (gh's default predicate type) and the SPDX SBOM attestation. The
+# SBOM attestation shipped with the Sigstore-signed SHA256SUMS, so a release
+# without SHA256SUMS.sigstore.json predates it (every release through
+# v0.6.0-rc.1) and only provenance is checked; that is not a failure.
+function Get-DeaconAttestationMode {
+    if ($env:DEACON_REQUIRE_ATTESTATION -eq 'true') { return 'require' }
+    if ($env:DEACON_SKIP_ATTESTATION -eq 'true') { return 'skip' }
+    if ($env:DEACON_REQUIRE_ATTESTATION -eq 'false') { return 'best-effort' }
+    return 'require'
+}
+
+$Script:AttestationOptOutHint = 'To install with the checksum check only, set $env:DEACON_SKIP_ATTESTATION = ''true'' and re-run.'
+
+function Invoke-DeaconAttestation([string]$Archive, [bool]$SbomAttested) {
+    $mode = Get-DeaconAttestationMode
+    $signer = "$Script:GitHubRepo/.github/workflows/release.yml"
+    if ($mode -eq 'skip') {
+        Write-DeaconWarn 'Attestations NOT verified (DEACON_SKIP_ATTESTATION=true): only the checksum was checked.'
+        Write-DeaconWarn "That proves the download is intact, not that $signer built it."
         return
     }
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $gh) {
-        if ($require) {
-            throw 'DEACON_REQUIRE_ATTESTATION=true but gh is not installed.'
+        if ($mode -eq 'require') {
+            throw "The GitHub CLI (gh) is needed to verify that $signer built this archive, and it is not installed. Install it (https://cli.github.com) and re-run. $Script:AttestationOptOutHint"
         }
-        Write-DeaconInfo 'Checksum verified. GitHub CLI (gh) is not installed, so the build attestation was not checked.'
+        Write-DeaconWarn 'Attestations NOT verified: the GitHub CLI (gh) is not installed. Only the checksum was checked.'
         return
     }
-    $signer = "$Script:GitHubRepo/.github/workflows/release.yml"
     & gh attestation verify $Archive --repo $Script:GitHubRepo --signer-workflow $signer
     if ($LASTEXITCODE -ne 0) {
-        if ($require) { throw "Attestation verification failed for $(Split-Path -Leaf $Archive)" }
-        Write-DeaconWarn 'Build attestation could not be verified. Continuing because the checksum matched.'
-        Write-DeaconWarn 'Set DEACON_REQUIRE_ATTESTATION=true to make attestation failure fatal.'
+        if ($mode -eq 'require') {
+            throw "Build attestation verification failed for $(Split-Path -Leaf $Archive). If gh reported an authentication error, run 'gh auth login' and re-run. $Script:AttestationOptOutHint"
+        }
+        Write-DeaconWarn 'Build attestation could not be verified. Continuing because the checksum matched and DEACON_REQUIRE_ATTESTATION=false.'
     } else {
         Write-DeaconInfo "Attestation verified for $(Split-Path -Leaf $Archive)"
+    }
+
+    if (-not $SbomAttested) {
+        Write-DeaconInfo "This release predates SBOM attestations (no $Script:ChecksumsBundle), so none was checked."
+        return
+    }
+    & gh attestation verify $Archive --repo $Script:GitHubRepo --signer-workflow $signer --predicate-type $Script:SbomPredicateType
+    if ($LASTEXITCODE -ne 0) {
+        if ($mode -eq 'require') {
+            throw "SBOM attestation verification failed for $(Split-Path -Leaf $Archive). $Script:AttestationOptOutHint"
+        }
+        Write-DeaconWarn 'SBOM attestation could not be verified. Continuing because the checksum matched and DEACON_REQUIRE_ATTESTATION=false.'
+    } else {
+        Write-DeaconInfo "SBOM attestation verified for $(Split-Path -Leaf $Archive)"
     }
 }
 
@@ -287,7 +330,7 @@ function Install-Deacon {
             '--help' {
                 Write-Host 'Usage: install.ps1 [--prerelease]'
                 Write-Host 'Checksum verification is mandatory (Get-FileHash).'
-                Write-Host 'DEACON_REQUIRE_ATTESTATION=true fails closed if gh attestation verify fails.'
+                Write-Host 'Attestations are verified with gh and required by default; DEACON_SKIP_ATTESTATION=true installs on the checksum alone.'
                 return
             }
             '-h' {
@@ -343,7 +386,15 @@ function Install-Deacon {
             throw "Checksum verification failed! Expected: $expected Actual: $actual"
         }
         Write-DeaconInfo 'Checksum verified successfully'
-        Invoke-DeaconAttestation $archivePath
+
+        # A release with a Sigstore bundle also carries SBOM attestations.
+        $sbomAttested = $true
+        try {
+            Save-DeaconFile "$base/$Script:ChecksumsBundle" (Join-Path $tmp $Script:ChecksumsBundle)
+        } catch {
+            $sbomAttested = $false
+        }
+        Invoke-DeaconAttestation $archivePath $sbomAttested
 
         $extractDir = Join-Path $tmp 'extract'
         New-Item -ItemType Directory -Path $extractDir | Out-Null

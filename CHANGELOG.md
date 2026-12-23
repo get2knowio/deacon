@@ -29,6 +29,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **The installers require attestations by default**
+  ([#871](https://github.com/get2knowio/deacon/issues/871)). `install.sh` and
+  `install.ps1` used to install after a checksum-only check when the GitHub CLI
+  was missing, and after a warning when `gh attestation verify` failed. Both now
+  stop with nothing installed, and say how to opt out. **This changes the
+  one-line install on machines without `gh`:** install `gh`, or set
+  `DEACON_SKIP_ATTESTATION=true` to install on the checksum alone, with a
+  warning. `DEACON_REQUIRE_ATTESTATION=false` restores the old check-if-possible
+  behavior.
 - **Every GitHub Action is pinned to a commit SHA.** All 99 `uses:` lines in
   `.github/workflows/` now name a 40-character commit with a `# <tag>`
   comment instead of a mutable tag or branch, and
@@ -49,6 +58,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
   direct dependencies by default. `deny.toml` sets `unsound = "all"`, and CI's
   `security` job and the release `verify` job add `cargo audit` (pinned
   `cargo-audit@0.23.0`).
+- **The installers verify the SBOM attestation too**
+  ([#886](https://github.com/get2knowio/deacon/pull/886)). `install.sh` and
+  `install.ps1` used to check only the archive's build provenance; they now
+  also run `gh attestation verify --predicate-type https://spdx.dev/Document/v2.3`,
+  under the same `DEACON_REQUIRE_ATTESTATION` / `DEACON_SKIP_ATTESTATION` rules.
+  Releases through v0.6.0-rc.1 carry no SBOM attestation; the installers tell
+  them by their missing `SHA256SUMS.sigstore.json` and check provenance only.
 
 ## [0.6.0] - 2026-12-15
 

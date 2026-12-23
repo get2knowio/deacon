@@ -263,16 +263,18 @@ Verify a download before you run it:
    do this themselves and exit non-zero if `sha256sum` / `shasum` /
    `Get-FileHash` is missing or the digest does not match. They will not
    install an unverified binary.
-2. Optionally confirm GitHub's build attestation for this repository:
+2. Confirm GitHub's build attestation for this repository:
 
    ```bash
    gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml
    ```
 
-   The installers run that check when `gh` is on `PATH`. Set
-   `DEACON_REQUIRE_ATTESTATION=true` to make a failed or skipped check fatal.
-   `DEACON_SKIP_ATTESTATION=true` skips only the optional check; it never
-   skips the checksum. `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
+   The installers run that check and **require it by default**: if `gh` is
+   not installed, or the check fails, they install nothing. The opt-outs are
+   explicit: `DEACON_SKIP_ATTESTATION=true` installs on the checksum alone
+   (it never skips the checksum), and `DEACON_REQUIRE_ATTESTATION=false`
+   checks only when `gh` is present and warns on failure.
+   `DEACON_REQUIRE_ATTESTATION=true` wins over skip.
 3. Optionally confirm the SBOM attestation, which binds the archive to its
    SPDX SBOM (`sbom-vX.Y.Z-<target>.spdx.json`, the Rust crates in that
    binary):
@@ -280,6 +282,12 @@ Verify a download before you run it:
    ```bash
    gh attestation verify deacon-vX.Y.Z-<target>.tar.gz --repo get2knowio/deacon --signer-workflow get2knowio/deacon/.github/workflows/release.yml --predicate-type https://spdx.dev/Document/v2.3
    ```
+
+   The installers run this check too, right after the build attestation and
+   under the same `DEACON_REQUIRE_ATTESTATION` / `DEACON_SKIP_ATTESTATION`
+   rules. Releases through v0.6.0-rc.1 have no SBOM attestation; the
+   installers recognize them by their missing `SHA256SUMS.sigstore.json`
+   (both shipped together) and check provenance only.
 
    That proves *an* SBOM was attested for the archive. To prove the attested
    SBOM is the `sbom-vX.Y.Z-<target>.spdx.json` you downloaded, which is
