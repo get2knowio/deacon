@@ -1317,6 +1317,58 @@
       "notes": "GREEN since [#556](https://github.com/get2knowio/deacon/issues/556) closed; RED on purpose before it, and the assertions below are BYTE-IDENTICAL to the day it landed — the case turned green on the fix, not on an edit. `build --frozen-lockfile` on a workspace with NO lockfile must refuse: the flag's whole contract is \"resolution may not change the lockfile\", and there is no lockfile for resolution to agree with.\n\nMEASURED at oracle 0.87.0 on this fixture, BEFORE the fix. The reference exits 1 before building anything, prints `{\"outcome\":\"error\",\"message\":\"Lockfile does not exist.\"}` and leaves the workspace clean. deacon exited 0, built the Feature-extended image, and WROTE `.devcontainer-lock.json` (327 bytes) — the precise inverse of what the flag asks for. The cause was not subtle and was admitted in the source: `commands/build/mod.rs`'s `BuildArgs` documented `no_lockfile` / `frozen_lockfile` as \"not yet consumed by `build`'s lockfile-writing path\", so both flags were parsed, threaded, and then dropped. A modelled flag accepted and then ignored is the silent-fallback shape constitution IV rules out — the same class as #492 (`build.options`), one surface over.\n\nAFTER: deacon exits 1 with `Lockfile does not exist.` and writes nothing. The fix routes `build` through the SAME decision `up` already made rather than giving it a second one — the skip / semantic-compare / write policy now lives in `commands/shared/lockfile` and both subcommands reach it, so a lockfile's bytes and its fate never depend on which subcommand resolved the Features. The refusal happens BEFORE the build, matching where the reference throws (its `writeLockfile` is reached from `generateFeaturesConfig`, which runs before the image build), and it is gated on the configuration DECLARING Features for the same reason — that early return is why `build --frozen-lockfile` on a featureless config with no lockfile exits 0 on both CLIs.\n\nTWO channels, and both are load-bearing. The exit code alone would pass the day someone made `build` fail for an unrelated reason; the filesystem claim is the one that says the refusal happened BEFORE anything was written.\n\nMined from the reference CLI's own e2e fixtures (#480, batch 2 — the lockfile family). Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md for the source path and every adaptation."
     },
     {
+      "id": "case-build-experimental-frozen-lockfile-requires-lockfile",
+      "behaviors": [
+        "bhv-build-frozen-lockfile-requires-lockfile"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--experimental-frozen-lockfile"
+          ],
+          "fixtures": [
+            "fx-upstream-lockfile-no-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": ".devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`build --experimental-frozen-lockfile` on a workspace with NO lockfile refuses exactly as `--frozen-lockfile` does: the reference folds the deprecated flag into `--frozen-lockfile` (`let frozen = frozenLockfile || experimentalFrozenLockfile`) after warning that it is deprecated. Measured against the reference's compiled `devContainersSpecCLI.js` at oracle 0.92.0: its `up` and `build` option checks reject `--no-lockfile` beside `--experimental-frozen-lockfile` and beside `--experimental-lockfile`, each with its own sentence, and a deprecation helper warns about each flag on stderr. deacon rejected both flags outright with `unexpected argument` until [#894](https://github.com/get2knowio/deacon/issues/894).\n\nA copy of `case-build-upstream-lockfile-frozen-missing` with only the flag changed, so the two cases can only diverge on the alias. Both channels are load-bearing for the reason that case gives: the exit code alone would pass on an unrelated failure, and the filesystem claim says nothing was written. A `live-differential` because both CLIs accept the flag; it runs in the nightly lane."
+    },
+    {
       "id": "case-build-upstream-lockfile-no-lockfile-flag",
       "behaviors": [
         "bhv-build-no-lockfile-suppresses-lockfile"
@@ -1414,6 +1466,114 @@
         "tempdir": true
       },
       "notes": "GREEN. `--no-lockfile` and `--frozen-lockfile` ask for contradictory things — ignore the lockfile entirely, and require it to be present and unchanged — so naming both is a user error rather than a precedence question, and the reference rejects it rather than picking a winner. Upstream drives this from three parameterised tests (the second flag is `--frozen-lockfile`, `--experimental-frozen-lockfile` or `--experimental-lockfile`); the graduated pair is the one both CLIs share, so it is the one measured here.\n\nMEASURED at oracle 0.87.0: both exit 1, and both leave the workspace byte-identical — the rejection happens at argument validation, before either CLI touches Docker, a registry or the filesystem. So the case needs no daemon — and it is `resourceGroup: fs-heavy` anyway, which is the group that isolates a workspace WITHOUT touching Docker. `none` was the obvious choice and is the wrong one, and the reason was found by perturbing this very case: a `none` case runs against the COMMITTED fixture directory, so when the watched-to-fail run dropped `--no-lockfile` from the argv, the surviving `--frozen-lockfile` stopped being rejected, deacon built for real, and a stray `.devcontainer-lock.json` appeared in `parity/fixtures/fx-upstream-lockfile-no-lockfile/` — an untracked file that would have silently changed what the OTHER cases on that fixture measure, which is exactly the failure #423 documented for `fx-upgrade-overlay-lockfile`. A `build` or `up` operation must never run un-isolated, however certain one is that today's argv writes nothing: the argv is one edit away from writing. The `absent` filesystem claim is kept as the second line of defence.\n\n`chan-stderr` is deliberately NOT declared. Both CLIs say the same sentence (`--no-lockfile and --frozen-lockfile are mutually exclusive.`), but the reference prepends its entire `yargs` usage block, so comparing the stream would report a divergence about help-text formatting and say nothing about the behaviour. The exit code plus the assertion is the whole claim.\n\nMined from the reference CLI's own e2e fixtures (#480, batch 2 — the lockfile family). Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md for the source path and every adaptation."
+    },
+    {
+      "id": "case-build-no-lockfile-experimental-frozen-lockfile-exclusive",
+      "behaviors": [
+        "bhv-lockfile-flags-mutually-exclusive"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--no-lockfile",
+            "--experimental-frozen-lockfile"
+          ],
+          "fixtures": [
+            "fx-upstream-lockfile-no-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "--no-lockfile and --experimental-frozen-lockfile are mutually exclusive."
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": ".devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build --no-lockfile --experimental-frozen-lockfile` is refused, as the reference refuses it. Measured against the reference's compiled `devContainersSpecCLI.js` at oracle 0.92.0: its `up` and `build` option checks reject `--no-lockfile` beside `--experimental-frozen-lockfile` and beside `--experimental-lockfile`, each with its own sentence, and a deprecation helper warns about each flag on stderr. deacon rejected both flags outright with `unexpected argument` until [#894](https://github.com/get2knowio/deacon/issues/894).\n\nThe two parameterised upstream variants that `case-build-upstream-lockfile-flags-mutually-exclusive` left out because deacon had no such flag. A `spec-expectation` so it runs in the hermetic lane on every pull request: the rejection happens at argument validation, before Docker or a registry. `chan-stderr` is safe here, unlike in the live case, because only deacon's stream is read and the sentence is the reference's own. `fs-heavy` for the reason the sibling case gives: a `build` must never run against the committed fixture."
+    },
+    {
+      "id": "case-build-no-lockfile-experimental-lockfile-exclusive",
+      "behaviors": [
+        "bhv-lockfile-flags-mutually-exclusive"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--no-lockfile",
+            "--experimental-lockfile"
+          ],
+          "fixtures": [
+            "fx-upstream-lockfile-no-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "--no-lockfile and --experimental-lockfile are mutually exclusive."
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": ".devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build --no-lockfile --experimental-lockfile` is refused, as the reference refuses it. Measured against the reference's compiled `devContainersSpecCLI.js` at oracle 0.92.0: its `up` and `build` option checks reject `--no-lockfile` beside `--experimental-frozen-lockfile` and beside `--experimental-lockfile`, each with its own sentence, and a deprecation helper warns about each flag on stderr. deacon rejected both flags outright with `unexpected argument` until [#894](https://github.com/get2knowio/deacon/issues/894).\n\nThe two parameterised upstream variants that `case-build-upstream-lockfile-flags-mutually-exclusive` left out because deacon had no such flag. A `spec-expectation` so it runs in the hermetic lane on every pull request: the rejection happens at argument validation, before Docker or a registry. `chan-stderr` is safe here, unlike in the live case, because only deacon's stream is read and the sentence is the reference's own. `fs-heavy` for the reason the sibling case gives: a `build` must never run against the committed fixture."
     },
     {
       "id": "case-build-upstream-lockfile-oci-integrity",
