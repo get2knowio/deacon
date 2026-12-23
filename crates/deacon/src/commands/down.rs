@@ -916,46 +916,53 @@ async fn execute_compose_down(
     Ok(())
 }
 
-/// Execute down with auto-discovery when config is not available
-#[instrument]
+/// Execute down when no configuration is found for the workspace.
+///
+/// The identity is built from a default configuration, so only the workspace
+/// folder means anything — which is all both selectors need. `--all` sweeps every
+/// container labelled for the folder, exactly as it does with a configuration
+/// (#854: it used to be ignored here, and only the state cache's one entry went
+/// down). A plain `down` takes the recorded entry, or failing that the label
+/// fallback (#849) — with no configuration file to match, the newest deacon
+/// container labelled for the folder. The default configuration's
+/// `shutdownAction` (stop, unless `--remove`) applies either way.
 async fn execute_down_with_auto_discovery(
     workspace_folder: &Path,
     args: &DownArgs,
     runtime: Option<deacon_core::runtime::RuntimeKind>,
 ) -> Result<()> {
-    debug!("Attempting auto-discovery of running containers/projects");
+    debug!("No configuration; acting on the workspace's state entry and labels");
 
-    // Create a minimal identity just for workspace hash generation (no config
-    // was discovered, so only the workspace hash is meaningful here).
     let config = DevContainerConfig::default();
     let identity = canonical_reconnect_identity(workspace_folder, &config, None, None);
     let workspace_hash = &identity.workspace_hash;
 
     debug!("Auto-discovery workspace hash: {}", workspace_hash);
 
+    if args.all {
+        return execute_down_all(&identity, args, runtime).await;
+    }
+
     let mut state_manager = StateManager::new()?;
     let saved_state = state_manager.get_workspace_state(workspace_hash);
+    let target = resolve_down_target(
+        saved_state,
+        async || {
+            crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
+                .await
+                .cli_docker()
+        },
+        &identity,
+        None,
+    )
+    .await?;
+    tracing::Span::current().record("container.count", usize::from(target.is_some()));
 
-    match saved_state {
-        Some(WorkspaceState::Container(container_state)) => {
-            // Use default config for shutdown action
-            let default_config = DevContainerConfig::default();
-            execute_container_down(
-                &default_config,
-                &container_state,
-                args,
-                &mut state_manager,
-                workspace_hash,
-                runtime,
-            )
-            .await
-        }
-        Some(WorkspaceState::Compose(compose_state)) => {
-            // Use default config for shutdown action
-            let default_config = DevContainerConfig::default();
-            execute_compose_down(
-                &default_config,
-                &compose_state,
+    match target {
+        Some(target) => {
+            execute_down_target(
+                &config,
+                target,
                 args,
                 &mut state_manager,
                 workspace_hash,
