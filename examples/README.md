@@ -107,7 +107,7 @@ the example directory itself; several scripts already do.
   - `up/compose-basic/`, `up/compose-profiles/` — Compose with optional profiles
   - `up/with-features/` — Features installed during up
   - `up/lifecycle-hooks/` — All five hooks
-  - `up/initialize-command/` — Host-side `initializeCommand` + workspace-trust gate (`--trust-workspace`, `--trust-workspace-persist`, `DEACON_NO_PROMPT`)
+  - `up/initialize-command/` — Host-side `initializeCommand` (runs by default) + the opt-in workspace-trust gate (`DEACON_WORKSPACE_TRUST`, `--trust-workspace`, `--trust-workspace-persist`, `DEACON_NO_PROMPT`)
   - `up/skip-lifecycle/` — Lifecycle skip flags
   - `up/prebuild-mode/` — `--prebuild`
   - `up/dotfiles-integration/` — Dotfiles flags

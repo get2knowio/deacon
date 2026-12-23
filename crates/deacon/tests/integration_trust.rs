@@ -1,8 +1,13 @@
 //! Integration tests for the workspace-trust gate on host-side lifecycle hooks.
 //!
+//! The gate is opt-in (#892): with nothing configured `initializeCommand`
+//! runs, as in the reference CLI. Cases that test the gate itself enable it
+//! with `DEACON_WORKSPACE_TRUST=allowlist` (see [`allowlist_mode`]).
+//!
 //! Coverage matrix (per issue #52 Task 2 acceptance criteria):
-//! - `deacon up` on a workspace with `initializeCommand` and no trust → fails
-//!   with the WorkspaceUntrusted error (and the host shell never runs).
+//! - `deacon up` in `allowlist` mode on a workspace with `initializeCommand`
+//!   and no trust → fails with the WorkspaceUntrusted error (and the host
+//!   shell never runs).
 //! - `--trust-workspace` → host shell runs, side effects appear.
 //! - `DEACON_NO_PROMPT=1` without trust → fails (fail-closed).
 //!
@@ -20,6 +25,20 @@ use tempfile::TempDir;
 /// default `docker` instead leaked one container per test on every machine with a daemon.
 const NO_RUNTIME: &str = "/nonexistent/deacon-test-runtime/docker";
 
+/// Enable the gate in `allowlist` mode, the way a machine owner would.
+fn allowlist_mode(mut cmd: Command) -> Command {
+    cmd.env("DEACON_WORKSPACE_TRUST", "allowlist");
+    cmd
+}
+
+/// A command with every machine-owner trust source cleared, so the case sees
+/// the default however the test process was started.
+fn unconfigured(mut cmd: Command) -> Command {
+    cmd.env_remove("DEACON_WORKSPACE_TRUST")
+        .env_remove("DEACON_NO_PROMPT");
+    cmd
+}
+
 fn write_devcontainer_with_init(workspace: &std::path::Path, init_cmd: &str) {
     let dc_dir = workspace.join(".devcontainer");
     fs::create_dir_all(&dc_dir).unwrap();
@@ -35,7 +54,8 @@ fn write_devcontainer_with_init(workspace: &std::path::Path, init_cmd: &str) {
     fs::write(dc_dir.join("devcontainer.json"), config).unwrap();
 }
 
-/// Default policy (no flag, no DEACON_NO_PROMPT) refuses to run the host hook.
+/// `allowlist` mode with no flag refuses to run the host hook for a workspace
+/// that is not in the store.
 ///
 /// The marker file MUST NOT exist after the run; the run MUST fail with a
 /// message naming the workspace and `--trust-workspace`.
@@ -55,7 +75,7 @@ fn untrusted_workspace_refuses_initialize_command() {
     // real allowlist (which might have any path in it on a developer's box).
     let user_data = tmp.path().join("user-data");
 
-    let mut cmd = Command::cargo_bin("deacon").unwrap();
+    let mut cmd = allowlist_mode(Command::cargo_bin("deacon").unwrap());
     let output = cmd
         .arg("--user-data-folder")
         .arg(&user_data)
@@ -378,7 +398,7 @@ fn trust_check_honors_allowlist_and_no_prompt() {
     )
     .unwrap();
 
-    let allowed = deacon()
+    let allowed = allowlist_mode(deacon())
         .arg("--user-data-folder")
         .arg(&user_data)
         .args(["trust", "check", "--output", "json"])
@@ -393,6 +413,7 @@ fn trust_check_honors_allowlist_and_no_prompt() {
     let body: serde_json::Value =
         serde_json::from_str(std::str::from_utf8(&allowed.stdout).unwrap().trim()).unwrap();
     assert_eq!(body["trusted"], true);
+    assert_eq!(body["mode"], "allowlist");
 
     let denied = deacon()
         .env("DEACON_NO_PROMPT", "1")
@@ -435,7 +456,7 @@ fn trust_revoke_then_up_denies_initialize_command() {
     let marker = workspace.join("ran.txt");
     write_devcontainer_with_init(&workspace, &format!("echo x > {}", marker.display()));
 
-    let _ = deacon()
+    let _ = allowlist_mode(deacon())
         .arg("--user-data-folder")
         .arg(&user_data)
         .arg("--trust-workspace-persist")
@@ -448,7 +469,7 @@ fn trust_revoke_then_up_denies_initialize_command() {
     assert!(marker.exists(), "persist run should have executed the hook");
     fs::remove_file(&marker).unwrap();
 
-    let revoked = deacon()
+    let revoked = allowlist_mode(deacon())
         .arg("--user-data-folder")
         .arg(&user_data)
         .args(["trust", "revoke"])
@@ -461,7 +482,7 @@ fn trust_revoke_then_up_denies_initialize_command() {
         String::from_utf8_lossy(&revoked.stderr)
     );
 
-    let output = deacon()
+    let output = allowlist_mode(deacon())
         .arg("--user-data-folder")
         .arg(&user_data)
         .arg("up")
@@ -499,7 +520,7 @@ fn symlink_repoint_does_not_keep_persisted_trust() {
     let link = tmp.path().join("link");
     std::os::unix::fs::symlink(&target_a, &link).unwrap();
 
-    let _ = deacon()
+    let _ = allowlist_mode(deacon())
         .arg("--user-data-folder")
         .arg(&user_data)
         .arg("--trust-workspace-persist")
@@ -513,7 +534,7 @@ fn symlink_repoint_does_not_keep_persisted_trust() {
     std::fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(&target_b, &link).unwrap();
 
-    let output = deacon()
+    let output = allowlist_mode(deacon())
         .arg("--user-data-folder")
         .arg(&user_data)
         .arg("up")
@@ -531,4 +552,176 @@ fn symlink_repoint_does_not_keep_persisted_trust() {
         !marker_b.exists(),
         "initializeCommand on the new target must not have run"
     );
+}
+
+/// #892: with no trust configuration at all, `initializeCommand` runs, as in
+/// the reference CLI, and `up` says so on stderr.
+#[cfg(unix)]
+#[test]
+fn unconfigured_gate_is_off_and_runs_initialize_command() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path();
+    let marker = workspace.join("ran.txt");
+    write_devcontainer_with_init(workspace, &format!("echo ran > {}", marker.display()));
+    let user_data = tmp.path().join("user-data");
+
+    let output = unconfigured(deacon())
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        marker.exists(),
+        "with the gate off, initializeCommand MUST run; stderr={stderr}"
+    );
+    assert!(
+        stderr.contains("workspace trust is off"),
+        "up must say that host code runs with the gate off: {stderr}"
+    );
+    assert!(
+        !stderr.contains("WorkspaceUntrusted") && !stderr.contains("not trusted"),
+        "the gate must not fire by default: {stderr}"
+    );
+    assert!(
+        !user_data.join("trusted_workspaces.json").exists(),
+        "an unconfigured run must not write the trust store"
+    );
+}
+
+/// The `workspaceTrust` setting turns the gate on, and `--workspace-trust off`
+/// beats both it and `DEACON_NO_PROMPT=1` for one invocation.
+#[cfg(unix)]
+#[test]
+fn workspace_trust_setting_enables_the_gate_and_the_flag_overrides_it() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path();
+    let marker = workspace.join("ran.txt");
+    write_devcontainer_with_init(workspace, &format!("echo ran > {}", marker.display()));
+    let user_data = tmp.path().join("user-data");
+
+    unconfigured(deacon())
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["settings", "set", "workspaceTrust", "allowlist"])
+        .assert()
+        .success();
+
+    let refused = unconfigured(deacon())
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "the setting must enable the gate"
+    );
+    assert!(!marker.exists(), "initializeCommand MUST NOT run: {stderr}");
+    assert!(
+        stderr.contains("--workspace-trust off"),
+        "the refusal must name the per-invocation opt-out: {stderr}"
+    );
+
+    let mut cmd = unconfigured(deacon());
+    cmd.env("DEACON_NO_PROMPT", "1");
+    let output = cmd
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .args(["--workspace-trust", "off"])
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .output()
+        .unwrap();
+    assert!(
+        marker.exists(),
+        "--workspace-trust off must beat the setting and DEACON_NO_PROMPT; stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A hand-edited `workspaceTrust` that is not a mode fails `up` rather than
+/// leaving the gate silently off.
+#[cfg(unix)]
+#[test]
+fn invalid_workspace_trust_setting_fails_closed() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path();
+    let marker = workspace.join("ran.txt");
+    write_devcontainer_with_init(workspace, &format!("echo ran > {}", marker.display()));
+    let user_data = tmp.path().join("user-data");
+    fs::create_dir_all(&user_data).unwrap();
+    fs::write(
+        user_data.join("settings.json"),
+        r#"{"workspaceTrust": "strict"}"#,
+    )
+    .unwrap();
+
+    let output = unconfigured(deacon())
+        .arg("--user-data-folder")
+        .arg(&user_data)
+        .arg("up")
+        .args(["--docker-path", NO_RUNTIME])
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a bad setting must fail: {stderr}"
+    );
+    assert!(!marker.exists(), "initializeCommand MUST NOT run: {stderr}");
+    assert!(stderr.contains("workspaceTrust"), "name the key: {stderr}");
+}
+
+/// `trust check` reports the mode, and allows by default.
+#[test]
+fn trust_check_reports_the_mode() {
+    let tmp = TempDir::new().unwrap();
+    let user_data = tmp.path().join("user-data");
+    let ws = tmp.path().join("ws");
+    fs::create_dir_all(&ws).unwrap();
+
+    let check = |mode: Option<&str>| {
+        let mut cmd = unconfigured(deacon());
+        if let Some(mode) = mode {
+            cmd.env("DEACON_WORKSPACE_TRUST", mode);
+        }
+        let out = cmd
+            .arg("--user-data-folder")
+            .arg(&user_data)
+            .args(["trust", "check", "--output", "json"])
+            .arg(&ws)
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!(
+                "trust check stdout is not JSON ({e}): {}",
+                String::from_utf8_lossy(&out.stdout)
+            )
+        });
+        (out.status.success(), doc)
+    };
+
+    let (ok, doc) = check(None);
+    assert!(ok, "{doc}");
+    assert_eq!(doc["mode"], "off");
+    assert_eq!(doc["trusted"], true);
+
+    let (ok, doc) = check(Some("allowlist"));
+    assert!(!ok, "{doc}");
+    assert_eq!(doc["mode"], "allowlist");
+    assert_eq!(doc["trusted"], false);
 }

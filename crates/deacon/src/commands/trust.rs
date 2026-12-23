@@ -7,7 +7,7 @@
 use anyhow::{Context, Result};
 use deacon_core::trust::{
     TrustError, TrustStore, check_workspace_trust, decision_to_result, load_trust_store,
-    resolve_policy, revoke_trusted_workspace, trust_store_path,
+    revoke_trusted_workspace, trust_store_path,
 };
 use std::path::PathBuf;
 
@@ -20,6 +20,7 @@ pub struct TrustRunArgs {
     pub user_data_folder: Option<PathBuf>,
     pub trust_workspace: bool,
     pub trust_workspace_persist: bool,
+    pub workspace_trust: Option<deacon_core::trust::WorkspaceTrustMode>,
 }
 
 /// Run `deacon trust`.
@@ -35,6 +36,7 @@ pub async fn run(args: TrustRunArgs) -> Result<()> {
                 args.user_data_folder.as_deref(),
                 args.trust_workspace,
                 args.trust_workspace_persist,
+                args.workspace_trust,
                 output,
             )
             .await
@@ -109,6 +111,7 @@ async fn check(
     user_data_folder: Option<&std::path::Path>,
     trust_workspace: bool,
     trust_workspace_persist: bool,
+    workspace_trust: Option<deacon_core::trust::WorkspaceTrustMode>,
     output: OutputFormat,
 ) -> Result<()> {
     let workspace = match path {
@@ -123,16 +126,23 @@ async fn check(
             }
         },
     };
-    let policy = match resolve_policy(
+    let policy = match deacon_core::trust::resolve_host_policy(
         trust_workspace,
         trust_workspace_persist,
-        deacon_core::trust::deacon_no_prompt_from_env(),
+        workspace_trust,
         user_data_folder,
     )
     .context("Failed to resolve workspace trust policy")
     {
         Ok(policy) => policy,
         Err(err) => return fail_json(output, err),
+    };
+    let mode = match &policy {
+        deacon_core::trust::WorkspaceTrustPolicy::Off => "off",
+        deacon_core::trust::WorkspaceTrustPolicy::AlwaysAllow => "trusted-by-flag",
+        deacon_core::trust::WorkspaceTrustPolicy::Allowlist(_) => "allowlist",
+        deacon_core::trust::WorkspaceTrustPolicy::Deny
+        | deacon_core::trust::WorkspaceTrustPolicy::Prompt => "deny",
     };
     let decision = match check_workspace_trust(&workspace, policy)
         .await
@@ -154,6 +164,7 @@ async fn check(
                 "trusted": allowed,
                 "path": canon,
                 "reason": reason,
+                "mode": mode,
             });
             let json = serde_json::to_string(&body).context("Failed to serialize trust check")?;
             write_stdout_document(&json).context("Failed to write trust check")?;

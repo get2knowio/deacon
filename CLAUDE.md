@@ -343,12 +343,27 @@ sandboxing. Any code path that wants to exec host shell from a
 workspace-resident source (e.g. `devcontainer.json`, a future dotfiles
 config in the workspace) MUST go through `crates/core/src/trust.rs`.
 
-**Resolution order** (from `cli.rs` global flags → `core::trust::resolve_policy`):
+**The gate is OPT-IN (#892).** With nothing configured the policy is `Off`
+and `initializeCommand` runs, as in the reference CLI, after one stderr line
+saying so. On by default it failed every config that uses the hook — the first
+difference a migrating user hit — while protecting little: `SECURITY.md` says
+it is not isolation against a hostile repository, which can mount `/` or the
+Docker socket without any host hook. Do not flip the default back without
+revisiting that.
+
+**Resolution order** (`cli.rs` global flags → `core::trust::resolve_host_policy`
+→ `resolve_policy`), first match wins:
 
 1. `--trust-workspace` or `--trust-workspace-persist` → `AlwaysAllow`
    (persist also records to `{user_data_folder}/trusted_workspaces.json`).
-2. `DEACON_NO_PROMPT=1` → `Deny` (CI fail-closed).
-3. Default → `Allowlist({user_data_folder}/trusted_workspaces.json)`;
+2. `--workspace-trust <off|allowlist|deny>` / `DEACON_WORKSPACE_TRUST` (clap `env=`).
+3. `DEACON_NO_PROMPT=1` → `Deny`. It ignores the store.
+4. The `workspaceTrust` setting in machine-owner `settings.json`. A bad value
+   is an error, never a silent `off`.
+5. Default → `Off`.
+
+None of these is ever read from the workspace. `allowlist` →
+`Allowlist({user_data_folder}/trusted_workspaces.json)`;
    pass only if the canonicalized workspace path is in the store. `trust.rs`'s
    `canonicalize_workspace` still resolves symlinks ON PURPOSE and must not be unified
    with `workspace::absolutize`, which stopped doing so in #665: trust keys on the
@@ -368,8 +383,9 @@ opt-in flags — don't reformat at higher layers.
 
 **This gate is deacon-specific.** The upstream containers.dev spec does
 not mandate it. See `SECURITY.md` for the threat model and end-user
-documentation. Refusing to add the gate to a new host-side exec site is
-a security regression — surface it in code review.
+documentation. Every new host-side exec site MUST consult the policy, so
+that a machine owner who enabled the gate gets it everywhere; skipping it
+is a security regression — surface it in code review.
 
 ## Container Environment Probe Caching
 

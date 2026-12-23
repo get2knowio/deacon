@@ -1,9 +1,10 @@
 # Configuration: Workspace-Trust Gate for `initializeCommand`
 
 `initializeCommand` runs on the **developer's host** before any container
-sandboxing. deacon gates any host-side exec sourced from the workspace behind
-a workspace-trust check (see `SECURITY.md`). This canary verifies both ends of
-that gate.
+sandboxing. deacon can gate any host-side exec sourced from the workspace
+behind a workspace-trust check (see `SECURITY.md`). The gate is opt-in; this
+canary enables it in `deny` mode with `DEACON_NO_PROMPT=1` and verifies both
+ends of it.
 
 ## Files
 
@@ -14,7 +15,7 @@ that gate.
 
 1. **Denied.** `DEACON_NO_PROMPT=1 deacon up …` fails closed: the command
    errors with a workspace-trust message and the host marker is **not**
-   written (CI-safe default).
+   written.
 2. **Allowed.** `deacon up --trust-workspace …` runs the host
    `initializeCommand`, so the marker appears.
 

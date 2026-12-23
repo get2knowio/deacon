@@ -11,6 +11,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
+  in the reference CLI**
+  ([#892](https://github.com/get2knowio/deacon/issues/892)). `up` used to refuse
+  any `initializeCommand` (`WorkspaceUntrusted`) until the workspace was trusted,
+  which failed every config using the hook and was the first difference a user
+  switching from the reference CLI hit. It now runs the hook after one stderr
+  line saying so. To keep the old behavior, enable the gate:
+  `deacon settings set workspaceTrust allowlist`, or per run
+  `--workspace-trust allowlist` / `DEACON_WORKSPACE_TRUST=allowlist`; `deny`
+  never runs host hooks, and `DEACON_NO_PROMPT=1` still means `deny`.
+  `--trust-workspace` and `--trust-workspace-persist` work as before.
+  `deacon trust check --output json` reports the active `mode`.
 - **`up` fetches Features concurrently**
   ([#889](https://github.com/get2knowio/deacon/pull/889)). The declared Features
   are downloaded up to eight at a time, and so are the OCI `dependsOn`
@@ -22,6 +34,9 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **The trust refusal no longer gives advice that cannot work.** It told CI users
+  to set `DEACON_NO_PROMPT=1` and pre-populate the trust store, but
+  `DEACON_NO_PROMPT=1` never reads the store.
 - **`up` reattaches to the existing dev container instead of rebuilding it**
   ([#882](https://github.com/get2knowio/deacon/issues/882),
   [#883](https://github.com/get2knowio/deacon/issues/883)). `up` now finds the

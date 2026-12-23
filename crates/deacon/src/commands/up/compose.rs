@@ -500,6 +500,7 @@ pub(crate) async fn execute_compose_up(
         let trust_args = HostTrustArgs {
             trust_workspace: args.trust_workspace,
             trust_workspace_persist: args.trust_workspace_persist,
+            workspace_trust: args.workspace_trust,
             user_data_folder: args.user_data_folder.as_deref(),
         };
         // FR-020a: bypass the workspace-trust gate only when the effective

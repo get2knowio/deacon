@@ -842,7 +842,7 @@ pub enum Commands {
     /// Read and write machine-owner settings (`{user_data_folder}/settings.json`).
     ///
     /// Never writes into the workspace. Valid keys: `hostCa`, `browser`,
-    /// `mergeConfig`, `defaultProfile`. Nested `profiles.*` editing is deferred;
+    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred;
     /// `list` still shows profiles.
     Settings {
         #[command(subcommand)]
@@ -1000,9 +1000,10 @@ pub enum TrustCommands {
     },
     /// Report whether host hooks would be allowed for a workspace. No mutation.
     ///
-    /// Uses the same policy as `up`: explicit `--trust-workspace*` flags,
-    /// `DEACON_NO_PROMPT`, then the allowlist. Exit 0 when trusted, non-zero
-    /// when denied.
+    /// Uses the same policy as `up`: explicit `--trust-workspace*` flags, then
+    /// `--workspace-trust`/`DEACON_WORKSPACE_TRUST`, `DEACON_NO_PROMPT`, the
+    /// `workspaceTrust` setting, and otherwise `off` (always allowed). Exit 0
+    /// when allowed, non-zero when denied. The JSON form names the `mode`.
     Check {
         /// Workspace path (default: current directory).
         path: Option<PathBuf>,
@@ -1417,13 +1418,30 @@ pub struct Cli {
     )]
     pub default_user_env_probe: DefaultUserEnvProbe,
 
+    /// Workspace-trust gate for the host-side `initializeCommand`: `off`,
+    /// `allowlist` or `deny`.
+    ///
+    /// **Off by default**: `initializeCommand` runs on this machine, as it
+    /// does in the reference CLI. `allowlist` runs it only for workspaces in
+    /// `{user_data_folder}/trusted_workspaces.json` (add one with
+    /// --trust-workspace-persist); `deny` never runs it. Below this flag and
+    /// its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust`
+    /// setting (`deacon settings set workspaceTrust allowlist`).
+    /// --trust-workspace and --trust-workspace-persist beat every mode.
+    #[arg(
+        long,
+        global = true,
+        env = "DEACON_WORKSPACE_TRUST",
+        value_name = "MODE"
+    )]
+    pub workspace_trust: Option<deacon_core::trust::WorkspaceTrustMode>,
+
     /// Trust the current workspace for this invocation only.
     ///
-    /// Gates the host-side `initializeCommand` (it runs on this machine,
-    /// outside any container) behind explicit user opt-in. Without this flag
-    /// (or --trust-workspace-persist) the workspace must have been previously
-    /// persisted to the trust store; otherwise `initializeCommand` is refused
-    /// with a clear error. Dotfiles (`--dotfiles-*`) install inside the
+    /// Lets the host-side `initializeCommand` (it runs on this machine,
+    /// outside any container) run when workspace trust is enabled
+    /// (--workspace-trust allowlist or deny). With the gate off, the default,
+    /// it has no effect. Dotfiles (`--dotfiles-*`) install inside the
     /// container and are not gated.
     ///
     /// Conflicts with --trust-workspace-persist.
@@ -1432,8 +1450,8 @@ pub struct Cli {
 
     /// Trust the current workspace for this invocation AND persist it to
     /// `{user_data_folder}/trusted_workspaces.json`. Future invocations
-    /// against the same canonicalized workspace path will pass the gate
-    /// automatically.
+    /// against the same canonicalized workspace path pass the gate in
+    /// `allowlist` mode (`deny` never reads the store). Records in every mode.
     ///
     /// The gate covers the host-side `initializeCommand` only; dotfiles
     /// install inside the container and are not gated.
@@ -2043,6 +2061,7 @@ impl Cli {
                     json_log_format: json_format,
                     trust_workspace: self.trust_workspace,
                     trust_workspace_persist: self.trust_workspace_persist,
+                    workspace_trust: self.workspace_trust,
                     host_ca_activation,
                     control_manifest: control_manifest_source.clone(),
                 };
@@ -2635,6 +2654,7 @@ impl Cli {
                     user_data_folder: self.user_data_folder.clone(),
                     trust_workspace: self.trust_workspace,
                     trust_workspace_persist: self.trust_workspace_persist,
+                    workspace_trust: self.workspace_trust,
                 })
                 .await
             }

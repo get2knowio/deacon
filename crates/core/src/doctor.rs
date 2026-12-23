@@ -1314,10 +1314,12 @@ fn collect_environment_info() -> EnvironmentInfo {
         "DEACON_LOG_FORMAT",
         "DEACON_CONTAINER_RUNTIME",
         "DEACON_NO_REDACT",
-        // Env-only (no clap flag). Fail-closed trust for CI. Reporting whether
-        // it is set is the only way a support bundle can explain a host-hook
-        // refusal that did not come from an empty allowlist.
+        // Env-only (no clap flag): the older spelling of workspace-trust
+        // `deny`. Reporting whether it and DEACON_WORKSPACE_TRUST are set is
+        // how a support bundle explains a host-hook refusal (the gate is off
+        // unless one of them, a flag or the setting enables it; #892).
         "DEACON_NO_PROMPT",
+        "DEACON_WORKSPACE_TRUST",
         // A policy knob with no backing flag, so `--help` never mentions it and
         // its effect (a refused `up`/`build`) reads like a configuration error
         // to anyone who did not set it. Reporting whether it is set is the only

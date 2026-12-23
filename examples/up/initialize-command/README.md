@@ -5,17 +5,23 @@ container is created. Anything host-side that originates in a workspace
 file is a supply-chain concern: a hostile `devcontainer.json` checked into
 a repository could otherwise execute on `git clone && deacon up`.
 
-Deacon gates every host-side exec site (currently `initializeCommand` and
-dotfiles installation) behind an explicit workspace-trust decision. This
-gate is **deacon-specific**; the upstream spec doesn't mandate it. See
-`SECURITY.md` for the threat model.
+Deacon can gate the host-side `initializeCommand` behind a workspace-trust
+decision. The gate is **opt-in** and **deacon-specific**: by default
+`initializeCommand` runs, as in the reference CLI, and `up` prints one stderr
+line saying so. The upstream spec doesn't mandate a gate. See `SECURITY.md`
+for the threat model.
 
 ## Resolution order (from `crates/core/src/trust.rs`)
 
-1. `--trust-workspace` or `--trust-workspace-persist` → `AlwaysAllow`.
-2. `DEACON_NO_PROMPT=1` → `Deny` (CI fail-closed).
-3. Default → consult `{user_data_folder}/trusted_workspaces.json`; pass
-   only if the canonicalized workspace path is in the store.
+1. `--trust-workspace` or `--trust-workspace-persist` → allow.
+2. `--workspace-trust <off|allowlist|deny>` / `DEACON_WORKSPACE_TRUST`.
+3. `DEACON_NO_PROMPT=1` → `deny`.
+4. The `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`).
+5. Default → `off`: run it.
+
+In `allowlist` mode deacon consults `{user_data_folder}/trusted_workspaces.json`
+and passes only if the canonicalized workspace path is in the store. `deny`
+never reads the store.
 
 On deny, deacon returns `DeaconError::WorkspaceUntrusted` with the
 workspace path, the reason, and opt-in instructions naming the flags.
@@ -32,7 +38,12 @@ The script uses an isolated `--user-data-folder` so the persistent trust
 store is sandboxed and the example never touches the developer's real
 allowlist.
 
-1. **Default deny.** `deacon up` against a fresh untrusted workspace.
+0. **Default (gate off).** `deacon up` runs `initializeCommand`; the
+   marker appears and stderr says workspace trust is off.
+
+Scenarios 1–4 run with `DEACON_WORKSPACE_TRUST=allowlist`:
+
+1. **Allowlist deny.** `deacon up` against a fresh untrusted workspace.
    Expected: non-zero exit, `WorkspaceUntrusted` in stderr, marker file
    NOT written.
 2. **One-shot allow.** `deacon up --trust-workspace`. Marker appears.
@@ -42,16 +53,17 @@ allowlist.
    `trusted_workspaces.json` now contains the workspace's canonical path.
 4. **Persisted re-run.** Subsequent `deacon up` (no flag) against the
    same workspace passes from the store.
-5. **CI fail-closed.** `DEACON_NO_PROMPT=1 deacon up` against an
+5. **Deny mode.** `DEACON_NO_PROMPT=1 deacon up` against an
    untrusted workspace exits non-zero without prompting.
 
 ## Manual usage
 
 ```sh
-deacon up --workspace-folder .                  # default: refused
-deacon up --workspace-folder . --trust-workspace
-deacon up --workspace-folder . --trust-workspace-persist
-DEACON_NO_PROMPT=1 deacon up --workspace-folder .   # CI: fail closed
+deacon up --workspace-folder .                                # default: runs
+DEACON_WORKSPACE_TRUST=allowlist deacon up --workspace-folder .   # refused
+DEACON_WORKSPACE_TRUST=allowlist deacon up --workspace-folder . --trust-workspace
+deacon up --workspace-folder . --trust-workspace-persist     # remember it
+DEACON_NO_PROMPT=1 deacon up --workspace-folder .            # deny mode
 ```
 
 ## Spec references
