@@ -174,9 +174,11 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
 
 - **Workspace-trust gate for host-side lifecycle hooks.** `initializeCommand` (and
   future workspace-resident host hooks) run on the developer's host *before* any
-  container sandboxing. Deacon gates these behind an explicit trust opt-in
-  (`--trust-workspace[-persist]`, a persisted allowlist, or `DEACON_NO_PROMPT=1` to
-  fail closed in CI) — a protection the upstream spec does not mandate. See
+  container sandboxing. Deacon can gate these behind a trust check — **opt-in**
+  since #892, so by default the hook runs as in the reference CLI. Enable it with
+  `--workspace-trust allowlist|deny`, `DEACON_WORKSPACE_TRUST`, the `workspaceTrust`
+  setting, or `DEACON_NO_PROMPT=1` (deny); `--trust-workspace[-persist]` allows one
+  workspace past it. A protection the upstream spec does not mandate. See
   `SECURITY.md` and `crates/core/src/trust.rs`. Recorded in
   `parity/SPEC_STATUS.md` as a deacon extension (behavior `bhv-trust-host-hook-gate`).
 

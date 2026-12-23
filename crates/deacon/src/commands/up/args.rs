@@ -535,6 +535,8 @@ pub struct UpArgs {
     pub trust_workspace: bool,
     /// `--trust-workspace-persist` flag (one-shot + writes to the trust store).
     pub trust_workspace_persist: bool,
+    /// `--workspace-trust` / `DEACON_WORKSPACE_TRUST` (resolved by clap).
+    pub workspace_trust: Option<deacon_core::trust::WorkspaceTrustMode>,
 
     /// Resolved host-CA injection activation (016). Resolved at the CLI tier
     /// from `--inject-host-ca` > `DEACON_INJECT_HOST_CA` > `settings.json`
@@ -633,6 +635,7 @@ impl Default for UpArgs {
             json_log_format: false,
             trust_workspace: false,
             trust_workspace_persist: false,
+            workspace_trust: None,
             host_ca_activation: deacon_core::host_ca::HostCaActivation::Off,
         }
     }

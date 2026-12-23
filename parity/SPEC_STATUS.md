@@ -752,7 +752,7 @@ oversight nobody noticed.
 
 | Behavior | Status | Evidence | Notes |
 |---|---|---|---|
-| Host-side lifecycle hooks (initializeCommand and other workspace-resident host hooks) are gated behind an explicit workspace-trust opt-in before any host execution. | deacon extension | 1 scenario | Deacon-specific security gate the upstream spec does not mandate (--trust-workspace[-persist], a persisted allowlist, DEACON_NO_PROMPT=1 to fail closed). Recorded by… |
+| Host-side lifecycle hooks (initializeCommand and other workspace-resident host hooks) can be gated behind a workspace-trust check before any host execution. The gate is opt-in: off by default, so the hook runs as in the reference. | deacon extension | 1 scenario | Deacon-specific security gate the upstream spec does not mandate. OFF by default since [#892](https://github.com/get2knowio/deacon/issues/892), which reversed the old allowlist default: on by default it failed every config that uses `initializeCommand` (the first difference a migrating user hit), while `SECURITY.md` already said it is no isolation against a hostile repository. Enabled by `--workspace-trust allowlist\|deny` / `DEACON_WORKSPACE_TRUST`, `DEACON_NO_PROMPT=1` (deny), or the `workspaceTrust` setting; `--trust-workspace[-persist]` allows one workspace past it. `case-trust-gate` (the `integration_trust` binary) asserts the default runs the hook and that each enabled mode refuses. Recorded by… |
 
 ### `up`
 

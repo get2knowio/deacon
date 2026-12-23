@@ -380,7 +380,7 @@ and aren't listed.
 | up/host-ca | ✅ pass | 2026-12-14 `30d0579` | `--inject-host-ca` explicit bundle; debian-slim → env-var-only fallback (no `ca-certificates`), canonical bundle + CA env vars present (016) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
 | up/id-labels-reconnect | ✅ pass | 2026-12-14 `30d0579` | full-ID on reconnect (#143) |
 | up/image-metadata-merge | ✅ pass | 2026-12-14 `30d0579` | scenario 4 (warm read-config) regressed by #339, fixed in PR #342 (container-first metadata resolution) |
-| up/initialize-command | ✅ pass | 2026-12-14 `30d0579` |  |
+| up/initialize-command | ✅ pass | 2026-12-23 (branch `claude/trust-opt-in`, #892) | new scenario 0: gate off by default runs the hook; 1–4 in `allowlist` mode; 5 `DEACON_NO_PROMPT=1` deny |
 | up/lifecycle-hooks | ✅ pass | 2026-12-14 `30d0579` | non-existent `devuser`→root (apt needs root); array hooks→argv `["bash","-c",…]` (#151) |
 | up/override-command | ✅ pass | 2026-12-14 `30d0579` |  |
 | up/ports-config | ✅ pass | 2026-12-14 `30d0579` |  |

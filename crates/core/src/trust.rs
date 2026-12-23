@@ -18,9 +18,13 @@
 //! an existing file, the current file is moved to a unique `.bak` and restored
 //! if the publish rename fails.
 //!
-//! The model is consumer-only and intentionally upstream-divergent: the
-//! containers.dev spec does not mandate a workspace-trust check. See
-//! `SECURITY.md` and `CLAUDE.md` for the rationale.
+//! The gate is **opt-in** (#892): with no configuration, [`resolve_policy`]
+//! returns [`WorkspaceTrustPolicy::Off`] and host hooks run as they do in the
+//! reference CLI. A machine owner enables it with `--workspace-trust` /
+//! `DEACON_WORKSPACE_TRUST`, the `workspaceTrust` setting, or
+//! `DEACON_NO_PROMPT=1` (which means `deny`). The containers.dev spec does not
+//! mandate a workspace-trust check. See `SECURITY.md` and `CLAUDE.md` for the
+//! rationale.
 
 use crate::errors::{DeaconError, Result};
 use fs2::FileExt;
@@ -52,13 +56,80 @@ thread_local! {
     static FAIL_TRUST_PUBLISH_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Which trust gate a machine owner asked for. Never read from the workspace.
+///
+/// `Off` is the default: host hooks run as they do in the reference CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceTrustMode {
+    /// No gate; host hooks run, as in the reference CLI. The default.
+    #[default]
+    Off,
+    /// Run host hooks only for workspaces in the trust store.
+    Allowlist,
+    /// Never run host hooks from a workspace.
+    Deny,
+}
+
+impl WorkspaceTrustMode {
+    /// Every accepted spelling, for error messages and `--help`.
+    pub const VALUES: &'static [&'static str] = &["off", "allowlist", "deny"];
+
+    /// The canonical spelling (`off`, `allowlist`, `deny`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WorkspaceTrustMode::Off => "off",
+            WorkspaceTrustMode::Allowlist => "allowlist",
+            WorkspaceTrustMode::Deny => "deny",
+        }
+    }
+}
+
+impl std::fmt::Display for WorkspaceTrustMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for WorkspaceTrustMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(WorkspaceTrustMode::Off),
+            "allowlist" => Ok(WorkspaceTrustMode::Allowlist),
+            "deny" => Ok(WorkspaceTrustMode::Deny),
+            other => Err(format!(
+                "invalid workspace trust mode `{other}`; expected one of: {}",
+                WorkspaceTrustMode::VALUES.join(", ")
+            )),
+        }
+    }
+}
+
+/// The machine-owner sources of a [`WorkspaceTrustMode`], below the one-shot
+/// `--trust-workspace*` flags. [`resolve_policy`] applies them in field order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TrustModeSources {
+    /// `--workspace-trust` or its `DEACON_WORKSPACE_TRUST` env (clap owns
+    /// that precedence).
+    pub explicit: Option<WorkspaceTrustMode>,
+    /// `DEACON_NO_PROMPT=1`: the legacy spelling of `deny`.
+    pub deacon_no_prompt: bool,
+    /// The `workspaceTrust` key in the machine-owner `settings.json`.
+    pub settings: Option<WorkspaceTrustMode>,
+}
+
 /// Policy governing how an untrusted workspace is handled at a host-side hook.
 ///
-/// The default from [`resolve_policy`] is [`WorkspaceTrustPolicy::Allowlist`].
+/// The default from [`resolve_policy`] is [`WorkspaceTrustPolicy::Off`].
 /// [`WorkspaceTrustPolicy::AlwaysAllow`] is only selected by an explicit
 /// `--trust-workspace` or `--trust-workspace-persist` flag.
 #[derive(Debug, Clone)]
 pub enum WorkspaceTrustPolicy {
+    /// No gate was asked for: host hooks run, as in the reference CLI. The
+    /// default (#892). Distinct from [`Self::AlwaysAllow`] so callers can say
+    /// that the gate is off rather than that the workspace was trusted.
+    Off,
     /// Skip the gate entirely. Selected only by `--trust-workspace` or
     /// `--trust-workspace-persist` (those flags also beat `DEACON_NO_PROMPT`).
     /// This is not the default.
@@ -70,7 +141,7 @@ pub enum WorkspaceTrustPolicy {
     /// Trust only if the workspace appears in the allowlist at this path.
     /// Adding entries is done via [`record_trusted_workspace`].
     Allowlist(PathBuf),
-    /// Always deny. Used in CI via `DEACON_NO_PROMPT=1`.
+    /// Always deny. `--workspace-trust deny`, or `DEACON_NO_PROMPT=1`.
     Deny,
 }
 
@@ -583,10 +654,12 @@ pub async fn check_workspace_trust(
 ) -> Result<TrustDecision> {
     let canon = canonicalize_workspace(workspace);
     match policy {
-        WorkspaceTrustPolicy::AlwaysAllow => Ok(TrustDecision::Trusted),
+        WorkspaceTrustPolicy::Off | WorkspaceTrustPolicy::AlwaysAllow => Ok(TrustDecision::Trusted),
         WorkspaceTrustPolicy::Deny => Ok(TrustDecision::Denied {
             workspace: canon,
-            reason: "trust policy is Deny (e.g. DEACON_NO_PROMPT=1)".to_string(),
+            reason: "workspace trust mode is `deny` (--workspace-trust deny, \
+                     DEACON_WORKSPACE_TRUST=deny, the workspaceTrust setting, or DEACON_NO_PROMPT=1)"
+                .to_string(),
         }),
         WorkspaceTrustPolicy::Prompt => {
             // Core surface treats Prompt as Deny — caller should resolve
@@ -625,34 +698,66 @@ pub async fn check_workspace_trust(
     }
 }
 
-/// Resolve a [`WorkspaceTrustPolicy`] from CLI / env inputs.
+/// Resolve a [`WorkspaceTrustPolicy`] from machine-owner inputs.
 ///
-/// Rules:
-/// - `trust_one_shot = true` or `trust_persist = true` → `AlwaysAllow`.
-/// - `deacon_no_prompt = true` (typically `DEACON_NO_PROMPT=1`) → `Deny`.
-///   Used by CI to fail closed without surprising a user with a hidden
-///   prompt.
-/// - Otherwise → `Allowlist(trust_store_path(user_data_folder))`. Workspaces
-///   previously recorded via `--trust-workspace-persist` will pass; any
-///   other workspace will be denied at the gate. The caller is responsible
-///   for translating the `Denied` decision into the right user-facing
-///   message — we deliberately do NOT prompt from inside core to keep this
-///   layer IO-free apart from the store load.
+/// Precedence, first match wins:
+/// 1. `trust_one_shot` or `trust_persist` (`--trust-workspace[-persist]`) →
+///    `AlwaysAllow`, in every mode.
+/// 2. `sources.explicit` (`--workspace-trust` / `DEACON_WORKSPACE_TRUST`).
+/// 3. `sources.deacon_no_prompt` (`DEACON_NO_PROMPT=1`) → `deny`.
+/// 4. `sources.settings` (the `workspaceTrust` setting).
+/// 5. `off`: no gate, as in the reference CLI (#892).
+///
+/// `allowlist` maps to `Allowlist(trust_store_path(user_data_folder))`. Never
+/// pass a workspace-sourced value: a repository must not be able to switch
+/// its own gate off.
 pub fn resolve_policy(
     trust_one_shot: bool,
     trust_persist: bool,
-    deacon_no_prompt: bool,
+    sources: TrustModeSources,
     user_data_folder: Option<&Path>,
 ) -> Result<WorkspaceTrustPolicy> {
     if trust_one_shot || trust_persist {
         return Ok(WorkspaceTrustPolicy::AlwaysAllow);
     }
-    if deacon_no_prompt {
-        return Ok(WorkspaceTrustPolicy::Deny);
-    }
-    Ok(WorkspaceTrustPolicy::Allowlist(trust_store_path(
+    let mode = sources
+        .explicit
+        .or(sources.deacon_no_prompt.then_some(WorkspaceTrustMode::Deny))
+        .or(sources.settings)
+        .unwrap_or_default();
+    Ok(match mode {
+        WorkspaceTrustMode::Off => WorkspaceTrustPolicy::Off,
+        WorkspaceTrustMode::Deny => WorkspaceTrustPolicy::Deny,
+        WorkspaceTrustMode::Allowlist => {
+            WorkspaceTrustPolicy::Allowlist(trust_store_path(user_data_folder)?)
+        }
+    })
+}
+
+/// [`resolve_policy`] with its machine-owner sources gathered: `explicit`
+/// from the CLI tier (`--workspace-trust` / `DEACON_WORKSPACE_TRUST`),
+/// `DEACON_NO_PROMPT` from the environment, and the `workspaceTrust` setting
+/// from `{user_data_folder}/settings.json`. A bad setting is an error, so a
+/// typo cannot silently leave the gate off.
+pub fn resolve_host_policy(
+    trust_one_shot: bool,
+    trust_persist: bool,
+    explicit: Option<WorkspaceTrustMode>,
+    user_data_folder: Option<&Path>,
+) -> Result<WorkspaceTrustPolicy> {
+    let settings = crate::settings::Settings::load(user_data_folder)?
+        .workspace_trust_mode()
+        .map_err(DeaconError::from)?;
+    resolve_policy(
+        trust_one_shot,
+        trust_persist,
+        TrustModeSources {
+            explicit,
+            deacon_no_prompt: deacon_no_prompt_from_env(),
+            settings,
+        },
         user_data_folder,
-    )?))
+    )
 }
 
 /// Convert a `Denied` [`TrustDecision`] into a [`DeaconError::WorkspaceUntrusted`].
@@ -679,12 +784,16 @@ pub fn decision_to_result(decision: TrustDecision) -> Result<()> {
 /// and dotfiles call sites.
 pub fn opt_in_instructions(workspace: &Path) -> String {
     format!(
-        "Refusing to run host-side lifecycle hooks for workspace `{}` because it is not trusted.\n\
+        "Refusing to run host-side lifecycle hooks for workspace `{}`: workspace trust is \
+         enabled on this machine and the workspace is not trusted.\n\
          Re-run with one of:\n  \
-         --trust-workspace             (one-shot trust for this invocation)\n  \
-         --trust-workspace-persist     (one-shot + remember for future runs)\n\
-         To run automated builds in CI, set DEACON_NO_PROMPT=1 to fail closed and \
-         pre-populate the trust store via --trust-workspace-persist locally first.",
+         --trust-workspace             (trust it for this invocation)\n  \
+         --trust-workspace-persist     (trust it now and remember it; consulted only in \
+         `allowlist` mode)\n  \
+         --workspace-trust off         (no gate for this invocation, as in the reference CLI)\n\
+         `deny` mode (DEACON_NO_PROMPT=1 or DEACON_WORKSPACE_TRUST=deny) ignores the trust \
+         store; for automated runs pass --trust-workspace for the workspaces you mean to run, \
+         or use `allowlist` mode with a pre-populated store.",
         workspace.display()
     )
 }
@@ -1065,9 +1174,14 @@ mod tests {
     #[test]
     fn resolve_policy_trust_flags_beat_no_prompt() {
         let tmp = TempDir::new().unwrap();
-        let one_shot = resolve_policy(true, false, true, Some(tmp.path())).unwrap();
+        let deny = TrustModeSources {
+            explicit: Some(WorkspaceTrustMode::Deny),
+            deacon_no_prompt: true,
+            settings: Some(WorkspaceTrustMode::Deny),
+        };
+        let one_shot = resolve_policy(true, false, deny, Some(tmp.path())).unwrap();
         assert!(matches!(one_shot, WorkspaceTrustPolicy::AlwaysAllow));
-        let persist = resolve_policy(false, true, true, Some(tmp.path())).unwrap();
+        let persist = resolve_policy(false, true, deny, Some(tmp.path())).unwrap();
         assert!(matches!(persist, WorkspaceTrustPolicy::AlwaysAllow));
     }
 
@@ -1091,41 +1205,122 @@ mod tests {
         let msg = opt_in_instructions(Path::new("/repo"));
         assert!(msg.contains("--trust-workspace"));
         assert!(msg.contains("--trust-workspace-persist"));
-        assert!(msg.contains("DEACON_NO_PROMPT"));
+        assert!(msg.contains("--workspace-trust off"));
         assert!(msg.contains("/repo"));
+        // #892: it used to advise DEACON_NO_PROMPT=1 plus a pre-populated
+        // store, which cannot work: `deny` never reads the store.
+        assert!(msg.contains("ignores the trust store"));
+        assert!(!msg.contains("to fail closed and pre-populate"));
     }
 
     #[test]
     fn resolve_policy_trust_one_shot_means_always_allow() {
         let tmp = TempDir::new().unwrap();
-        let p = resolve_policy(true, false, false, Some(tmp.path())).unwrap();
+        let p = resolve_policy(true, false, TrustModeSources::default(), Some(tmp.path())).unwrap();
         assert!(matches!(p, WorkspaceTrustPolicy::AlwaysAllow));
     }
 
     #[test]
     fn resolve_policy_trust_persist_means_always_allow() {
         let tmp = TempDir::new().unwrap();
-        let p = resolve_policy(false, true, false, Some(tmp.path())).unwrap();
+        let p = resolve_policy(false, true, TrustModeSources::default(), Some(tmp.path())).unwrap();
         assert!(matches!(p, WorkspaceTrustPolicy::AlwaysAllow));
+    }
+
+    fn sources(
+        explicit: Option<WorkspaceTrustMode>,
+        deacon_no_prompt: bool,
+        settings: Option<WorkspaceTrustMode>,
+    ) -> TrustModeSources {
+        TrustModeSources {
+            explicit,
+            deacon_no_prompt,
+            settings,
+        }
     }
 
     #[test]
     fn resolve_policy_no_prompt_means_deny() {
         let tmp = TempDir::new().unwrap();
-        let p = resolve_policy(false, false, true, Some(tmp.path())).unwrap();
+        let p = resolve_policy(false, false, sources(None, true, None), Some(tmp.path())).unwrap();
         assert!(matches!(p, WorkspaceTrustPolicy::Deny));
     }
 
+    /// #892: with nothing configured there is no gate, as in the reference CLI.
     #[test]
-    fn resolve_policy_default_is_allowlist() {
+    fn resolve_policy_default_is_off() {
         let tmp = TempDir::new().unwrap();
-        let p = resolve_policy(false, false, false, Some(tmp.path())).unwrap();
-        match p {
-            WorkspaceTrustPolicy::Allowlist(path) => {
-                assert!(path.ends_with("trusted_workspaces.json"));
+        let p =
+            resolve_policy(false, false, TrustModeSources::default(), Some(tmp.path())).unwrap();
+        assert!(matches!(p, WorkspaceTrustPolicy::Off), "got {p:?}");
+    }
+
+    #[test]
+    fn resolve_policy_allowlist_names_the_store() {
+        let tmp = TempDir::new().unwrap();
+        for s in [
+            sources(Some(WorkspaceTrustMode::Allowlist), false, None),
+            sources(None, false, Some(WorkspaceTrustMode::Allowlist)),
+        ] {
+            match resolve_policy(false, false, s, Some(tmp.path())).unwrap() {
+                WorkspaceTrustPolicy::Allowlist(path) => {
+                    assert!(path.ends_with("trusted_workspaces.json"));
+                }
+                other => panic!("expected Allowlist, got {other:?}"),
             }
-            other => panic!("expected Allowlist, got {:?}", other),
         }
+    }
+
+    /// Flag/env beats DEACON_NO_PROMPT, which beats the setting.
+    #[test]
+    fn resolve_policy_mode_precedence() {
+        let tmp = TempDir::new().unwrap();
+        let resolve = |s| resolve_policy(false, false, s, Some(tmp.path())).unwrap();
+        assert!(matches!(
+            resolve(sources(
+                Some(WorkspaceTrustMode::Off),
+                true,
+                Some(WorkspaceTrustMode::Deny)
+            )),
+            WorkspaceTrustPolicy::Off
+        ));
+        assert!(matches!(
+            resolve(sources(None, true, Some(WorkspaceTrustMode::Off))),
+            WorkspaceTrustPolicy::Deny
+        ));
+        assert!(matches!(
+            resolve(sources(None, false, Some(WorkspaceTrustMode::Deny))),
+            WorkspaceTrustPolicy::Deny
+        ));
+        assert!(matches!(
+            resolve(sources(None, false, Some(WorkspaceTrustMode::Off))),
+            WorkspaceTrustPolicy::Off
+        ));
+    }
+
+    #[test]
+    fn workspace_trust_mode_parses_every_spelling() {
+        for (raw, mode) in [
+            ("off", WorkspaceTrustMode::Off),
+            ("allowlist", WorkspaceTrustMode::Allowlist),
+            ("DENY", WorkspaceTrustMode::Deny),
+            (" Allowlist ", WorkspaceTrustMode::Allowlist),
+        ] {
+            assert_eq!(raw.parse::<WorkspaceTrustMode>().unwrap(), mode);
+            assert_eq!(mode.as_str().parse::<WorkspaceTrustMode>().unwrap(), mode);
+        }
+        let err = "on".parse::<WorkspaceTrustMode>().unwrap_err();
+        assert!(err.contains("off, allowlist, deny"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn off_policy_trusts_any_workspace() {
+        let tmp = TempDir::new().unwrap();
+        let ws = make_workspace(&tmp, "ws");
+        let decision = check_workspace_trust(&ws, WorkspaceTrustPolicy::Off)
+            .await
+            .unwrap();
+        assert_eq!(decision, TrustDecision::Trusted);
     }
 
     #[test]

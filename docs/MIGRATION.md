@@ -102,16 +102,19 @@ A canary that should leave the tree clean deletes the lockfile it generated. A l
 
 ## Trust and CI
 
-`initializeCommand` runs on the host, before the container exists. Deacon never prompts. If your config has an `initializeCommand`, `up` refuses to run it (`WorkspaceUntrusted`) until the workspace is trusted. The reference CLI just runs it, so this is the difference a migrating CI job hits first.
+`initializeCommand` runs on the host, before the container exists. As in the reference CLI, `up` runs it; Deacon adds one stderr line saying it is about to. Nothing needs to change in a migrating CI job.
 
-- `--trust-workspace` trusts this run only. Use it in CI.
-- `--trust-workspace-persist` trusts this run and records the workspace. Run it once locally.
-- With neither flag, only a workspace already recorded in the trust store passes.
-- `DEACON_NO_PROMPT=1` makes the refusal unconditional: the store is ignored and an untrusted `initializeCommand` is denied. It does not grant trust. Do not set it in CI unless you want that refusal (a `--trust-workspace` flag still wins).
+Deacon can also gate the hook. The gate is off unless you enable it, and Deacon never prompts:
+
+- `--workspace-trust allowlist` (or `DEACON_WORKSPACE_TRUST=allowlist`, or `deacon settings set workspaceTrust allowlist`) runs it only for a workspace in the trust store; anything else is refused with `WorkspaceUntrusted`.
+- `--workspace-trust deny`, or `DEACON_NO_PROMPT=1`, never runs it. The store is ignored.
+- `--trust-workspace` allows this run in any mode. `--trust-workspace-persist` allows this run and records the workspace for `allowlist` mode.
+
+Until #892, the gate was on by default in `allowlist` mode. If you relied on that refusal, enable it with the setting above.
 
 Dotfiles install runs inside the container, not on the host, so it does not go through this gate.
 
-Trust is stored in `{user data}/trusted_workspaces.json` (default `~/.deacon/`). Inspect or revoke it with `deacon trust list` and `deacon trust revoke`. The gate is Deacon-specific. The containers.dev spec does not require it.
+Trust is stored in `{user data}/trusted_workspaces.json` (default `~/.deacon/`). Inspect or revoke it with `deacon trust list` and `deacon trust revoke`. The gate is Deacon-specific and opt-in. The containers.dev spec does not require it.
 
 Registry credentials carry over: Deacon reads the reference CLI's sources in its order (`DEVCONTAINERS_OCI_AUTH`, `$DOCKER_CONFIG/config.json` credential helpers and `auths`, the platform default helper, and the `GITHUB_TOKEN` fallback for `ghcr.io`), plus its own `DEACON_REGISTRY_*` default. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) for the full order and the few small differences.
 

@@ -13,11 +13,11 @@
       "outcomes": [
         {
           "channel": "chan-exit-code",
-          "expectation": "an untrusted workspace fails closed rather than executing host-side hooks"
+          "expectation": "with the gate off (the default) the host-side hook runs; with it enabled (allowlist or deny) an untrusted workspace fails closed rather than executing host-side hooks"
         },
         {
           "channel": "chan-stderr",
-          "expectation": "the diagnostic names the workspace and the trust opt-in flags"
+          "expectation": "with the gate off, up says the host hook is about to run; a refusal names the workspace and the trust opt-in flags, including --workspace-trust off"
         }
       ]
     }
