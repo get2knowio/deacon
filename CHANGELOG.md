@@ -9,6 +9,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Changed
+
+- **`up` fetches Features concurrently**
+  ([#889](https://github.com/get2knowio/deacon/pull/889)). The declared Features
+  are downloaded up to eight at a time, and so are the OCI `dependsOn`
+  dependencies each pass discovers. They used to be fetched one after another.
+  Installation order is unchanged.
+- **The parity suite's reference CLI is pinned to 0.93.0**
+  ([#888](https://github.com/get2knowio/deacon/pull/888)), up from 0.92.0. Nothing
+  between the two releases changes Docker-observable behavior.
+
 ### Fixed
 
 - **`up` reattaches to the existing dev container instead of rebuilding it**
