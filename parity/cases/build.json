@@ -1852,6 +1852,49 @@
       "notes": "`build` on a workspace with no `devcontainer.json` fails with exit 1 and names the file it could not find. Nothing covered this for `build`: the existing no-config cases belong to `read-configuration` (two), `doctor` and `down`, and `build` reaches config resolution by its own path.\n\nMEASURED at oracle 0.87.0 on `fx-errors-missing-config`: both CLIs exit 1 and both name the absolute path of the document they looked for. The reference puts that on STDOUT as `{\"outcome\":\"error\",\"message\":\"Dev container config (…) not found.\"}`; deacon puts the diagnostic on stderr and prints nothing on stdout even under `--output-format json`. That difference is [#594](https://github.com/get2knowio/deacon/issues/594), tracked by its own row — this case deliberately asserts only the half that is correct today, so it is green from the day it lands and stays green after the JSON gap closes.\n\nHERMETIC: config resolution fails before any daemon contact, verified with `DOCKER_HOST` pointed at a nonexistent socket. The lane is a claim, not a convenience — a regression that contacted the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found' and 'should fail gracefully when no workspace-folder and no config in current directory'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5."
     },
     {
+      "id": "case-build-default-output-is-a-result-document",
+      "behaviors": [
+        "bhv-build-default-output-json"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build` with NO `--output-format` prints its result document on stdout, as the reference CLI always does: it has no such flag and writes `JSON.stringify(result)` plus a newline for every `build` ([#893](https://github.com/get2knowio/deacon/issues/893); read from the compiled `devContainersSpecCLI.js` at oracle 0.92.0). deacon used to print a text summary unless given `--output-format json`, which is why every other `build` case in this file passes that flag.\n\nThe argv is the point: it omits the flag. A missing configuration is used because it fails before any daemon contact, so the case runs hermetically and still reaches the result-document writer. `chan-structured-output` is the subject, `chan-exit-code` keeps the error honest.\n\nIt stays a `spec-expectation` rather than a `live-differential` only because the two error messages differ in wording (`case-build-upstream-missing-config-rejected` records both): the structured `outcome` is the claim, and that agrees."
+    },
+    {
       "id": "case-build-upstream-multi-image-name",
       "behaviors": [
         "bhv-build-multiple-image-names"

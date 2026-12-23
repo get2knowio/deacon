@@ -152,6 +152,7 @@ fn main_not_implemented_error_survives_a_closed_stderr() {
 
 /// `build`'s text-mode failure report (`Error: …` plus its description),
 /// reached through a pre-flight refusal that needs neither a config nor Docker.
+/// Text mode is an opt-in since #893, so the flag is explicit.
 #[test]
 fn build_text_failure_report_survives_a_closed_stderr() {
     let sb = Sandbox::new();
@@ -161,6 +162,8 @@ fn build_text_failure_report_survives_a_closed_stderr() {
         &empty,
         &[
             "build",
+            "--output-format",
+            "text",
             "--workspace-folder",
             &empty,
             "--push",

@@ -11,6 +11,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **`build` prints its JSON result document by default, and `up` prints its
+  result on one line, as the reference CLI does**
+  ([#893](https://github.com/get2knowio/deacon/issues/893)). The reference's
+  `build` always writes `{"outcome":"success","imageName":[…]}` on stdout and
+  has no flag to change it; deacon printed a text summary unless given
+  `--output-format json`. That summary is now `--output-format text`. `up` used
+  to pretty-print its document over many lines, so a caller reading the last
+  line of stdout got only `}`.
 - **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
   in the reference CLI**
   ([#892](https://github.com/get2knowio/deacon/issues/892)). `up` used to refuse
