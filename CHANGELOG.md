@@ -9,6 +9,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Added
+
+- **`up` and `build` accept the reference CLI's deprecated lockfile flags**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)).
+  `--experimental-lockfile` has no effect (lockfiles are written by default) and
+  `--experimental-frozen-lockfile` is an alias for `--frozen-lockfile`. Each
+  prints the reference's deprecation warning on stderr and is refused beside
+  `--no-lockfile`. deacon used to reject both as unknown arguments.
+
 ### Changed
 
 - **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
