@@ -423,7 +423,7 @@ async fn execute_down_all(
     let containers = docker.list_containers(Some(&label_selector)).await?;
 
     if containers.is_empty() {
-        info!("No containers found with matching labels");
+        info!("No running containers or compose projects found for workspace");
         return Ok(());
     }
 

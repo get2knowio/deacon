@@ -167,16 +167,50 @@ fn build_json_with_progress_json_keeps_single_stdout_document() {
     assert_single_error_json(&output.stdout);
 }
 
+/// A stand-in runtime whose `ps` succeeds and lists no containers, and which
+/// fails anything else. Unix: a shebang script; Windows: a batch file, which
+/// `std::process::Command` runs through `cmd.exe`.
+fn empty_runtime(dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("docker");
+        fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  ps) exit 0 ;;\n  *) exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+    #[cfg(windows)]
+    {
+        let script = dir.join("docker.cmd");
+        fs::write(
+            &script,
+            "@echo off\r\nif \"%1\"==\"ps\" exit /b 0\r\nexit /b 1\r\n",
+        )
+        .unwrap();
+        script
+    }
+}
+
 #[test]
 fn down_json_success_and_failure_shapes() {
     let tmp = TempDir::new().unwrap();
     let workspace = tmp.path().join("empty-ws");
     fs::create_dir_all(&workspace).unwrap();
 
+    // With no configuration and no recorded state, `down` still asks the runtime
+    // for containers labelled for the folder (#854), so the success shape needs a
+    // runtime that answers: one whose `ps` lists nothing.
+    let runtime = empty_runtime(tmp.path());
     let ok = deacon()
         .args(["--workspace-folder"])
         .arg(&workspace)
-        .args(["--docker-path", NO_RUNTIME, "down", "--output", "json"])
+        .arg("--docker-path")
+        .arg(&runtime)
+        .args(["down", "--output", "json"])
         .output()
         .unwrap();
     assert!(
