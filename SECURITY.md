@@ -73,12 +73,24 @@ The following are **out of scope**:
 ## Workspace-trust model (host-side lifecycle hooks)
 
 `initializeCommand` — host-side shell that runs on the developer's machine
-before any container sandboxing — is gated by a workspace-trust check.
-Dotfiles installation runs **inside the container** (`docker exec`); it is
-not a host-shell trust vector on the shipped CLI. The threat the gate
-addresses: `git clone <hostile-repo> && deacon up` would otherwise execute
-arbitrary shell from `devcontainer.json` on the host before any container
-sandboxing.
+before any container sandboxing — can be gated by a workspace-trust check.
+**The gate is opt-in** ([#892](https://github.com/get2knowio/deacon/issues/892)):
+with nothing configured, `initializeCommand` runs, as it does in the reference
+CLI, and `up` prints one stderr line saying so before it runs. Dotfiles
+installation runs **inside the container** (`docker exec`); it is not a
+host-shell trust vector on the shipped CLI. The threat the gate addresses:
+`git clone <hostile-repo> && deacon up` executes arbitrary shell from
+`devcontainer.json` on the host before any container sandboxing.
+
+**Why it is not on by default.** The gate closes one vector of several. A
+hostile `devcontainer.json` can bind-mount `/` or `~/.ssh`, mount the Docker
+socket, or ask for `privileged` and then run a container-side hook; on a
+rootful Docker daemon that reaches the host with no `initializeCommand` at
+all. Running a repository's dev container is trusting the repository. On by
+default, the gate failed every legitimate config that uses the hook, which is
+the first difference a user switching from the reference CLI hit. It is worth
+enabling where the container is not host-equivalent (rootless Podman, a user
+namespace) or as a policy on shared machines.
 
 **Consent is not a sandbox.** Trusting a workspace authorizes that host
 hook only. A trusted `devcontainer.json` may still request privileged
@@ -87,28 +99,42 @@ third-party Features whose `install.sh` runs with the privileges of the
 container. Those are the developer's responsibility once the workspace is
 trusted. The gate is not isolation against a hostile repository.
 
-**Policy resolution** (see `crates/core/src/trust.rs`):
+**Modes.** `off` (the default: run host hooks), `allowlist` (run them only
+for workspaces in the trust store) and `deny` (never run them).
+
+**Policy resolution** (see `crates/core/src/trust.rs`), first match wins:
+
+1. `--trust-workspace` / `--trust-workspace-persist` — allow, in every mode.
+2. `--workspace-trust <mode>` or `DEACON_WORKSPACE_TRUST=<mode>`.
+3. `DEACON_NO_PROMPT=1` — `deny`.
+4. The `workspaceTrust` setting in `{user_data_folder}/settings.json`
+   (`deacon settings set workspaceTrust allowlist`). A value that is not a
+   mode is an error, never a silent `off`.
+5. `off`.
+
+None of these is read from the workspace, so a repository cannot switch its
+own gate off.
 
 - `--trust-workspace` — one-shot trust for the current invocation. This
-  flag wins over `DEACON_NO_PROMPT`.
+  flag wins over every mode, `DEACON_NO_PROMPT` included.
 - `--trust-workspace-persist` — one-shot trust plus appends the
   canonicalized workspace path to
   `{user_data_folder}/trusted_workspaces.json` (default
   `~/.deacon/trusted_workspaces.json`) so future invocations pass the gate
-  without a flag. Also wins over `DEACON_NO_PROMPT`.
+  in `allowlist` mode without a flag. Also wins over `DEACON_NO_PROMPT`.
 - `deacon trust list` — print each persisted canonical path and
   last-trusted timestamp. Does not run host hooks.
 - `deacon trust revoke <path>` — remove the canonicalized workspace from
   the store. A missing path or a corrupt store is a non-zero exit and does
   not rewrite a corrupt file into an allow-all.
 - `deacon trust check [path]` — report whether the current policy would
-  allow host hooks. No mutation.
-- `DEACON_NO_PROMPT=1` — env-only (no flag). Switches the default from
-  "allowlist-then-fail" to a hard `Deny` unless a trust flag is also set.
-  `doctor` reports whether the variable is set. Set this in CI so untrusted
-  workspaces fail loudly.
-- Default (no flag, no env) — consult the persisted allowlist; if the
-  current canonical workspace path is present, allow; otherwise refuse.
+  allow host hooks, and (in JSON) the active `mode`. No mutation.
+- `DEACON_NO_PROMPT=1` — env-only (no flag), the older spelling of `deny`.
+  It ignores the trust store: a persisted workspace is still refused unless
+  a trust flag is also set. `doctor` reports whether it and
+  `DEACON_WORKSPACE_TRUST` are set.
+- `allowlist` mode — consult the persisted allowlist; if the current
+  canonical workspace path is present, allow; otherwise refuse.
 
 An `initializeCommand` that comes from an owner-authored profile fragment
 inside the user-data folder (FR-020a) is not workspace content. That hook
@@ -130,7 +156,7 @@ Concurrent persist and revoke writers do not share a temp path. A corrupt
 store fails closed (deny); it is never treated as allow-all. `doctor`
 reports the store path and entry count and does not add trust.
 
-This trust check is **deacon-specific**: the upstream
+This trust check is **deacon-specific** and off unless enabled: the upstream
 [containers.dev spec](https://containers.dev) does not mandate it.
 
 ## Dynamic port forwarding (`up --auto-forward`)

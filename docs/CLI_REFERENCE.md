@@ -27,6 +27,7 @@ These flags apply to every command. clap `env=` precedence is flag, then the var
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## Top-level commands
@@ -231,15 +232,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -508,18 +516,28 @@ Options:
       --frozen-lockfile
           Require an up-to-date lockfile; fail if resolution would change it. Mutually exclusive with --no-lockfile
 
-      --trust-workspace
-          Trust the current workspace for this invocation only.
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
           
-          Conflicts with --trust-workspace-persist.
+          [env: DEACON_WORKSPACE_TRUST=]
 
       --dotfiles-repository <DOTFILES_REPOSITORY>
           Dotfiles repository URL
 
+      --trust-workspace
+          Trust the current workspace for this invocation only.
+          
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace-persist.
+
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles installation command
+
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -532,23 +550,20 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
-          Dotfiles installation command
-
       --dotfiles-target-path <DOTFILES_TARGET_PATH>
           Dotfiles target path inside container
-
-      --terminal-columns <TERMINAL_COLUMNS>
-          Terminal columns for output formatting (requires --terminal-rows)
 
       --omit-config-remote-env-from-metadata
           Omit config remoteEnv from image metadata
 
-      --terminal-rows <TERMINAL_ROWS>
-          Terminal rows for output formatting (requires --terminal-columns)
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
 
       --include-configuration
           Include configuration in JSON output
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
 
       --include-merged-configuration
           Include merged configuration in JSON output
@@ -620,6 +635,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-path` | `DEACON_DOCKER_PATH` |
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `build`
@@ -866,18 +882,28 @@ Options:
       --ignore-additional-features
           Ignore --additional-features; resolve only the Features declared in devcontainer.json
 
-      --trust-workspace
-          Trust the current workspace for this invocation only.
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
           
-          Conflicts with --trust-workspace-persist.
+          [env: DEACON_WORKSPACE_TRUST=]
 
       --no-lockfile
           Disable lockfile generation and verification. Mutually exclusive with --frozen-lockfile
 
+      --trust-workspace
+          Trust the current workspace for this invocation only.
+          
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace-persist.
+
+      --frozen-lockfile
+          Require an up-to-date lockfile; fail if resolution would change it. Mutually exclusive with --no-lockfile
+
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -890,14 +916,11 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --frozen-lockfile
-          Require an up-to-date lockfile; fail if resolution would change it. Mutually exclusive with --no-lockfile
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
-
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --terminal-rows <TERMINAL_ROWS>
           Terminal rows for output formatting (requires --terminal-columns)
@@ -924,6 +947,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `exec`
@@ -1135,15 +1159,22 @@ Options:
           [default: false]
           [possible values: true, false]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -1183,6 +1214,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-path` | `DEACON_DOCKER_PATH` |
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `read-configuration`
@@ -1383,15 +1415,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -1426,6 +1465,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `config`
@@ -1594,15 +1634,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -1643,6 +1690,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `config substitute`
@@ -1833,15 +1881,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -1882,6 +1937,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `templates`
@@ -2051,15 +2107,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -2100,6 +2163,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `templates apply`
@@ -2285,15 +2349,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -2334,6 +2405,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `templates pull`
@@ -2505,15 +2577,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -2554,6 +2633,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `upgrade`
@@ -2724,15 +2804,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -2771,6 +2858,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--runtime` | `DEACON_CONTAINER_RUNTIME` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `set-up`
@@ -2965,15 +3053,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -3013,6 +3108,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `run-user-commands`
@@ -3201,15 +3297,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -3250,6 +3353,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `down`
@@ -3444,15 +3548,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -3493,6 +3604,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `trust`
@@ -3665,15 +3777,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -3714,6 +3833,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `trust list`
@@ -3888,15 +4008,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -3937,6 +4064,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `trust revoke`
@@ -4117,15 +4245,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -4166,6 +4301,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `trust check`
@@ -4173,7 +4309,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 ```text
 Report whether host hooks would be allowed for a workspace. No mutation.
 
-Uses the same policy as `up`: explicit `--trust-workspace*` flags, `DEACON_NO_PROMPT`, then the allowlist. Exit 0 when trusted, non-zero when denied.
+Uses the same policy as `up`: explicit `--trust-workspace*` flags, then `--workspace-trust`/`DEACON_WORKSPACE_TRUST`, `DEACON_NO_PROMPT`, the `workspaceTrust` setting, and otherwise `off` (always allowed). Exit 0 when allowed, non-zero when denied. The JSON form names the `mode`.
 
 Usage: deacon trust check [OPTIONS] [PATH]
 
@@ -4346,15 +4482,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -4395,6 +4538,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `settings`
@@ -4402,7 +4546,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 ```text
 Read and write machine-owner settings (`{user_data_folder}/settings.json`).
 
-Never writes into the workspace. Valid keys: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`. Nested `profiles.*` editing is deferred; `list` still shows profiles.
+Never writes into the workspace. Valid keys: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred; `list` still shows profiles.
 
 Usage: deacon settings [OPTIONS] <COMMAND>
 
@@ -4568,15 +4712,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -4617,6 +4768,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `settings list`
@@ -4791,15 +4943,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -4840,6 +4999,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `settings get`
@@ -5018,15 +5178,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -5067,6 +5234,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `settings set`
@@ -5238,15 +5406,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -5287,6 +5462,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `settings reset`
@@ -5461,15 +5637,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -5510,6 +5693,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `clean`
@@ -5703,15 +5887,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -5752,6 +5943,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `doctor`
@@ -5924,15 +6116,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -5973,6 +6172,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## `outdated`
@@ -6150,15 +6350,22 @@ Options:
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
 
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
       --trust-workspace
           Trust the current workspace for this invocation only.
           
-          Gates the host-side `initializeCommand` (it runs on this machine, outside any container) behind explicit user opt-in. Without this flag (or --trust-workspace-persist) the workspace must have been previously persisted to the trust store; otherwise `initializeCommand` is refused with a clear error. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
 
       --trust-workspace-persist
-          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path will pass the gate automatically.
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
           
           The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
           
@@ -6198,6 +6405,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
 
 ## Environment variables with no matching flag
@@ -6206,7 +6414,7 @@ These are read by the process, not declared as clap `env=` on a flag, so they do
 
 | Variable | Role |
 |---|---|
-| `DEACON_NO_PROMPT` | When `1`, refuse interactive prompts (CI fail-closed on workspace trust) |
+| `DEACON_NO_PROMPT` | When `1`, workspace trust is in `deny` mode unless `--workspace-trust`/`DEACON_WORKSPACE_TRUST` says otherwise: host hooks never run and the trust store is ignored |
 | `DEACON_REGISTRY_TOKEN` | Bearer token for OCI registry pulls. Default for every registry. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) |
 | `DEACON_REGISTRY_USER` / `DEACON_REGISTRY_PASS` | Basic credentials for OCI registry pulls. Both required. Default for every registry; ignored when `DEACON_REGISTRY_TOKEN` is set |
 | `DEVCONTAINERS_OCI_AUTH`, `DOCKER_CONFIG`, `GITHUB_TOKEN` / `GITHUB_HOST` | Per-registry OCI credential sources shared with the reference CLI. See [REGISTRY_AUTH.md](REGISTRY_AUTH.md) for the full order |

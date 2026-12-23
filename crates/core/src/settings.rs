@@ -43,7 +43,13 @@ const SETTINGS_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const SETTINGS_LOCK_POLL: Duration = Duration::from_millis(20);
 
 /// Top-level keys `set` / `reset` / `get` accept. Nested `profiles.*` is deferred.
-pub const WRITABLE_KEYS: &[&str] = &["hostCa", "browser", "mergeConfig", "defaultProfile"];
+pub const WRITABLE_KEYS: &[&str] = &[
+    "hostCa",
+    "browser",
+    "mergeConfig",
+    "defaultProfile",
+    "workspaceTrust",
+];
 
 /// User-level machine settings, persisted at `{user_data_folder}/settings.json`.
 ///
@@ -91,6 +97,18 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub default_profile: Option<String>,
+
+    /// Workspace-trust gate for host-side hooks: `off`, `allowlist` or `deny`
+    /// (see [`crate::trust::WorkspaceTrustMode`]). Absent ⇒ no setting, and
+    /// with no flag or env either the gate is off, as in the reference CLI
+    /// (#892). Root-only: a profile cannot change it. Read it through
+    /// [`Self::workspace_trust_mode`], which rejects a hand-edited bad value.
+    #[serde(
+        rename = "workspaceTrust",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub workspace_trust: Option<String>,
 
     /// Unknown top-level keys, preserved verbatim for forward/backward
     /// compatibility (a newer file loads on an older deacon and vice versa).
@@ -401,6 +419,24 @@ impl Settings {
         Self::default().save(user_data_folder)
     }
 
+    /// The `workspaceTrust` setting, parsed. `Ok(None)` when unset; an error
+    /// when the file holds a value that is not a mode, so a typo cannot
+    /// silently leave the gate off.
+    pub fn workspace_trust_mode(
+        &self,
+    ) -> std::result::Result<Option<crate::trust::WorkspaceTrustMode>, SettingsWriteError> {
+        self.workspace_trust
+            .as_deref()
+            .map(|raw| {
+                raw.parse()
+                    .map_err(|reason| SettingsWriteError::InvalidValue {
+                        key: "workspaceTrust".to_string(),
+                        reason,
+                    })
+            })
+            .transpose()
+    }
+
     /// Read one writable key. Missing and unknown keys are errors.
     pub fn get_value(&self, key: &str) -> std::result::Result<Value, SettingsWriteError> {
         match key {
@@ -429,6 +465,13 @@ impl Settings {
                 }),
             "defaultProfile" => self
                 .default_profile
+                .clone()
+                .map(Value::String)
+                .ok_or_else(|| SettingsWriteError::MissingKey {
+                    key: key.to_string(),
+                }),
+            "workspaceTrust" => self
+                .workspace_trust
                 .clone()
                 .map(Value::String)
                 .ok_or_else(|| SettingsWriteError::MissingKey {
@@ -484,6 +527,16 @@ impl Settings {
                 }
                 self.default_profile = Some(name.to_string());
             }
+            "workspaceTrust" => {
+                let mode: crate::trust::WorkspaceTrustMode =
+                    value
+                        .parse()
+                        .map_err(|reason| SettingsWriteError::InvalidValue {
+                            key: key.to_string(),
+                            reason,
+                        })?;
+                self.workspace_trust = Some(mode.as_str().to_string());
+            }
             "profiles" => {
                 return Err(SettingsWriteError::NestedProfilesDeferred {
                     key: key.to_string(),
@@ -537,6 +590,14 @@ impl Settings {
                     });
                 }
                 self.default_profile = None;
+            }
+            "workspaceTrust" => {
+                if self.workspace_trust.is_none() {
+                    return Err(SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    });
+                }
+                self.workspace_trust = None;
             }
             "profiles" => {
                 return Err(SettingsWriteError::NestedProfilesDeferred {
@@ -1169,6 +1230,40 @@ mod tests {
         } else {
             PathBuf::from("/etc/deacon").join(leaf)
         }
+    }
+
+    #[test]
+    fn workspace_trust_set_get_reset() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.workspace_trust_mode().unwrap(), None);
+        settings.set_key("workspaceTrust", " Allowlist ").unwrap();
+        assert_eq!(
+            settings.get_value("workspaceTrust").unwrap(),
+            Value::String("allowlist".to_string())
+        );
+        assert_eq!(
+            settings.workspace_trust_mode().unwrap(),
+            Some(crate::trust::WorkspaceTrustMode::Allowlist)
+        );
+        assert!(matches!(
+            settings.set_key("workspaceTrust", "on"),
+            Err(SettingsWriteError::InvalidValue { .. })
+        ));
+        settings.reset_key("workspaceTrust").unwrap();
+        assert!(matches!(
+            settings.reset_key("workspaceTrust"),
+            Err(SettingsWriteError::MissingKey { .. })
+        ));
+    }
+
+    /// A hand-edited bad value fails rather than leaving the gate off.
+    #[test]
+    fn workspace_trust_rejects_a_bad_file_value() {
+        let settings: Settings = serde_json::from_str(r#"{"workspaceTrust": "strict"}"#).unwrap();
+        assert!(matches!(
+            settings.workspace_trust_mode(),
+            Err(SettingsWriteError::InvalidValue { .. })
+        ));
     }
 
     #[test]

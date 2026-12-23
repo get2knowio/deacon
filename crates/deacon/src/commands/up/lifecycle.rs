@@ -427,21 +427,11 @@ pub(crate) struct HostTrustArgs<'a> {
     pub trust_workspace: bool,
     /// `--trust-workspace-persist` flag (one-shot + writes to the trust store).
     pub trust_workspace_persist: bool,
+    /// `--workspace-trust` / `DEACON_WORKSPACE_TRUST`, when given.
+    pub workspace_trust: Option<deacon_core::trust::WorkspaceTrustMode>,
     /// Host-side user data folder (where the trust store lives). When
     /// `None`, the default `~/.deacon/` is used.
     pub user_data_folder: Option<&'a Path>,
-}
-
-/// Read `DEACON_NO_PROMPT` from the environment. `1`, `true`, `yes`
-/// (case-insensitive) are truthy; anything else (including unset) is falsey.
-///
-/// Env-only (no clap flag). [`deacon_core::trust::resolve_policy`] applies
-/// `--trust-workspace` / `--trust-workspace-persist` first, so those flags
-/// override this deny. An owner-authored profile `initializeCommand` (FR-020a)
-/// never reaches [`enforce_host_trust`], so `DEACON_NO_PROMPT` does not deny
-/// that bypass — the machine owner wrote the hook.
-fn deacon_no_prompt_env() -> bool {
-    deacon_core::trust::deacon_no_prompt_from_env()
 }
 
 /// Enforce the workspace-trust gate before a host-side lifecycle hook runs.
@@ -454,16 +444,26 @@ pub(crate) async fn enforce_host_trust(
     args: &HostTrustArgs<'_>,
 ) -> Result<()> {
     use deacon_core::trust::{
-        check_workspace_trust, decision_to_result, record_trusted_workspace, resolve_policy,
+        WorkspaceTrustPolicy, check_workspace_trust, decision_to_result, record_trusted_workspace,
+        resolve_host_policy,
     };
 
-    let policy = resolve_policy(
+    let policy = resolve_host_policy(
         args.trust_workspace,
         args.trust_workspace_persist,
-        deacon_no_prompt_env(),
+        args.workspace_trust,
         args.user_data_folder,
     )
     .context("Failed to resolve workspace trust policy")?;
+
+    if matches!(policy, WorkspaceTrustPolicy::Off) {
+        // The reference CLI says the same before it runs the hook; with the
+        // gate off this line is the only notice that host code is about to run.
+        deacon_core::io::write_stderr_line(
+            "Running the initializeCommand from devcontainer.json on this machine \
+             (workspace trust is off; see --workspace-trust).",
+        );
+    }
 
     let decision = check_workspace_trust(workspace_folder, policy)
         .await
@@ -542,12 +542,11 @@ pub(crate) async fn initialize_command_author_trusted(
 /// Execute initializeCommand on the host before container creation
 ///
 /// `initializeCommand` runs arbitrary shell on the **developer's host** before
-/// any container sandboxing. The trust check below is the only thing standing
-/// between `git clone <hostile-repo> && deacon up` and arbitrary code
-/// execution on the host. Callers MUST pass the resolved trust args
-/// (`--trust-workspace`, `--trust-workspace-persist`, `DEACON_NO_PROMPT`)
-/// through `trust_args`; see [`HostTrustArgs`] for the source-of-truth
-/// resolution rules.
+/// any container sandboxing. The workspace-trust check below is opt-in (#892):
+/// off by default, as in the reference CLI. Callers MUST pass the resolved
+/// trust args (`--trust-workspace`, `--trust-workspace-persist`,
+/// `--workspace-trust`) through `trust_args`, so a machine owner who enabled
+/// the gate gets it here; see [`deacon_core::trust::resolve_policy`].
 ///
 /// `author_trusted` (FR-020a) reflects whether the effective command originates
 /// from an owner-authored profile fragment in the user-data folder (see
@@ -960,10 +959,12 @@ mod trust_provenance_tests {
     // The gate itself runs a host shell command, so these are Unix-only.
     #[cfg(unix)]
     fn untrusted_trust_args(udf: &std::path::Path) -> HostTrustArgs<'_> {
-        // A fresh (empty) trust store ⇒ the workspace is not on the allowlist.
+        // The gate enabled in allowlist mode (it is off by default, #892) and
+        // a fresh (empty) trust store ⇒ the workspace is not on the allowlist.
         HostTrustArgs {
             trust_workspace: false,
             trust_workspace_persist: false,
+            workspace_trust: Some(deacon_core::trust::WorkspaceTrustMode::Allowlist),
             user_data_folder: Some(udf),
         }
     }

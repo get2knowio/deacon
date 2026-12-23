@@ -153,7 +153,7 @@ does not have. `deacon --help` marks each with `[deacon]`. The list lives in one
 
 Notable flags the reference does not have:
 
-- `--trust-workspace` / `--trust-workspace-persist`: opt in to the host-side `initializeCommand`, which deacon gates by default.
+- `--workspace-trust off|allowlist|deny` (`DEACON_WORKSPACE_TRUST`): an opt-in gate on the host-side `initializeCommand`, off by default; `--trust-workspace` / `--trust-workspace-persist` allow one workspace past it.
 - `--runtime docker|podman` (`DEACON_CONTAINER_RUNTIME`): select the runtime explicitly; Podman gets rootless handling.
 - `--profile` and `--merge-config`: overlay machine-owner profiles and configuration fragments on the workspace config.
 - `--control-manifest`: an opt-in Feature deny/advisory list. The reference always fetches a hard-coded one.
@@ -616,18 +616,20 @@ Podman is supported via `--runtime podman` (see [Runtime Selection](#runtime-sel
 
 ## Workspace Trust
 
-`deacon up` runs `initializeCommand` on the **host** — outside the container sandbox. Dotfiles installation runs **inside the container**, not as a host shell. To prevent arbitrary host-side execution when cloning hostile repos, deacon gates `initializeCommand` behind a workspace-trust check that fails closed by default.
+`deacon up` runs `initializeCommand` on the **host** — outside the container sandbox — as the reference CLI does, and says so on stderr. Dotfiles installation runs **inside the container**, not as a host shell. deacon can also gate `initializeCommand` behind a workspace-trust check. **The gate is off unless you turn it on**: `allowlist` runs the hook only for workspaces you have trusted, `deny` never runs it.
 
 ```bash
-# Untrusted workspaces error out:
-$ deacon up
-Error: workspace is not trusted: /path/to/workspace
-       Re-run with --trust-workspace (or --trust-workspace-persist to remember).
+# Turn the gate on for this machine (or per run: --workspace-trust / DEACON_WORKSPACE_TRUST):
+deacon settings set workspaceTrust allowlist
 
-# Opt in for this run only:
+# Now untrusted workspaces error out:
+$ deacon up
+Error: ... workspace trust is enabled on this machine and the workspace is not trusted.
+
+# Allow it for this run only:
 deacon --trust-workspace up
 
-# Opt in and remember (persisted to ~/.deacon/trusted_workspaces.json):
+# Allow it and remember (persisted to ~/.deacon/trusted_workspaces.json):
 deacon --trust-workspace-persist up
 
 # See what is persisted, check one workspace, and forget one:
@@ -635,8 +637,8 @@ deacon trust list
 deacon trust check /path/to/workspace
 deacon trust revoke /path/to/workspace
 
-# CI fail-closed mode — never auto-trust, error immediately on first untrusted run:
-DEACON_NO_PROMPT=1 deacon up
+# Never run host hooks (the store is ignored):
+DEACON_WORKSPACE_TRUST=deny deacon up    # DEACON_NO_PROMPT=1 means the same
 ```
 
 The check only fires when a host-side `initializeCommand` is configured. Trusting a workspace authorizes that host hook only; it is not a sandbox against privileged mounts, capabilities, or third-party Features. See [SECURITY.md](./SECURITY.md#workspace-trust-model-host-side-lifecycle-hooks) for the full threat model.

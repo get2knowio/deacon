@@ -74,9 +74,27 @@ remove_container() {
 
 cd "$SCRIPT_DIR"
 
-# Scenario 1: default deny — workspace not in store, no flag, no DEACON_NO_PROMPT.
-echo "== Scenario 1: default deny (untrusted workspace) ==" >&2
+# Scenario 0: the gate is off by default (#892) — initializeCommand runs, as
+# in the reference CLI, and up says so on stderr.
+echo "== Scenario 0: default (gate off) runs initializeCommand ==" >&2
 clear_marker
+unset DEACON_WORKSPACE_TRUST DEACON_NO_PROMPT
+run "$DEACON_BIN" up \
+	--workspace-folder "$SCRIPT_DIR" \
+	--user-data-folder "$USER_DATA_FOLDER" \
+	--remove-existing-container \
+	"$@" >/dev/null 2> "$TMP_ROOT/scenario0.stderr"
+assert_marker_present
+grep -q "workspace trust is off" "$TMP_ROOT/scenario0.stderr" \
+	|| { echo "FAIL: expected the gate-off notice on stderr" >&2; exit 1; }
+
+# Scenarios 1-4 enable the gate in allowlist mode, as a machine owner would.
+export DEACON_WORKSPACE_TRUST=allowlist
+
+# Scenario 1: allowlist deny — workspace not in store, no flag.
+echo "== Scenario 1: allowlist mode denies an untrusted workspace ==" >&2
+clear_marker
+remove_container
 set +e
 "$DEACON_BIN" up \
 	--workspace-folder "$SCRIPT_DIR" \
@@ -137,8 +155,10 @@ run "$DEACON_BIN" up \
 	"$@" >/dev/null
 assert_marker_present
 
-# Scenario 5: DEACON_NO_PROMPT=1 against a fresh user-data-folder fails closed.
-echo "== Scenario 5: DEACON_NO_PROMPT=1 (CI fail-closed) ==" >&2
+# Scenario 5: DEACON_NO_PROMPT=1 (deny mode) against a fresh user-data-folder
+# fails closed. DEACON_WORKSPACE_TRUST would outrank it, so clear it.
+echo "== Scenario 5: DEACON_NO_PROMPT=1 (deny mode) ==" >&2
+unset DEACON_WORKSPACE_TRUST
 clear_marker
 remove_container
 FRESH_UDF="$TMP_ROOT/user-data-ci"
