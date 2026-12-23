@@ -11,6 +11,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **The configuration's `remoteEnv` now wins over `--remote-env`** for a name both
+  set, in `exec` and in `up`'s lifecycle hooks
+  ([#902](https://github.com/get2knowio/deacon/issues/902)). This is the reference
+  CLI's order; deacon used to let the command line win. Names only one side sets are
+  unaffected.
 - **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
   in the reference CLI**
   ([#892](https://github.com/get2knowio/deacon/issues/892)). `up` used to refuse

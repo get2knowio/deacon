@@ -144,6 +144,7 @@ The same run also found defects that were not intentional. All of them are fixed
 - Feature build files are per-user too (#850). The staging tree moved from `$TMPDIR/deacon-features-<workspace hash>` to `$TMPDIR/deacon-features-<user>/<workspace hash>`, and its per-user parent gets the same `0700` and ownership checks as the state directory. The synthesized build contexts (`deacon-temp-build-*`, `deacon-compose-build-*`) are now created fresh with a random suffix and mode `0700`, and the temp-dir fallback for the Features cache is `$TMPDIR/deacon-features-cache-<user>`. Two accounts building the same workspace path no longer share a directory, and another user can no longer plant content in one. `read-configuration` reports the new `featuresConfiguration.dstFolder`. Old `$TMPDIR/deacon-features-*` directories are no longer used and are safe to delete.
 - A non-root user on a Debian base no longer loses the `sbin` directories from `PATH`: `up` patches `/etc/profile` once per container, as the reference does.
 - A Compose `up` result reports the user the container actually runs as and the full container id, and `up`'s error document names the container it created.
+- When the configuration's `remoteEnv` and `--remote-env` set the same name, `exec` and `up`'s hooks now use the configuration's value, as the reference does (#902). deacon used to let `--remote-env` win; a script that relied on that must remove the name from `remoteEnv` instead.
 
 ## Switching back
 
