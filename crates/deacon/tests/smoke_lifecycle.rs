@@ -22,6 +22,37 @@ fn is_docker_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Stop the workspace's dev container, so the next `up` STARTS it again.
+///
+/// `postStartCommand` is keyed on the container's `State.StartedAt` (#895, the
+/// reference CLI's in-container marker): an `up` that reattaches to a container
+/// that is still running does not re-run it — measured against the reference CLI
+/// 0.93.0, whose second `up` on a running container re-runs only
+/// `postAttachCommand`. A resume that is meant to exercise `postStartCommand`
+/// therefore has to resume a STOPPED container, as a real resume does.
+fn stop_workspace_container(workspace: &std::path::Path) {
+    let filter = format!(
+        "label=devcontainer.local_folder={}",
+        deacon_core::workspace::absolutize(workspace).display()
+    );
+    let listed = std::process::Command::new("docker")
+        .args(["ps", "-q", "--filter", &filter])
+        .output()
+        .expect("docker ps runs");
+    let ids = String::from_utf8_lossy(&listed.stdout).to_string();
+    let ids: Vec<&str> = ids
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    assert_eq!(ids.len(), 1, "expected one running container for {filter}");
+    let stopped = std::process::Command::new("docker")
+        .args(["stop", ids[0]])
+        .output()
+        .expect("docker stop runs");
+    assert!(stopped.status.success(), "docker stop {} failed", ids[0]);
+}
+
 /// Test lifecycle phase order with marker files
 #[test]
 fn test_lifecycle_hooks_stable_order() {
@@ -176,8 +207,40 @@ fn test_lifecycle_resume_sc002_only_runtime_hooks_rerun() {
 
     println!("First up completed: All lifecycle phases executed exactly once");
 
+    // An `up` that reattaches to the still-RUNNING container re-runs postAttach only:
+    // the container has not been started again, so its postStart marker is current
+    // (#895, measured against the reference CLI 0.93.0).
+    let reattach = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(&temp_dir)
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(temp_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        reattach.status.success(),
+        "Reattach up failed: {}",
+        String::from_utf8_lossy(&reattach.stderr)
+    );
+    for (phase, expected_count) in [
+        ("onCreate", 1),
+        ("updateContent", 1),
+        ("postCreate", 1),
+        ("postStart", 1),
+        ("postAttach", 2),
+    ] {
+        assert_eq!(
+            read_counter(phase),
+            Some(expected_count),
+            "After reattaching to a running container, {phase} should have counter = {expected_count}"
+        );
+    }
+
     // Second up - should only re-run postStart and postAttach (resume behavior)
-    // The existing container is reused, and markers from first run indicate phases completed
+    // The existing container is reused, and markers from first run indicate phases
+    // completed. It is STOPPED first, so the resume starts it again.
+    stop_workspace_container(temp_dir.path());
     let mut up_cmd2 = Command::cargo_bin("deacon").unwrap();
     let up_output2 = up_cmd2
         .current_dir(&temp_dir)
@@ -201,8 +264,8 @@ fn test_lifecycle_resume_sc002_only_runtime_hooks_rerun() {
         ("onCreate", 1),      // Should NOT have re-run
         ("updateContent", 1), // Should NOT have re-run
         ("postCreate", 1),    // Should NOT have re-run
-        ("postStart", 2),     // SHOULD have re-run (runtime hook)
-        ("postAttach", 2),    // SHOULD have re-run (runtime hook)
+        ("postStart", 2),     // SHOULD have re-run (the container was started again)
+        ("postAttach", 3),    // SHOULD have re-run (runtime hook; reattach + resume)
     ];
 
     for (phase, expected_count) in &expected_after_resume {
@@ -223,7 +286,7 @@ fn test_lifecycle_resume_sc002_only_runtime_hooks_rerun() {
     println!("  - updateContent: counter=1 (skipped on resume)");
     println!("  - postCreate: counter=1 (skipped on resume)");
     println!("  - postStart: counter=2 (re-ran on resume)");
-    println!("  - postAttach: counter=2 (re-ran on resume)");
+    println!("  - postAttach: counter=3 (re-ran on reattach and on resume)");
 }
 
 /// Test SC-002 with dotfiles: Resume skips dotfiles phase when marker exists
@@ -349,7 +412,8 @@ echo $count > /tmp/counter_dotfiles
         // Still proceed to verify the test framework works with other phases
     }
 
-    // Second up (resume) with same dotfiles
+    // Second up (resume) with same dotfiles, of the STOPPED container
+    stop_workspace_container(temp_dir.path());
     let mut up_cmd2 = Command::cargo_bin("deacon").unwrap();
     let up_output2 = up_cmd2
         .current_dir(&temp_dir)
@@ -476,7 +540,8 @@ fn test_lifecycle_resume_sc002_multiple_resumes() {
         String::from_utf8_lossy(&up_output1.stderr)
     );
 
-    // Second up (first resume)
+    // Second up (first resume), of the STOPPED container
+    stop_workspace_container(temp_dir.path());
     let mut up_cmd2 = Command::cargo_bin("deacon").unwrap();
     let up_output2 = up_cmd2
         .current_dir(&temp_dir)
@@ -492,7 +557,8 @@ fn test_lifecycle_resume_sc002_multiple_resumes() {
         String::from_utf8_lossy(&up_output2.stderr)
     );
 
-    // Third up (second resume)
+    // Third up (second resume), of the STOPPED container
+    stop_workspace_container(temp_dir.path());
     let mut up_cmd3 = Command::cargo_bin("deacon").unwrap();
     let up_output3 = up_cmd3
         .current_dir(&temp_dir)

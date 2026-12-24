@@ -305,6 +305,17 @@ pub struct ContainerInfo {
     /// the source does not carry it (`docker ps` output).
     #[serde(default)]
     pub user: Option<String>,
+    /// When the container was created (`Created`), verbatim as the runtime reports
+    /// it. Keys the in-container completion markers of the create-time lifecycle
+    /// hooks (see `container_markers`), so it is kept as the exact string rather
+    /// than parsed: the reference CLI compares the string. `None` when the source
+    /// does not carry it (`docker ps` output, test doubles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    /// When the container was last started (`State.StartedAt`), verbatim. Keys the
+    /// `postStartCommand` completion marker, so a restart re-arms that hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
 }
 
 /// Image information returned by Docker operations
@@ -1532,6 +1543,8 @@ impl CliRuntime {
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
                 user: None,             // Not available in list format (requires inspect)
+                created: None,
+                started_at: None,
             };
             result.push(container_info);
         }
@@ -1553,6 +1566,25 @@ impl CliRuntime {
             .and_then(|v| v.as_str())
             .filter(|user| !user.is_empty())
             .map(str::to_string)
+    }
+
+    /// `Created` and `State.StartedAt`, verbatim, from one `inspect` document.
+    ///
+    /// Kept as the runtime's own strings: they key the in-container completion
+    /// markers, which the reference CLI compares as strings, so a reparse/reformat
+    /// here would make deacon and the reference disagree about the same container.
+    fn parse_lifecycle_timestamps(
+        container: &serde_json::Value,
+    ) -> (Option<String>, Option<String>) {
+        let non_empty = |v: Option<&serde_json::Value>| {
+            v.and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        (
+            non_empty(container.get("Created")),
+            non_empty(container.get("State").and_then(|s| s.get("StartedAt"))),
+        )
     }
 
     /// Parse environment variables from KEY=VALUE format
@@ -1660,6 +1692,7 @@ impl CliRuntime {
             })
             .unwrap_or_default();
 
+        let (created, started_at) = Self::parse_lifecycle_timestamps(container);
         let container_info = ContainerInfo {
             id: container
                 .get("Id")
@@ -1695,6 +1728,8 @@ impl CliRuntime {
             labels,
             mounts,
             user: Self::parse_config_user(container),
+            created,
+            started_at,
         };
 
         Ok(Some(container_info))
@@ -1981,6 +2016,8 @@ impl Docker for CliRuntime {
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
                 user: None,             // Not available in list format (requires inspect)
+                created: None,
+                started_at: None,
             };
             containers.push(container_info);
         }
@@ -2100,6 +2137,7 @@ impl Docker for CliRuntime {
                 })
                 .unwrap_or_default();
 
+            let (created, started_at) = Self::parse_lifecycle_timestamps(container);
             let container_info = ContainerInfo {
                 id: container
                     .get("Id")
@@ -2135,6 +2173,8 @@ impl Docker for CliRuntime {
                 labels,
                 mounts,
                 user: Self::parse_config_user(container),
+                created,
+                started_at,
             };
 
             Ok(Some(container_info))
@@ -3364,6 +3404,10 @@ pub mod mock {
         pub labels: HashMap<String, String>,
         /// Environment variables on the container
         pub env: HashMap<String, String>,
+        /// `Created`, as `inspect` would report it (`None` = not reported).
+        pub created: Option<String>,
+        /// `State.StartedAt`, as `inspect` would report it (`None` = not reported).
+        pub started_at: Option<String>,
     }
 
     impl MockContainer {
@@ -3377,7 +3421,21 @@ pub mod mock {
                 state: "running".to_string(),
                 labels: HashMap::new(),
                 env: HashMap::new(),
+                created: None,
+                started_at: None,
             }
+        }
+
+        /// Report `Created` / `State.StartedAt` from `inspect`, which arms the
+        /// in-container lifecycle completion markers for this container.
+        pub fn with_lifecycle_timestamps(
+            mut self,
+            created: impl Into<String>,
+            started_at: impl Into<String>,
+        ) -> Self {
+            self.created = Some(created.into());
+            self.started_at = Some(started_at.into());
+            self
         }
 
         /// Set container labels
@@ -3525,6 +3583,8 @@ pub mod mock {
                 labels: container.labels.clone(),
                 mounts: vec![], // Not implemented for mock
                 user: None,
+                created: container.created.clone(),
+                started_at: container.started_at.clone(),
             }
         }
 
@@ -4474,6 +4534,8 @@ mod tests {
             labels: HashMap::new(),
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
 
         let serialized = serde_json::to_string(&container).unwrap();

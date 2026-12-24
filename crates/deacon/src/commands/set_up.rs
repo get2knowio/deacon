@@ -1016,6 +1016,8 @@ mod tests {
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         }
     }
 

@@ -200,7 +200,7 @@ slow-timeout = { period = "10m", terminate-after = 1 }
 # test creates and removes itself. Shares nothing with sibling cases but the daemon, and
 # publishes no ports → docker-shared, not exclusive.
 [[profile.default.overrides]]
-filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags)'
+filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags) | binary(=integration_run_user_commands_completion_markers)'
 test-group = 'docker-shared'
 slow-timeout = { period = "10m", terminate-after = 1 }
 
@@ -244,7 +244,7 @@ slow-timeout = "30s"
 # `parity_*` test binaries, not the crate's own unit tests, so the lib joins
 # `parity_harness_faults` / `parity_registry_check` as an explicit exception. Its
 # shell-dependent tests are already `#[cfg(unix)]`-gated, so the Windows lane is unaffected.
-default-filter = 'not (binary(#smoke_*) | (binary(#parity_*) & not (binary(=parity_harness_faults) | binary(=parity_harness) | binary(=parity_hermetic))) | binary(=build_consistency) | binary(=integration_build) | binary(=integration_build_output) | binary(=build_push_metadata) | binary(=integration_build_args) | binary(=integration_build_no_buildkit) | binary(=integration_vulnerability_scan) | binary(#integration_up_*) | binary(=integration_progress) | binary(#integration_env_probe_*) | test(/^env_probe::tests::/) | binary(=integration_exec_id_label) | binary(=integration_exec_selection) | binary(=testcontainers_helpers) | binary(=workspace_mounts) | binary(=up_prebuild) | binary(=run_user_commands_prebuild) | binary(=run_user_commands_marker_config_hash) | binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags) | binary(=run_user_commands_feature_lifecycle) | binary(=lifecycle_parallel_output) | binary(=up_reconnect_full_id) | binary(=up_keepalive_path) | binary(=up_dotfiles) | binary(=integration_feature_lifecycle) | binary(=integration_feature_security) | binary(=integration_feature_mounts) | binary(=integration_compose_features_build) | binary(=integration_compose_config_mounts) | binary(=integration_auto_forward) | binary(=integration_host_ca_runtime) | binary(=integration_host_ca_build) | binary(=docker_channels))'
+default-filter = 'not (binary(#smoke_*) | (binary(#parity_*) & not (binary(=parity_harness_faults) | binary(=parity_harness) | binary(=parity_hermetic))) | binary(=build_consistency) | binary(=integration_build) | binary(=integration_build_output) | binary(=build_push_metadata) | binary(=integration_build_args) | binary(=integration_build_no_buildkit) | binary(=integration_vulnerability_scan) | binary(#integration_up_*) | binary(=integration_progress) | binary(#integration_env_probe_*) | test(/^env_probe::tests::/) | binary(=integration_exec_id_label) | binary(=integration_exec_selection) | binary(=testcontainers_helpers) | binary(=workspace_mounts) | binary(=up_prebuild) | binary(=run_user_commands_prebuild) | binary(=run_user_commands_marker_config_hash) | binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags) | binary(=integration_run_user_commands_completion_markers) | binary(=run_user_commands_feature_lifecycle) | binary(=lifecycle_parallel_output) | binary(=up_reconnect_full_id) | binary(=up_keepalive_path) | binary(=up_dotfiles) | binary(=integration_feature_lifecycle) | binary(=integration_feature_security) | binary(=integration_feature_mounts) | binary(=integration_compose_features_build) | binary(=integration_compose_config_mounts) | binary(=integration_auto_forward) | binary(=integration_host_ca_runtime) | binary(=integration_host_ca_build) | binary(=docker_channels))'
 
 [[profile.dev-fast.overrides]]
 filter = 'binary(=smoke_exec) | binary(=smoke_exec_stdin) | binary(=smoke_up_idempotent) | binary(=smoke_down) | binary(=smoke_spinner) | binary(=smoke_lifecycle)'
@@ -340,7 +340,7 @@ slow-timeout = { period = "10m", terminate-after = 1 }
 # test creates and removes itself. Shares nothing with sibling cases but the daemon, and
 # publishes no ports → docker-shared, not exclusive.
 [[profile.dev-fast.overrides]]
-filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags)'
+filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags) | binary(=integration_run_user_commands_completion_markers)'
 test-group = 'docker-shared'
 slow-timeout = { period = "10m", terminate-after = 1 }
 
@@ -458,7 +458,7 @@ test-group = 'fs-heavy'
 # test creates and removes itself. Shares nothing with sibling cases but the daemon, and
 # publishes no ports → docker-shared, not exclusive.
 [[profile.docker.overrides]]
-filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags)'
+filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags) | binary(=integration_run_user_commands_completion_markers)'
 test-group = 'docker-shared'
 slow-timeout = { period = "10m", terminate-after = 1 }
 
@@ -654,7 +654,7 @@ test-group = 'fs-heavy'
 # test creates and removes itself. Shares nothing with sibling cases but the daemon, and
 # publishes no ports → docker-shared, not exclusive.
 [[profile.ci.overrides]]
-filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags)'
+filter = 'binary(=integration_container_id_foreign) | binary(=integration_run_user_commands_reference_flags) | binary(=integration_run_user_commands_completion_markers)'
 test-group = 'docker-shared'
 slow-timeout = { period = "10m", terminate-after = 1 }
 
