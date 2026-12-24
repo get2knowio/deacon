@@ -8,6 +8,8 @@
 //! NOTE: These tests assume Docker is available and running. They will fail
 //! if Docker is not present or cannot start containers.
 
+mod support;
+
 use assert_cmd::Command;
 use std::fs;
 use tempfile::TempDir;
@@ -35,10 +37,13 @@ fn stop_workspace_container(workspace: &std::path::Path) {
         "label=devcontainer.local_folder={}",
         deacon_core::workspace::absolutize(workspace).display()
     );
-    let listed = std::process::Command::new("docker")
+    // The runtime under test, not always `docker`: in the Podman lane deacon
+    // creates the container in podman's store, where `docker ps` cannot see it.
+    let runtime = support::runtime_bin();
+    let listed = std::process::Command::new(&runtime)
         .args(["ps", "-q", "--filter", &filter])
         .output()
-        .expect("docker ps runs");
+        .expect("the runtime's `ps` runs");
     let ids = String::from_utf8_lossy(&listed.stdout).to_string();
     let ids: Vec<&str> = ids
         .lines()
@@ -46,11 +51,11 @@ fn stop_workspace_container(workspace: &std::path::Path) {
         .filter(|l| !l.is_empty())
         .collect();
     assert_eq!(ids.len(), 1, "expected one running container for {filter}");
-    let stopped = std::process::Command::new("docker")
+    let stopped = std::process::Command::new(&runtime)
         .args(["stop", ids[0]])
         .output()
-        .expect("docker stop runs");
-    assert!(stopped.status.success(), "docker stop {} failed", ids[0]);
+        .expect("the runtime's `stop` runs");
+    assert!(stopped.status.success(), "{runtime} stop {} failed", ids[0]);
 }
 
 /// Test lifecycle phase order with marker files
