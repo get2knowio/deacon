@@ -7,8 +7,9 @@ mod common;
 
 use deacon_core::container_lifecycle::{
     ContainerLifecycleCommands, ContainerLifecycleConfig,
-    execute_container_lifecycle_with_progress_callback,
+    execute_container_lifecycle_with_progress_callback_and_docker,
 };
+use deacon_core::docker::mock::MockDocker;
 use deacon_core::progress::{ProgressEvent, ProgressTracker};
 use deacon_core::variable::SubstitutionContext;
 use std::collections::HashMap;
@@ -38,10 +39,12 @@ impl MockProgressCollector {
 
 #[tokio::test]
 async fn test_per_command_events_emitted() {
-    // This test simulates container lifecycle execution and verifies that
-    // per-command events are emitted. Since we can't actually run docker commands
-    // in the test environment, we'll verify the event emission logic by
-    // expecting the execution to fail but still emit begin events.
+    // Runs the lifecycle against a stand-in runtime so the result does not depend
+    // on whether the host has Docker. It used to rely on a real `docker exec`
+    // failing against a container that does not exist, which only reached a hook
+    // on hosts WITH Docker: since the lifecycle inspects the container before its
+    // first hook (#895's completion markers), a host without Docker fails before
+    // any command begins, and the test went red on macOS.
 
     let temp_dir = TempDir::new().unwrap();
     let workspace_path = temp_dir.path();
@@ -93,17 +96,16 @@ async fn test_per_command_events_emitted() {
             "echo 'PostCreate command'",
         ]));
 
-    // Execute lifecycle commands (this will fail due to no docker, but should emit events)
-    let _result = execute_container_lifecycle_with_progress_callback(
+    let docker = MockDocker::new();
+    execute_container_lifecycle_with_progress_callback_and_docker(
         &lifecycle_config,
         &commands,
         &substitution_context,
+        &docker,
         Some(progress_callback),
     )
-    .await;
-
-    // The execution will fail because there's no actual Docker container,
-    // but we should still see the command begin events being emitted
+    .await
+    .expect("the lifecycle runs against the stand-in runtime");
 
     // Verify that events were emitted
     let events = collector.lock().unwrap().get_events().to_vec();
@@ -125,11 +127,11 @@ async fn test_per_command_events_emitted() {
         println!("Event {}: {:?}", i, event);
     }
 
-    // We expect at least 1 command begin event (the first onCreate command)
-    // The execution might fail early due to Docker not being available
-    assert!(
-        !command_begin_events.is_empty(),
-        "Expected at least 1 command begin event, got {}",
+    // Every command of both phases begins, in declaration order.
+    assert_eq!(
+        command_begin_events.len(),
+        3,
+        "expected one begin event per command, got {}",
         command_begin_events.len()
     );
 

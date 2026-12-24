@@ -2304,6 +2304,8 @@ mod supersede_tests {
                 .collect(),
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         }
     }
 

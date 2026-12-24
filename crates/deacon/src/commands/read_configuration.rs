@@ -3380,6 +3380,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3432,6 +3434,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3491,6 +3495,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3607,6 +3613,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3688,6 +3696,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3760,6 +3770,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -3996,6 +4008,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4067,6 +4081,8 @@ API_KEY=another-secret
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =

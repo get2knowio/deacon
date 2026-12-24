@@ -3,6 +3,7 @@
 //! This module provides container-specific lifecycle command execution with full
 //! variable substitution including containerEnv & containerWorkspaceFolder.
 
+use crate::container_markers::ContainerMarkers;
 use crate::docker::{CliDocker, Docker, ExecConfig, ExecResult};
 use crate::errors::{ConfigError, DeaconError, Result};
 use crate::lifecycle::LifecyclePhase;
@@ -877,8 +878,44 @@ where
     // Derive workspace folder from substitution context for marker persistence
     let workspace_folder = std::path::PathBuf::from(&container_context.local_workspace_folder);
 
+    // #895: the reference CLI's IN-CONTAINER completion markers. Every create-time
+    // hook, dotfiles and `postStartCommand` is gated on a record kept inside the
+    // container, so a second `up` / `set-up` / `run-user-commands` against the same
+    // container re-runs only what the container has not done — and deacon and the
+    // reference agree about a container whichever of them created it. Resolved only
+    // when there is something to gate, so a run with no such hooks costs no inspect.
+    let dotfiles_queued = config
+        .dotfiles
+        .as_ref()
+        .is_some_and(DotfilesConfig::is_configured);
+    let anything_gated = commands.on_create.is_some()
+        || commands.update_content.is_some()
+        || (!updated_config.skip_post_create
+            && (commands.post_create.is_some() || dotfiles_queued))
+        || (!updated_config.skip_non_blocking_commands && commands.post_start.is_some());
+    let markers = if anything_gated {
+        let empty = HashMap::new();
+        ContainerMarkers::resolve(
+            docker,
+            &config.container_id,
+            config.user.as_deref(),
+            probed_env.as_ref().unwrap_or(&empty),
+        )
+        .await?
+    } else {
+        None
+    };
+
     // Execute onCreate phase
-    if let Some(ref on_create_commands) = commands.on_create {
+    if let Some(on_create_commands) = gate_on_marker(
+        commands.on_create.as_ref(),
+        markers.as_ref(),
+        docker,
+        LifecyclePhase::OnCreate,
+        false,
+    )
+    .await?
+    {
         let phase_result = execute_lifecycle_phase_impl(
             LifecyclePhase::OnCreate,
             &on_create_commands.commands,
@@ -915,7 +952,17 @@ where
     }
 
     // Execute updateContent phase if provided
-    if let Some(ref update_content_commands) = commands.update_content {
+    // `--prebuild` re-runs updateContentCommand regardless of its marker — the
+    // reference's one `force` (it passes `!!prebuild` for this hook alone).
+    if let Some(update_content_commands) = gate_on_marker(
+        commands.update_content.as_ref(),
+        markers.as_ref(),
+        docker,
+        LifecyclePhase::UpdateContent,
+        updated_config.is_prebuild,
+    )
+    .await?
+    {
         let phase_result = execute_lifecycle_phase_impl(
             LifecyclePhase::UpdateContent,
             &update_content_commands.commands,
@@ -953,7 +1000,15 @@ where
 
     // Execute postCreate phase (if not skipped)
     if !updated_config.skip_post_create {
-        if let Some(ref post_create_commands) = commands.post_create {
+        if let Some(post_create_commands) = gate_on_marker(
+            commands.post_create.as_ref(),
+            markers.as_ref(),
+            docker,
+            LifecyclePhase::PostCreate,
+            false,
+        )
+        .await?
+        {
             let phase_result = execute_lifecycle_phase_impl(
                 LifecyclePhase::PostCreate,
                 &post_create_commands.commands,
@@ -1009,10 +1064,14 @@ where
                 // exist. The failure is not swallowed silently: the git or
                 // script output is already on stderr, and the phase is recorded
                 // as failed, which suppresses its completion marker below.
+                // The reference's `.dotfilesMarker` makes the install once per
+                // container: the script itself exits 0 when the marker exists.
+                let dotfiles_marker = markers.as_ref().map(ContainerMarkers::dotfiles_marker_path);
                 let phase_result = match execute_dotfiles_in_container(
                     dotfiles_config,
                     &updated_config,
                     docker,
+                    dotfiles_marker.as_deref(),
                     progress_callback.as_ref(),
                 )
                 .await
@@ -1065,7 +1124,17 @@ where
 
     // Execute postStart phase (if not skipped by non-blocking commands flag)
     if !updated_config.skip_non_blocking_commands {
-        if let Some(ref post_start_commands) = commands.post_start {
+        // Keyed on `State.StartedAt`, so it runs again after a restart and not on
+        // a second invocation against a container that has not restarted.
+        if let Some(post_start_commands) = gate_on_marker(
+            commands.post_start.as_ref(),
+            markers.as_ref(),
+            docker,
+            LifecyclePhase::PostStart,
+            false,
+        )
+        .await?
+        {
             result.non_blocking_phases.push(NonBlockingPhaseSpec {
                 phase: LifecyclePhase::PostStart,
                 commands: post_start_commands.commands.clone(),
@@ -1103,6 +1172,29 @@ where
 
     debug!("Completed container lifecycle execution");
     Ok(result)
+}
+
+/// `commands`, unless the container's completion marker says the hook already ran
+/// (#895). With no markers resolved (a runtime that reports no `Created`), the hook
+/// is never gated. See [`crate::container_markers`].
+async fn gate_on_marker<'a, D: Docker>(
+    commands: Option<&'a LifecycleCommandList>,
+    markers: Option<&ContainerMarkers>,
+    docker: &D,
+    phase: LifecyclePhase,
+    force: bool,
+) -> Result<Option<&'a LifecycleCommandList>> {
+    let Some(commands) = commands else {
+        return Ok(None);
+    };
+    match markers {
+        None => Ok(Some(commands)),
+        Some(markers) => Ok(markers
+            .check_and_set(docker, phase, force)
+            .await?
+            .runs()
+            .then_some(commands)),
+    }
 }
 
 /// Execute a lifecycle phase on the host system (not in container)
@@ -2194,15 +2286,23 @@ fn build_dotfiles_script(
     repository: &str,
     target_path: &str,
     install_command: Option<&str>,
+    marker: Option<&str>,
 ) -> String {
     let target = shell_words::quote(target_path).into_owned();
     let repo = shell_words::quote(repository).into_owned();
+
+    // The reference's first line (#895): once the container's `.dotfilesMarker`
+    // exists, the install is skipped and the script exits 0. The marker is created
+    // BEFORE the clone, so a failed install is not retried either.
+    let guard = marker
+        .map(crate::container_markers::dotfiles_marker_guard)
+        .unwrap_or_default();
 
     // `[ -e <target> ] ||` is the reference's guard, and it is why an existing
     // dotfiles directory is left alone instead of being removed and re-cloned
     // (#649).
     let mut script = format!(
-        "command -v git >/dev/null 2>&1 || {{ echo 'git not found' >&2; exit 1; }}\n\
+        "{guard}command -v git >/dev/null 2>&1 || {{ echo 'git not found' >&2; exit 1; }}\n\
          [ -e {target} ] || git clone --depth 1 {repo} {target} || exit $?\n\
          cd {target} || exit $?\n"
     );
@@ -2296,6 +2396,7 @@ async fn execute_dotfiles_in_container<D, F>(
     dotfiles_config: &DotfilesConfig,
     lifecycle_config: &ContainerLifecycleConfig,
     docker: &D,
+    marker: Option<&str>,
     progress_callback: Option<&F>,
 ) -> Result<PhaseResult>
 where
@@ -2381,6 +2482,7 @@ where
         &repository,
         &target_path,
         dotfiles_config.install_command.as_deref(),
+        marker,
     );
     let command = vec!["sh".to_string(), "-c".to_string(), script];
 
@@ -3086,7 +3188,7 @@ mod tests {
     /// no return trip to lose it on.
     #[test]
     fn dotfiles_script_without_an_install_command_searches_then_links() {
-        let script = build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None);
+        let script = build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None, None);
 
         // The reference's eight names, in the reference's order.
         assert!(
@@ -3121,8 +3223,12 @@ mod tests {
     /// found`, exit 127.
     #[test]
     fn dotfiles_script_resolves_a_custom_install_command_as_a_path() {
-        let script =
-            build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", Some("install.sh"));
+        let script = build_dotfiles_script(
+            "/dotsrc.git",
+            "/home/vscode/dotfiles",
+            Some("install.sh"),
+            None,
+        );
 
         assert!(
             script.contains("installCommand=install.sh"),
@@ -3208,6 +3314,7 @@ mod tests {
             &dotfiles,
             &lifecycle_config,
             &docker,
+            None,
             None::<&fn(ProgressEvent) -> anyhow::Result<()>>,
         )
         .await
@@ -3220,6 +3327,120 @@ mod tests {
         assert_eq!(phase.phase, LifecyclePhase::Dotfiles);
     }
 
+    /// #895: the executor consults the in-container completion markers before each
+    /// marked hook. A marker that is already current (the check-and-set exits 1
+    /// silently) skips its hook; a stale one runs it; postAttach is never checked.
+    #[tokio::test]
+    async fn executor_skips_hooks_whose_container_marker_is_current() {
+        use crate::container_markers::check_and_set_script;
+        use crate::docker::mock::{MockContainer, MockDocker, MockExecResponse};
+
+        const CREATED: &str = "2026-12-23T23:10:39.226471926Z";
+        const STARTED: &str = "2026-12-23T23:10:40.5Z";
+        let docker = MockDocker::new();
+        docker.add_container(
+            MockContainer::new("c".into(), "c".into(), "alpine:3.19".into())
+                .with_lifecycle_timestamps(CREATED, STARTED),
+        );
+        // onCreate and postStart already completed in this container.
+        let completed = MockExecResponse {
+            exit_code: 1,
+            success: false,
+            ..Default::default()
+        };
+        docker.update_config(|c| {
+            for (file, value) in [
+                ("/root/.devcontainer/.onCreateCommandMarker", CREATED),
+                ("/root/.devcontainer/.postStartCommandMarker", STARTED),
+            ] {
+                c.exec_responses.insert(
+                    format!("sh -c {}", check_and_set_script(file, value)),
+                    completed.clone(),
+                );
+            }
+        });
+
+        // Host-side phase markers land here, not in the developer's real `~/.deacon`.
+        let user_data = tempfile::TempDir::new().unwrap();
+        let config = ContainerLifecycleConfig {
+            capture_output: false,
+            container_id: "c".to_string(),
+            user: None,
+            container_workspace_folder: "/workspace".to_string(),
+            substitution_workspace_folder: Some("/workspace".to_string()),
+            container_env: HashMap::new(),
+            skip_post_create: false,
+            skip_non_blocking_commands: false,
+            non_blocking_timeout: Duration::from_secs(30),
+            use_login_shell: false,
+            user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
+            cache_folder: None,
+            user_data_folder: Some(user_data.path().to_path_buf()),
+            force_pty: false,
+            dotfiles: None,
+            is_prebuild: false,
+            config_hash: None,
+        };
+        let commands = ContainerLifecycleCommands::new()
+            .with_on_create(make_shell_command_list(&["echo hook-onCreate"]))
+            .with_post_create(make_shell_command_list(&["echo hook-postCreate"]))
+            .with_post_start(make_shell_command_list(&["echo hook-postStart"]))
+            .with_post_attach(make_shell_command_list(&["echo hook-postAttach"]));
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let context = SubstitutionContext::new(temp_dir.path()).unwrap();
+
+        let result = execute_container_lifecycle_with_docker(&config, &commands, &context, &docker)
+            .await
+            .expect("lifecycle runs");
+
+        let ran: Vec<LifecyclePhase> = result
+            .phases
+            .iter()
+            .map(|p| p.phase)
+            .chain(result.non_blocking_phases.iter().map(|p| p.phase))
+            .collect();
+        assert_eq!(
+            ran,
+            vec![LifecyclePhase::PostCreate, LifecyclePhase::PostAttach],
+            "completed hooks are skipped; postAttach has no marker"
+        );
+        let checks: Vec<String> = docker
+            .get_exec_history()
+            .iter()
+            .filter(|call| {
+                call.command
+                    .get(2)
+                    .is_some_and(|c| c.contains("CommandMarker"))
+            })
+            .map(|call| call.command[2].clone())
+            .collect();
+        assert_eq!(
+            checks.len(),
+            3,
+            "onCreate, postCreate and postStart are checked: {checks:#?}"
+        );
+        assert!(checks[1].contains(".postCreateCommandMarker") && checks[1].contains(CREATED));
+        assert!(checks[2].contains(".postStartCommandMarker") && checks[2].contains(STARTED));
+    }
+
+    /// #895: with a container marker, the reference's `.dotfilesMarker` guard is the
+    /// FIRST line, so it runs before the clone and an installed container exits 0.
+    #[test]
+    fn dotfiles_script_starts_with_the_marker_guard_when_markers_are_armed() {
+        let marker = "/home/vscode/.devcontainer/.dotfilesMarker";
+        let script =
+            build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None, Some(marker));
+        assert!(
+            script.starts_with(&crate::container_markers::dotfiles_marker_guard(marker)),
+            "the marker guard must precede everything else: {script}"
+        );
+        assert!(
+            !build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None, None)
+                .contains(".dotfilesMarker"),
+            "no marker, no guard"
+        );
+    }
+
     /// A path with a space (or a quote) must stay one token.
     #[test]
     fn dotfiles_script_quotes_its_interpolations() {
@@ -3227,6 +3448,7 @@ mod tests {
             "/src/my repo.git",
             "/home/vscode/my dotfiles",
             Some("my install.sh"),
+            None,
         );
         assert!(
             script.contains("git clone --depth 1 '/src/my repo.git' '/home/vscode/my dotfiles'"),
