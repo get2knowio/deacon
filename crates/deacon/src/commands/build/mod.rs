@@ -125,7 +125,7 @@ impl Default for BuildArgs {
             platform: None,
             build_arg: Vec::new(),
             force: false,
-            output_format: OutputFormat::Text,
+            output_format: OutputFormat::Json,
             build_output_mode: deacon_core::build::BuildOutputMode::default(),
             cache_from: Vec::new(),
             cache_to: Vec::new(),

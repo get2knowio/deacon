@@ -1437,6 +1437,316 @@
         "tempdir": true
       },
       "notes": "#765, the `run-user-commands` sibling of `case-exec-container-id-label-substitution` (#751). In container-only mode no workspace is named, so `${localWorkspaceFolder}` / `${localWorkspaceFolderBasename}` stay LITERAL in `remoteEnv` AND in the hook command, and `${localEnv:*}` resolves against the host at run time; deacon used to substitute the directory it was run from into both. The hook writes its own command's template inside SINGLE quotes: in the original measurement the reference appeared to blank `${localWorkspaceFolder}` inside a hook while keeping it literal in `remoteEnv`, but that was `/bin/sh` expanding an unset shell variable — the reference's context (`Fo({platform, env})`, no `localWorkspaceFolder`) leaves the token literal everywhere, and quoting is what makes that observable. The hook APPENDS and the case reads the last line, because `op-up` runs the same `postAttachCommand` first with a real workspace. `PARITY_HOST_VALUE` differs between `op-up` and `op-run-user-commands` so the line pins that the value is read at run time. `${devcontainerId}` is deliberately NOT printed: on `--container-id` alone the reference hashes `devcontainer.local_folder=undefined` — one constant for every container — and deacon leaves the token literal (see the SPEC_STATUS row); a differential would report that documented difference rather than this behavior. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-run-user-commands-accepts-remote-env",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--remote-env",
+            "PROBE=value"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Failed to resolve workspace path"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): `run-user-commands` ACCEPTS `--remote-env PROBE=value`, a flag the reference CLI declares on this subcommand (0.92.0 and 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which is what keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again (perturbed: with the flag removed from the CLI the case fails on every channel). What the flag DOES needs a container and is pinned by the Docker-gated `integration_run_user_commands_reference_flags`; this case pins only that it is accepted."
+    },
+    {
+      "id": "case-run-user-commands-accepts-mount-workspace-git-root",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--mount-workspace-git-root",
+            "false"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Failed to resolve workspace path"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): `run-user-commands` ACCEPTS `--mount-workspace-git-root false`, a flag the reference CLI declares on this subcommand (0.92.0 and 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which is what keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again (perturbed: with the flag removed from the CLI the case fails on every channel). What the flag DOES needs a container and is pinned by the Docker-gated `integration_run_user_commands_reference_flags`; this case pins only that it is accepted."
+    },
+    {
+      "id": "case-run-user-commands-accepts-dotfiles-repository",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--dotfiles-repository",
+            "owner/dotfiles"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Failed to resolve workspace path"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): `run-user-commands` ACCEPTS `--dotfiles-repository owner/dotfiles`, a flag the reference CLI declares on this subcommand (0.92.0 and 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which is what keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again (perturbed: with the flag removed from the CLI the case fails on every channel). What the flag DOES needs a container and is pinned by the Docker-gated `integration_run_user_commands_reference_flags`; this case pins only that it is accepted."
+    },
+    {
+      "id": "case-run-user-commands-accepts-dotfiles-install-command",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--dotfiles-install-command",
+            "setup.sh"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Failed to resolve workspace path"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): `run-user-commands` ACCEPTS `--dotfiles-install-command setup.sh`, a flag the reference CLI declares on this subcommand (0.92.0 and 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which is what keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again (perturbed: with the flag removed from the CLI the case fails on every channel). What the flag DOES needs a container and is pinned by the Docker-gated `integration_run_user_commands_reference_flags`; this case pins only that it is accepted."
+    },
+    {
+      "id": "case-run-user-commands-accepts-dotfiles-target-path",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--dotfiles-target-path",
+            "~/dots"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Failed to resolve workspace path"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): `run-user-commands` ACCEPTS `--dotfiles-target-path ~/dots`, a flag the reference CLI declares on this subcommand (0.92.0 and 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which is what keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again (perturbed: with the flag removed from the CLI the case fails on every channel). What the flag DOES needs a container and is pinned by the Docker-gated `integration_run_user_commands_reference_flags`; this case pins only that it is accepted."
+    },
+    {
+      "id": "case-run-user-commands-remote-env-format-rejected",
+      "behaviors": [
+        "bhv-run-user-commands-remote-env-format-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--remote-env",
+            "NOEQ"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": ""
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Unmatched argument format: remote-env must match <name>=<value>"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): a `--remote-env` value that does not match the reference's `/.+=.*/` (no `=`, or an empty name) fails the invocation before anything runs. MEASURED at oracle 0.92.0: `devcontainer run-user-commands --remote-env NOEQ` and `--remote-env =v` both exit 1 with `Unmatched argument format: remote-env must match <name>=<value>` on stderr and NOTHING on stdout — the argument check runs before the handler, so no result document exists yet. deacon validates in the dispatcher for the same reason, ahead of the function that writes the document, and uses the reference's sentence. `chan-stdout` equals `\"\"` is the assertion that distinguishes this from an ordinary run failure (which prints an `outcome: error` document). The workspace exists and holds no configuration, so a run that got past validation would fail differently — on a missing configuration, with a document on stdout. Hermetic: nothing here reaches a daemon."
     }
   ]
 }

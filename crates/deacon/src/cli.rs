@@ -480,8 +480,10 @@ pub enum Commands {
         /// Force rebuild even if cache is valid
         #[arg(long)]
         force: bool,
-        /// Output format (text or json)
-        #[arg(long, value_enum, default_value = "text")]
+        /// Output format. `json` (the default) prints one result document,
+        /// `{"outcome":"success","imageName":[…]}`, as the reference CLI always
+        /// does; `text` prints a human-readable summary instead.
+        #[arg(long, value_enum, default_value = "json")]
         output_format: OutputFormat,
         /// Cache source images (external cache sources like registry://<ref>)
         #[arg(long)]
@@ -806,6 +808,28 @@ pub enum Commands {
         /// Identify container by labels (KEY=VALUE format, can be specified multiple times)
         #[arg(long, action = clap::ArgAction::Append)]
         id_label: Vec<String>,
+        /// Remote environment variable for the user commands (format: NAME=value,
+        /// repeatable). A `remoteEnv` entry in the configuration for the same name
+        /// takes precedence, as in the reference CLI.
+        #[arg(long = "remote-env", action = clap::ArgAction::Append)]
+        remote_env: Vec<String>,
+        /// Mount the workspace using its Git root. Decides the container workspace
+        /// folder (the hooks' working directory and `${containerWorkspaceFolder}`)
+        /// when it is not read off the container's own workspace mount.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        mount_workspace_git_root: bool,
+        /// Dotfiles git repository URL or `owner/repo` shorthand, installed after
+        /// postCreateCommand and before postStartCommand.
+        #[arg(long)]
+        dotfiles_repository: Option<String>,
+        /// Dotfiles install command (a file in the repository). When omitted, the
+        /// first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`,
+        /// `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs.
+        #[arg(long)]
+        dotfiles_install_command: Option<String>,
+        /// Path to clone the dotfiles repository to (default: `~/dotfiles`).
+        #[arg(long)]
+        dotfiles_target_path: Option<String>,
         #[command(flatten)]
         docker_arg_opts: DockerArgOpts,
     },
@@ -2281,7 +2305,7 @@ impl Cli {
                         // serialization so a secret containing quotes,
                         // backslashes, or newlines is not hidden by JSON
                         // escaping and then recovered by a parser.
-                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&redaction_config)?;
                         // Everything `up` does — the container, lifecycle, the
                         // `--auto-forward` forwarder — has already happened; a
                         // reader that closed stdout early is reported as an
@@ -2300,7 +2324,7 @@ impl Cli {
                             );
 
                         // Same value-tree redaction as the success path.
-                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&redaction_config)?;
                         // The `up` failure below is the error that matters; a
                         // closed stdout must not turn it into a panic (#825).
                         if let Err(write_err) = write_stdout_document(&json) {
@@ -2634,10 +2658,20 @@ impl Cli {
                 stop_for_personalization,
                 container_id,
                 id_label,
+                remote_env,
+                mount_workspace_git_root,
+                dotfiles_repository,
+                dotfiles_install_command,
+                dotfiles_target_path,
             }) => {
                 use crate::commands::run_user_commands::{
-                    RunUserCommandsArgs, execute_run_user_commands,
+                    RunUserCommandsArgs, execute_run_user_commands, parse_cli_remote_env,
                 };
+
+                // Validated before anything runs and before the result document
+                // exists, as the reference's argument check does: exit 1, the
+                // reason on stderr, nothing on stdout.
+                let remote_env = parse_cli_remote_env(&remote_env)?;
 
                 let args = RunUserCommandsArgs {
                     skip_post_create,
@@ -2647,6 +2681,11 @@ impl Cli {
                     stop_for_personalization,
                     container_id,
                     id_label,
+                    remote_env,
+                    mount_workspace_git_root,
+                    dotfiles_repository,
+                    dotfiles_install_command,
+                    dotfiles_target_path,
                     workspace_folder: self.workspace_folder,
                     config_path: self.config,
                     override_config_path: self.override_config,
@@ -2934,6 +2973,22 @@ mod tests {
         );
     }
 
+    /// #893: `build` prints its result document by default, as the reference
+    /// CLI always does; `text` is the opt-in.
+    #[test]
+    fn build_output_format_defaults_to_json() {
+        let cli = Cli::parse_from(["deacon", "build"]);
+        let Some(Commands::Build { output_format, .. }) = cli.command else {
+            panic!("expected the build subcommand");
+        };
+        assert!(matches!(output_format, OutputFormat::Json));
+        let cli = Cli::parse_from(["deacon", "build", "--output-format", "text"]);
+        let Some(Commands::Build { output_format, .. }) = cli.command else {
+            panic!("expected the build subcommand");
+        };
+        assert!(matches!(output_format, OutputFormat::Text));
+    }
+
     /// #894: the reference's deprecated lockfile flags fold into deacon's pair,
     /// and each is refused beside `--no-lockfile` with the reference's sentence.
     #[test]
@@ -3120,6 +3175,56 @@ mod tests {
         match cli.command {
             Some(Commands::Exec { remote_env, .. }) => remote_env,
             other => panic!("expected Exec, got {:?}", other.is_some()),
+        }
+    }
+
+    /// #894: `run-user-commands` accepts the reference's `--remote-env`,
+    /// `--mount-workspace-git-root` and `--dotfiles-*` flags.
+    #[test]
+    fn run_user_commands_accepts_the_reference_flags() {
+        let cli = Cli::parse_from([
+            "deacon",
+            "run-user-commands",
+            "--remote-env",
+            "A=1",
+            "--remote-env",
+            "B=",
+            "--mount-workspace-git-root",
+            "false",
+            "--dotfiles-repository",
+            "owner/dots",
+            "--dotfiles-install-command",
+            "setup.sh",
+            "--dotfiles-target-path",
+            "~/d",
+        ]);
+        match cli.command {
+            Some(Commands::RunUserCommands {
+                remote_env,
+                mount_workspace_git_root,
+                dotfiles_repository,
+                dotfiles_install_command,
+                dotfiles_target_path,
+                ..
+            }) => {
+                assert_eq!(remote_env, vec!["A=1".to_string(), "B=".to_string()]);
+                assert!(!mount_workspace_git_root);
+                assert_eq!(dotfiles_repository.as_deref(), Some("owner/dots"));
+                assert_eq!(dotfiles_install_command.as_deref(), Some("setup.sh"));
+                assert_eq!(dotfiles_target_path.as_deref(), Some("~/d"));
+            }
+            other => panic!("expected RunUserCommands, got {:?}", other.is_some()),
+        }
+
+        match Cli::parse_from(["deacon", "run-user-commands"]).command {
+            Some(Commands::RunUserCommands {
+                mount_workspace_git_root,
+                ..
+            }) => assert!(
+                mount_workspace_git_root,
+                "defaults to true, as in the reference"
+            ),
+            other => panic!("expected RunUserCommands, got {:?}", other.is_some()),
         }
     }
 
