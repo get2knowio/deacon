@@ -806,7 +806,7 @@ rediscover-and-investigate loop:
 
 ## Output Streams Contract
 
-**JSON modes** (`read-configuration` and `up`, always; `doctor --json`; `down`/`clean`/`outdated --output json`; `build --output-format json`):
+**JSON modes** (`read-configuration` and `up`, always; `build` unless `--output-format text`; `doctor --json`; `down`/`clean`/`outdated --output json`). `up`, `build` and `run-user-commands` write their result on ONE line, as the reference does (#893):
 - **stdout**: Single JSON document only (newline terminated)
 - **stderr**: All logs, diagnostics, progress via tracing
 

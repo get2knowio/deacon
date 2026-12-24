@@ -107,7 +107,7 @@ if [ "$invalid_rc" -eq 0 ]; then
 	echo "FAIL: up with an invalid container name exited 0" >&2
 	exit 1
 fi
-if ! printf '%s' "$invalid_out" | grep -q '"outcome": "error"'; then
+if [ "$(printf '%s' "$invalid_out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("outcome"))')" != "error" ]; then
 	echo "FAIL: expected an error outcome on stdout, got: $invalid_out" >&2
 	exit 1
 fi

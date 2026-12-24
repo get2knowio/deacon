@@ -529,18 +529,12 @@ Options:
           
           [env: DEACON_WORKSPACE_TRUST=]
 
-      --dotfiles-repository <DOTFILES_REPOSITORY>
-          Dotfiles repository URL
-
       --trust-workspace
           Trust the current workspace for this invocation only.
           
           Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
-
-      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
-          Dotfiles installation command
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
@@ -556,26 +550,35 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --dotfiles-target-path <DOTFILES_TARGET_PATH>
-          Dotfiles target path inside container
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles repository URL
+
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles installation command
 
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Dotfiles target path inside container
+
       --omit-config-remote-env-from-metadata
           Omit config remoteEnv from image metadata
 
-      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
-          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
 
       --include-configuration
           Include configuration in JSON output
 
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
+
       --include-merged-configuration
           Include merged configuration in JSON output
-
-      --terminal-columns <TERMINAL_COLUMNS>
-          Terminal columns for output formatting (requires --terminal-rows)
 
       --gpu-availability <GPU_MODE>
           GPU availability handling for container operations
@@ -588,9 +591,6 @@ Options:
           
           [default: detect]
           [alias: --gpu-mode]
-
-      --terminal-rows <TERMINAL_ROWS>
-          Terminal rows for output formatting (requires --terminal-columns)
 
       --update-remote-user-uid-default <UPDATE_REMOTE_USER_UID_DEFAULT>
           Update remote user UID default behavior (never, on, off)
@@ -703,13 +703,13 @@ Options:
           Convenience shortcut that lowers `--log-level` one step per `-q`.
 
       --output-format <OUTPUT_FORMAT>
-          Output format (text or json)
+          Output format. `json` (the default) prints one result document, `{"outcome":"success","imageName":[…]}`, as the reference CLI always does; `text` prints a human-readable summary instead
 
           Possible values:
           - text: Human-readable text format
           - json: JSON structured format
           
-          [default: text]
+          [default: json]
 
       --workspace-folder <PATH>
           Workspace folder path.
@@ -928,14 +928,14 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
-
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
       --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
           Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
@@ -3267,15 +3267,21 @@ Options:
           
           [env: DEACON_OVERRIDE_CONFIG=]
 
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
-
       --merge-config <PATH>
           Deep-overlay this configuration fragment onto the base config.
           
           Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
           
           [env: DEACON_MERGE_CONFIG=]
+
+      --remote-env <REMOTE_ENV>
+          Remote environment variable for the user commands (format: NAME=value, repeatable). A `remoteEnv` entry in the configuration for the same name takes precedence, as in the reference CLI
+
+      --mount-workspace-git-root <MOUNT_WORKSPACE_GIT_ROOT>
+          Mount the workspace using its Git root. Decides the container workspace folder (the hooks' working directory and `${containerWorkspaceFolder}`) when it is not read off the container's own workspace mount
+          
+          [default: true]
+          [possible values: true, false]
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -3286,15 +3292,24 @@ Options:
           
           [env: DEACON_PROFILE=]
 
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles git repository URL or `owner/repo` shorthand, installed after postCreateCommand and before postStartCommand
+
       --secrets-file <PATH>
           Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
           
           [env: DEACON_SECRETS_FILE=]
 
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles install command (a file in the repository). When omitted, the first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`, `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs
+
       --no-redact
           Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
           
           [env: DEACON_NO_REDACT=]
+
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Path to clone the dotfiles repository to (default: `~/dotfiles`)
 
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
@@ -3305,6 +3320,9 @@ Options:
           - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
           
           [default: auto]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
