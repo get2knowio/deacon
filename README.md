@@ -575,7 +575,7 @@ Deacon follows a strict stdout/stderr separation contract to ensure reliable mac
 
 ### Stream Usage Contract
 
-1. **JSON Output Modes** — `read-configuration` (always JSON), `doctor --json`, `down` / `clean` / `outdated --output json`, `build --output-format json`, and `up` (its result document is always JSON):
+1. **JSON Output Modes** — `read-configuration` (always JSON), `doctor --json`, `down` / `clean` / `outdated --output json`, `build` (JSON unless given `--output-format text`), and `up` (its result document is always JSON). `up` and `build` write their document on one line, as the reference CLI does:
    - **stdout**: Single JSON document (newline terminated), nothing else
    - **stderr**: All logs, diagnostics, and progress messages via `tracing`
    - **Guarantee**: Scripts parsing stdout will receive only valid JSON

@@ -480,8 +480,10 @@ pub enum Commands {
         /// Force rebuild even if cache is valid
         #[arg(long)]
         force: bool,
-        /// Output format (text or json)
-        #[arg(long, value_enum, default_value = "text")]
+        /// Output format. `json` (the default) prints one result document,
+        /// `{"outcome":"success","imageName":[…]}`, as the reference CLI always
+        /// does; `text` prints a human-readable summary instead.
+        #[arg(long, value_enum, default_value = "json")]
         output_format: OutputFormat,
         /// Cache source images (external cache sources like registry://<ref>)
         #[arg(long)]
@@ -2205,7 +2207,7 @@ impl Cli {
                         // serialization so a secret containing quotes,
                         // backslashes, or newlines is not hidden by JSON
                         // escaping and then recovered by a parser.
-                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&redaction_config)?;
                         // Everything `up` does — the container, lifecycle, the
                         // `--auto-forward` forwarder — has already happened; a
                         // reader that closed stdout early is reported as an
@@ -2224,7 +2226,7 @@ impl Cli {
                             );
 
                         // Same value-tree redaction as the success path.
-                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&redaction_config)?;
                         // The `up` failure below is the error that matters; a
                         // closed stdout must not turn it into a panic (#825).
                         if let Err(write_err) = write_stdout_document(&json) {
@@ -2869,6 +2871,22 @@ mod tests {
                 assert!(cli.terminal_rows.is_none());
             },
         );
+    }
+
+    /// #893: `build` prints its result document by default, as the reference
+    /// CLI always does; `text` is the opt-in.
+    #[test]
+    fn build_output_format_defaults_to_json() {
+        let cli = Cli::parse_from(["deacon", "build"]);
+        let Some(Commands::Build { output_format, .. }) = cli.command else {
+            panic!("expected the build subcommand");
+        };
+        assert!(matches!(output_format, OutputFormat::Json));
+        let cli = Cli::parse_from(["deacon", "build", "--output-format", "text"]);
+        let Some(Commands::Build { output_format, .. }) = cli.command else {
+            panic!("expected the build subcommand");
+        };
+        assert!(matches!(output_format, OutputFormat::Text));
     }
 
     /// #894: the reference's deprecated lockfile flags fold into deacon's pair,
