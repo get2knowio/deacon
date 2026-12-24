@@ -577,6 +577,8 @@ mod tests {
             labels: HashMap::new(),
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
         };
 
         // This should generate a warning for port 9999 which is not configured

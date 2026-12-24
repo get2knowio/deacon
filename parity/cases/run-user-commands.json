@@ -16,7 +16,10 @@
           "subcommand": "up",
           "argv": [
             "--workspace-folder",
-            "${WORKSPACE}"
+            "${WORKSPACE}",
+            "--skip-post-create",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/failing.json"
           ],
           "fixtures": [
             "fx-ruc-hook-failure"
@@ -48,6 +51,13 @@
           "assertion": {
             "nonZero": true
           }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "conformance: failing hook"
+          }
         }
       ],
       "cleanup": {
@@ -57,7 +67,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Pins the direction of the divergence characterized by `wvr-ruc-completed-hooks-not-rerun` for `postCreateCommand`, the hook whose differential (`case-run-user-commands-hook-failure`) was authored in 024 US3 believing the reference agreed. Direction-pinning twin (FR-043, the 023 T074 lesson). Its differential sibling proves only that the two CLIs disagree, and would stay green if BOTH started reporting success — at which point the record that was supposed to say which side is right would say nothing. This case asserts deacon's side outright: the run FAILS. That is the side the specification's account of lifecycle commands supports (a command that exits non-zero has not completed the container's setup) and the side that keeps `run-user-commands` usable as an explicit re-run, its `--skip-post-create` / `--skip-post-attach` / `--skip-non-blocking-commands` flags being the opt-out. The preceding `up` is asserted to SUCCEED, so a failure here can only come from the hook rather than from a container that never came up."
+      "notes": "A failing `postCreateCommand` fails `run-user-commands`: the exit is non-zero AND the hook's own stderr line (`conformance: failing hook`) is printed, so the failure is the hook's rather than a container that could not be found. Twin of the differential `case-run-user-commands-hook-failure`, which compares only exit codes. The preceding `up` is asserted to SUCCEED. It used to pin the DIRECTION of a divergence (deacon fails, the reference reports success); since #895 both CLIs agree, and what it still pins is the spec's account of lifecycle commands — a command that exits non-zero has not completed the container's setup. HISTORY, re-measured at oracle 0.93.0 for #895. This case used to run a PLAIN `up` and deliver the failing hook only on `run-user-commands`'s `--override-config`, and the two sides' exit codes differed under the now-retired `wvr-ruc-completed-hooks-not-rerun`. Neither side ever ran the hook. The reference exited 0: the hooks it runs come from the container's `devcontainer.metadata` label, which `up` wrote from the base document, so an override passed only to `run-user-commands` adds none, and it had nothing left to run anyway. deacon exited 1, but with `No running container found`: its `run-user-commands` looked the container up by the OVERRIDE's path rather than the identity document's, a defect fixed in the same change. The case now hands the failing document to the deferred `up` as well (`up --skip-post-create --override-config <it>`), which is what puts the hook into the container's record without running it. `run-user-commands` then runs it on both sides (measured: the reference prints `{\"outcome\":\"error\",…\"description\":\"postCreateCommand from devcontainer.json failed.\"}` and exits 1, and so does deacon)."
     },
     {
       "id": "case-errorpath-ruc-post-start-failure",
@@ -74,7 +84,10 @@
           "subcommand": "up",
           "argv": [
             "--workspace-folder",
-            "${WORKSPACE}"
+            "${WORKSPACE}",
+            "--skip-post-create",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/post-start-failing.json"
           ],
           "fixtures": [
             "fx-errorpath-ruc-late-hooks"
@@ -98,15 +111,6 @@
           "operation": "op-ruc"
         }
       ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-run-user-commands-hook-failure",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon re-runs the configured lifecycle commands on every invocation and propagates the hook's non-zero exit; the reference skips a hook the container has already completed and reports success without running it.",
-          "waiverId": "wvr-ruc-completed-hooks-not-rerun"
-        }
-      ],
       "cleanup": {
         "containers": true,
         "images": false,
@@ -114,7 +118,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Error-path tier, lifecycle stage, at `postStartCommand` — the LAST blocking hook, and the one whose failure is easiest to drop: it runs after the container is already usable, so an implementation that reports success once the container is up satisfies every earlier hook's case and not this one. Same shape and same characterized divergence as the `updateContentCommand` case (`wvr-ruc-completed-hooks-not-rerun`), kept separate because the two hooks fail at different points in the sequence. Direction pinned by `case-errorpath-ruc-post-start-failure-direction`."
+      "notes": "A failing `postStartCommand` fails `run-user-commands`, and the two CLIs agree: both exit non-zero, with no tolerance. The `up` defers every hook (`--skip-post-create`), so the container has completed none and the failing one is actually executed by the pass under test. A differential on the exit code alone stays green if both sides fail for an unrelated reason, so its spec-expectation twin `case-errorpath-ruc-post-start-failure-direction` also asserts that the hook's own stderr line (`conformance: failing postStart`) was printed. HISTORY, re-measured at oracle 0.93.0 for #895. This case used to run a PLAIN `up` and deliver the failing hook only on `run-user-commands`'s `--override-config`, and the two sides' exit codes differed under the now-retired `wvr-ruc-completed-hooks-not-rerun`. Neither side ever ran the hook. The reference exited 0: the hooks it runs come from the container's `devcontainer.metadata` label, which `up` wrote from the base document, so an override passed only to `run-user-commands` adds none, and it had nothing left to run anyway. deacon exited 1, but with `No running container found`: its `run-user-commands` looked the container up by the OVERRIDE's path rather than the identity document's, a defect fixed in the same change. The case now hands the failing document to the deferred `up` as well (`up --skip-post-create --override-config <it>`), which is what puts the hook into the container's record without running it. `run-user-commands` then runs it on both sides (measured: the reference prints `{\"outcome\":\"error\",…\"description\":\"postStartCommand from devcontainer.json failed.\"}` and exits 1, and so does deacon)."
     },
     {
       "id": "case-errorpath-ruc-post-start-failure-direction",
@@ -131,7 +135,10 @@
           "subcommand": "up",
           "argv": [
             "--workspace-folder",
-            "${WORKSPACE}"
+            "${WORKSPACE}",
+            "--skip-post-create",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/post-start-failing.json"
           ],
           "fixtures": [
             "fx-errorpath-ruc-late-hooks"
@@ -163,6 +170,13 @@
           "assertion": {
             "nonZero": true
           }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "conformance: failing postStart"
+          }
         }
       ],
       "cleanup": {
@@ -172,7 +186,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Pins the direction for `postStartCommand`, the twin of `case-errorpath-ruc-post-start-failure`. Direction-pinning twin (FR-043, the 023 T074 lesson). Its differential sibling proves only that the two CLIs disagree, and would stay green if BOTH started reporting success — at which point the record that was supposed to say which side is right would say nothing. This case asserts deacon's side outright: the run FAILS. That is the side the specification's account of lifecycle commands supports (a command that exits non-zero has not completed the container's setup) and the side that keeps `run-user-commands` usable as an explicit re-run, its `--skip-post-create` / `--skip-post-attach` / `--skip-non-blocking-commands` flags being the opt-out. The preceding `up` is asserted to SUCCEED, so a failure here can only come from the hook rather than from a container that never came up."
+      "notes": "A failing `postStartCommand` fails `run-user-commands`: the exit is non-zero AND the hook's own stderr line (`conformance: failing postStart`) is printed, so the failure is the hook's rather than a container that could not be found. Twin of the differential `case-errorpath-ruc-post-start-failure`, which compares only exit codes. The preceding `up` is asserted to SUCCEED. It used to pin the DIRECTION of a divergence (deacon fails, the reference reports success); since #895 both CLIs agree, and what it still pins is the spec's account of lifecycle commands — a command that exits non-zero has not completed the container's setup. HISTORY, re-measured at oracle 0.93.0 for #895. This case used to run a PLAIN `up` and deliver the failing hook only on `run-user-commands`'s `--override-config`, and the two sides' exit codes differed under the now-retired `wvr-ruc-completed-hooks-not-rerun`. Neither side ever ran the hook. The reference exited 0: the hooks it runs come from the container's `devcontainer.metadata` label, which `up` wrote from the base document, so an override passed only to `run-user-commands` adds none, and it had nothing left to run anyway. deacon exited 1, but with `No running container found`: its `run-user-commands` looked the container up by the OVERRIDE's path rather than the identity document's, a defect fixed in the same change. The case now hands the failing document to the deferred `up` as well (`up --skip-post-create --override-config <it>`), which is what puts the hook into the container's record without running it. `run-user-commands` then runs it on both sides (measured: the reference prints `{\"outcome\":\"error\",…\"description\":\"postStartCommand from devcontainer.json failed.\"}` and exits 1, and so does deacon)."
     },
     {
       "id": "case-errorpath-ruc-update-content-failure",
@@ -189,7 +203,10 @@
           "subcommand": "up",
           "argv": [
             "--workspace-folder",
-            "${WORKSPACE}"
+            "${WORKSPACE}",
+            "--skip-post-create",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/update-content-failing.json"
           ],
           "fixtures": [
             "fx-errorpath-ruc-late-hooks"
@@ -213,15 +230,6 @@
           "operation": "op-ruc"
         }
       ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-run-user-commands-hook-failure",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon re-runs the configured lifecycle commands on every invocation and propagates the hook's non-zero exit; the reference skips a hook the container has already completed and reports success without running it.",
-          "waiverId": "wvr-ruc-completed-hooks-not-rerun"
-        }
-      ],
       "cleanup": {
         "containers": true,
         "images": false,
@@ -229,7 +237,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Error-path tier, lifecycle stage, at `updateContentCommand` — the hook BEFORE `postCreateCommand`, so the case pins that a mid-sequence failure stops the sequence rather than being carried past. The preceding `up` succeeds on a configuration with no hooks at all, so both sides reach the lifecycle stage from a clean container and the failing hooks arrive as a command-line overlay. The two sides then disagree: deacon runs the overlay's hooks and exits non-zero; the reference skips every hook the container has already completed and exits 0 having executed nothing. Tolerated on `chan-exit-code.exitCode` under `wvr-ruc-completed-hooks-not-rerun`; the DIRECTION is pinned by the spec-expectation twin `case-errorpath-ruc-update-content-failure-direction`, because a differential alone stays green if both sides start reporting success."
+      "notes": "A failing `updateContentCommand` fails `run-user-commands`, and the two CLIs agree: both exit non-zero, with no tolerance. The `up` defers every hook (`--skip-post-create`), so the container has completed none and the failing one is actually executed by the pass under test. A differential on the exit code alone stays green if both sides fail for an unrelated reason, so its spec-expectation twin `case-errorpath-ruc-update-content-failure-direction` also asserts that the hook's own stderr line (`conformance: failing updateContent`) was printed. HISTORY, re-measured at oracle 0.93.0 for #895. This case used to run a PLAIN `up` and deliver the failing hook only on `run-user-commands`'s `--override-config`, and the two sides' exit codes differed under the now-retired `wvr-ruc-completed-hooks-not-rerun`. Neither side ever ran the hook. The reference exited 0: the hooks it runs come from the container's `devcontainer.metadata` label, which `up` wrote from the base document, so an override passed only to `run-user-commands` adds none, and it had nothing left to run anyway. deacon exited 1, but with `No running container found`: its `run-user-commands` looked the container up by the OVERRIDE's path rather than the identity document's, a defect fixed in the same change. The case now hands the failing document to the deferred `up` as well (`up --skip-post-create --override-config <it>`), which is what puts the hook into the container's record without running it. `run-user-commands` then runs it on both sides (measured: the reference prints `{\"outcome\":\"error\",…\"description\":\"updateContentCommand from devcontainer.json failed.\"}` and exits 1, and so does deacon)."
     },
     {
       "id": "case-errorpath-ruc-update-content-failure-direction",
@@ -246,7 +254,10 @@
           "subcommand": "up",
           "argv": [
             "--workspace-folder",
-            "${WORKSPACE}"
+            "${WORKSPACE}",
+            "--skip-post-create",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/update-content-failing.json"
           ],
           "fixtures": [
             "fx-errorpath-ruc-late-hooks"
@@ -278,6 +289,13 @@
           "assertion": {
             "nonZero": true
           }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "conformance: failing updateContent"
+          }
         }
       ],
       "cleanup": {
@@ -287,7 +305,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Pins the direction for `updateContentCommand`, the twin of `case-errorpath-ruc-update-content-failure`. Direction-pinning twin (FR-043, the 023 T074 lesson). Its differential sibling proves only that the two CLIs disagree, and would stay green if BOTH started reporting success — at which point the record that was supposed to say which side is right would say nothing. This case asserts deacon's side outright: the run FAILS. That is the side the specification's account of lifecycle commands supports (a command that exits non-zero has not completed the container's setup) and the side that keeps `run-user-commands` usable as an explicit re-run, its `--skip-post-create` / `--skip-post-attach` / `--skip-non-blocking-commands` flags being the opt-out. The preceding `up` is asserted to SUCCEED, so a failure here can only come from the hook rather than from a container that never came up."
+      "notes": "A failing `updateContentCommand` fails `run-user-commands`: the exit is non-zero AND the hook's own stderr line (`conformance: failing updateContent`) is printed, so the failure is the hook's rather than a container that could not be found. Twin of the differential `case-errorpath-ruc-update-content-failure`, which compares only exit codes. The preceding `up` is asserted to SUCCEED. It used to pin the DIRECTION of a divergence (deacon fails, the reference reports success); since #895 both CLIs agree, and what it still pins is the spec's account of lifecycle commands — a command that exits non-zero has not completed the container's setup. HISTORY, re-measured at oracle 0.93.0 for #895. This case used to run a PLAIN `up` and deliver the failing hook only on `run-user-commands`'s `--override-config`, and the two sides' exit codes differed under the now-retired `wvr-ruc-completed-hooks-not-rerun`. Neither side ever ran the hook. The reference exited 0: the hooks it runs come from the container's `devcontainer.metadata` label, which `up` wrote from the base document, so an override passed only to `run-user-commands` adds none, and it had nothing left to run anyway. deacon exited 1, but with `No running container found`: its `run-user-commands` looked the container up by the OVERRIDE's path rather than the identity document's, a defect fixed in the same change. The case now hands the failing document to the deferred `up` as well (`up --skip-post-create --override-config <it>`), which is what puts the hook into the container's record without running it. `run-user-commands` then runs it on both sides (measured: the reference prints `{\"outcome\":\"error\",…\"description\":\"updateContentCommand from devcontainer.json failed.\"}` and exits 1, and so does deacon)."
     },
     {
       "id": "case-run-user-commands-boundary-no-hooks",
@@ -497,7 +515,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-037, the Feature-contributed half: the installed Feature declares its own `postCreateCommand`, and it must run exactly ONCE in the `run-user-commands` pass. `grep -c` rather than a presence check is deliberate — a Feature hook that runs on every invocation instead of once is present either way, and presence is what a weaker assertion would confirm. CORRECTED after the 024 live run, which counted 2. The count was measuring the wrong thing: `up` runs `postCreate` and `run-user-commands` runs it again, so the file held two of EVERY hook — the configuration's own just as much as the Feature's, since both go through one merged list in aggregate_lifecycle_commands and neither is marker-gated on this path. Re-running on every invocation is deliberate and separately characterized (wvr-ruc-completed-hooks-not-rerun: the reference skips a completed hook, deacon re-runs, and deacon's direction is the one that keeps `run-user-commands` usable as an explicit re-run). Counting across BOTH invocations therefore asserted the negation of a behavior the registry had already accepted. `up --skip-post-create` isolates the pass under test so the count is what the behavior actually claims. The assertion is `matches ^1\\s*$` rather than `contains \"1\"` because `contains` would also pass on 11 or 21."
+      "notes": "FR-037, the Feature-contributed half: the installed Feature declares its own `postCreateCommand`, and it must run exactly ONCE in the `run-user-commands` pass. `grep -c` rather than a presence check is deliberate — a Feature hook that runs on every invocation instead of once is present either way, and presence is what a weaker assertion would confirm. CORRECTED after the 024 live run, which counted 2. The count was measuring the wrong thing: `up` runs `postCreate` and `run-user-commands` runs it again, so the file held two of EVERY hook — the configuration's own just as much as the Feature's, since both go through one merged list in aggregate_lifecycle_commands and neither is marker-gated on this path. At the time deacon re-ran every completed hook (the since-retired `wvr-ruc-completed-hooks-not-rerun`); since #895 it skips them as the reference does, so a plain `up` followed by `run-user-commands` would now count 1 — but only because the second pass runs NOTHING, which is not the claim either. `up --skip-post-create` isolates the pass under test so the count is what the behavior actually claims. The assertion is `matches ^1\\s*$` rather than `contains \"1\"` because `contains` would also pass on 11 or 21."
     },
     {
       "id": "case-run-user-commands-feature-hook-sequence",
@@ -578,7 +596,10 @@
           "subcommand": "up",
           "argv": [
             "--workspace-folder",
-            "${WORKSPACE}"
+            "${WORKSPACE}",
+            "--skip-post-create",
+            "--override-config",
+            "${WORKSPACE}/.devcontainer/failing.json"
           ],
           "fixtures": [
             "fx-ruc-hook-failure"
@@ -602,15 +623,6 @@
           "operation": "op-ruc"
         }
       ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-run-user-commands-hook-failure",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon re-runs the configured lifecycle commands on every invocation and propagates the hook's non-zero exit; the reference skips a hook the container has already completed and reports success without running it.",
-          "waiverId": "wvr-ruc-completed-hooks-not-rerun"
-        }
-      ],
       "cleanup": {
         "containers": true,
         "images": false,
@@ -618,7 +630,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-037 hook failure: `postCreateCommand` exits 23, and the run must fail rather than report success for a container whose setup did not complete. The failing configuration is supplied as an override so the preceding `up` can succeed — a hook failure during creation is a different case, and conflating them would leave neither pinned. The two sides DISAGREE here, which 024 US4 established by running both: the reference skips a lifecycle command the container has already completed and exits 0 without executing the hook, so the failure is invisible on its side. Tolerated under `wvr-ruc-completed-hooks-not-rerun` and pinned in direction by `case-errorpath-ruc-post-create-failure-direction`."
+      "notes": "A failing `postCreateCommand` fails `run-user-commands`, and the two CLIs agree: both exit non-zero, with no tolerance. The `up` defers every hook (`--skip-post-create`), so the container has completed none and the failing one is actually executed by the pass under test. A differential on the exit code alone stays green if both sides fail for an unrelated reason, so its spec-expectation twin `case-run-user-commands-hook-failure-direction` also asserts that the hook's own stderr line (`conformance: failing hook`) was printed. HISTORY, re-measured at oracle 0.93.0 for #895. This case used to run a PLAIN `up` and deliver the failing hook only on `run-user-commands`'s `--override-config`, and the two sides' exit codes differed under the now-retired `wvr-ruc-completed-hooks-not-rerun`. Neither side ever ran the hook. The reference exited 0: the hooks it runs come from the container's `devcontainer.metadata` label, which `up` wrote from the base document, so an override passed only to `run-user-commands` adds none, and it had nothing left to run anyway. deacon exited 1, but with `No running container found`: its `run-user-commands` looked the container up by the OVERRIDE's path rather than the identity document's, a defect fixed in the same change. The case now hands the failing document to the deferred `up` as well (`up --skip-post-create --override-config <it>`), which is what puts the hook into the container's record without running it. `run-user-commands` then runs it on both sides (measured: the reference prints `{\"outcome\":\"error\",…\"description\":\"postCreateCommand from devcontainer.json failed.\"}` and exits 1, and so does deacon)."
     },
     {
       "id": "case-run-user-commands-hook-order",
@@ -874,7 +886,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "`--skip-post-attach` is a `run-user-commands` flag as well as an `up` flag, and until this case NOTHING in the suite passed it to either — it appeared only in the prose of three `notes` fields, each reciting it as the opt-out that keeps `run-user-commands` usable as an explicit re-run. A flag argued from in three rationales and exercised by no scenario is exactly the shape this suite exists to close.\n\nThe shape mirrors upstream's own, which drives the flag through `run-user-commands` at the end of `'should not run postAttachCommand when --skip-post-attach is given'` after an `up --skip-post-create`. Deferring first is what makes the observation clean: `up --skip-post-create` leaves the marker file ABSENT (that is #476's case), so every line the file ends up holding was written by the `run-user-commands` pass under test and the count is not diluted by hooks `up` already ran.\n\nMEASURED at oracle 0.87.0 on `fx-up-skip-post-create-phases`: both CLIs exit 0 from both operations, both leave no file after the deferred `up`, and both leave exactly `onCreate\\nupdateContent\\npostCreate\\npostStart\\n` after the flagged `run-user-commands` — four lines, `postAttach` absent.\n\nThe assertion is carried in addition to the comparison (FR-043): a differential alone would stay green if both CLIs started skipping `postStart` as well, and this is a surface where over-reach is the plausible defect — `--skip-post-create`'s twin on `up` (#476) was wrong in precisely that direction, in the other CLI's favour. Deliberately NOT asserted here: what a PLAIN `run-user-commands` re-runs, which is the separately characterized `wvr-ruc-completed-hooks-not-rerun` and is untouched by this case's deferred-then-flagged path.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.exec.base.ts` at v0.87.0), [#480](https://github.com/get2knowio/deacon/issues/480) batch 6."
+      "notes": "`--skip-post-attach` is a `run-user-commands` flag as well as an `up` flag, and until this case NOTHING in the suite passed it to either — it appeared only in the prose of three `notes` fields, each reciting it as the opt-out that keeps `run-user-commands` usable as an explicit re-run. A flag argued from in three rationales and exercised by no scenario is exactly the shape this suite exists to close.\n\nThe shape mirrors upstream's own, which drives the flag through `run-user-commands` at the end of `'should not run postAttachCommand when --skip-post-attach is given'` after an `up --skip-post-create`. Deferring first is what makes the observation clean: `up --skip-post-create` leaves the marker file ABSENT (that is #476's case), so every line the file ends up holding was written by the `run-user-commands` pass under test and the count is not diluted by hooks `up` already ran.\n\nMEASURED at oracle 0.87.0 on `fx-up-skip-post-create-phases`: both CLIs exit 0 from both operations, both leave no file after the deferred `up`, and both leave exactly `onCreate\\nupdateContent\\npostCreate\\npostStart\\n` after the flagged `run-user-commands` — four lines, `postAttach` absent.\n\nThe assertion is carried in addition to the comparison (FR-043): a differential alone would stay green if both CLIs started skipping `postStart` as well, and this is a surface where over-reach is the plausible defect — `--skip-post-create`'s twin on `up` (#476) was wrong in precisely that direction, in the other CLI's favour. Deliberately NOT asserted here: what a PLAIN `run-user-commands` re-runs after a plain `up` — only `postAttachCommand`, on both sides since #895 — which `case-run-user-commands-skips-completed-hooks` pins and this case's deferred-then-flagged path does not reach.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.exec.base.ts` at v0.87.0), [#480](https://github.com/get2knowio/deacon/issues/480) batch 6."
     },
     {
       "id": "case-run-user-commands-upstream-result-document",
@@ -927,7 +939,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Fixes [#635](https://github.com/get2knowio/deacon/issues/635). `run-user-commands` writes a result document to stdout, and this case COMPARES it rather than pinning it — measured at oracle 0.87.0 after the fix, both CLIs print `{\"outcome\":\"success\",\"result\":\"done\"}` and the bytes are identical, so `chan-stdout` is declared alongside `chan-structured-output` and asserts the whole line including its compact spelling.\n\nBEFORE the fix deacon printed NOTHING at all on stdout — not an empty document, no output — which is why this case could not have been green for the wrong reason: `chan-structured-output` verdicts a divergence when stdout is not valid JSON (`structured_output_evidence` records `present: false`), so it was red on the parent commit on both declared channels at once.\n\n`up --skip-post-create` first, so the `run-user-commands` pass under test is the one that runs `postCreate` — the same isolation `case-run-user-commands-feature-contributed-hook` needs, and for the same reason: hooks that already ran are re-run by deacon and skipped by the reference (`wvr-ruc-completed-hooks-not-rerun`), so a case that let `up` run them would be comparing two different amounts of work.\n\nMined from the reference CLI's own e2e suite at v0.87.0 ([#480](https://github.com/get2knowio/deacon/issues/480), batch 9), `src/test/cli.test.ts` — 'should execute successfully', which does `JSON.parse(res.stdout).outcome`, an assertion that could not run against deacon at all."
+      "notes": "Fixes [#635](https://github.com/get2knowio/deacon/issues/635). `run-user-commands` writes a result document to stdout, and this case COMPARES it rather than pinning it — measured at oracle 0.87.0 after the fix, both CLIs print `{\"outcome\":\"success\",\"result\":\"done\"}` and the bytes are identical, so `chan-stdout` is declared alongside `chan-structured-output` and asserts the whole line including its compact spelling.\n\nBEFORE the fix deacon printed NOTHING at all on stdout — not an empty document, no output — which is why this case could not have been green for the wrong reason: `chan-structured-output` verdicts a divergence when stdout is not valid JSON (`structured_output_evidence` records `present: false`), so it was red on the parent commit on both declared channels at once.\n\n`up --skip-post-create` first, so the `run-user-commands` pass under test is the one that runs `postCreate` — the same isolation `case-run-user-commands-feature-contributed-hook` needs, and for the same reason: hooks that already ran are skipped by the in-container completion markers (on both sides since #895; before it deacon re-ran them, under the since-retired `wvr-ruc-completed-hooks-not-rerun`), so a case that let `up` run them would be observing a pass that executes only `postAttachCommand`.\n\nMined from the reference CLI's own e2e suite at v0.87.0 ([#480](https://github.com/get2knowio/deacon/issues/480), batch 9), `src/test/cli.test.ts` — 'should execute successfully', which does `JSON.parse(res.stdout).outcome`, an assertion that could not run against deacon at all."
     },
     {
       "id": "case-run-user-commands-result-prebuild",
@@ -1747,6 +1759,66 @@
         "tempdir": true
       },
       "notes": "[#894](https://github.com/get2knowio/deacon/issues/894): a `--remote-env` value that does not match the reference's `/.+=.*/` (no `=`, or an empty name) fails the invocation before anything runs. MEASURED at oracle 0.92.0: `devcontainer run-user-commands --remote-env NOEQ` and `--remote-env =v` both exit 1 with `Unmatched argument format: remote-env must match <name>=<value>` on stderr and NOTHING on stdout — the argument check runs before the handler, so no result document exists yet. deacon validates in the dispatcher for the same reason, ahead of the function that writes the document, and uses the reference's sentence. `chan-stdout` equals `\"\"` is the assertion that distinguishes this from an ordinary run failure (which prints an `outcome: error` document). The workspace exists and holds no configuration, so a run that got past validation would fail differently — on a missing configuration, with a document on stdout. Hermetic: nothing here reaches a daemon."
+    },
+    {
+      "id": "case-run-user-commands-skips-completed-hooks",
+      "behaviors": [
+        "bhv-run-user-commands-skips-completed-hooks"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-skip-post-create-phases"
+          ]
+        },
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc"
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "lifecycle-phases.txt": "onCreate\nupdateContent\npostCreate\npostStart\npostAttach\npostAttach\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "lifecycle-phases.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#895](https://github.com/get2knowio/deacon/issues/895). A plain `up` runs all five hooks; a following plain `run-user-commands` against the SAME container re-runs only `postAttachCommand`, because the container records each completed hook in the remote user's `~/.devcontainer/.<hook>Marker` — the container's `Created` for `onCreateCommand`, `updateContentCommand` and `postCreateCommand`, its `State.StartedAt` for `postStartCommand`, and nothing for `postAttachCommand`. MEASURED at oracle 0.93.0: the reference leaves six lines — the five, then `postAttach` — and so does deacon after the fix. Before it deacon re-ran every hook on every invocation (measured at 0.87.0 when `wvr-ruc-completed-hooks-not-rerun` was recorded) and would leave ten; disabling the marker check in `container_lifecycle::gate_on_marker` turns this case red. The append-only log is what carries it: both sides exit 0 either way, so the exit codes alone could not have failed at the parent commit, and the line count is the whole claim. It is asserted in ADDITION to the comparison (FR-043) because a differential alone would stay green if both CLIs started re-running everything, or skipping `postAttachCommand` too. The restart half (`postStartCommand` runs again once `StartedAt` changes) needs a `docker restart` between the operations, which the case vocabulary has no operation for; it is pinned by the Docker-gated `integration_run_user_commands_completion_markers`, together with interop against a container the reference itself created."
     }
   ]
 }

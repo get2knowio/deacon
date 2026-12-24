@@ -69,6 +69,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
   never runs host hooks, and `DEACON_NO_PROMPT=1` still means `deny`.
   `--trust-workspace` and `--trust-workspace-persist` work as before.
   `deacon trust check --output json` reports the active `mode`.
+- **`run-user-commands` skips lifecycle hooks the container already ran, as the
+  reference CLI does** ([#895](https://github.com/get2knowio/deacon/issues/895)).
+  It used to re-run `onCreateCommand`, `updateContentCommand` and
+  `postCreateCommand` (and the dotfiles install) on every invocation, so calling it
+  again on reconnect repeated non-idempotent setup such as database seeding or
+  `git clone`. deacon now keeps the reference's own markers inside the container,
+  in the remote user's `~/.devcontainer/`: the create-time hooks run once per
+  container, `postStartCommand` once per container start, dotfiles once per
+  container, and `postAttachCommand` every time. `up` and `set-up` keep the same
+  markers, so one container is handled the same whichever of `deacon` and
+  `devcontainer` created it or runs next. One visible change to `up`: reattaching
+  to a container that is still running no longer re-runs `postStartCommand`
+  (starting a stopped one still does). A hook that fails is not retried by the next
+  run; to run every hook again, recreate the container with
+  `up --remove-existing-container`.
 
 ### Fixed
 
@@ -77,6 +92,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
   and the published `ghcr.io/devcontainers/templates/*` use
   ([#899](https://github.com/get2knowio/deacon/issues/899)). deacon refused such a
   template with `invalid type: string "true", expected a boolean`.
+- **`run-user-commands --override-config` finds the dev container again.** It
+  looked the container up by the override's path instead of the workspace's own
+  configuration, so it always failed with `No running container found`. It now uses
+  the same identity as `up` and `exec`. Found while fixing
+  [#895](https://github.com/get2knowio/deacon/issues/895).
+- **A failing `postStartCommand` or `postAttachCommand` fails `run-user-commands`**,
+  as in the reference CLI: the run stops there and prints an `outcome: error`
+  document. It used to log the failure, run the next hook and exit 0. `up` is
+  unchanged.
 
 - **`down` with no configuration found honours `--all` and finds the container by
   label** ([#854](https://github.com/get2knowio/deacon/issues/854)). With the
