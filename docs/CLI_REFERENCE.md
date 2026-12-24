@@ -3195,15 +3195,21 @@ Options:
           
           [env: DEACON_OVERRIDE_CONFIG=]
 
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
-
       --merge-config <PATH>
           Deep-overlay this configuration fragment onto the base config.
           
           Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
           
           [env: DEACON_MERGE_CONFIG=]
+
+      --remote-env <REMOTE_ENV>
+          Remote environment variable for the user commands (format: NAME=value, repeatable). A `remoteEnv` entry in the configuration for the same name takes precedence, as in the reference CLI
+
+      --mount-workspace-git-root <MOUNT_WORKSPACE_GIT_ROOT>
+          Mount the workspace using its Git root. Decides the container workspace folder (the hooks' working directory and `${containerWorkspaceFolder}`) when it is not read off the container's own workspace mount
+          
+          [default: true]
+          [possible values: true, false]
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -3214,15 +3220,24 @@ Options:
           
           [env: DEACON_PROFILE=]
 
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles git repository URL or `owner/repo` shorthand, installed after postCreateCommand and before postStartCommand
+
       --secrets-file <PATH>
           Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
           
           [env: DEACON_SECRETS_FILE=]
 
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles install command (a file in the repository). When omitted, the first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`, `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs
+
       --no-redact
           Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
           
           [env: DEACON_NO_REDACT=]
+
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Path to clone the dotfiles repository to (default: `~/dotfiles`)
 
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
@@ -3233,6 +3248,9 @@ Options:
           - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
           
           [default: auto]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
