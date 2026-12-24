@@ -691,13 +691,13 @@ Options:
           Convenience shortcut that lowers `--log-level` one step per `-q`.
 
       --output-format <OUTPUT_FORMAT>
-          Output format (text or json)
+          Output format. `json` (the default) prints one result document, `{"outcome":"success","imageName":[…]}`, as the reference CLI always does; `text` prints a human-readable summary instead
 
           Possible values:
           - text: Human-readable text format
           - json: JSON structured format
           
-          [default: text]
+          [default: json]
 
       --workspace-folder <PATH>
           Workspace folder path.

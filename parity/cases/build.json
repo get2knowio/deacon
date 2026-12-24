@@ -439,7 +439,7 @@
           "channel": "chan-stdout",
           "operation": "op-build",
           "assertion": {
-            "matches": "Tags:[^\\n]*<IMAGE_TAG>"
+            "matches": "\"imageName\"\\s*:\\s*\\[[^\\]]*\"<IMAGE_TAG>\""
           }
         },
         {
@@ -462,7 +462,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Covers the high-risk triple `hrt-build-dockerfile-cli-overlay-single-feature`. A Dockerfile build, a Feature layered on top of it, and a user-supplied `--image-name` — the exact combination in which this project once shipped a tag pointing at the PRE-Feature base.\n\nREWRITTEN with the fix for [#595](https://github.com/get2knowio/deacon/issues/595), because the old assertion pinned the MECHANISM rather than the invariant. It matched `Image ID: deacon-devcontainer-features:…` — the name of the intermediate image deacon built to layer Features onto the base and then re-tagged. That intermediate no longer exists: base and Features are built in ONE BuildKit invocation, so `Image ID:` now reports the digest the build produced, exactly as it does for a Feature-less build. An assertion that a specific internal tag appears is satisfied only by the chained design and would have to be deleted to adopt any other, which is the wrong shape for a case about what the user gets.\n\nWhat it asserts now is the invariant itself, in two halves that fail independently: the user's tag is among the tags applied (`chan-stdout`), and the image that tag names carries the Feature's `devcontainer.metadata` entry (`chan-image`). A tag left pointing at the pre-Feature base carries no such entry, which is the regression this case exists to catch. MEASURED against the fix: `docker run <tag> cat /usr/local/share/conformance/install-order` prints `marker` and `cat /etc/conformance-base` prints `conformance-build-base`, so the tag names an image holding both the base's own layer and the Feature's — the `docker run` the declarative runner still does not model, done by hand once."
+      "notes": "Covers the high-risk triple `hrt-build-dockerfile-cli-overlay-single-feature`. A Dockerfile build, a Feature layered on top of it, and a user-supplied `--image-name` — the exact combination in which this project once shipped a tag pointing at the PRE-Feature base.\n\nREWRITTEN with the fix for [#595](https://github.com/get2knowio/deacon/issues/595), because the old assertion pinned the MECHANISM rather than the invariant. It matched `Image ID: deacon-devcontainer-features:…` — the name of the intermediate image deacon built to layer Features onto the base and then re-tagged. That intermediate no longer exists: base and Features are built in ONE BuildKit invocation, so `Image ID:` now reports the digest the build produced, exactly as it does for a Feature-less build. An assertion that a specific internal tag appears is satisfied only by the chained design and would have to be deleted to adopt any other, which is the wrong shape for a case about what the user gets.\n\nWhat it asserts now is the invariant itself, in two halves that fail independently: the user's tag is among the tags applied (`chan-stdout`), and the image that tag names carries the Feature's `devcontainer.metadata` entry (`chan-image`). A tag left pointing at the pre-Feature base carries no such entry, which is the regression this case exists to catch. MEASURED against the fix: `docker run <tag> cat /usr/local/share/conformance/install-order` prints `marker` and `cat /etc/conformance-base` prints `conformance-build-base`, so the tag names an image holding both the base's own layer and the Feature's — the `docker run` the declarative runner still does not model, done by hand once.\n\nRE-PINNED by [#893](https://github.com/get2knowio/deacon/issues/893): `build` now prints its result document by default, as the reference does, so the stdout assertion moved from the text rendering's `Tags:` line to the JSON document's `imageName` array, which must still name the requested tag. What the case is about, that `--image-name` names the Feature-extended image, is asserted on `chan-image` and did not change."
     },
     {
       "id": "case-build-dockerfile-feature-multi-order-label",
@@ -2010,6 +2010,49 @@
         "tempdir": true
       },
       "notes": "`build` on a workspace with no `devcontainer.json` fails with exit 1 and names the file it could not find. Nothing covered this for `build`: the existing no-config cases belong to `read-configuration` (two), `doctor` and `down`, and `build` reaches config resolution by its own path.\n\nMEASURED at oracle 0.87.0 on `fx-errors-missing-config`: both CLIs exit 1 and both name the absolute path of the document they looked for. The reference puts that on STDOUT as `{\"outcome\":\"error\",\"message\":\"Dev container config (…) not found.\"}`; deacon puts the diagnostic on stderr and prints nothing on stdout even under `--output-format json`. That difference is [#594](https://github.com/get2knowio/deacon/issues/594), tracked by its own row — this case deliberately asserts only the half that is correct today, so it is green from the day it lands and stays green after the JSON gap closes.\n\nHERMETIC: config resolution fails before any daemon contact, verified with `DOCKER_HOST` pointed at a nonexistent socket. The lane is a claim, not a convenience — a regression that contacted the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found' and 'should fail gracefully when no workspace-folder and no config in current directory'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5."
+    },
+    {
+      "id": "case-build-default-output-is-a-result-document",
+      "behaviors": [
+        "bhv-build-default-output-json"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build` with NO `--output-format` prints its result document on stdout, as the reference CLI always does: it has no such flag and writes `JSON.stringify(result)` plus a newline for every `build` ([#893](https://github.com/get2knowio/deacon/issues/893); read from the compiled `devContainersSpecCLI.js` at oracle 0.92.0). deacon used to print a text summary unless given `--output-format json`, which is why every other `build` case in this file passes that flag.\n\nThe argv is the point: it omits the flag. A missing configuration is used because it fails before any daemon contact, so the case runs hermetically and still reaches the result-document writer. `chan-structured-output` is the subject, `chan-exit-code` keeps the error honest.\n\nIt stays a `spec-expectation` rather than a `live-differential` only because the two error messages differ in wording (`case-build-upstream-missing-config-rejected` records both): the structured `outcome` is the claim, and that agrees."
     },
     {
       "id": "case-build-upstream-multi-image-name",

@@ -303,7 +303,7 @@ impl UpResult {
     /// Returns 0 for success, 1 for error.
     #[allow(dead_code)] // TODO: Alternative to inline JSON emission in cli.rs
     pub fn emit(&self) -> Result<i32> {
-        let json = serde_json::to_string_pretty(self)?;
+        let json = serde_json::to_string(self)?;
         crate::commands::shared::stdout_document::write_stdout_document(&json)?;
 
         match self {
@@ -312,20 +312,25 @@ impl UpResult {
         }
     }
 
-    /// Pretty-print this result after redacting every string in the JSON tree.
+    /// Serialize this result on ONE line after redacting every string in the
+    /// JSON tree.
+    ///
+    /// One line because the reference CLI writes its `up` result as
+    /// `JSON.stringify(result)` plus a newline (#893): a caller reading the last
+    /// line of stdout gets the whole document.
     ///
     /// Serializing first and then scanning the text misses a secret that
     /// contains `"`, `\`, or a newline: those bytes are escaped in the JSON
     /// document, and parsing the document recovers the original secret.
     /// [`deacon_core::redaction::redact_json_if_enabled`] runs on the value
-    /// tree, then the redacted tree is pretty-printed.
-    pub fn to_redacted_pretty_json(
+    /// tree, then the redacted tree is serialized.
+    pub fn to_redacted_json(
         &self,
         redaction: &deacon_core::redaction::RedactionConfig,
     ) -> Result<String> {
         let mut value = serde_json::to_value(self)?;
         deacon_core::redaction::redact_json_if_enabled(&mut value, redaction);
-        Ok(serde_json::to_string_pretty(&value)?)
+        Ok(serde_json::to_string(&value)?)
     }
 
     /// Check if this is a success result
@@ -613,7 +618,7 @@ mod redacted_json_tests {
             "fixture no longer shows the escaped-secret gap: {scanned_leaves:?}"
         );
 
-        let json = result.to_redacted_pretty_json(&config).unwrap();
+        let json = result.to_redacted_json(&config).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         let mut leaves = Vec::new();
         collect_strings(&parsed, &mut leaves);
@@ -663,6 +668,32 @@ mod redacted_json_tests {
             format!("command quoted the secret:\n{secret}"),
         );
         assert_emitted_json_hides_secret(&result, secret);
+    }
+
+    /// #893: the reference CLI writes `up`'s result as `JSON.stringify(result)`,
+    /// so a caller reading the last line of stdout gets the whole document. A
+    /// nested configuration and a value holding a newline must not split it.
+    #[test]
+    fn up_json_is_one_line() {
+        let result = UpResult::success(
+            "container-1".to_string(),
+            "dev".to_string(),
+            "/workspaces/demo".to_string(),
+        )
+        .with_configuration(serde_json::json!({
+            "image": "alpine:3.19",
+            "remoteEnv": { "NOTE": "first line\nsecond line" },
+            "forwardPorts": [3000, 8080]
+        }));
+        let json = result
+            .to_redacted_json(&RedactionConfig::default())
+            .unwrap();
+        assert!(!json.contains('\n'), "up result spans lines: {json}");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["configuration"]["remoteEnv"]["NOTE"],
+            "first line\nsecond line"
+        );
     }
 }
 
