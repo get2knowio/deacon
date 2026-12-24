@@ -5,6 +5,7 @@
 //! - Down command after up: should successfully tear down (Docker-gated)
 //! - Idempotent down behavior: subsequent down calls should not error
 //! - Plain down with the state cache gone finds the container by its labels (#849)
+//! - With no configuration found, `--all` and the label fallback still work (#854)
 //!
 //! NOTE: These tests assume Docker is available and running. They will fail
 //! if Docker is not present or cannot start containers.
@@ -731,6 +732,118 @@ fn plain_down_without_state_finds_the_container_by_label() {
     assert!(
         remaining.is_empty(),
         "down --remove without state left {remaining:?}: {stderr}"
+    );
+}
+
+/// #854: with NO configuration found, `down --all` still sweeps every container
+/// labelled for the workspace folder (it used to be ignored there, and only the
+/// state cache's entry went down), and a state-less plain `down` still finds the
+/// workspace's deacon container by its labels (#849's fallback, which that path
+/// skipped). Asserts what is left, not the exit code: the defect exited 0.
+#[test]
+fn down_without_a_configuration_honours_all_and_the_label_fallback() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping down_without_a_configuration_honours_all_and_the_label_fallback: Docker not available"
+        );
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path().canonicalize().unwrap();
+    let label = format!("devcontainer.local_folder={}", workspace.display());
+
+    /// Removes everything labelled for the workspace through the runtime itself, so a
+    /// failed run (or a reverted fix, whose `down --all` is the defect) leaks nothing.
+    struct RemoveLabelled(String);
+    impl Drop for RemoveLabelled {
+        fn drop(&mut self) {
+            for (id, _) in containers_labelled(&self.0) {
+                let _ = std::process::Command::new(runtime_bin())
+                    .args(["rm", "-f", &id])
+                    .output();
+            }
+        }
+    }
+    let _cleanup = RemoveLabelled(label.clone());
+
+    fs::create_dir(workspace.join(".devcontainer")).unwrap();
+    fs::write(
+        workspace.join(".devcontainer/devcontainer.json"),
+        r#"{ "name": "Down Without Config", "image": "alpine:3.19", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+    let up = support::deacon_command()
+        .args(["up", "--skip-post-create", "--skip-non-blocking-commands"])
+        .arg("--workspace-folder")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        up.status.success(),
+        "Up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let ours = containers_labelled(&label);
+    assert_eq!(ours.len(), 1, "expected one container: {ours:?}");
+
+    // A stale container carrying only the folder label, as in the --all sweep test.
+    let stale = std::process::Command::new(runtime_bin())
+        .args([
+            "run",
+            "-d",
+            "--label",
+            &label,
+            "alpine:3.19",
+            "sleep",
+            "300",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        stale.status.success(),
+        "stale container: {}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    let stale_id = String::from_utf8_lossy(&stale.stdout).trim().to_string();
+
+    // No configuration from here on, and no state entry.
+    fs::rename(workspace.join(".devcontainer"), workspace.join("hidden")).unwrap();
+    delete_state_cache(state_home());
+
+    // Plain `down --remove`: the deacon container, found by label, and nothing else —
+    // the stale one was not made by deacon, so the cache could never have named it.
+    let down = support::deacon_command()
+        .args(["down", "--remove", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(down.status.success(), "down --remove failed: {stderr}");
+    let left: Vec<String> = containers_labelled(&label)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        left,
+        vec![stale_id],
+        "plain down without a configuration must remove exactly the deacon container: {stderr}"
+    );
+
+    // `down --all --remove`: the sweep, configuration or not.
+    let down = support::deacon_command()
+        .args(["down", "--all", "--remove", "--workspace-folder"])
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&down.stderr);
+    assert!(
+        down.status.success(),
+        "down --all --remove failed: {stderr}"
+    );
+    let remaining = containers_labelled(&label);
+    assert!(
+        remaining.is_empty(),
+        "down --all without a configuration left {remaining:?}: {stderr}"
     );
 }
 
