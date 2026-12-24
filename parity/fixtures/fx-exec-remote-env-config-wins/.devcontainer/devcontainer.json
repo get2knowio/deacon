@@ -1,0 +1,8 @@
+{
+  "name": "ParityExecEnvConfigWins",
+  "image": "alpine:3.19",
+  "remoteEnv": {
+    "BOTH": "config",
+    "CONFIG_ONLY": "config"
+  }
+}

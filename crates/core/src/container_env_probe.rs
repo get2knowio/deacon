@@ -587,9 +587,15 @@ impl ContainerEnvironmentProber {
     ///
     /// Rules:
     /// - Start from `probed_env` (lowest precedence)
-    /// - Overlay `config_remote_env` (values are `Option<String>`; `None` means set empty string)
-    /// - Overlay `cli_env` (highest precedence, preserves CLI argument order)
+    /// - Overlay `cli_env` (`--remote-env`, in CLI argument order)
+    /// - Overlay `config_remote_env` (highest precedence; values are `Option<String>`,
+    ///   `None` means set empty string)
     /// - Preserve empty string values explicitly set
+    ///
+    /// The configuration beating the command line is the reference CLI's order, not
+    /// the intuitive one: `exec`, `up` and `run-user-commands` all merge
+    /// `{...shellEnv, ...cliRemoteEnv, ...config.remoteEnv}` (oracle 0.92.0).
+    /// deacon used to apply the CLI last.
     pub fn build_effective_env(
         &self,
         probed_env: &HashMap<String, String>,
@@ -598,6 +604,11 @@ impl ContainerEnvironmentProber {
         cli_env: &IndexMap<String, String>,
     ) -> HashMap<String, String> {
         let mut result = probed_env.clone();
+
+        // `--remote-env`, beneath the configuration's `remoteEnv` (see above).
+        for (k, v) in cli_env {
+            result.insert(k.clone(), v.clone());
+        }
 
         // Apply config.remoteEnv (Option<String> -> String, None -> empty string).
         //
@@ -647,11 +658,6 @@ impl ContainerEnvironmentProber {
                     }
                 }
             }
-        }
-
-        // Apply CLI env overrides (highest precedence)
-        for (k, v) in cli_env {
-            result.insert(k.clone(), v.clone());
         }
 
         result
@@ -1007,8 +1013,11 @@ mod tests {
         config_remote_env.insert("B".to_string(), None);
 
         let mut cli_env: IndexMap<String, String> = IndexMap::new();
-        // CLI sets B to 'from_cli' -> CLI should override config's explicit empty
+        // CLI sets B to 'from_cli' -> the config's explicit empty wins, as in the
+        // reference (`{...cliRemoteEnv, ...config.remoteEnv}`)
         cli_env.insert("B".to_string(), "from_cli".to_string());
+        // CLI sets A too -> the config's value wins
+        cli_env.insert("A".to_string(), "from_cli_a".to_string());
         // CLI sets C to value -> should be present
         cli_env.insert("C".to_string(), "from_cli_c".to_string());
 
@@ -1021,8 +1030,8 @@ mod tests {
 
         // A should come from config (overrides probed)
         assert_eq!(result.get("A"), Some(&"from_config".to_string()));
-        // B should come from CLI (overrides config explicit None)
-        assert_eq!(result.get("B"), Some(&"from_cli".to_string()));
+        // B should come from config's explicit None (the CLI does not override it)
+        assert_eq!(result.get("B"), Some(&String::new()));
         // C should be present from CLI
         assert_eq!(result.get("C"), Some(&"from_cli_c".to_string()));
         // KEEP should be preserved from probed since not overridden
