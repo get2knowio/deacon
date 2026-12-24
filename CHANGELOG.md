@@ -11,6 +11,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`--oci-auth-hardening` and `--allow-cross-origin-auth-host`**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)), the reference CLI's
+  global flags. With hardening on, a registry's credentials go only to its own
+  origin and the token service it names there, a token service on another host is
+  refused unless `--allow-cross-origin-auth-host <registry-host>=<auth-host>` (or a
+  built-in Docker Hub/GitLab mapping) trusts it, and token requests do not follow
+  redirects. Off by default, as in the reference; deacon used to reject both flags.
+
 - **`run-user-commands` accepts and implements the reference CLI's
   `--remote-env`, `--dotfiles-repository`, `--dotfiles-install-command`,
   `--dotfiles-target-path` and `--mount-workspace-git-root`**

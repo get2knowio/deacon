@@ -38,6 +38,7 @@
 
 mod auth;
 mod auth_diagnostics;
+mod auth_policy;
 mod client;
 mod credentials;
 mod fetcher;
@@ -49,6 +50,7 @@ pub use auth::{RegistryAuth, RegistryCredentials};
 pub use auth_diagnostics::{
     OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupBlockedReason, OciAuthLookupKind,
 };
+pub use auth_policy::{OciAuthPolicy, OciAuthPolicyError};
 pub use client::{HttpClient, MockHttpClient, ReqwestClient};
 pub use credentials::{CREDENTIAL_HELPER_TIMEOUT, CredentialEnv, CredentialResolver};
 pub use fetcher::{

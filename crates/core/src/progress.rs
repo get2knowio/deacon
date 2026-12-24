@@ -1200,6 +1200,213 @@ impl Drop for PhaseTracker {
     }
 }
 
+/// Resolves the cache directory deacon reads and writes, WITHOUT creating it.
+///
+/// Resolution order (first match wins):
+/// - Environment override `DEACON_CACHE_DIR` (used as given)
+/// - `~/.deacon/cache`
+///
+/// `--user-data-folder` does not move the cache: it is always resolved from
+/// the default user-data root. [`get_cache_dir`] is this plus `create_dir_all`;
+/// `deacon clean --cache` uses this one so that inspecting the cache never
+/// creates it.
+///
+/// # Errors
+///
+/// Returns an `Err` if the home directory cannot be determined.
+pub fn cache_dir_path() -> Result<PathBuf> {
+    Ok(resolve_cache_dir()?.0)
+}
+
+/// The cache path and whether it came from `DEACON_CACHE_DIR`.
+fn resolve_cache_dir() -> Result<(PathBuf, bool)> {
+    // Environment override to support hermetic/test-friendly operation
+    if let Ok(dir) = std::env::var("DEACON_CACHE_DIR") {
+        return Ok((PathBuf::from(dir), true));
+    }
+
+    // Default to the host user-data folder so we never write into the user's
+    // project tree. `user_data_root(None)` resolves to `~/.deacon`; map its
+    // domain error into an `io::Error` to fit this module's `ProgressError`.
+    let cache_dir = crate::trust::user_data_root(None)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?
+        .join("cache");
+    Ok((cache_dir, false))
+}
+
+/// Returns the default cache directory for Deacon, creating it if necessary.
+///
+/// Resolution is [`cache_dir_path`]: `DEACON_CACHE_DIR`, else `~/.deacon/cache`.
+///
+/// The cache holds content-addressed OCI blobs, features, and manifests, which
+/// are workspace-agnostic and shareable across projects. It therefore lives in
+/// the host user-data folder alongside deacon's other machine-level state (the
+/// trust store, port-forward registry, …) rather than inside the project — so a
+/// `deacon up`/`build` never leaves a stray `.deacon/` directory in the user's
+/// repository (issue #280). The directory is created with `create_dir_all` if it
+/// does not already exist.
+///
+/// # Errors
+///
+/// Returns an `Err` if the directory cannot be created or if filesystem operations fail.
+///
+/// # Examples
+///
+/// ```
+/// let dir = deacon_core::progress::get_cache_dir().expect("failed to get cache dir");
+/// assert!(!dir.as_os_str().is_empty());
+/// ```
+pub fn get_cache_dir() -> Result<PathBuf> {
+    let (cache_dir, from_env) = resolve_cache_dir()?;
+    if !cache_dir.exists() {
+        std::fs::create_dir_all(&cache_dir)?;
+    }
+    if from_env {
+        return Ok(cache_dir);
+    }
+
+    // Warn about caches left by earlier versions so users can reclaim the space.
+    // 1) A project-local `.deacon/cache` written by prior deacon releases (the
+    //    stray-artifact regression from #280) — relative to the current CWD.
+    let legacy_project_cache = PathBuf::from(".deacon").join("cache");
+    if legacy_project_cache.exists() && legacy_project_cache != cache_dir {
+        warn!(
+            "Found a legacy project-local cache at {}. Deacon now caches under {}. \
+             Consider removing the old directory (and adding `.deacon/` to .gitignore).",
+            legacy_project_cache.display(),
+            cache_dir.display()
+        );
+    }
+    // 2) The original system cache directory from even earlier versions.
+    if let Some(proj_dirs) = ProjectDirs::from("com", "deacon", "deacon") {
+        let old_cache_dir = proj_dirs.cache_dir();
+        if old_cache_dir.exists() {
+            warn!(
+                "Found an existing cache at {}. Deacon now caches under {}. \
+                 Consider removing the old cache directory.",
+                old_cache_dir.display(),
+                cache_dir.display()
+            );
+        }
+    }
+
+    Ok(cache_dir)
+}
+
+/// Progress format for CLI configuration
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProgressFormat {
+    None,
+    Json,
+    Auto,
+}
+
+/// Create a ProgressTracker configured from CLI options.
+///
+/// The chosen `ProgressFormat` and optional `progress_file` determine which
+/// `ProgressEmitter` (if any) is attached:
+/// - `ProgressFormat::None` -> no emitter (silent).
+/// - `ProgressFormat::Json` -> writes JSON lines to `progress_file` if provided,
+///   otherwise to stderr (stdout stays reserved for command result JSON).
+/// - `ProgressFormat::Auto` -> writes JSON lines to `progress_file` if provided;
+///   otherwise remains silent (TTY-based progress UI may be added later).
+///
+/// The function also acquires or creates the default cache directory via
+/// `get_cache_dir()` and uses it when constructing the tracker. If `progress_file`
+/// points to a path that cannot be created or opened, or if any I/O/serialization
+/// error occurs while building the emitter or audit log, an error is returned.
+///
+/// The `_workspace_folder` parameter is currently unused and reserved for future use.
+///
+/// # Examples
+///
+/// ```
+/// # use std::path::Path;
+/// # use deacon_core::progress::{create_progress_tracker, ProgressFormat};
+/// # use deacon_core::redaction::{RedactionConfig, SecretRegistry};
+/// let config = RedactionConfig::default();
+/// let registry = SecretRegistry::new();
+/// let tracker = create_progress_tracker(&ProgressFormat::Json, Some(Path::new("progress.jsonl")), None, &config, &registry).unwrap();
+/// assert!(tracker.is_some());
+/// ```
+pub fn create_progress_tracker(
+    format: &ProgressFormat,
+    progress_file: Option<&Path>,
+    _workspace_folder: Option<&Path>,
+    redaction_config: &RedactionConfig,
+    registry: &SecretRegistry,
+) -> Result<Option<ProgressTracker>> {
+    let cache_dir = get_cache_dir()?;
+
+    let emitter: Option<Box<dyn ProgressEmitter>> = match format {
+        ProgressFormat::None => None,
+        ProgressFormat::Json => {
+            if let Some(file_path) = progress_file {
+                Some(Box::new(RedactingJsonFileEmitter::new(
+                    file_path,
+                    redaction_config.clone(),
+                    registry,
+                )?))
+            } else {
+                // stderr — never stdout. Commands that advertise a JSON result
+                // document on stdout must keep that stream a single parseable
+                // document (FR-002 / automation contract).
+                Some(Box::new(RedactingStderrEmitter::new(
+                    redaction_config.clone(),
+                    registry,
+                )))
+            }
+        }
+        ProgressFormat::Auto => {
+            // In auto mode, if progress_file is specified, write JSON to file
+            // If terminal is TTY, could also display spinner/text (future enhancement)
+            if let Some(file_path) = progress_file {
+                Some(Box::new(RedactingJsonFileEmitter::new(
+                    file_path,
+                    redaction_config.clone(),
+                    registry,
+                )?))
+            } else {
+                // For now, silent in auto mode without file
+                // TODO: Add TTY spinner/text output
+                None
+            }
+        }
+    };
+
+    let tracker = ProgressTracker::new(emitter, Some(&cache_dir), redaction_config.clone())?;
+    Ok(Some(tracker))
+}
+
+/// Create a ProgressTracker without redaction (for backward compatibility).
+///
+/// This is a convenience wrapper around the main `create_progress_tracker` function
+/// that uses a disabled redaction config.
+///
+/// # Examples
+///
+/// ```
+/// # use std::path::Path;
+/// # use deacon_core::progress::{create_progress_tracker_no_redaction, ProgressFormat};
+/// let tracker = create_progress_tracker_no_redaction(&ProgressFormat::Json, Some(Path::new("progress.jsonl")), None).unwrap();
+/// assert!(tracker.is_some());
+/// ```
+pub fn create_progress_tracker_no_redaction(
+    format: &ProgressFormat,
+    progress_file: Option<&Path>,
+    workspace_folder: Option<&Path>,
+) -> Result<Option<ProgressTracker>> {
+    let redaction_config = RedactionConfig::disabled();
+    let registry = SecretRegistry::new();
+    create_progress_tracker(
+        format,
+        progress_file,
+        workspace_folder,
+        &redaction_config,
+        &registry,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1530,211 +1737,4 @@ mod tests {
         assert!(tracker.is_some());
         Ok(())
     }
-}
-
-/// Resolves the cache directory deacon reads and writes, WITHOUT creating it.
-///
-/// Resolution order (first match wins):
-/// - Environment override `DEACON_CACHE_DIR` (used as given)
-/// - `~/.deacon/cache`
-///
-/// `--user-data-folder` does not move the cache: it is always resolved from
-/// the default user-data root. [`get_cache_dir`] is this plus `create_dir_all`;
-/// `deacon clean --cache` uses this one so that inspecting the cache never
-/// creates it.
-///
-/// # Errors
-///
-/// Returns an `Err` if the home directory cannot be determined.
-pub fn cache_dir_path() -> Result<PathBuf> {
-    Ok(resolve_cache_dir()?.0)
-}
-
-/// The cache path and whether it came from `DEACON_CACHE_DIR`.
-fn resolve_cache_dir() -> Result<(PathBuf, bool)> {
-    // Environment override to support hermetic/test-friendly operation
-    if let Ok(dir) = std::env::var("DEACON_CACHE_DIR") {
-        return Ok((PathBuf::from(dir), true));
-    }
-
-    // Default to the host user-data folder so we never write into the user's
-    // project tree. `user_data_root(None)` resolves to `~/.deacon`; map its
-    // domain error into an `io::Error` to fit this module's `ProgressError`.
-    let cache_dir = crate::trust::user_data_root(None)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?
-        .join("cache");
-    Ok((cache_dir, false))
-}
-
-/// Returns the default cache directory for Deacon, creating it if necessary.
-///
-/// Resolution is [`cache_dir_path`]: `DEACON_CACHE_DIR`, else `~/.deacon/cache`.
-///
-/// The cache holds content-addressed OCI blobs, features, and manifests, which
-/// are workspace-agnostic and shareable across projects. It therefore lives in
-/// the host user-data folder alongside deacon's other machine-level state (the
-/// trust store, port-forward registry, …) rather than inside the project — so a
-/// `deacon up`/`build` never leaves a stray `.deacon/` directory in the user's
-/// repository (issue #280). The directory is created with `create_dir_all` if it
-/// does not already exist.
-///
-/// # Errors
-///
-/// Returns an `Err` if the directory cannot be created or if filesystem operations fail.
-///
-/// # Examples
-///
-/// ```
-/// let dir = deacon_core::progress::get_cache_dir().expect("failed to get cache dir");
-/// assert!(!dir.as_os_str().is_empty());
-/// ```
-pub fn get_cache_dir() -> Result<PathBuf> {
-    let (cache_dir, from_env) = resolve_cache_dir()?;
-    if !cache_dir.exists() {
-        std::fs::create_dir_all(&cache_dir)?;
-    }
-    if from_env {
-        return Ok(cache_dir);
-    }
-
-    // Warn about caches left by earlier versions so users can reclaim the space.
-    // 1) A project-local `.deacon/cache` written by prior deacon releases (the
-    //    stray-artifact regression from #280) — relative to the current CWD.
-    let legacy_project_cache = PathBuf::from(".deacon").join("cache");
-    if legacy_project_cache.exists() && legacy_project_cache != cache_dir {
-        warn!(
-            "Found a legacy project-local cache at {}. Deacon now caches under {}. \
-             Consider removing the old directory (and adding `.deacon/` to .gitignore).",
-            legacy_project_cache.display(),
-            cache_dir.display()
-        );
-    }
-    // 2) The original system cache directory from even earlier versions.
-    if let Some(proj_dirs) = ProjectDirs::from("com", "deacon", "deacon") {
-        let old_cache_dir = proj_dirs.cache_dir();
-        if old_cache_dir.exists() {
-            warn!(
-                "Found an existing cache at {}. Deacon now caches under {}. \
-                 Consider removing the old cache directory.",
-                old_cache_dir.display(),
-                cache_dir.display()
-            );
-        }
-    }
-
-    Ok(cache_dir)
-}
-
-/// Progress format for CLI configuration
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProgressFormat {
-    None,
-    Json,
-    Auto,
-}
-
-/// Create a ProgressTracker configured from CLI options.
-///
-/// The chosen `ProgressFormat` and optional `progress_file` determine which
-/// `ProgressEmitter` (if any) is attached:
-/// - `ProgressFormat::None` -> no emitter (silent).
-/// - `ProgressFormat::Json` -> writes JSON lines to `progress_file` if provided,
-///   otherwise to stderr (stdout stays reserved for command result JSON).
-/// - `ProgressFormat::Auto` -> writes JSON lines to `progress_file` if provided;
-///   otherwise remains silent (TTY-based progress UI may be added later).
-///
-/// The function also acquires or creates the default cache directory via
-/// `get_cache_dir()` and uses it when constructing the tracker. If `progress_file`
-/// points to a path that cannot be created or opened, or if any I/O/serialization
-/// error occurs while building the emitter or audit log, an error is returned.
-///
-/// The `_workspace_folder` parameter is currently unused and reserved for future use.
-///
-/// # Examples
-///
-/// ```
-/// # use std::path::Path;
-/// # use deacon_core::progress::{create_progress_tracker, ProgressFormat};
-/// # use deacon_core::redaction::{RedactionConfig, SecretRegistry};
-/// let config = RedactionConfig::default();
-/// let registry = SecretRegistry::new();
-/// let tracker = create_progress_tracker(&ProgressFormat::Json, Some(Path::new("progress.jsonl")), None, &config, &registry).unwrap();
-/// assert!(tracker.is_some());
-/// ```
-pub fn create_progress_tracker(
-    format: &ProgressFormat,
-    progress_file: Option<&Path>,
-    _workspace_folder: Option<&Path>,
-    redaction_config: &RedactionConfig,
-    registry: &SecretRegistry,
-) -> Result<Option<ProgressTracker>> {
-    let cache_dir = get_cache_dir()?;
-
-    let emitter: Option<Box<dyn ProgressEmitter>> = match format {
-        ProgressFormat::None => None,
-        ProgressFormat::Json => {
-            if let Some(file_path) = progress_file {
-                Some(Box::new(RedactingJsonFileEmitter::new(
-                    file_path,
-                    redaction_config.clone(),
-                    registry,
-                )?))
-            } else {
-                // stderr — never stdout. Commands that advertise a JSON result
-                // document on stdout must keep that stream a single parseable
-                // document (FR-002 / automation contract).
-                Some(Box::new(RedactingStderrEmitter::new(
-                    redaction_config.clone(),
-                    registry,
-                )))
-            }
-        }
-        ProgressFormat::Auto => {
-            // In auto mode, if progress_file is specified, write JSON to file
-            // If terminal is TTY, could also display spinner/text (future enhancement)
-            if let Some(file_path) = progress_file {
-                Some(Box::new(RedactingJsonFileEmitter::new(
-                    file_path,
-                    redaction_config.clone(),
-                    registry,
-                )?))
-            } else {
-                // For now, silent in auto mode without file
-                // TODO: Add TTY spinner/text output
-                None
-            }
-        }
-    };
-
-    let tracker = ProgressTracker::new(emitter, Some(&cache_dir), redaction_config.clone())?;
-    Ok(Some(tracker))
-}
-
-/// Create a ProgressTracker without redaction (for backward compatibility).
-///
-/// This is a convenience wrapper around the main `create_progress_tracker` function
-/// that uses a disabled redaction config.
-///
-/// # Examples
-///
-/// ```
-/// # use std::path::Path;
-/// # use deacon_core::progress::{create_progress_tracker_no_redaction, ProgressFormat};
-/// let tracker = create_progress_tracker_no_redaction(&ProgressFormat::Json, Some(Path::new("progress.jsonl")), None).unwrap();
-/// assert!(tracker.is_some());
-/// ```
-pub fn create_progress_tracker_no_redaction(
-    format: &ProgressFormat,
-    progress_file: Option<&Path>,
-    workspace_folder: Option<&Path>,
-) -> Result<Option<ProgressTracker>> {
-    let redaction_config = RedactionConfig::disabled();
-    let registry = SecretRegistry::new();
-    create_progress_tracker(
-        format,
-        progress_file,
-        workspace_folder,
-        &redaction_config,
-        &registry,
-    )
 }

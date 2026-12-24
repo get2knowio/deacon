@@ -1555,6 +1555,19 @@ pub struct Cli {
     )]
     pub control_manifest: Option<String>,
 
+    /// Restrict OCI bearer authentication realms, registry credential forwarding,
+    /// and token redirects: a registry's credentials go only to its own origin, a
+    /// token service on another host is refused unless its mapping is trusted, and
+    /// token requests do not follow redirects. Matches the reference CLI's flag.
+    #[arg(long, global = true)]
+    pub oci_auth_hardening: bool,
+
+    /// Allow an OCI registry to use a cross-origin HTTPS authentication host.
+    /// Format: <registry-host>=<auth-host>. May be repeated. Requires
+    /// --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default).
+    #[arg(long, global = true, value_name = "REGISTRY_HOST=AUTH_HOST")]
+    pub allow_cross_origin_auth_host: Vec<String>,
+
     /// Terminal columns for output formatting (requires --terminal-rows)
     #[arg(long, global = true, requires = "terminal_rows")]
     pub terminal_columns: Option<u32>,
@@ -1959,6 +1972,15 @@ impl Cli {
         if let Some(refusal) = self.docker_arg_refusal() {
             anyhow::bail!(refusal);
         }
+
+        // `--oci-auth-hardening` / `--allow-cross-origin-auth-host`, validated before
+        // any subcommand runs (the reference refuses them at argument parsing) and
+        // installed for every registry client this invocation builds (#894).
+        deacon_core::oci::OciAuthPolicy::from_flags(
+            self.oci_auth_hardening,
+            &self.allow_cross_origin_auth_host,
+        )?
+        .install_for_invocation()?;
 
         // Normalize terminal dimensions once for downstream consumers
         let terminal_dimensions = self.normalized_terminal_dimensions()?;
