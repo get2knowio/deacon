@@ -7,13 +7,17 @@ use crate::commands::shared::{
     ConfigLoadArgs, ConfigLoadResult, canonical_reconnect_identity, load_config, resolve_runtime,
 };
 use anyhow::{Context, Result};
+use deacon_core::IndexMap;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container_lifecycle::{
-    ContainerLifecycleCommands, ContainerLifecycleConfig, LifecycleCommandList,
+    ContainerLifecycleCommands, ContainerLifecycleConfig, DotfilesConfig, LifecycleCommandList,
     aggregate_lifecycle_commands, execute_container_lifecycle_with_progress_callback_and_docker,
 };
 use deacon_core::docker::CliRuntime;
-use deacon_core::lifecycle::{LifecyclePhase, should_queue_phase_for_wait_for, wait_for_phase};
+use deacon_core::lifecycle::{
+    LifecyclePhase, should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for,
+    wait_for_phase,
+};
 use deacon_core::runtime::RuntimeKind;
 use deacon_core::variable::SubstitutionContext;
 use std::path::Path;
@@ -37,6 +41,20 @@ pub struct RunUserCommandsArgs {
     /// When non-empty, resolve target container by matching these `key=value` labels;
     /// takes precedence over workspace-based discovery but yields to `container_id`.
     pub id_label: Vec<String>,
+    /// `--remote-env` entries, already validated by [`parse_cli_remote_env`], in
+    /// command-line order (a repeated name keeps its last value). Layered BENEATH
+    /// the configuration's `remoteEnv` — see [`lifecycle_environment`].
+    pub remote_env: IndexMap<String, String>,
+    /// `--mount-workspace-git-root` (default true): roots the host-side derivation
+    /// of the container workspace folder at the Git root. Only consulted where the
+    /// running container's own workspace mount does not already answer.
+    pub mount_workspace_git_root: bool,
+    /// `--dotfiles-repository`; dotfiles are installed only when this is set.
+    pub dotfiles_repository: Option<String>,
+    /// `--dotfiles-install-command`.
+    pub dotfiles_install_command: Option<String>,
+    /// `--dotfiles-target-path` (default `~/dotfiles`, applied by the installer).
+    pub dotfiles_target_path: Option<String>,
     pub workspace_folder: Option<std::path::PathBuf>,
     pub config_path: Option<std::path::PathBuf>,
     pub override_config_path: Option<std::path::PathBuf>,
@@ -52,6 +70,77 @@ pub struct RunUserCommandsArgs {
     /// Host user-data folder (`--user-data-folder`); `None` → `~/.deacon`.
     /// Roots lifecycle markers outside the project (#280).
     pub user_data_folder: Option<std::path::PathBuf>,
+}
+
+/// Validate and collect `--remote-env` values with the reference CLI's own rule.
+///
+/// The reference checks every value against `/.+=.*/` before doing anything and fails
+/// the invocation with `Unmatched argument format: remote-env must match
+/// <name>=<value>` otherwise: the name must be non-empty, the value may be empty
+/// (`FOO=` sets `FOO` to the empty string) and may itself contain `=` (the split is
+/// at the FIRST one). Measured at oracle 0.92.0 (`--remote-env NOEQ` and
+/// `--remote-env =v` both exit 1 with that sentence).
+pub fn parse_cli_remote_env(values: &[String]) -> Result<IndexMap<String, String>> {
+    let mut env = IndexMap::new();
+    for value in values {
+        match value.split_once('=') {
+            Some((name, val)) if !name.is_empty() => {
+                env.insert(name.to_string(), val.to_string());
+            }
+            _ => anyhow::bail!("Unmatched argument format: remote-env must match <name>=<value>"),
+        }
+    }
+    Ok(env)
+}
+
+/// The environment the user commands (and the dotfiles installer) run with.
+///
+/// Layered lowest to highest: the configuration's `containerEnv`, then the CLI's
+/// `--remote-env`, then the configuration's `remoteEnv` (image metadata included).
+/// The last two are the reference's order and it is not the intuitive one:
+/// `{...shellEnv, ...cliRemoteEnv, ...config.remoteEnv}`, so a configuration that
+/// sets a name WINS over `--remote-env` for the same name. Measured at oracle 0.92.0
+/// with `remoteEnv: {"BOTH": "config"}` and `--remote-env BOTH=cli`: the hook saw
+/// `BOTH=config`, while a name only the CLI set (`CLIONLY=x`) and an empty value
+/// (`EMPTY=`) both reached it. `containerEnv` is part of the container's own
+/// environment there, beneath both. A `None` `remoteEnv` value is the empty string
+/// per the spec's null handling.
+fn lifecycle_environment(
+    config: &DevContainerConfig,
+    cli_remote_env: &IndexMap<String, String>,
+) -> IndexMap<String, String> {
+    let mut env = config.container_env().clone();
+    for (name, value) in cli_remote_env {
+        env.insert(name.clone(), value.clone());
+    }
+    for (name, value) in config.remote_env() {
+        env.insert(name.clone(), value.clone().unwrap_or_default());
+    }
+    env
+}
+
+/// The dotfiles to install on this run, or `None`.
+///
+/// The reference installs them between `postCreateCommand` and `postStartCommand`,
+/// and only on a run that gets that far: not under `--prebuild`, and not when
+/// `--skip-non-blocking-commands` stops the run at or before `postCreateCommand`.
+/// `--stop-for-personalization` stops AFTER the dotfiles, so they are installed
+/// there. `--prebuild` and deacon's `--skip-post-create` are enforced again by the
+/// lifecycle executor itself, which is the same gate `up` goes through.
+fn dotfiles_for_run(
+    args: &RunUserCommandsArgs,
+    wait_for: LifecyclePhase,
+) -> Option<DotfilesConfig> {
+    let repository = args.dotfiles_repository.clone()?;
+    if args.prebuild || !should_run_dotfiles_for_wait_for(args.skip_non_blocking_commands, wait_for)
+    {
+        return None;
+    }
+    Some(DotfilesConfig {
+        repository: Some(repository),
+        target_path: args.dotfiles_target_path.clone(),
+        install_command: args.dotfiles_install_command.clone(),
+    })
 }
 
 /// How far the run got, reported as the `result` field of the success document.
@@ -472,8 +561,8 @@ async fn execute_lifecycle_commands(
 
     // Determine the container workspace folder = the lifecycle cwd. Prefer the
     // RUNNING container's ACTUAL workspace bind-mount over host-side re-derivation
-    // (`run-user-commands` doesn't expose `--mount-workspace-git-root`, so a
-    // host-side guess disagrees with an `up --mount-workspace-git-root false`); a
+    // (a host-side guess from `--mount-workspace-git-root` disagrees with the mount
+    // whenever the flag differs from the one `up` was given); a
     // Compose config without an explicit workspaceFolder resolves to `/` (the
     // reference default), not the single-container `/workspaces/<basename>` the
     // service never mounts (#294/#295).
@@ -522,8 +611,12 @@ async fn execute_lifecycle_commands(
     // `remoteCwd = remoteWorkspaceFolder || homeFolder`; deriving `/workspaces/<x>`
     // anyway made every hook fail with rc 127, and a non-blocking phase reported
     // success over it (#655).
-    let resolved_workspace_folder =
-        crate::commands::shared::resolve_container_cwd(config, workspace_folder, &mounts, true);
+    let resolved_workspace_folder = crate::commands::shared::resolve_container_cwd(
+        config,
+        workspace_folder,
+        &mounts,
+        args.mount_workspace_git_root,
+    );
     let container_workspace_folder = match resolved_workspace_folder.clone() {
         Some(folder) => folder,
         None => {
@@ -547,14 +640,9 @@ async fn execute_lifecycle_commands(
         }
     };
 
-    // `remoteEnv` is layered over `containerEnv` for user commands, matching the
-    // `up` flow (`resolve_env_and_user` → `build_effective_env`) and the
-    // reference CLI. A `None` value means "set to the empty string" per the
-    // spec's null handling.
-    let mut lifecycle_env = config.container_env().clone();
-    for (name, value) in config.remote_env() {
-        lifecycle_env.insert(name.clone(), value.clone().unwrap_or_default());
-    }
+    // containerEnv < --remote-env < config remoteEnv, the reference's layering.
+    let lifecycle_env = lifecycle_environment(config, &args.remote_env);
+    let wait_for = wait_for_phase(config.wait_for.as_deref())?;
 
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
@@ -587,8 +675,8 @@ async fn execute_lifecycle_commands(
         // Per FR-006: force_pty toggle only applies to 'up' workflow lifecycle exec,
         // not to run-user-commands which is a separate entry point
         force_pty: false,
-        // run-user-commands does not install dotfiles - that is handled by `up` command
-        dotfiles: None,
+        // Installed between postCreate and postStart, as the reference does here.
+        dotfiles: dotfiles_for_run(args, wait_for),
         is_prebuild: args.prebuild,
         // #372: stamp the SAME hash `up` records. Markers are shared (keyed on the
         // workspace hash only), so a `None` here would erase `up`'s drift detection.
@@ -657,7 +745,6 @@ async fn execute_lifecycle_commands(
 
     // initializeCommand is intentionally omitted: it is a host-side command that
     // runs before container creation and belongs only to the `up` workflow.
-    let wait_for = wait_for_phase(config.wait_for.as_deref())?;
 
     // How far this run gets. Computed ONCE, here, and used for two things: the
     // `result` field of the success document (#635) and the `postStart` gate below
@@ -885,6 +972,123 @@ mod tests {
         );
     }
 
+    fn args_for_dotfiles(repository: Option<&str>) -> RunUserCommandsArgs {
+        let progress_tracker: Option<deacon_core::progress::ProgressTracker> = None;
+        RunUserCommandsArgs {
+            skip_post_create: false,
+            skip_post_attach: false,
+            skip_non_blocking_commands: false,
+            prebuild: false,
+            stop_for_personalization: false,
+            container_id: None,
+            id_label: vec![],
+            remote_env: IndexMap::new(),
+            mount_workspace_git_root: true,
+            dotfiles_repository: repository.map(str::to_string),
+            dotfiles_install_command: Some("setup.sh".to_string()),
+            dotfiles_target_path: Some("~/dots".to_string()),
+            workspace_folder: None,
+            config_path: None,
+            override_config_path: None,
+            cli_merge_paths: vec![],
+            secrets_files: vec![],
+            progress_tracker: std::sync::Arc::new(std::sync::Mutex::new(progress_tracker)),
+            docker_path: "docker".to_string(),
+            docker_args: Vec::new(),
+            container_data_folder: None,
+            user_data_folder: None,
+        }
+    }
+
+    /// #894: the reference's `/.+=.*/` — a name is required, the value may be empty
+    /// or contain `=`, and a repeated name keeps its last value.
+    #[test]
+    fn remote_env_accepts_what_the_reference_accepts() {
+        let env = parse_cli_remote_env(&[
+            "FOO=bar".to_string(),
+            "EMPTY=".to_string(),
+            "EQ=a=b".to_string(),
+            "FOO=last".to_string(),
+        ])
+        .unwrap();
+        let pairs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(pairs, vec![("FOO", "last"), ("EMPTY", ""), ("EQ", "a=b")]);
+    }
+
+    /// #894: both shapes the reference refuses, with its own sentence.
+    #[test]
+    fn remote_env_rejects_what_the_reference_rejects() {
+        for bad in ["NOEQ", "=value", ""] {
+            let err = parse_cli_remote_env(&[bad.to_string()]).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Unmatched argument format: remote-env must match <name>=<value>",
+                "{bad:?}"
+            );
+        }
+    }
+
+    /// #894: containerEnv < --remote-env < config remoteEnv (measured at 0.92.0:
+    /// the configuration wins a name both set).
+    #[test]
+    fn config_remote_env_wins_over_cli_remote_env_which_wins_over_container_env() {
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "containerEnv": {"CE": "container", "SHADOWED": "container"},
+            "remoteEnv": {"BOTH": "config", "NULLED": null}
+        }))
+        .unwrap();
+        let mut cli = IndexMap::new();
+        cli.insert("BOTH".to_string(), "cli".to_string());
+        cli.insert("CLIONLY".to_string(), "x".to_string());
+        cli.insert("SHADOWED".to_string(), "cli".to_string());
+
+        let env = lifecycle_environment(&config, &cli);
+        assert_eq!(env.get("BOTH").map(String::as_str), Some("config"));
+        assert_eq!(env.get("CLIONLY").map(String::as_str), Some("x"));
+        assert_eq!(env.get("SHADOWED").map(String::as_str), Some("cli"));
+        assert_eq!(env.get("CE").map(String::as_str), Some("container"));
+        assert_eq!(env.get("NULLED").map(String::as_str), Some(""));
+    }
+
+    /// #894: dotfiles are installed only on a run that gets past postCreate.
+    #[test]
+    fn dotfiles_are_installed_only_on_a_run_that_passes_post_create() {
+        let configured = dotfiles_for_run(
+            &args_for_dotfiles(Some("owner/dots")),
+            LifecyclePhase::UpdateContent,
+        )
+        .expect("a plain run installs dotfiles");
+        assert_eq!(configured.repository.as_deref(), Some("owner/dots"));
+        assert_eq!(configured.install_command.as_deref(), Some("setup.sh"));
+        assert_eq!(configured.target_path.as_deref(), Some("~/dots"));
+
+        assert!(
+            dotfiles_for_run(&args_for_dotfiles(None), LifecyclePhase::UpdateContent).is_none()
+        );
+
+        let mut prebuild = args_for_dotfiles(Some("owner/dots"));
+        prebuild.prebuild = true;
+        assert!(dotfiles_for_run(&prebuild, LifecyclePhase::UpdateContent).is_none());
+
+        // --skip-non-blocking-commands stops at waitFor: before the dotfiles for any
+        // phase up to postCreate, after them from postStart on.
+        let mut skip = args_for_dotfiles(Some("owner/dots"));
+        skip.skip_non_blocking_commands = true;
+        for phase in [
+            LifecyclePhase::OnCreate,
+            LifecyclePhase::UpdateContent,
+            LifecyclePhase::PostCreate,
+        ] {
+            assert!(dotfiles_for_run(&skip, phase).is_none(), "{phase:?}");
+        }
+        assert!(dotfiles_for_run(&skip, LifecyclePhase::PostStart).is_some());
+
+        // --stop-for-personalization stops AFTER the dotfiles.
+        let mut personalize = args_for_dotfiles(Some("owner/dots"));
+        personalize.stop_for_personalization = true;
+        assert!(dotfiles_for_run(&personalize, LifecyclePhase::UpdateContent).is_some());
+    }
+
     #[test]
     fn test_run_user_commands_args_defaults() {
         // For this simple args test, we don't need a real tracker.
@@ -900,6 +1104,11 @@ mod tests {
             stop_for_personalization: false,
             container_id: None,
             id_label: vec![],
+            remote_env: IndexMap::new(),
+            mount_workspace_git_root: true,
+            dotfiles_repository: None,
+            dotfiles_install_command: None,
+            dotfiles_target_path: None,
             workspace_folder: None,
             config_path: None,
             override_config_path: None,
@@ -933,6 +1142,11 @@ mod tests {
             stop_for_personalization: false,
             container_id: Some("deadbeef".to_string()),
             id_label: vec!["devcontainer.local_folder=/x".to_string()],
+            remote_env: IndexMap::new(),
+            mount_workspace_git_root: true,
+            dotfiles_repository: None,
+            dotfiles_install_command: None,
+            dotfiles_target_path: None,
             workspace_folder: None,
             config_path: None,
             override_config_path: None,

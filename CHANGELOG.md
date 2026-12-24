@@ -11,6 +11,20 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`run-user-commands` accepts and implements the reference CLI's
+  `--remote-env`, `--dotfiles-repository`, `--dotfiles-install-command`,
+  `--dotfiles-target-path` and `--mount-workspace-git-root`**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)), which it used to
+  refuse with `error: unexpected argument`. `--remote-env NAME=value`
+  (repeatable) reaches the hooks and the dotfiles installer; as in the reference,
+  a `remoteEnv` entry in the configuration for the same name takes precedence,
+  and a value with no name before `=` fails the run with `Unmatched argument
+  format: remote-env must match <name>=<value>`. Dotfiles are installed between
+  `postCreateCommand` and `postStartCommand`, exactly as on `up`.
+  `--mount-workspace-git-root false` roots the container workspace folder at the
+  workspace folder where the container's workspace mount does not already decide
+  it.
+
 - **`up` and `build` accept the reference CLI's deprecated lockfile flags**
   ([#894](https://github.com/get2knowio/deacon/issues/894)).
   `--experimental-lockfile` has no effect (lockfiles are written by default) and
@@ -28,6 +42,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `--output-format json`. That summary is now `--output-format text`. `up` used
   to pretty-print its document over many lines, so a caller reading the last
   line of stdout got only `}`.
+- **The configuration's `remoteEnv` now wins over `--remote-env`** for a name both
+  set, in `exec` and in `up`'s lifecycle hooks
+  ([#902](https://github.com/get2knowio/deacon/issues/902)). This is the reference
+  CLI's order; deacon used to let the command line win. Names only one side sets are
+  unaffected.
 - **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
   in the reference CLI**
   ([#892](https://github.com/get2knowio/deacon/issues/892)). `up` used to refuse
