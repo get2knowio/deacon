@@ -62,6 +62,12 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`down` with no configuration found honours `--all` and finds the container by
+  label** ([#854](https://github.com/get2knowio/deacon/issues/854)). With the
+  workspace's `devcontainer.json` gone, `down --all` used to remove only the
+  container the state cache recorded, and a plain `down` with no state found
+  nothing; both exited 0. They now sweep, or find the newest deacon container
+  labelled for the folder, as they do with a configuration.
 - **The trust refusal no longer gives advice that cannot work.** It told CI users
   to set `DEACON_NO_PROMPT=1` and pre-populate the trust store, but
   `DEACON_NO_PROMPT=1` never reads the store.

@@ -6,6 +6,8 @@
 
 use assert_cmd::Command;
 use serde_json::Value;
+mod support;
+
 use std::fs;
 use tempfile::TempDir;
 
@@ -173,10 +175,16 @@ fn down_json_success_and_failure_shapes() {
     let workspace = tmp.path().join("empty-ws");
     fs::create_dir_all(&workspace).unwrap();
 
+    // With no configuration and no recorded state, `down` still asks the runtime
+    // for containers labelled for the folder (#854), so the success shape needs a
+    // runtime that answers: one whose `ps` lists nothing.
+    let runtime = support::empty_runtime(tmp.path());
     let ok = deacon()
         .args(["--workspace-folder"])
         .arg(&workspace)
-        .args(["--docker-path", NO_RUNTIME, "down", "--output", "json"])
+        .arg("--docker-path")
+        .arg(&runtime)
+        .args(["down", "--output", "json"])
         .output()
         .unwrap();
     assert!(

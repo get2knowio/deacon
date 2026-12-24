@@ -413,3 +413,32 @@ pub fn runtime_state_dump(workspace: &std::path::Path) -> String {
 
     out
 }
+
+/// A stand-in runtime, created in `dir`, whose `ps` succeeds and lists no
+/// containers, and which fails anything else. For tests of a path that must ask
+/// the runtime and is expected to find nothing, on hosts with no runtime at all. Unix: a shebang script; Windows: a batch file, which
+/// `std::process::Command` runs through `cmd.exe`.
+pub fn empty_runtime(dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("docker");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  ps) exit 0 ;;\n  *) exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+    #[cfg(windows)]
+    {
+        let script = dir.join("docker.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\nif \"%1\"==\"ps\" exit /b 0\r\nexit /b 1\r\n",
+        )
+        .unwrap();
+        script
+    }
+}
