@@ -164,9 +164,16 @@ pub fn parse_template_metadata(path: &Path) -> Result<TemplateMetadata> {
     // Read file content
     let content = fs::read_to_string(path).map_err(TemplateError::Io)?;
 
-    // Parse JSON
-    let metadata: TemplateMetadata =
+    // Parse JSON. A Template's option `default` is a STRING in the spec, also for a
+    // `boolean` option (`"default": "false"`), so it is normalized before the typed
+    // deserialization, which models a boolean default as a bool.
+    let mut raw: serde_json::Value =
         serde_json::from_str(&content).map_err(|e| TemplateError::Parsing {
+            message: e.to_string(),
+        })?;
+    normalize_boolean_option_defaults(&mut raw)?;
+    let metadata: TemplateMetadata =
+        serde_json::from_value(raw).map_err(|e| TemplateError::Parsing {
             message: e.to_string(),
         })?;
 
@@ -184,6 +191,113 @@ pub fn parse_template_metadata(path: &Path) -> Result<TemplateMetadata> {
     metadata.validate()?;
 
     Ok(metadata)
+}
+
+/// Turn a `boolean` option's string `default` (`"true"`/`"false"`) into a JSON bool.
+///
+/// The spec's devcontainer-templates document types `optionId.default` as a string for
+/// every option type, and its own example declares `"type": "boolean"` with
+/// `"default": "false"`; the published `ghcr.io/devcontainers/templates/*` follow it. A
+/// JSON bool is accepted as well. Any other string is refused, naming the option, rather
+/// than guessed at.
+fn normalize_boolean_option_defaults(raw: &mut serde_json::Value) -> Result<()> {
+    let Some(options) = raw
+        .get_mut("options")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    for (name, option) in options.iter_mut() {
+        let Some(option) = option.as_object_mut() else {
+            continue;
+        };
+        if option.get("type").and_then(serde_json::Value::as_str) != Some("boolean") {
+            continue;
+        }
+        let Some(default) = option.get_mut("default") else {
+            continue;
+        };
+        if let Some(text) = default.as_str() {
+            let parsed = match text {
+                "true" => true,
+                "false" => false,
+                other => {
+                    return Err(TemplateError::Parsing {
+                        message: format!(
+                            "boolean option '{name}' declares default {other:?}; expected \"true\" or \"false\""
+                        ),
+                    }
+                    .into());
+                }
+            };
+            *default = serde_json::Value::Bool(parsed);
+        }
+    }
+    Ok(())
+}
+
+/// One Feature to add to an applied Template's `devcontainer.json` (`templates apply
+/// --features`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeatureToAdd {
+    /// The Feature reference, used verbatim as the key under `features`.
+    pub id: String,
+    /// Its options object, written verbatim as the key's value (`{}` when none were given).
+    pub options: serde_json::Value,
+}
+
+/// Add `features` to the JSONC text of a `devcontainer.json`, preserving everything else.
+///
+/// The reference CLI's edit (`templatesCLI/apply.ts` → `addFeatures`): a missing top-level
+/// `features` object is created, then each Feature is set at `features.<id>` with its
+/// options — appended after the existing entries, or replacing the value of an entry that
+/// already names the same id. Comments and the rest of the document are left as they are.
+pub fn add_features_to_config_text(text: &str, features: &[FeatureToAdd]) -> Result<String> {
+    use jsonc_parser::ParseOptions;
+    use jsonc_parser::cst::CstRootNode;
+
+    let root =
+        CstRootNode::parse(text, &ParseOptions::default()).map_err(|e| TemplateError::Parsing {
+            message: format!("cannot parse the applied devcontainer.json: {e}"),
+        })?;
+    let Some(object) = root.object_value() else {
+        return Err(TemplateError::Validation {
+            message: "the applied devcontainer.json is not a JSON object, so no Features can be \
+                      added to it"
+                .to_string(),
+        }
+        .into());
+    };
+    let features_object = object.object_value_or_set("features");
+    for feature in features {
+        let value = cst_input_value(&feature.options);
+        match features_object.get(&feature.id) {
+            Some(existing) => existing.set_value(value),
+            None => {
+                features_object.append(&feature.id, value);
+            }
+        }
+    }
+    Ok(root.to_string())
+}
+
+/// A `serde_json::Value` as the CST's input value, keys in their original order.
+fn cst_input_value(value: &serde_json::Value) -> jsonc_parser::cst::CstInputValue {
+    use jsonc_parser::cst::CstInputValue;
+    match value {
+        serde_json::Value::Null => CstInputValue::Null,
+        serde_json::Value::Bool(b) => CstInputValue::Bool(*b),
+        serde_json::Value::Number(n) => CstInputValue::Number(n.to_string()),
+        serde_json::Value::String(s) => CstInputValue::String(s.clone()),
+        serde_json::Value::Array(items) => {
+            CstInputValue::Array(items.iter().map(cst_input_value).collect())
+        }
+        serde_json::Value::Object(map) => CstInputValue::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), cst_input_value(v)))
+                .collect(),
+        ),
+    }
 }
 
 /// Apply template from source directory to destination workspace
@@ -534,6 +648,94 @@ fn should_apply_substitution(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn feature(id: &str, options: serde_json::Value) -> FeatureToAdd {
+        FeatureToAdd {
+            id: id.to_string(),
+            options,
+        }
+    }
+
+    /// `templates apply --features` on a configuration with no `features` object creates
+    /// one at the end of the document and keeps its comments — byte-identical to what the
+    /// reference CLI 0.93.0 wrote for `ghcr.io/devcontainers/templates/alpine` (#899).
+    #[test]
+    fn features_are_added_when_the_config_has_none() {
+        let text = "// header\n{\n\t\"name\": \"x\",\n\t\"image\": \"alpine\"\n\n\t// \"features\": {},\n}\n";
+        let out = add_features_to_config_text(
+            text,
+            &[feature(
+                "ghcr.io/devcontainers/features/git:1",
+                serde_json::json!({"version": "latest"}),
+            )],
+        )
+        .expect("edits");
+        assert_eq!(
+            out,
+            "// header\n{\n\t\"name\": \"x\",\n\t\"image\": \"alpine\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/git:1\": {\n\t\t\t\"version\": \"latest\"\n\t\t}\n\t}\n\n\t// \"features\": {},\n}\n"
+        );
+    }
+
+    /// An existing `features` object gains the new entries after its own, and an entry
+    /// that names an id already present REPLACES that entry's options, as the reference's
+    /// `modify(["features", id], options)` does.
+    #[test]
+    fn features_are_appended_and_an_existing_id_is_replaced() {
+        let text = "{\n\t\"features\": {\n\t\t\"a:1\": {\n\t\t\t\"x\": \"1\"\n\t\t}\n\t}\n}\n";
+        let out = add_features_to_config_text(
+            text,
+            &[
+                feature("b:1", serde_json::json!({"v": "2"})),
+                feature("a:1", serde_json::json!({})),
+            ],
+        )
+        .expect("edits");
+        let parsed = crate::jsonc::parse(&out).expect("still JSONC");
+        assert_eq!(
+            parsed["features"],
+            serde_json::json!({"a:1": {}, "b:1": {"v": "2"}})
+        );
+        let keys: Vec<&String> = parsed["features"].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["a:1", "b:1"], "existing entry keeps its place");
+    }
+
+    #[test]
+    fn features_cannot_be_added_to_a_non_object() {
+        assert!(
+            add_features_to_config_text("[]", &[feature("a:1", serde_json::json!({}))]).is_err()
+        );
+    }
+
+    /// The spec types a Template option's `default` as a string, also for a boolean
+    /// option (`"default": "false"`), and the published templates do so.
+    #[test]
+    fn a_boolean_option_default_may_be_the_spec_string_form() -> anyhow::Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let path = dir.path().join("devcontainer-template.json");
+        fs::write(
+            &path,
+            r#"{"id": "t", "options": {
+                "a": {"type": "boolean", "default": "true"},
+                "b": {"type": "boolean", "default": "false"},
+                "c": {"type": "boolean", "default": true},
+                "d": {"type": "string", "default": "true"}
+            }}"#,
+        )?;
+        let metadata = parse_template_metadata(&path)?;
+        let default = |name: &str| metadata.options[name].default_value();
+        assert_eq!(default("a"), Some(OptionValue::Boolean(true)));
+        assert_eq!(default("b"), Some(OptionValue::Boolean(false)));
+        assert_eq!(default("c"), Some(OptionValue::Boolean(true)));
+        assert_eq!(default("d"), Some(OptionValue::String("true".to_string())));
+
+        fs::write(
+            &path,
+            r#"{"id": "t", "options": {"a": {"type": "boolean", "default": "yes"}}}"#,
+        )?;
+        let err = parse_template_metadata(&path).expect_err("not a boolean");
+        assert!(err.to_string().contains("'a'"), "{err}");
+        Ok(())
+    }
     use tempfile::TempDir;
 
     #[test]

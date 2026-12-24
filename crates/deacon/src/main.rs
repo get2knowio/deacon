@@ -8,7 +8,6 @@
 #![deny(clippy::disallowed_macros)]
 
 use anyhow::Result;
-use clap::Parser;
 
 mod cli;
 mod commands;
@@ -58,7 +57,7 @@ fn run() -> Result<()> {
 
 async fn async_main() -> Result<()> {
     // Parse CLI arguments
-    let parsed = cli::Cli::parse();
+    let parsed = cli::Cli::parse_with_sources();
 
     // Dispatch to CLI handler and handle special exit codes
     match parsed.dispatch().await {

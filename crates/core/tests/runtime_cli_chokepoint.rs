@@ -40,6 +40,11 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
     ),
     ("crates/core/src/user_mapping.rs", "\"id\"", "host uid/gid"),
     (
+        "crates/core/src/container_markers.rs",
+        "\"sh\"",
+        "unit tests running the marker scripts in a host shell",
+    ),
+    (
         "crates/core/src/oci/fetcher.rs",
         "\"bash\"",
         "host-side Feature script",

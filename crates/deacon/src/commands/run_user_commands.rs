@@ -342,9 +342,10 @@ async fn execute_run_user_commands_inner(
         && args.workspace_folder.is_none();
 
     // Load configuration with override and secrets support via shared helper
-    // `loaded_config_path` is the document the configuration came from: what `up` stamps
-    // as `devcontainer.config_file`, and so what finds its container again after the
-    // document is edited (#798). None in container-only mode, which loads no document.
+    // `loaded_config_path` is the IDENTITY document: what `up` stamps as
+    // `devcontainer.config_file`, and so what finds its container again after the
+    // document is edited (#798) or replaced by `--override-config` (#882). None in
+    // container-only mode, which loads no document.
     let (mut config, workspace_folder, loaded_config_path) = if container_only_mode {
         debug!("Container-only mode: taking the configuration from the container's metadata label");
         let cwd = std::env::current_dir().context(
@@ -359,7 +360,7 @@ async fn execute_run_user_commands_inner(
         let ConfigLoadResult {
             config,
             workspace_folder,
-            config_path,
+            identity_config_path,
             ..
         } = load_config(ConfigLoadArgs {
             workspace_folder: args.workspace_folder.as_deref(),
@@ -372,7 +373,12 @@ async fn execute_run_user_commands_inner(
             id_labels: &ruc_id_labels,
         })
         .await?;
-        (config, workspace_folder, Some(config_path))
+        // The IDENTITY document, not the loaded one: under `--override-config` the
+        // container `up` created carries the discovered config's path in its
+        // `devcontainer.config_file` label, and looking it up by the override's path
+        // found nothing — `run-user-commands --override-config` failed with "No
+        // running container found" (the same rule `up` and `exec` follow, #882).
+        (config, workspace_folder, Some(identity_config_path))
     };
 
     debug!("Loaded configuration with overrides and secrets support");
@@ -836,6 +842,11 @@ async fn execute_lifecycle_commands(
 
     // Execute lifecycle commands with progress callback, against the SELECTED
     // runtime (docker/podman) rather than a hardcoded docker client.
+    //
+    // A queued phase is not necessarily a phase that runs: the executor skips any
+    // hook (and the dotfiles install) the container has already completed, using
+    // the reference CLI's in-container markers (#895), so a second invocation
+    // re-runs only `postAttachCommand` — and `postStartCommand` after a restart.
     let result = execute_container_lifecycle_with_progress_callback_and_docker(
         &lifecycle_config,
         &commands,
@@ -848,7 +859,7 @@ async fn execute_lifecycle_commands(
     .await;
 
     // Return result
-    let result = result?;
+    let mut result = result?;
 
     debug!(
         "User commands execution completed: {} blocking phases executed, {} non-blocking phases queued",
@@ -866,20 +877,43 @@ async fn execute_lifecycle_commands(
     // --skip-non-blocking-commands (see should_queue_phase_for_wait_for
     // above), so an empty `non_blocking_phases` here means we have nothing
     // to do.
+    //
+    // One phase at a time, and a failure ENDS the run (#895 surfaced this): the
+    // reference runs `postStartCommand` and `postAttachCommand` in sequence like
+    // every other hook, and a failing one exits 1 with "Skipping any further
+    // user-provided commands". The shared runner logs a failed non-blocking phase
+    // and carries on, which is `up`'s contract; it is not this command's, whose
+    // whole job is running these hooks.
     if !result.non_blocking_phases.is_empty() {
         debug!(
             "Executing {} non-blocking phase(s) synchronously",
             result.non_blocking_phases.len()
         );
-        result
-            .execute_non_blocking_phases_sync_with_callback(
-                cli,
-                Some(crate::commands::shared::progress::make_progress_callback(
-                    &args.progress_tracker,
-                )),
-            )
-            .await
-            .context("Non-blocking lifecycle phase execution failed")?;
+        for spec in std::mem::take(&mut result.non_blocking_phases) {
+            let phase = spec.phase;
+            let mut single = deacon_core::container_lifecycle::ContainerLifecycleResult::new();
+            single.non_blocking_phases.push(spec);
+            let ran = single
+                .execute_non_blocking_phases_sync_with_callback(
+                    cli,
+                    Some(crate::commands::shared::progress::make_progress_callback(
+                        &args.progress_tracker,
+                    )),
+                )
+                .await
+                .context("Non-blocking lifecycle phase execution failed")?;
+            let failed = !ran.background_errors.is_empty()
+                || ran.phases.iter().any(|phase_result| !phase_result.success);
+            if failed {
+                let detail = ran.background_errors.join("; ");
+                return Err(anyhow::anyhow!(
+                    "{}Command failed{}{}. Skipping any further user-provided commands.",
+                    phase.as_str(),
+                    if detail.is_empty() { "" } else { ": " },
+                    detail
+                ));
+            }
+        }
     }
 
     info!("Lifecycle commands execution completed");

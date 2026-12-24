@@ -39,6 +39,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `--experimental-frozen-lockfile` is an alias for `--frozen-lockfile`. Each
   prints the reference's deprecation warning on stderr and is refused beside
   `--no-lockfile`. deacon used to reject both as unknown arguments.
+- **`templates apply` accepts the reference CLI's flags**
+  ([#899](https://github.com/get2knowio/deacon/issues/899)), so
+  `devcontainer templates apply …` command lines run unchanged:
+  `--template-id`/`-t` (beside the positional template), `--workspace-folder`/`-w`
+  (beside `--output`), `--template-args`/`-a` (a JSON object of string values,
+  merged with `--option`), `--features`/`-f` (a JSON array of Features added to the
+  applied `devcontainer.json`, keeping its comments) and `--tmp-dir` (where a
+  registry template is downloaded and extracted, instead of the shared cache).
+  Giving both spellings of one input is refused. `DEACON_WORKSPACE_FOLDER` still
+  does not redirect `templates apply`.
 
 ### Changed
 
@@ -67,9 +77,45 @@ The 1.0 release is being assembled across a series of PRs tracked in
   never runs host hooks, and `DEACON_NO_PROMPT=1` still means `deny`.
   `--trust-workspace` and `--trust-workspace-persist` work as before.
   `deacon trust check --output json` reports the active `mode`.
+- **`run-user-commands` skips lifecycle hooks the container already ran, as the
+  reference CLI does** ([#895](https://github.com/get2knowio/deacon/issues/895)).
+  It used to re-run `onCreateCommand`, `updateContentCommand` and
+  `postCreateCommand` (and the dotfiles install) on every invocation, so calling it
+  again on reconnect repeated non-idempotent setup such as database seeding or
+  `git clone`. deacon now keeps the reference's own markers inside the container,
+  in the remote user's `~/.devcontainer/`: the create-time hooks run once per
+  container, `postStartCommand` once per container start, dotfiles once per
+  container, and `postAttachCommand` every time. `up` and `set-up` keep the same
+  markers, so one container is handled the same whichever of `deacon` and
+  `devcontainer` created it or runs next. One visible change to `up`: reattaching
+  to a container that is still running no longer re-runs `postStartCommand`
+  (starting a stopped one still does). A hook that fails is not retried by the next
+  run; to run every hook again, recreate the container with
+  `up --remove-existing-container`.
 
 ### Fixed
 
+- **`templates apply` reads a boolean template option whose `default` is a
+  string** (`"default": "true"`), the form the spec gives every Template option
+  and the published `ghcr.io/devcontainers/templates/*` use
+  ([#899](https://github.com/get2knowio/deacon/issues/899)). deacon refused such a
+  template with `invalid type: string "true", expected a boolean`.
+- **`run-user-commands --override-config` finds the dev container again.** It
+  looked the container up by the override's path instead of the workspace's own
+  configuration, so it always failed with `No running container found`. It now uses
+  the same identity as `up` and `exec`. Found while fixing
+  [#895](https://github.com/get2knowio/deacon/issues/895).
+- **A failing `postStartCommand` or `postAttachCommand` fails `run-user-commands`**,
+  as in the reference CLI: the run stops there and prints an `outcome: error`
+  document. It used to log the failure, run the next hook and exit 0. `up` is
+  unchanged.
+
+- **`down` with no configuration found honours `--all` and finds the container by
+  label** ([#854](https://github.com/get2knowio/deacon/issues/854)). With the
+  workspace's `devcontainer.json` gone, `down --all` used to remove only the
+  container the state cache recorded, and a plain `down` with no state found
+  nothing; both exited 0. They now sweep, or find the newest deacon container
+  labelled for the folder, as they do with a configuration.
 - **The trust refusal no longer gives advice that cannot work.** It told CI users
   to set `DEACON_NO_PROMPT=1` and pre-populate the trust store, but
   `DEACON_NO_PROMPT=1` never reads the store.

@@ -90,6 +90,19 @@ Deacon labels containers with `devcontainer.local_folder` and `devcontainer.conf
 
 `deacon exec` takes the command after `--` so flags such as `--version` go to your program: `deacon exec -- node --version`.
 
+`deacon templates apply` accepts the reference CLI's flags as well as its own, so a `devcontainer templates apply` command line runs unchanged:
+
+| Reference | Deacon's own spelling (also accepted) |
+|---|---|
+| `--template-id`/`-t <ref>` | positional `<TEMPLATE>`, which may also be a local template directory |
+| `--workspace-folder`/`-w <path>` | `--output <path>` |
+| `--template-args`/`-a '<json object>'` | repeatable `--option key=value`; both may be given, but not for the same option |
+| `--features`/`-f '<json array>'` | — |
+| `--tmp-dir <path>` | — (default: the shared Feature cache) |
+| `--omit-paths '<json array>'` | same flag |
+
+Giving both spellings of one input is refused. Unlike the reference, deacon validates option values against the template (an unknown option, a non-boolean for a boolean option, or a value outside a declared `enum` is an error) and keeps existing files unless you pass `--force`. `DEACON_WORKSPACE_FOLDER` does not change where `templates apply` writes.
+
 ## Lockfiles
 
 `up` and `build` write a feature lockfile beside the config. The name follows the config's leading dot: `devcontainer.json` → `devcontainer-lock.json`, `.devcontainer.json` → `.devcontainer-lock.json`.
@@ -144,6 +157,8 @@ The same run also found defects that were not intentional. All of them are fixed
 - Feature build files are per-user too (#850). The staging tree moved from `$TMPDIR/deacon-features-<workspace hash>` to `$TMPDIR/deacon-features-<user>/<workspace hash>`, and its per-user parent gets the same `0700` and ownership checks as the state directory. The synthesized build contexts (`deacon-temp-build-*`, `deacon-compose-build-*`) are now created fresh with a random suffix and mode `0700`, and the temp-dir fallback for the Features cache is `$TMPDIR/deacon-features-cache-<user>`. Two accounts building the same workspace path no longer share a directory, and another user can no longer plant content in one. `read-configuration` reports the new `featuresConfiguration.dstFolder`. Old `$TMPDIR/deacon-features-*` directories are no longer used and are safe to delete.
 - A non-root user on a Debian base no longer loses the `sbin` directories from `PATH`: `up` patches `/etc/profile` once per container, as the reference does.
 - A Compose `up` result reports the user the container actually runs as and the full container id, and `up`'s error document names the container it created.
+- `run-user-commands` no longer re-runs hooks the container already completed ([#895](https://github.com/get2knowio/deacon/issues/895)). It keeps the reference's own markers in the remote user's `~/.devcontainer/`, so `onCreateCommand`, `updateContentCommand`, `postCreateCommand` and the dotfiles install run once per container, `postStartCommand` once per start, and `postAttachCommand` every time. Both CLIs read the same markers, so you can create a container with one and run `run-user-commands` with the other. If you used `deacon run-user-commands` to re-run setup on purpose, recreate the container with `deacon up --remove-existing-container` instead. A failed hook is not retried by the next run either.
+- A failing `postStartCommand` or `postAttachCommand` now fails `run-user-commands` (exit 1, `outcome: error`) and stops the run, as in the reference CLI; it used to be logged and the run reported success. `up` is unchanged.
 - When the configuration's `remoteEnv` and `--remote-env` set the same name, `exec` and `up`'s hooks now use the configuration's value, as the reference does (#902). deacon used to let `--remote-env` win; a script that relied on that must remove the name from `remoteEnv` instead.
 
 ## Switching back
