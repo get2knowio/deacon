@@ -38,8 +38,10 @@ Please include:
 - The affected version(s) (commit hash or release tag).
 - Your name/handle for credit (or "anonymous" if you prefer).
 
-We aim to acknowledge reports within **3 business days** and to provide a
-remediation plan within **14 days** of acknowledgement. Critical issues
+The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every
+report within **7 days**. Once a report is confirmed, we share a plan for the
+fix; we do not promise a fix date. We follow a 90-day coordinated-disclosure
+window (see [Coordinated disclosure](#coordinated-disclosure)). Critical issues
 affecting users of released versions will be prioritized.
 
 ## Scope
