@@ -90,6 +90,19 @@ Deacon labels containers with `devcontainer.local_folder` and `devcontainer.conf
 
 `deacon exec` takes the command after `--` so flags such as `--version` go to your program: `deacon exec -- node --version`.
 
+`deacon templates apply` accepts the reference CLI's flags as well as its own, so a `devcontainer templates apply` command line runs unchanged:
+
+| Reference | Deacon's own spelling (also accepted) |
+|---|---|
+| `--template-id`/`-t <ref>` | positional `<TEMPLATE>`, which may also be a local template directory |
+| `--workspace-folder`/`-w <path>` | `--output <path>` |
+| `--template-args`/`-a '<json object>'` | repeatable `--option key=value`; both may be given, but not for the same option |
+| `--features`/`-f '<json array>'` | — |
+| `--tmp-dir <path>` | — (default: the shared Feature cache) |
+| `--omit-paths '<json array>'` | same flag |
+
+Giving both spellings of one input is refused. Unlike the reference, deacon validates option values against the template (an unknown option, a non-boolean for a boolean option, or a value outside a declared `enum` is an error) and keeps existing files unless you pass `--force`. `DEACON_WORKSPACE_FOLDER` does not change where `templates apply` writes.
+
 ## Lockfiles
 
 `up` and `build` write a feature lockfile beside the config. The name follows the config's leading dot: `devcontainer.json` → `devcontainer-lock.json`, `.devcontainer.json` → `.devcontainer-lock.json`.

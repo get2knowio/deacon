@@ -599,6 +599,707 @@
         "tempdir": true
       },
       "notes": "Consumer --omit-paths, transcribed from devcontainers/cli v0.92.0 src/test/container-templates/containerTemplatesOCI.test.ts it('Omit single file, root folder, and nested folder'). The reference passes a JSON array; a trailing /* omits a directory prefix and any other entry is an exact path (containerCollectionsOCI.ts getBlob). The upstream test fetches an OCI template; this fixture is that test's file list with placeholder bytes so the filter is hermetic. Dropping --omit-paths is case-templates-apply-omit-paths-keeps-the-tree, which is what makes these absences mean the flag."
+    },
+    {
+      "id": "case-templates-apply-features-create-differential",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "fs-heavy",
+      "localRegistry": {
+        "templates": {
+          "tmpl/reference-flags-bare": "fx-templates-reference-flags/template-bare"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "-w",
+            "${WORKSPACE}/applied",
+            "-t",
+            "${REGISTRY}/tmpl/reference-flags-bare:1",
+            "-f",
+            "[{\"id\":\"ghcr.io/devcontainers/features/git:1\",\"options\":{\"version\":\"latest\"}},{\"id\":\"ghcr.io/devcontainers/features/node:1\"}]",
+            "--omit-paths",
+            "[\"NOT-IN-TEMPLATE.md\"]",
+            "--tmp-dir",
+            "${WORKSPACE}/scratch"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "// A template-scaffolded configuration with no Features.\n{\n\t\"name\": \"reference-flags-bare\",\n\t\"image\": \"alpine:3.19\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/git:1\": {\n\t\t\t\"version\": \"latest\"\n\t\t},\n\t\t\"ghcr.io/devcontainers/features/node:1\": {}\n\t}\n\n\t// Features to add to the dev container. More info: https://containers.dev/features.\n\t// \"features\": {},\n}\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "scratch"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "scratch"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: `--features` onto a configuration with NO `features` object, the shape of most published templates (`alpine`, measured): both CLIs create the object after the last property and before the trailing comments, and an entry without `options` gets `{}`. Short flags, the option default (`3.19`), and `--tmp-dir` are exercised on both sides too."
+    },
+    {
+      "id": "case-templates-apply-omit-paths-differential",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "fs-heavy",
+      "localRegistry": {
+        "templates": {
+          "tmpl/reference-flags": "fx-templates-reference-flags/template"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "-w",
+            "${WORKSPACE}/applied",
+            "-t",
+            "${REGISTRY}/tmpl/reference-flags:1",
+            "--omit-paths",
+            "[\".github/*\"]"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/.devcontainer/devcontainer.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "applied/.github/dependabot.yml"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: `--omit-paths` on a template fetched from a registry, on both CLIs. The hermetic `case-templates-apply-omit-paths` pins the matching rule on a local template; this is the same flag where the reference actually applies it — while extracting the layer."
+    },
+    {
+      "id": "case-templates-apply-option-given-twice",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "${WORKSPACE}/template",
+            "--output",
+            "${WORKSPACE}/applied",
+            "--option",
+            "imageVariant=3.20",
+            "--template-args",
+            "{\"imageVariant\":\"3.20\"}"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ],
+          "expectFailurePhase": "exec"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/.devcontainer/devcontainer.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: `--template-args` merges with `--option`, but one option named by both is refused, even with equal values, before anything is written. A different option in each is merged (`case-templates-apply-reference-flags` uses `--template-args` alone; the unit tests cover the merge)."
+    },
+    {
+      "id": "case-templates-apply-reference-flags",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "--template-id",
+            "${WORKSPACE}/template",
+            "--workspace-folder",
+            "${WORKSPACE}/applied",
+            "--template-args",
+            "{\"imageVariant\":\"3.20\",\"installZsh\":\"false\"}",
+            "--features",
+            "[{\"id\":\"ghcr.io/devcontainers/features/git:1\",\"options\":{\"version\":\"latest\"}}]",
+            "--omit-paths",
+            "[\".github/*\"]"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "// A template-scaffolded configuration.\n{\n\t\"name\": \"reference-flags\",\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/common-utils:2\": {\n\t\t\t\"installZsh\": \"false\"\n\t\t},\n\t\t\"ghcr.io/devcontainers/features/git:1\": {\n\t\t\t\"version\": \"latest\"\n\t\t}\n\t}\n\n\t// Use 'forwardPorts' to make a list of ports inside the container available locally.\n\t// \"forwardPorts\": [],\n}\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/.github/dependabot.yml"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/devcontainer-template.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "applied/.github/dependabot.yml",
+        "applied/devcontainer-template.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: the reference CLI's long-form invocation (`--template-id`, `--workspace-folder`, `--template-args`, `--features`, `--omit-paths`) on a local template, so it gates every pull request. The pinned file content proves all four inputs took effect at once: `--template-args` substituted BOTH options (one of them a boolean whose declared default is the spec's string form `\"true\"`, here overridden to `\"false\"`), `--features` appended the git Feature AFTER the template's own `common-utils` entry and kept the template's comments, and `--omit-paths` dropped `.github/`. The same edit against the reference itself is `case-templates-apply-upstream-flags-differential`; the byte layout of the `--features` edit was measured identical to the reference's on `ghcr.io/devcontainers/templates/alpine` and `docker-from-docker` at oracle 0.93.0."
+    },
+    {
+      "id": "case-templates-apply-reference-short-flags",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "-t",
+            "${WORKSPACE}/template",
+            "-w",
+            "${WORKSPACE}/applied",
+            "-a",
+            "{\"imageVariant\":\"3.20\"}"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "// A template-scaffolded configuration.\n{\n\t\"name\": \"reference-flags\",\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/common-utils:2\": {\n\t\t\t\"installZsh\": \"true\"\n\t\t}\n\t}\n\n\t// Use 'forwardPorts' to make a list of ports inside the container available locally.\n\t// \"forwardPorts\": [],\n}\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/.github/dependabot.yml"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "applied/.github/dependabot.yml"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: the reference's short aliases `-t`, `-w`, `-a`. `installZsh` is not given, so its declared default — the STRING `\"true\"`, which is how the spec types every Template option default and how the published templates write a boolean one — reaches the file. Before #899 deacon refused to parse such a template at all (`invalid type: string \"true\", expected a boolean`), which is why the reference's own e2e template, `docker-from-docker`, could not be applied. No `--omit-paths`, so `.github/dependabot.yml` lands — the twin that gives the absence in `case-templates-apply-reference-flags` its meaning."
+    },
+    {
+      "id": "case-templates-apply-target-given-twice",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "${WORKSPACE}/template",
+            "--output",
+            "${WORKSPACE}/applied",
+            "--workspace-folder",
+            "${WORKSPACE}/applied"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ],
+          "expectFailurePhase": "exec"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 2
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/.devcontainer/devcontainer.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: `--output` (deacon's) and `--workspace-folder` (the reference's) both name the target folder, so both together is a usage error and nothing is written. `--workspace-folder` is a GLOBAL deacon flag, which clap's `conflicts_with` cannot see from inside the subcommand; the refusal is raised by `Cli::try_parse_with_sources` with the same exit code (2) clap gives `--output` beside `-w`. Only a TYPED `--workspace-folder` conflicts: `DEACON_WORKSPACE_FOLDER` never redirected `templates apply` and still does not."
+    },
+    {
+      "id": "case-templates-apply-template-args-not-object",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "-t",
+            "${WORKSPACE}/template",
+            "-w",
+            "${WORKSPACE}/applied",
+            "-a",
+            "[1]"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ],
+          "expectFailurePhase": "exec"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: `--template-args` must be a JSON object of string values, as the reference requires (it exits 1 with `Invalid template options provided. Expected an object.`). deacon refuses it before reading the template or creating the target folder — `applied` itself must not exist, so a run that created the folder and THEN failed would be caught."
+    },
+    {
+      "id": "case-templates-apply-template-given-twice",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "${WORKSPACE}/template",
+            "--template-id",
+            "${WORKSPACE}/template",
+            "-w",
+            "${WORKSPACE}/applied"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ],
+          "expectFailurePhase": "exec"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 2
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/.devcontainer/devcontainer.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: the positional TEMPLATE and `--template-id` name the same input, so giving both is a usage error (clap's, exit 2) rather than a precedence question, and nothing is written. Same template both times on purpose: the refusal is about the input being given twice, not about the two values disagreeing."
+    },
+    {
+      "id": "case-templates-apply-tmp-dir",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "localRegistry": {
+        "templates": {
+          "tmpl/reference-flags": "fx-templates-reference-flags/template"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "-t",
+            "${REGISTRY}/tmpl/reference-flags:1.0.0",
+            "-w",
+            "${WORKSPACE}/applied",
+            "--tmp-dir",
+            "${WORKSPACE}/scratch",
+            "-a",
+            "{\"imageVariant\":\"3.20\",\"installZsh\":\"false\"}",
+            "-f",
+            "[{\"id\":\"ghcr.io/devcontainers/features/git:1\",\"options\":{\"version\":\"latest\"}}]"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "// A template-scaffolded configuration.\n{\n\t\"name\": \"reference-flags\",\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/common-utils:2\": {\n\t\t\t\"installZsh\": \"false\"\n\t\t},\n\t\t\"ghcr.io/devcontainers/features/git:1\": {\n\t\t\t\"version\": \"latest\"\n\t\t}\n\t}\n\n\t// Use 'forwardPorts' to make a list of ports inside the container available locally.\n\t// \"forwardPorts\": [],\n}\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "scratch"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "scratch"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: a template fetched from an OCI registry (the case-local one, so no ghcr.io) with `--tmp-dir`: the template is downloaded and extracted under `scratch` instead of the shared cache, and still applied with its options and the added Feature. `scratch` does not exist before the run, so its existence is the flag's doing. Its layout is deacon's (one directory per layer digest, the cache's own keying) and is not asserted: the reference writes `blob.tar` and `devcontainer-template.json` directly into it, and neither CLI promises a layout for a scratch directory."
+    },
+    {
+      "id": "case-templates-apply-upstream-cli-command",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "fs-heavy",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/applied",
+            "--template-id",
+            "ghcr.io/devcontainers/templates/docker-from-docker:1.0.3",
+            "--template-args",
+            "{ \"installZsh\": \"false\", \"upgradePackages\": \"true\", \"dockerVersion\": \"20.10\", \"moby\": \"true\", \"enableNonRootDocker\": \"true\" }",
+            "--features",
+            "[{ \"id\": \"ghcr.io/devcontainers/features/azure-cli:1\", \"options\": { \"version\" : \"1\" } }]"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/.devcontainer/devcontainer.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: the reference's own e2e invocation, verbatim — `templatesCLICommands.test.ts` 'templates apply subcommand' (v0.93.0) — with the template pinned to `1.0.3` (upstream uses `latest`). Before #899 deacon rejected the command line (`--template-id` unknown) and, given its own spelling, could not parse the template (`installZsh`'s default is the spec's string `\"true\"`). Both now exit 0 and write `.devcontainer/devcontainer.json`, and deacon's file carries every line upstream asserts. File CONTENT is deliberately not compared, and README.md/NOTES.md are deliberately not in the allowlist: deacon resolves `${localWorkspaceFolder}` in scaffolded files where the reference leaves it literal, and copies the template's README.md and NOTES.md where the reference omits them. Both are pre-existing `templates apply` differences outside #899's flags, measured 2026-12-24 and reported for their own issue; `case-templates-apply-upstream-flags-differential` compares content on a fixture that avoids them."
+    },
+    {
+      "id": "case-templates-apply-upstream-flags-differential",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "fs-heavy",
+      "localRegistry": {
+        "templates": {
+          "tmpl/reference-flags": "fx-templates-reference-flags/template"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/applied",
+            "--template-id",
+            "${REGISTRY}/tmpl/reference-flags:1.0.0",
+            "--template-args",
+            "{ \"imageVariant\": \"3.20\", \"installZsh\": \"false\" }",
+            "--features",
+            "[{ \"id\": \"ghcr.io/devcontainers/features/git:1\", \"options\": { \"version\" : \"latest\" } }]"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "// A template-scaffolded configuration.\n{\n\t\"name\": \"reference-flags\",\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/common-utils:2\": {\n\t\t\t\"installZsh\": \"false\"\n\t\t},\n\t\t\"ghcr.io/devcontainers/features/git:1\": {\n\t\t\t\"version\": \"latest\"\n\t\t}\n\t}\n\n\t// Use 'forwardPorts' to make a list of ports inside the container available locally.\n\t// \"forwardPorts\": [],\n}\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "exists": "applied/.github/dependabot.yml"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "applied/.github/dependabot.yml",
+        "applied/devcontainer-template.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: the shape of the reference's own e2e test, `templatesCLICommands.test.ts` 'templates apply subcommand' (v0.93.0) — long flags, JSON `--template-args`, a `--features` array — run on BOTH CLIs against a template served by the case-local registry. Upstream applies `ghcr.io/devcontainers/templates/docker-from-docker`; that exact invocation is `case-templates-apply-upstream-cli-command`, which cannot compare file content (see its notes). This fixture carries no `${localWorkspaceFolder}`, so the scaffolded file is comparable byte for byte, which is what makes the `--features` edit a measured claim rather than a described one."
+    },
+    {
+      "id": "case-templates-apply-upstream-invalid-template-args",
+      "behaviors": [
+        "bhv-templates-apply-reference-flags"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "fs-heavy",
+      "localRegistry": {
+        "templates": {
+          "tmpl/reference-flags": "fx-templates-reference-flags/template"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "-t",
+            "${REGISTRY}/tmpl/reference-flags:1",
+            "-w",
+            "${WORKSPACE}/applied",
+            "-a",
+            "{\"imageVariant\": 3}"
+          ],
+          "fixtures": [
+            "fx-templates-reference-flags"
+          ],
+          "expectFailurePhase": "exec"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#899: a `--template-args` value that is not a string. MEASURED at oracle 0.93.0: the reference exits 1 (`Invalid template options provided. Expected a string value, but got number`) before fetching anything and leaves no target folder; deacon does the same. The registry is declared only because the reference accepts nothing but a registry reference for `--template-id`; neither side contacts it."
     }
   ]
 }

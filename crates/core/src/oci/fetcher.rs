@@ -1354,6 +1354,20 @@ pub fn default_fetcher() -> Result<FeatureFetcher<ReqwestClient>> {
     FeatureFetcher::new(client)
 }
 
+/// A default fetcher that downloads and extracts into `cache_dir` instead of the
+/// persistent Features cache — `templates apply --tmp-dir` (#899).
+///
+/// Entries are still keyed by layer digest under `cache_dir` and published atomically, so a
+/// directory reused across runs can only ever serve the content its key names.
+pub fn default_fetcher_with_cache_dir(cache_dir: PathBuf) -> Result<FeatureFetcher<ReqwestClient>> {
+    let client = ReqwestClient::new()
+        .map_err(|e| FeatureError::Authentication {
+            message: format!("Failed to create HTTP client: {}", e),
+        })?
+        .with_auth_diagnostics(OciAuthDiagnostics::invocation());
+    Ok(FeatureFetcher::with_cache_dir(client, cache_dir))
+}
+
 /// Create a feature fetcher with custom timeout and retry configuration
 ///
 /// Prefer [`FEATURE_FETCH_TIMEOUT`] + [`feature_fetch_retry_config`] for

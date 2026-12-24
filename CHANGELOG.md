@@ -17,6 +17,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `--experimental-frozen-lockfile` is an alias for `--frozen-lockfile`. Each
   prints the reference's deprecation warning on stderr and is refused beside
   `--no-lockfile`. deacon used to reject both as unknown arguments.
+- **`templates apply` accepts the reference CLI's flags**
+  ([#899](https://github.com/get2knowio/deacon/issues/899)), so
+  `devcontainer templates apply …` command lines run unchanged:
+  `--template-id`/`-t` (beside the positional template), `--workspace-folder`/`-w`
+  (beside `--output`), `--template-args`/`-a` (a JSON object of string values,
+  merged with `--option`), `--features`/`-f` (a JSON array of Features added to the
+  applied `devcontainer.json`, keeping its comments) and `--tmp-dir` (where a
+  registry template is downloaded and extracted, instead of the shared cache).
+  Giving both spellings of one input is refused. `DEACON_WORKSPACE_FOLDER` still
+  does not redirect `templates apply`.
 
 ### Changed
 
@@ -35,6 +45,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`templates apply` reads a boolean template option whose `default` is a
+  string** (`"default": "true"`), the form the spec gives every Template option
+  and the published `ghcr.io/devcontainers/templates/*` use
+  ([#899](https://github.com/get2knowio/deacon/issues/899)). deacon refused such a
+  template with `invalid type: string "true", expected a boolean`.
 - **The trust refusal no longer gives advice that cannot work.** It told CI users
   to set `DEACON_NO_PROMPT=1` and pre-populate the trust store, but
   `DEACON_NO_PROMPT=1` never reads the store.
