@@ -280,3 +280,219 @@ async fn test_template_apply_missing_required_option() -> anyhow::Result<()> {
 
     Ok(())
 }
+
+// -- The reference CLI's flags (#899) -------------------------------------------------
+
+/// A template shaped like the published ones: a string option, a boolean option whose
+/// `default` is the spec's STRING form, and a `devcontainer.json` that bundles a Feature.
+fn reference_shaped_template(root: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+    let template_dir = root.join("template");
+    fs::create_dir_all(template_dir.join(".devcontainer"))?;
+    fs::write(
+        template_dir.join("devcontainer-template.json"),
+        r#"{
+    "id": "reference-shaped",
+    "options": {
+        "imageVariant": { "type": "string", "proposals": ["3.19", "3.20"], "default": "3.19" },
+        "installZsh": { "type": "boolean", "default": "true" }
+    }
+}"#,
+    )?;
+    fs::write(
+        template_dir.join(".devcontainer").join("devcontainer.json"),
+        "// scaffolded\n{\n\t\"image\": \"alpine:${templateOption:imageVariant}\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/common-utils:2\": {\n\t\t\t\"installZsh\": \"${templateOption:installZsh}\"\n\t\t}\n\t}\n}\n",
+    )?;
+    Ok(template_dir)
+}
+
+/// The reference CLI's own invocation shape — `--template-id`, `--workspace-folder`,
+/// `--template-args`, `--features` — applies the template, substitutes the JSON options and
+/// adds the Feature after the template's own, keeping the template's comment.
+#[test]
+fn reference_flags_apply_a_template_and_add_features() -> anyhow::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let template_dir = reference_shaped_template(temp_dir.path())?;
+    let target = temp_dir.path().join("target");
+
+    let output = Command::cargo_bin("deacon")?
+        .args([
+            "templates",
+            "apply",
+            "--workspace-folder",
+            target.to_str().unwrap(),
+            "--template-id",
+            template_dir.to_str().unwrap(),
+            "--template-args",
+            r#"{ "imageVariant": "3.20", "installZsh": "false" }"#,
+            "--features",
+            r#"[{ "id": "ghcr.io/devcontainers/features/azure-cli:1", "options": { "version": "1" } }]"#,
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let applied = fs::read_to_string(target.join(".devcontainer").join("devcontainer.json"))?;
+    assert_eq!(
+        applied,
+        "// scaffolded\n{\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\n\t\t\"ghcr.io/devcontainers/features/common-utils:2\": {\n\t\t\t\"installZsh\": \"false\"\n\t\t},\n\t\t\"ghcr.io/devcontainers/features/azure-cli:1\": {\n\t\t\t\"version\": \"1\"\n\t\t}\n\t}\n}\n"
+    );
+    Ok(())
+}
+
+/// The short flags, with the spec's string boolean default applied when no value is given.
+#[test]
+fn reference_short_flags_apply_a_template() -> anyhow::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let template_dir = reference_shaped_template(temp_dir.path())?;
+    let target = temp_dir.path().join("target");
+
+    let output = Command::cargo_bin("deacon")?
+        .args([
+            "templates",
+            "apply",
+            "-w",
+            target.to_str().unwrap(),
+            "-t",
+            template_dir.to_str().unwrap(),
+            "-a",
+            r#"{"imageVariant": "3.20"}"#,
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let applied = fs::read_to_string(target.join(".devcontainer").join("devcontainer.json"))?;
+    assert!(applied.contains("\"image\": \"alpine:3.20\""), "{applied}");
+    assert!(applied.contains("\"installZsh\": \"true\""), "{applied}");
+    Ok(())
+}
+
+/// A malformed `--template-args` or `--features` is refused before anything is fetched or
+/// written: the target folder is not even created.
+#[test]
+fn malformed_reference_json_flags_write_nothing() -> anyhow::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let template_dir = reference_shaped_template(temp_dir.path())?;
+    for (flag, value, needle) in [
+        ("--template-args", "[1]", "expected a JSON object"),
+        (
+            "--template-args",
+            r#"{"imageVariant": 3}"#,
+            "must be a string",
+        ),
+        ("--features", "{}", "expected a JSON array"),
+        ("--features", r#"[{"options": {}}]"#, "\"id\""),
+    ] {
+        let target = temp_dir.path().join("never-created");
+        let output = Command::cargo_bin("deacon")?
+            .args([
+                "templates",
+                "apply",
+                "-t",
+                template_dir.to_str().unwrap(),
+                "-w",
+                target.to_str().unwrap(),
+                flag,
+                value,
+            ])
+            .output()?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{flag} {value}: {stderr}");
+        assert!(stderr.contains(needle), "{flag} {value}: {stderr}");
+        assert!(!target.exists(), "{flag} {value} created the target folder");
+    }
+    Ok(())
+}
+
+/// `--features` edits only a `devcontainer.json` this run wrote. One that already existed
+/// and was kept (no `--force`) is the user's file and is left byte-for-byte alone.
+#[test]
+fn features_do_not_edit_a_kept_devcontainer_json() -> anyhow::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let template_dir = reference_shaped_template(temp_dir.path())?;
+    let target = temp_dir.path().join("target");
+    fs::create_dir_all(target.join(".devcontainer"))?;
+    let existing = "{ \"image\": \"mine\" }\n";
+    fs::write(
+        target.join(".devcontainer").join("devcontainer.json"),
+        existing,
+    )?;
+
+    let output = Command::cargo_bin("deacon")?
+        .args([
+            "templates",
+            "apply",
+            "-t",
+            template_dir.to_str().unwrap(),
+            "-w",
+            target.to_str().unwrap(),
+            "-f",
+            r#"[{"id": "ghcr.io/devcontainers/features/git:1"}]"#,
+        ])
+        .output()?;
+    assert!(output.status.success());
+    assert_eq!(
+        fs::read_to_string(target.join(".devcontainer").join("devcontainer.json"))?,
+        existing
+    );
+    Ok(())
+}
+
+/// `--dry-run --features` previews the edit on stdout and writes nothing.
+#[test]
+fn dry_run_previews_the_features_edit() -> anyhow::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let template_dir = reference_shaped_template(temp_dir.path())?;
+    let target = temp_dir.path().join("target");
+    fs::create_dir_all(&target)?;
+
+    let output = Command::cargo_bin("deacon")?
+        .args([
+            "templates",
+            "apply",
+            "-t",
+            template_dir.to_str().unwrap(),
+            "-w",
+            target.to_str().unwrap(),
+            "--dry-run",
+            "-f",
+            r#"[{"id": "ghcr.io/devcontainers/features/git:1"}]"#,
+        ])
+        .output()?;
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Would add 1 Features to"), "{stdout}");
+    assert!(!target.join(".devcontainer").exists());
+    Ok(())
+}
+
+/// `DEACON_WORKSPACE_FOLDER` never redirected `templates apply`, and reading the typed
+/// `--workspace-folder` as the target (#899) must not start: with only the variable set,
+/// the template lands in the current directory.
+#[test]
+fn the_workspace_folder_variable_does_not_redirect_apply() -> anyhow::Result<()> {
+    let temp_dir = TempDir::new()?;
+    let template_dir = reference_shaped_template(temp_dir.path())?;
+    let cwd = temp_dir.path().join("cwd");
+    let elsewhere = temp_dir.path().join("elsewhere");
+    fs::create_dir_all(&cwd)?;
+
+    let output = Command::cargo_bin("deacon")?
+        .current_dir(&cwd)
+        .env("DEACON_WORKSPACE_FOLDER", &elsewhere)
+        .args(["templates", "apply", template_dir.to_str().unwrap()])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(cwd.join(".devcontainer").join("devcontainer.json").exists());
+    assert!(!elsewhere.exists());
+    Ok(())
+}

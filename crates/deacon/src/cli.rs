@@ -1111,15 +1111,49 @@ pub enum SettingsCommands {
 #[derive(Debug, Clone, Subcommand)]
 pub enum TemplateCommands {
     /// Apply template to current project
+    ///
+    /// Accepts the reference CLI's invocation as well as deacon's own: `--template-id`/`-t`
+    /// for the positional TEMPLATE, `--workspace-folder`/`-w` for `--output`, and
+    /// `--template-args`/`-a` beside `--option`. Giving both forms of one input is refused.
+    #[command(group(
+        clap::ArgGroup::new("template_source")
+            .required(true)
+            .args(["template", "template_id"])
+    ))]
     Apply {
         /// Template path (local directory) or registry reference
-        template: String,
+        template: Option<String>,
+        /// Reference to the template: the reference CLI's spelling of the positional
+        /// TEMPLATE (a registry reference, or a local template directory)
+        #[arg(short = 't', long, value_name = "REF")]
+        template_id: Option<String>,
         /// Template option in key=value format
         #[arg(long)]
         option: Vec<String>,
+        /// Template options as a JSON object of string values, e.g. '{"imageVariant": "3.20"}'
+        ///
+        /// The reference CLI's form of `--option`. Both may be given; naming the same option
+        /// in both is refused.
+        #[arg(short = 'a', long, value_name = "JSON")]
+        template_args: Option<String>,
+        /// Features to add to the applied `devcontainer.json`, as a JSON array, e.g.
+        /// '[{"id": "ghcr.io/devcontainers/features/git:1", "options": {"version": "latest"}}]'
+        #[arg(short = 'f', long, value_name = "JSON")]
+        features: Option<String>,
         /// Output directory for applied template (default: current directory)
+        ///
+        /// Same input as the global `--workspace-folder` (`-w`), which is the reference CLI's
+        /// spelling; give one of them.
         #[arg(long)]
         output: Option<String>,
+        /// Short form of `--workspace-folder`: the target folder to apply the template to
+        /// (the reference CLI's `-w`). `DEACON_WORKSPACE_FOLDER` does not set it.
+        #[arg(short = 'w', value_name = "PATH", conflicts_with = "output")]
+        workspace_folder_short: Option<PathBuf>,
+        /// Directory to download and extract a registry template into, instead of the
+        /// shared cache. Has no effect on a local template directory.
+        #[arg(long, value_name = "PATH")]
+        tmp_dir: Option<PathBuf>,
         /// Force overwrite existing files
         #[arg(long)]
         force: bool,
@@ -1532,6 +1566,12 @@ pub struct Cli {
     /// Subcommand to execute
     #[command(subcommand)]
     pub command: Option<Commands>,
+
+    /// Whether `--workspace-folder` was typed on the command line, as opposed to read from
+    /// `DEACON_WORKSPACE_FOLDER`. Set by [`Cli::parse_with_sources`]; `templates apply`
+    /// reads only a typed value, because the variable never redirected it (#899).
+    #[arg(skip)]
+    pub workspace_folder_from_command_line: bool,
 }
 
 /// Warn that `--skip-feature-auto-mapping` did nothing, whenever it was passed.
@@ -1654,6 +1694,64 @@ fn fail_if_json(json: bool, err: anyhow::Error) -> Result<()> {
 }
 
 impl Cli {
+    /// Parse the process arguments, recording where `--workspace-folder` came from.
+    ///
+    /// Same parse and the same usage errors as `Cli::parse()`; the derive alone cannot say
+    /// whether a value was typed or taken from its environment variable.
+    pub fn parse_with_sources() -> Self {
+        match Self::try_parse_with_sources(std::env::args_os()) {
+            Ok(cli) => cli,
+            Err(err) => err.exit(),
+        }
+    }
+
+    /// [`Cli::parse_with_sources`] over an explicit argument list.
+    pub fn try_parse_with_sources<I, T>(args: I) -> std::result::Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        use clap::{CommandFactory, FromArgMatches};
+        let mut command = Self::command();
+        let matches = command.try_get_matches_from_mut(args)?;
+        let mut cli = Self::from_arg_matches(&matches).map_err(|e| e.format(&mut command))?;
+        cli.workspace_folder_from_command_line = matches.value_source("workspace_folder")
+            == Some(clap::parser::ValueSource::CommandLine);
+        // `templates apply` reads a typed `--workspace-folder` as its target folder, the
+        // input `--output` and `-w` also name. clap's own `conflicts_with` cannot see a
+        // GLOBAL argument from inside the subcommand, so the conflict is raised here — as a
+        // usage error, exactly like the `--output`/`-w` one clap raises itself.
+        if cli.workspace_folder_from_command_line {
+            if let Some(Commands::Templates {
+                command:
+                    TemplateCommands::Apply {
+                        output,
+                        workspace_folder_short,
+                        ..
+                    },
+            }) = &cli.command
+            {
+                let other = if output.is_some() {
+                    Some("--output <OUTPUT>")
+                } else if workspace_folder_short.is_some() {
+                    Some("-w <PATH>")
+                } else {
+                    None
+                };
+                if let Some(other) = other {
+                    return Err(command.error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        format!(
+                            "the argument '--workspace-folder <PATH>' cannot be used with \
+                             '{other}' on `templates apply`: both name the target folder"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(cli)
+    }
+
     fn normalized_terminal_dimensions(&self) -> Result<Option<TerminalDimensions>> {
         TerminalDimensions::new(self.terminal_columns, self.terminal_rows)
     }
@@ -2509,7 +2607,9 @@ impl Cli {
 
                 let args = TemplatesArgs {
                     command,
-                    workspace_folder: self.workspace_folder,
+                    workspace_folder: self
+                        .workspace_folder
+                        .filter(|_| self.workspace_folder_from_command_line),
                     config_path: self.config,
                 };
 
@@ -3887,6 +3987,193 @@ mod tests {
         temp_env::with_var("DEACON_MERGE_CONFIG", Some("/tmp/from-env.json"), || {
             let cli = Cli::parse_from(["deacon", "--merge-config", "/tmp/from-flag.json"]);
             assert_eq!(cli.merge_config, vec![PathBuf::from("/tmp/from-flag.json")]);
+        });
+    }
+
+    // -- templates apply: the reference CLI's flags (#899) ---------------------------
+
+    fn templates_apply(cli: Cli) -> TemplateCommands {
+        match cli.command {
+            Some(Commands::Templates { command }) => command,
+            other => panic!("expected `templates`, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn templates_apply_accepts_the_reference_invocation() {
+        let cli = Cli::try_parse_with_sources([
+            "deacon",
+            "templates",
+            "apply",
+            "-w",
+            "out",
+            "-t",
+            "ghcr.io/devcontainers/templates/alpine:3",
+            "-a",
+            r#"{"imageVariant":"3.20"}"#,
+            "-f",
+            "[]",
+            "--tmp-dir",
+            "scratch",
+            "--omit-paths",
+            "[]",
+        ])
+        .expect("the reference's short flags parse");
+        let TemplateCommands::Apply {
+            template,
+            template_id,
+            template_args,
+            features,
+            workspace_folder_short,
+            tmp_dir,
+            output,
+            ..
+        } = templates_apply(cli)
+        else {
+            panic!("expected apply");
+        };
+        assert_eq!(template, None);
+        assert_eq!(
+            template_id.as_deref(),
+            Some("ghcr.io/devcontainers/templates/alpine:3")
+        );
+        assert_eq!(template_args.as_deref(), Some(r#"{"imageVariant":"3.20"}"#));
+        assert_eq!(features.as_deref(), Some("[]"));
+        assert_eq!(workspace_folder_short, Some(PathBuf::from("out")));
+        assert_eq!(tmp_dir, Some(PathBuf::from("scratch")));
+        assert_eq!(output, None);
+    }
+
+    #[test]
+    fn templates_apply_long_flags_and_a_typed_workspace_folder() {
+        for args in [
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "--workspace-folder",
+                "out",
+                "--template-id",
+                "./tmpl",
+                "--template-args",
+                "{}",
+                "--features",
+                "[]",
+            ],
+            // A global flag may also come before the subcommand.
+            vec![
+                "deacon",
+                "--workspace-folder",
+                "out",
+                "templates",
+                "apply",
+                "--template-id",
+                "./tmpl",
+            ],
+        ] {
+            let cli = Cli::try_parse_with_sources(args.clone()).expect("parses");
+            assert!(cli.workspace_folder_from_command_line, "{args:?}");
+            assert_eq!(cli.workspace_folder, Some(PathBuf::from("out")));
+        }
+    }
+
+    #[test]
+    fn templates_apply_keeps_the_positional_template() {
+        let cli = Cli::try_parse_with_sources([
+            "deacon",
+            "templates",
+            "apply",
+            "./tmpl",
+            "--output",
+            "out",
+            "--option",
+            "a=b",
+        ])
+        .expect("deacon's own form still parses");
+        let TemplateCommands::Apply {
+            template,
+            template_id,
+            output,
+            option,
+            ..
+        } = templates_apply(cli)
+        else {
+            panic!("expected apply");
+        };
+        assert_eq!(template.as_deref(), Some("./tmpl"));
+        assert_eq!(template_id, None);
+        assert_eq!(output.as_deref(), Some("out"));
+        assert_eq!(option, vec!["a=b".to_string()]);
+    }
+
+    #[test]
+    fn templates_apply_refuses_both_forms_of_one_input() {
+        let refused = [
+            // No template at all: one of the two forms is required.
+            vec!["deacon", "templates", "apply"],
+            // The template both ways.
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "./a",
+                "--template-id",
+                "./b",
+            ],
+            // The target folder both ways.
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "./a",
+                "--output",
+                "x",
+                "-w",
+                "y",
+            ],
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "./a",
+                "--output",
+                "x",
+                "--workspace-folder",
+                "y",
+            ],
+            vec![
+                "deacon",
+                "--workspace-folder",
+                "y",
+                "templates",
+                "apply",
+                "./a",
+                "-w",
+                "x",
+            ],
+        ];
+        for args in refused {
+            let err = Cli::try_parse_with_sources(args.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} must be refused"));
+            assert_eq!(err.exit_code(), 2, "a usage error: {args:?}");
+        }
+    }
+
+    #[test]
+    fn templates_apply_ignores_the_workspace_folder_variable() {
+        temp_env::with_var("DEACON_WORKSPACE_FOLDER", Some("/tmp/from-env"), || {
+            let cli = Cli::try_parse_with_sources([
+                "deacon",
+                "templates",
+                "apply",
+                "./tmpl",
+                "--output",
+                "out",
+            ])
+            .expect("the variable does not conflict with --output");
+            assert!(!cli.workspace_folder_from_command_line);
+            assert_eq!(cli.workspace_folder, Some(PathBuf::from("/tmp/from-env")));
         });
     }
 }

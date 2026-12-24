@@ -1,4 +1,5 @@
-//! The case-local OCI registry: Feature fixtures served over plain HTTP on loopback.
+//! The case-local OCI registry: Feature (and Template) fixtures served over plain HTTP on
+//! loopback.
 //!
 //! **Why it exists** (#882). `deacon up` on a workspace whose container already exists
 //! rebuilt the image before looking the container up; the reference CLI looks up first and
@@ -27,7 +28,9 @@
 //! — an uncompressed, DETERMINISTIC tar (mtime 0, uid/gid 0, no owner names, entries sorted)
 //! — a `{}` config of `application/vnd.devcontainers`, and an OCI image manifest carrying the
 //! Feature's `devcontainer-feature.json` as the `dev.containers.metadata` annotation. Each
-//! Feature is tagged with its version, its major, its major.minor, and `latest`.
+//! Feature is tagged with its version, its major, its major.minor, and `latest`. A Template
+//! (`localRegistry.templates`, #899) is packaged the same way from its
+//! `devcontainer-template.json`, which is how `templates publish` ships one.
 //!
 //! **Why hand-rolled.** The harness already owns everything else it needs (`sha2`, `tar`,
 //! `serde_json`); a web framework would add a dependency tree to answer four GET routes. The
@@ -127,7 +130,21 @@ pub struct PackagedFeature {
 /// version is what the tags are derived from, and a Feature published under tags nobody can
 /// predict is a case that cannot be written.
 pub fn package_feature(dir: &Path) -> Result<PackagedFeature, String> {
-    let meta_path = dir.join("devcontainer-feature.json");
+    package_artifact(dir, "feature")
+}
+
+/// Package the Template directory `dir` (a `devcontainer-template.json` plus the files it
+/// scaffolds) into the same OCI shape as a Feature, which is how `devcontainer templates
+/// publish` ships one: one layer, a `{}` config, and the template's metadata as the
+/// `dev.containers.metadata` annotation (#899). Same refusals as [`package_feature`].
+pub fn package_template(dir: &Path) -> Result<PackagedFeature, String> {
+    package_artifact(dir, "template")
+}
+
+/// [`package_feature`] / [`package_template`]: `kind` names the metadata document
+/// (`devcontainer-<kind>.json`) and the layer's title annotation.
+fn package_artifact(dir: &Path, kind: &str) -> Result<PackagedFeature, String> {
+    let meta_path = dir.join(format!("devcontainer-{kind}.json"));
     let raw = std::fs::read_to_string(&meta_path)
         .map_err(|e| format!("cannot read {}: {e}", meta_path.display()))?;
     let meta: serde_json::Value = serde_json::from_str(&raw)
@@ -177,7 +194,7 @@ pub fn package_feature(dir: &Path) -> Result<PackagedFeature, String> {
             "mediaType": LAYER_MEDIA_TYPE,
             "digest": layer_digest,
             "size": layer.len(),
-            "annotations": { TITLE_ANNOTATION: format!("devcontainer-feature-{id}.tgz") },
+            "annotations": { TITLE_ANNOTATION: format!("devcontainer-{kind}-{id}.tgz") },
         }],
         "annotations": { METADATA_ANNOTATION: metadata },
     });
@@ -293,24 +310,34 @@ pub fn valid_repository_name(name: &str) -> bool {
 /// lane, not only where a daemon and an oracle exist.
 pub fn validate_declaration(decl: &LocalRegistryDeclaration) -> Vec<String> {
     let mut errors = Vec::new();
-    if decl.features.is_empty() {
+    if decl.features.is_empty() && decl.templates.is_empty() {
         errors.push(
-            "`localRegistry.features` is empty — a registry that publishes nothing gives no \
-             operation anything to fetch"
+            "`localRegistry.features` and `localRegistry.templates` are both empty — a \
+             registry that publishes nothing gives no operation anything to fetch"
                 .to_string(),
         );
     }
-    for (repository, rel) in &decl.features {
-        if !valid_repository_name(repository) {
-            errors.push(format!(
-                "`localRegistry.features` names repository {repository:?}, which is not a valid \
-                 OCI repository name (lowercase path components such as `feat/marker`)"
-            ));
-        }
-        if let Err(problem) = fixture_relative_components(rel) {
-            errors.push(format!(
-                "`localRegistry.features.{repository}` is {rel:?}: {problem}"
-            ));
+    let mut repositories_seen = std::collections::BTreeSet::new();
+    for (field, entries) in [("features", &decl.features), ("templates", &decl.templates)] {
+        for (repository, rel) in entries {
+            if !repositories_seen.insert(repository) {
+                errors.push(format!(
+                    "`localRegistry.{field}` names repository {repository:?}, which another \
+                     entry already publishes"
+                ));
+            }
+            if !valid_repository_name(repository) {
+                errors.push(format!(
+                    "`localRegistry.{field}` names repository {repository:?}, which is not a \
+                     valid OCI repository name (lowercase path components such as \
+                     `feat/marker`)"
+                ));
+            }
+            if let Err(problem) = fixture_relative_components(rel) {
+                errors.push(format!(
+                    "`localRegistry.{field}.{repository}` is {rel:?}: {problem}"
+                ));
+            }
         }
     }
     errors
@@ -323,6 +350,7 @@ pub fn declaration_fixture_ids(decl: &LocalRegistryDeclaration) -> Vec<String> {
     let mut ids: Vec<String> = decl
         .features
         .values()
+        .chain(decl.templates.values())
         .filter_map(|rel| fixture_relative_components(rel).ok())
         .filter_map(|parts| parts.first().cloned())
         .collect();
@@ -360,6 +388,9 @@ fn fixture_relative_components(rel: &str) -> Result<Vec<String>, &'static str> {
     }
     Ok(parts)
 }
+
+/// Packages one fixture directory ([`package_feature`] or [`package_template`]).
+type Packager = fn(&Path) -> Result<PackagedFeature, String>;
 
 /// One repository's content: tags to manifest digests, manifests by digest, blobs by digest.
 #[derive(Debug, Default, Clone)]
@@ -402,16 +433,22 @@ impl RegistryContent {
             return Err(problems.join("; "));
         }
         let mut content = RegistryContent::default();
-        for (repository, rel) in &decl.features {
-            let dir = fixtures_root.join(rel);
-            if !dir.is_dir() {
-                return Err(format!(
-                    "`localRegistry.features.{repository}` names {}, which is not a directory",
-                    dir.display()
-                ));
+        let packagers: [(&str, &BTreeMap<String, String>, Packager); 2] = [
+            ("features", &decl.features, package_feature),
+            ("templates", &decl.templates, package_template),
+        ];
+        for (field, entries, package) in packagers {
+            for (repository, rel) in entries {
+                let dir = fixtures_root.join(rel);
+                if !dir.is_dir() {
+                    return Err(format!(
+                        "`localRegistry.{field}.{repository}` names {}, which is not a directory",
+                        dir.display()
+                    ));
+                }
+                let artifact = package(&dir)?;
+                content.publish(repository, &artifact);
             }
-            let feature = package_feature(&dir)?;
-            content.publish(repository, &feature);
         }
         Ok(content)
     }
@@ -913,6 +950,41 @@ mod tests {
         assert_eq!(f.id, "marker");
     }
 
+    /// A Template is packaged from `devcontainer-template.json`, in the same shape, and its
+    /// layer carries the scaffolded tree (#899).
+    #[test]
+    fn a_template_is_packaged_from_its_own_metadata() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("devcontainer-template.json"),
+            r#"{"id": "minimal", "version": "1.2.0", "options": {}}"#,
+        )
+        .expect("write");
+        std::fs::create_dir(dir.path().join(".devcontainer")).expect("mkdir");
+        std::fs::write(dir.path().join(".devcontainer/devcontainer.json"), "{}\n").expect("write");
+        let t = package_template(dir.path()).expect("package");
+        assert_eq!(t.id, "minimal");
+        assert_eq!(t.tags, ["1", "1.2", "1.2.0", "latest"]);
+        let m: serde_json::Value = serde_json::from_slice(&t.manifest).expect("json");
+        assert_eq!(
+            m["layers"][0]["annotations"][TITLE_ANNOTATION],
+            "devcontainer-template-minimal.tgz"
+        );
+        let mut names = Vec::new();
+        let mut archive = tar::Archive::new(t.layer.as_slice());
+        for entry in archive.entries().expect("entries") {
+            let entry = entry.expect("entry");
+            names.push(String::from_utf8_lossy(&entry.path_bytes()).into_owned());
+        }
+        assert!(
+            names.contains(&"./.devcontainer/devcontainer.json".to_string()),
+            "{names:?}"
+        );
+        // A directory with only a Feature's metadata is not a Template.
+        let feature = feature_dir("1.0.0");
+        assert!(package_template(feature.path()).is_err());
+    }
+
     #[test]
     fn a_non_semver_version_is_refused() {
         let dir = feature_dir("1.0");
@@ -997,6 +1069,22 @@ mod tests {
                 "{bad_path:?} must be refused"
             );
         }
+        // A templates-only declaration is well-formed, and its fixture feeds the hash.
+        let mut templates_only = LocalRegistryDeclaration::default();
+        templates_only
+            .templates
+            .insert("tmpl/minimal".into(), "fx-t/template".into());
+        assert!(validate_declaration(&templates_only).is_empty());
+        assert_eq!(declaration_fixture_ids(&templates_only), ["fx-t"]);
+        // One repository cannot be published twice.
+        let mut twice = templates_only.clone();
+        twice
+            .features
+            .insert("tmpl/minimal".into(), "fx-a/features/marker".into());
+        assert!(
+            !validate_declaration(&twice).is_empty(),
+            "a repository published by both maps must be refused"
+        );
         for bad_name in ["Feat/x", "feat//x", "/feat", "feat/", "localhost:5000/x"] {
             let mut d = LocalRegistryDeclaration::default();
             d.features.insert(bad_name.into(), "fx-a".into());

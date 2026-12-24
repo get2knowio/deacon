@@ -2171,10 +2171,12 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 ```text
 Apply template to current project
 
-Usage: deacon templates apply [OPTIONS] <TEMPLATE>
+Accepts the reference CLI's invocation as well as deacon's own: `--template-id`/`-t` for the positional TEMPLATE, `--workspace-folder`/`-w` for `--output`, and `--template-args`/`-a` beside `--option`. Giving both forms of one input is refused.
+
+Usage: deacon templates apply [OPTIONS] <TEMPLATE|--template-id <REF>>
 
 Arguments:
-  <TEMPLATE>
+  [TEMPLATE]
           Template path (local directory) or registry reference
 
 Options:
@@ -2187,8 +2189,8 @@ Options:
           
           [env: DEACON_LOG_FORMAT=]
 
-      --option <OPTION>
-          Template option in key=value format
+  -t, --template-id <REF>
+          Reference to the template: the reference CLI's spelling of the positional TEMPLATE (a registry reference, or a local template directory)
 
       --log-level <LOG_LEVEL>
           Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
@@ -2203,29 +2205,31 @@ Options:
           [env: DEACON_LOG_LEVEL=]
           [default: warn]
 
-      --output <OUTPUT>
-          Output directory for applied template (default: current directory)
+      --option <OPTION>
+          Template option in key=value format
 
-      --force
-          Force overwrite existing files
+  -a, --template-args <JSON>
+          Template options as a JSON object of string values, e.g. '{"imageVariant": "3.20"}'
+          
+          The reference CLI's form of `--option`. Both may be given; naming the same option in both is refused.
 
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
           Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
 
-      --dry-run
-          Dry run mode - preview operations without making changes
+  -f, --features <JSON>
+          Features to add to the applied `devcontainer.json`, as a JSON array, e.g. '[{"id": "ghcr.io/devcontainers/features/git:1", "options": {"version": "latest"}}]'
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
           
           Convenience shortcut that lowers `--log-level` one step per `-q`.
 
-      --omit-paths <JSON>
-          Paths inside the template to skip, as a JSON array.
+      --output <OUTPUT>
+          Output directory for applied template (default: current directory)
           
-          Same shape as the reference CLI: `[".github/*", "file.ts"]`. A trailing `/*` omits a directory; any other entry is an exact path.
+          Same input as the global `--workspace-folder` (`-w`), which is the reference CLI's spelling; give one of them.
 
       --workspace-folder <PATH>
           Workspace folder path.
@@ -2241,6 +2245,9 @@ Options:
           
           [env: DEACON_CONFIG=]
 
+  -w <PATH>
+          Short form of `--workspace-folder`: the target folder to apply the template to (the reference CLI's `-w`). `DEACON_WORKSPACE_FOLDER` does not set it
+
       --override-config <PATH>
           Replace the discovered/base configuration with this file.
           
@@ -2250,12 +2257,21 @@ Options:
           
           [env: DEACON_OVERRIDE_CONFIG=]
 
+      --tmp-dir <PATH>
+          Directory to download and extract a registry template into, instead of the shared cache. Has no effect on a local template directory
+
+      --force
+          Force overwrite existing files
+
       --merge-config <PATH>
           Deep-overlay this configuration fragment onto the base config.
           
           Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
           
           [env: DEACON_MERGE_CONFIG=]
+
+      --dry-run
+          Dry run mode - preview operations without making changes
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -2265,6 +2281,11 @@ Options:
           Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
           
           [env: DEACON_PROFILE=]
+
+      --omit-paths <JSON>
+          Paths inside the template to skip, as a JSON array.
+          
+          Same shape as the reference CLI: `[".github/*", "file.ts"]`. A trailing `/*` omits a directory; any other entry is an exact path.
 
       --secrets-file <PATH>
           Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)

@@ -6,8 +6,9 @@
 use crate::cli::TemplateCommands;
 use crate::commands::shared::stdout_document::{write_stdout_document, write_stdout_text};
 use anyhow::{Context, Result};
-use deacon_core::oci::{TemplateRef, default_fetcher};
+use deacon_core::oci::{TemplateRef, default_fetcher, default_fetcher_with_cache_dir};
 use deacon_core::registry_parser::parse_registry_reference;
+use deacon_core::templates::FeatureToAdd;
 use std::path::PathBuf;
 use tracing::{debug, info, instrument, warn};
 
@@ -15,7 +16,8 @@ use tracing::{debug, info, instrument, warn};
 #[derive(Debug, Clone)]
 pub struct TemplatesArgs {
     pub command: TemplateCommands,
-    #[allow(dead_code)] // Reserved for future use
+    /// The global `--workspace-folder`, only when it was typed on the command line.
+    /// `templates apply` reads it as the target folder (the reference CLI's flag).
     pub workspace_folder: Option<PathBuf>,
     #[allow(dead_code)] // Reserved for future use
     pub config_path: Option<PathBuf>,
@@ -30,22 +32,225 @@ pub async fn execute_templates(args: TemplatesArgs) -> Result<()> {
         }
         TemplateCommands::Apply {
             template,
+            template_id,
             option,
+            template_args,
+            features,
             output,
+            workspace_folder_short,
+            tmp_dir,
             force,
             dry_run,
             omit_paths,
         } => {
-            execute_templates_apply(
-                &template,
-                &option,
-                output.as_deref(),
+            let request = ApplyRequest::resolve(ApplyInputs {
+                template,
+                template_id,
+                option,
+                template_args,
+                features,
+                output,
+                workspace_folder_short,
+                workspace_folder: args.workspace_folder,
+                tmp_dir,
                 force,
                 dry_run,
-                omit_paths.as_deref(),
-            )
-            .await
+                omit_paths,
+            })?;
+            execute_templates_apply(request).await
         }
+    }
+}
+
+/// `templates apply`'s inputs as parsed, in both spellings (deacon's and the reference
+/// CLI's, #899).
+#[derive(Debug, Clone, Default)]
+struct ApplyInputs {
+    template: Option<String>,
+    template_id: Option<String>,
+    option: Vec<String>,
+    template_args: Option<String>,
+    features: Option<String>,
+    output: Option<String>,
+    workspace_folder_short: Option<PathBuf>,
+    workspace_folder: Option<PathBuf>,
+    tmp_dir: Option<PathBuf>,
+    force: bool,
+    dry_run: bool,
+    omit_paths: Option<String>,
+}
+
+/// One `templates apply` run, with every input validated and each pair of spellings
+/// reduced to one value. Built before anything is fetched or written, so a malformed
+/// argument fails without touching the network or the target folder — as the reference
+/// CLI does.
+#[derive(Debug, Clone, PartialEq)]
+struct ApplyRequest {
+    template: String,
+    /// `(name, value)` from `--option` and `--template-args`, in that order.
+    options: Vec<(String, String)>,
+    features: Vec<FeatureToAdd>,
+    output_dir: Option<PathBuf>,
+    tmp_dir: Option<PathBuf>,
+    force: bool,
+    dry_run: bool,
+    omit_paths: Vec<String>,
+}
+
+impl ApplyRequest {
+    fn resolve(inputs: ApplyInputs) -> Result<Self> {
+        // clap's `template_source` group guarantees exactly one of the two.
+        let template = match (inputs.template, inputs.template_id) {
+            (Some(template), None) | (None, Some(template)) => template,
+            (Some(_), Some(_)) => {
+                anyhow::bail!(
+                    "The template was given twice: pass it positionally or with --template-id, \
+                     not both"
+                )
+            }
+            (None, None) => {
+                anyhow::bail!("No template given: pass it positionally or with --template-id")
+            }
+        };
+
+        let targets: Vec<PathBuf> = [
+            inputs.output.map(PathBuf::from),
+            inputs.workspace_folder_short,
+            inputs.workspace_folder,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if targets.len() > 1 {
+            anyhow::bail!(
+                "The target folder was given more than once: --output, --workspace-folder and \
+                 -w name the same input, so give one of them"
+            );
+        }
+        let output_dir = targets.into_iter().next();
+
+        let mut options = parse_option_flags(&inputs.option)?;
+        let from_json = parse_template_args(inputs.template_args.as_deref())?;
+        for (name, value) in from_json {
+            if options.iter().any(|(existing, _)| *existing == name) {
+                anyhow::bail!(
+                    "Template option '{name}' is given by both --option and --template-args; \
+                     give it once"
+                );
+            }
+            options.push((name, value));
+        }
+
+        Ok(Self {
+            template,
+            options,
+            features: parse_features(inputs.features.as_deref())?,
+            output_dir,
+            tmp_dir: inputs.tmp_dir,
+            force: inputs.force,
+            dry_run: inputs.dry_run,
+            omit_paths: parse_omit_paths(inputs.omit_paths.as_deref())?,
+        })
+    }
+}
+
+/// `--option key=value`, repeatable. A key given twice keeps its last value.
+fn parse_option_flags(raw: &[String]) -> Result<Vec<(String, String)>> {
+    let mut options: Vec<(String, String)> = Vec::with_capacity(raw.len());
+    for option_str in raw {
+        let Some((key, value)) = option_str.split_once('=') else {
+            anyhow::bail!("Invalid option format '{option_str}'. Use key=value format.");
+        };
+        let (key, value) = (key.trim().to_string(), value.trim().to_string());
+        options.retain(|(existing, _)| *existing != key);
+        options.push((key, value));
+    }
+    Ok(options)
+}
+
+/// `--template-args`: a JSON (JSONC) object whose values are strings — the reference CLI's
+/// shape (`templatesCLI/apply.ts`). Absent means no options.
+fn parse_template_args(raw: Option<&str>) -> Result<Vec<(String, String)>> {
+    const EXAMPLE: &str = r#"'{"imageVariant": "3.20"}'"#;
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let value = deacon_core::jsonc::parse(raw).map_err(|e| {
+        anyhow::anyhow!("Invalid --template-args ({e}). Provide a JSON object, e.g. {EXAMPLE}")
+    })?;
+    let Some(object) = value.as_object() else {
+        anyhow::bail!(
+            "Invalid --template-args: expected a JSON object of string values, got {}. \
+             Provide e.g. {EXAMPLE}",
+            json_type_name(&value)
+        );
+    };
+    object
+        .iter()
+        .map(|(name, value)| match value.as_str() {
+            Some(text) => Ok((name.clone(), text.to_string())),
+            None => Err(anyhow::anyhow!(
+                "Invalid --template-args: the value of '{name}' must be a string, got {}",
+                json_type_name(value)
+            )),
+        })
+        .collect()
+}
+
+/// `--features`: a JSON (JSONC) array of `{"id": "<ref>", "options": {…}}`, the reference
+/// CLI's shape. Each entry needs a non-empty string `id`; `options`, when given, must be an
+/// object. Absent means no Features.
+fn parse_features(raw: Option<&str>) -> Result<Vec<FeatureToAdd>> {
+    const EXAMPLE: &str = r#"'[{"id": "ghcr.io/devcontainers/features/git:1", "options": {}}]'"#;
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let value = deacon_core::jsonc::parse(raw).map_err(|e| {
+        anyhow::anyhow!("Invalid --features ({e}). Provide a JSON array, e.g. {EXAMPLE}")
+    })?;
+    let Some(items) = value.as_array() else {
+        anyhow::bail!(
+            "Invalid --features: expected a JSON array, got {}. Provide e.g. {EXAMPLE}",
+            json_type_name(&value)
+        );
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let id = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Invalid --features: entry {index} needs a non-empty string \"id\""
+                    )
+                })?;
+            let options = match item.get("options") {
+                None | Some(serde_json::Value::Null) => serde_json::json!({}),
+                Some(options @ serde_json::Value::Object(_)) => options.clone(),
+                Some(other) => anyhow::bail!(
+                    "Invalid --features: the \"options\" of '{id}' must be an object, got {}",
+                    json_type_name(other)
+                ),
+            };
+            Ok(FeatureToAdd {
+                id: id.to_string(),
+                options,
+            })
+        })
+        .collect()
+}
+
+fn json_type_name(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "a boolean",
+        serde_json::Value::Number(_) => "a number",
+        serde_json::Value::String(_) => "a string",
+        serde_json::Value::Array(_) => "an array",
+        serde_json::Value::Object(_) => "an object",
     }
 }
 
@@ -101,42 +306,40 @@ async fn execute_templates_pull(registry_ref: &str, json: bool) -> Result<()> {
 
 /// Execute templates apply command
 #[instrument(level = "debug")]
-async fn execute_templates_apply(
-    template: &str,
-    options: &[String],
-    output: Option<&str>,
-    force: bool,
-    dry_run: bool,
-    omit_paths: Option<&str>,
-) -> Result<()> {
-    use deacon_core::features::OptionValue;
+async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
     use deacon_core::templates::{ApplyOptions, apply_template, parse_template_metadata};
-    use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
 
+    let ApplyRequest {
+        template,
+        options,
+        features,
+        output_dir,
+        tmp_dir,
+        force,
+        dry_run,
+        omit_paths,
+    } = request;
+    let template = template.as_str();
+
     debug!(
-        "Applying template: {} with {} options, output: {:?}, force: {}, dry_run: {}",
+        "Applying template: {} with {} options, {} features, output: {:?}, force: {}, dry_run: {}",
         template,
         options.len(),
-        output,
+        features.len(),
+        output_dir,
         force,
         dry_run
     );
 
     // Determine output directory (default to current directory)
-    let output_dir = match output {
-        Some(dir) => PathBuf::from(dir),
+    let output_dir = match output_dir {
+        Some(dir) => dir,
         None => std::env::current_dir()?,
     };
 
     debug!("Output directory: {}", output_dir.display());
-
-    // Create output directory if it doesn't exist (except in dry-run mode)
-    if !output_dir.exists() && !dry_run {
-        fs::create_dir_all(&output_dir)?;
-        info!("Created output directory: {}", output_dir.display());
-    }
 
     // Check if template is a local path or registry reference
     let template_path = Path::new(template);
@@ -146,6 +349,12 @@ async fn execute_templates_apply(
             "Using local template directory: {}",
             template_path.display()
         );
+        if let Some(tmp_dir) = &tmp_dir {
+            debug!(
+                "--tmp-dir {} unused: a local template directory is applied in place",
+                tmp_dir.display()
+            );
+        }
         let metadata_file = template_path.join("devcontainer-template.json");
         let metadata = parse_template_metadata(&metadata_file)
             .map_err(|e| anyhow::anyhow!("Failed to parse template metadata: {}", e))?;
@@ -157,8 +366,13 @@ async fn execute_templates_apply(
         let (registry_url, namespace, name, tag) = parse_registry_reference(template)?;
         let template_ref = TemplateRef::new(registry_url, namespace, name, tag);
 
-        let fetcher =
-            default_fetcher().map_err(|e| anyhow::anyhow!("Failed to create OCI client: {}", e))?;
+        // `--tmp-dir` replaces the shared cache as the place the template is downloaded
+        // and extracted to (the reference CLI's `--tmp-dir`).
+        let fetcher = match &tmp_dir {
+            Some(dir) => default_fetcher_with_cache_dir(absolute_path(dir)?),
+            None => default_fetcher(),
+        }
+        .map_err(|e| anyhow::anyhow!("Failed to create OCI client: {}", e))?;
 
         let downloaded_template = fetcher
             .fetch_template(&template_ref)
@@ -172,86 +386,14 @@ async fn execute_templates_apply(
         (downloaded_template.path, metadata)
     };
 
-    // Parse and validate template options
-    let mut option_values = HashMap::new();
-    for option_str in options {
-        let parts: Vec<&str> = option_str.splitn(2, '=').collect();
-        if parts.len() != 2 {
-            return Err(anyhow::anyhow!(
-                "Invalid option format '{}'. Use key=value format.",
-                option_str
-            ));
-        }
+    let option_values = resolve_option_values(&metadata, &options)?;
 
-        let key = parts[0].trim();
-        let value = parts[1].trim();
-
-        // Check if option is defined in template metadata
-        if let Some(option_def) = metadata.options.get(key) {
-            // Parse value according to option type
-            let parsed_value = match option_def {
-                deacon_core::features::FeatureOption::Boolean { .. } => {
-                    match value.to_lowercase().as_str() {
-                        "true" => OptionValue::Boolean(true),
-                        "false" => OptionValue::Boolean(false),
-                        _ => {
-                            return Err(anyhow::anyhow!(
-                                "Invalid boolean value '{}' for option '{}'. Use 'true' or 'false'.",
-                                value,
-                                key
-                            ));
-                        }
-                    }
-                }
-                deacon_core::features::FeatureOption::String { r#enum, .. } => {
-                    // Validate against enum choices if specified
-                    if let Some(enum_choices) = r#enum {
-                        if !enum_choices.contains(&value.to_string()) {
-                            return Err(anyhow::anyhow!(
-                                "Invalid value '{}' for option '{}'. Valid choices: {:?}",
-                                value,
-                                key,
-                                enum_choices
-                            ));
-                        }
-                    }
-                    OptionValue::String(value.to_string())
-                }
-            };
-
-            // Validate the parsed value
-            if let Err(err) = option_def.validate_value(&parsed_value) {
-                return Err(anyhow::anyhow!(
-                    "Invalid value '{}' for option '{}': {}",
-                    value,
-                    key,
-                    err
-                ));
-            }
-
-            option_values.insert(key.to_string(), parsed_value);
-        } else {
-            return Err(anyhow::anyhow!(
-                "Unknown template option '{}'. Available options: {:?}",
-                key,
-                metadata.options.keys().collect::<Vec<_>>()
-            ));
-        }
-    }
-
-    // Add default values for unspecified options
-    for (option_name, option_def) in &metadata.options {
-        if !option_values.contains_key(option_name) {
-            if let Some(default_value) = option_def.default_value() {
-                option_values.insert(option_name.clone(), default_value);
-            } else {
-                return Err(anyhow::anyhow!(
-                    "Missing required option '{}'. Provide a value with --option {}=<value> or define a default.",
-                    option_name,
-                    option_name,
-                ));
-            }
-        }
+    // Create output directory if it doesn't exist (except in dry-run mode). Only now,
+    // once the template has been found and its options validated, so a run that fails
+    // leaves no empty folder behind.
+    if !output_dir.exists() && !dry_run {
+        fs::create_dir_all(&output_dir)?;
+        info!("Created output directory: {}", output_dir.display());
     }
 
     // Log resolved options
@@ -269,7 +411,7 @@ async fn execute_templates_apply(
         options: option_values,
         overwrite: force,
         dry_run,
-        omit_paths: parse_omit_paths(omit_paths)?,
+        omit_paths,
     };
 
     // Apply the template
@@ -387,6 +529,10 @@ async fn execute_templates_apply(
         );
     }
 
+    if !features.is_empty() {
+        add_features_to_applied_config(&result, &output_dir, &features, dry_run).await?;
+    }
+
     info!(
         "Template application completed. Files processed: {}, skipped: {}",
         result.files_processed, result.files_skipped
@@ -395,14 +541,181 @@ async fn execute_templates_apply(
     Ok(())
 }
 
-/// Parse `--omit-paths`. Absent means omit nothing. Present must be a JSON
-/// array of strings, which is the reference CLI's shape
-/// (`templatesCLI/apply.ts`).
+/// Resolve the typed option values for `metadata` from the `(name, value)` pairs the user
+/// gave, then fill every option left unset from its declared default.
+///
+/// Strict on mistakes: an option the template does not declare, a boolean that is not
+/// `true`/`false`, a value outside a declared `enum`, and an option with neither a value
+/// nor a default are each refused, whichever flag carried it.
+fn resolve_option_values(
+    metadata: &deacon_core::templates::TemplateMetadata,
+    options: &[(String, String)],
+) -> Result<std::collections::HashMap<String, deacon_core::features::OptionValue>> {
+    use deacon_core::features::{FeatureOption, OptionValue};
+
+    let mut option_values = std::collections::HashMap::new();
+    for (key, value) in options {
+        let (key, value) = (key.as_str(), value.as_str());
+        let Some(option_def) = metadata.options.get(key) else {
+            return Err(anyhow::anyhow!(
+                "Unknown template option '{}'. Available options: {:?}",
+                key,
+                metadata.options.keys().collect::<Vec<_>>()
+            ));
+        };
+        // Parse value according to option type
+        let parsed_value = match option_def {
+            FeatureOption::Boolean { .. } => match value.to_lowercase().as_str() {
+                "true" => OptionValue::Boolean(true),
+                "false" => OptionValue::Boolean(false),
+                _ => {
+                    return Err(anyhow::anyhow!(
+                        "Invalid boolean value '{}' for option '{}'. Use 'true' or 'false'.",
+                        value,
+                        key
+                    ));
+                }
+            },
+            FeatureOption::String { r#enum, .. } => {
+                // Validate against enum choices if specified
+                if let Some(enum_choices) = r#enum {
+                    if !enum_choices.contains(&value.to_string()) {
+                        return Err(anyhow::anyhow!(
+                            "Invalid value '{}' for option '{}'. Valid choices: {:?}",
+                            value,
+                            key,
+                            enum_choices
+                        ));
+                    }
+                }
+                OptionValue::String(value.to_string())
+            }
+        };
+
+        // Validate the parsed value
+        if let Err(err) = option_def.validate_value(&parsed_value) {
+            return Err(anyhow::anyhow!(
+                "Invalid value '{}' for option '{}': {}",
+                value,
+                key,
+                err
+            ));
+        }
+
+        option_values.insert(key.to_string(), parsed_value);
+    }
+
+    // Add default values for unspecified options
+    for (option_name, option_def) in &metadata.options {
+        if !option_values.contains_key(option_name) {
+            if let Some(default_value) = option_def.default_value() {
+                option_values.insert(option_name.clone(), default_value);
+            } else {
+                return Err(anyhow::anyhow!(
+                    "Missing required option '{}'. Provide a value with --option {}=<value> or define a default.",
+                    option_name,
+                    option_name,
+                ));
+            }
+        }
+    }
+    Ok(option_values)
+}
+
+/// Add `--features` to the `devcontainer.json` this run applied (#899).
+///
+/// The reference CLI edits the first applied file whose path ends in `devcontainer.json`
+/// and, when there is none, says so and still succeeds. deacon picks the first such file
+/// in path order among the files THIS run wrote: a `devcontainer.json` that already
+/// existed and was kept (no `--force`) is the user's, and is not edited.
+async fn add_features_to_applied_config(
+    result: &deacon_core::templates::ApplyResult,
+    output_dir: &std::path::Path,
+    features: &[FeatureToAdd],
+    dry_run: bool,
+) -> Result<()> {
+    use deacon_core::templates::{PlannedAction, add_features_to_config_text};
+
+    let is_config = |dest: &std::path::Path| {
+        dest.strip_prefix(output_dir)
+            .unwrap_or(dest)
+            .to_string_lossy()
+            .ends_with("devcontainer.json")
+    };
+    let mut written: Vec<&std::path::Path> = result
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            PlannedAction::CopyFile { dest, .. } | PlannedAction::OverwriteFile { dest, .. } => {
+                Some(dest.as_path())
+            }
+            PlannedAction::SkipExistingFile { .. } => None,
+        })
+        .filter(|dest| is_config(dest))
+        .collect();
+    written.sort();
+
+    let Some(target) = written.first() else {
+        let kept = result.actions.iter().any(
+            |action| matches!(action, PlannedAction::SkipExistingFile { dest } if is_config(dest)),
+        );
+        if kept {
+            warn!(
+                "Did not add {} Features: the template's devcontainer.json already exists in \
+                 the target folder and was kept (use --force to overwrite it)",
+                features.len()
+            );
+        } else {
+            warn!("Could not find a devcontainer.json to apply selected Features onto.");
+        }
+        return Ok(());
+    };
+
+    if dry_run {
+        return write_stdout_document(&format!(
+            "Would add {} Features to {}",
+            features.len(),
+            target.display()
+        ))
+        .context("Failed to write the dry-run preview to stdout");
+    }
+
+    let text = tokio::fs::read_to_string(target)
+        .await
+        .with_context(|| format!("Failed to read {}", target.display()))?;
+    let updated = add_features_to_config_text(&text, features)
+        .with_context(|| format!("Failed to add Features to {}", target.display()))?;
+    if updated != text {
+        tokio::fs::write(target, updated)
+            .await
+            .with_context(|| format!("Failed to write {}", target.display()))?;
+        info!(
+            "Updated {} with {} Features",
+            target.display(),
+            features.len()
+        );
+    }
+    Ok(())
+}
+
+/// `path` made absolute against the current directory, without resolving symlinks.
+fn absolute_path(path: &std::path::Path) -> Result<PathBuf> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    Ok(std::env::current_dir()
+        .context("Failed to read the current directory")?
+        .join(path))
+}
+
+/// Parse `--omit-paths`. Absent (or empty, as the reference treats it) means omit
+/// nothing. Present must be a JSON (JSONC) array of strings, which is the reference
+/// CLI's shape (`templatesCLI/apply.ts`).
 fn parse_omit_paths(raw: Option<&str>) -> Result<Vec<String>> {
-    let Some(raw) = raw else {
+    let Some(raw) = raw.filter(|raw| !raw.trim().is_empty()) else {
         return Ok(Vec::new());
     };
-    let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
+    let value = deacon_core::jsonc::parse(raw).map_err(|e| {
         anyhow::anyhow!(
             "Invalid --omit-paths argument ({e}). Provide a JSON array, e.g. [\".github/*\"]"
         )
@@ -426,7 +739,128 @@ fn parse_omit_paths(raw: Option<&str>) -> Result<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_omit_paths;
+    use super::{ApplyInputs, ApplyRequest, parse_features, parse_omit_paths, parse_template_args};
+    use deacon_core::templates::FeatureToAdd;
+    use std::path::PathBuf;
+
+    fn inputs() -> ApplyInputs {
+        ApplyInputs {
+            template_id: Some("./tmpl".to_string()),
+            ..ApplyInputs::default()
+        }
+    }
+
+    #[test]
+    fn template_args_merge_with_option_flags() {
+        let request = ApplyRequest::resolve(ApplyInputs {
+            option: vec!["a=1".to_string()],
+            template_args: Some(r#"{"b": "2", /* JSONC */ "c": "3",}"#.to_string()),
+            ..inputs()
+        })
+        .expect("merges");
+        assert_eq!(
+            request.options,
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("b".to_string(), "2".to_string()),
+                ("c".to_string(), "3".to_string()),
+            ]
+        );
+        assert_eq!(request.template, "./tmpl");
+    }
+
+    #[test]
+    fn an_option_named_by_both_flags_is_refused() {
+        let err = ApplyRequest::resolve(ApplyInputs {
+            option: vec!["a=1".to_string()],
+            template_args: Some(r#"{"a": "1"}"#.to_string()),
+            ..inputs()
+        })
+        .expect_err("named twice");
+        assert!(
+            err.to_string()
+                .contains("both --option and --template-args"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn the_target_folder_comes_from_exactly_one_spelling() {
+        for (output, short, global) in [
+            (Some("o"), None, None),
+            (None, Some("w"), None),
+            (None, None, Some("g")),
+        ] {
+            let request = ApplyRequest::resolve(ApplyInputs {
+                output: output.map(str::to_string),
+                workspace_folder_short: short.map(PathBuf::from),
+                workspace_folder: global.map(PathBuf::from),
+                ..inputs()
+            })
+            .expect("one spelling");
+            let want = output.or(short).or(global).map(PathBuf::from);
+            assert_eq!(request.output_dir, want);
+        }
+        assert_eq!(ApplyRequest::resolve(inputs()).unwrap().output_dir, None);
+        let err = ApplyRequest::resolve(ApplyInputs {
+            output: Some("o".to_string()),
+            workspace_folder: Some(PathBuf::from("g")),
+            ..inputs()
+        })
+        .expect_err("two spellings");
+        assert!(err.to_string().contains("more than once"), "{err}");
+    }
+
+    #[test]
+    fn template_args_must_be_an_object_of_strings() {
+        for (raw, needle) in [
+            ("[1]", "expected a JSON object"),
+            (r#"{"x": 1}"#, "'x' must be a string"),
+            (r#"{"x": true}"#, "'x' must be a string"),
+            ("{bad", "Invalid --template-args"),
+        ] {
+            let err = parse_template_args(Some(raw)).expect_err(raw);
+            assert!(err.to_string().contains(needle), "{raw}: {err}");
+        }
+        assert!(parse_template_args(None).unwrap().is_empty());
+        assert!(parse_template_args(Some("{}")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn features_need_an_id_and_object_options() {
+        let parsed = parse_features(Some(
+            r#"[{"id": "ghcr.io/x/a:1", "options": {"v": "1"}}, {"id": "ghcr.io/x/b:1"}]"#,
+        ))
+        .expect("valid");
+        assert_eq!(
+            parsed,
+            vec![
+                FeatureToAdd {
+                    id: "ghcr.io/x/a:1".to_string(),
+                    options: serde_json::json!({"v": "1"}),
+                },
+                FeatureToAdd {
+                    id: "ghcr.io/x/b:1".to_string(),
+                    options: serde_json::json!({}),
+                },
+            ]
+        );
+        for (raw, needle) in [
+            ("{}", "expected a JSON array"),
+            (r#"[{"options": {}}]"#, "needs a non-empty string \"id\""),
+            (r#"[{"id": ""}]"#, "needs a non-empty string \"id\""),
+            (r#"[{"id": "a", "options": []}]"#, "must be an object"),
+        ] {
+            let err = parse_features(Some(raw)).expect_err(raw);
+            assert!(err.to_string().contains(needle), "{raw}: {err}");
+        }
+        assert!(parse_features(None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn omit_paths_empty_string_is_empty() {
+        assert!(parse_omit_paths(Some("")).unwrap().is_empty());
+    }
 
     #[test]
     fn omit_paths_absent_is_empty() {
