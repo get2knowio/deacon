@@ -1169,15 +1169,200 @@
           "assertion": {
             "exists": "applied/.devcontainer/devcontainer.json"
           }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-apply",
+          "assertion": {
+            "contains": "{\"files\":[\"./.devcontainer/devcontainer.json\"]}"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/README.md"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/NOTES.md"
+          }
         }
       ],
       "fsAllowlist": [
-        "applied/.devcontainer/devcontainer.json"
+        "applied/.devcontainer/devcontainer.json",
+        "applied/README.md",
+        "applied/NOTES.md"
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "#899: the reference's own e2e invocation, verbatim — `templatesCLICommands.test.ts` 'templates apply subcommand' (v0.93.0) — with the template pinned to `1.0.3` (upstream uses `latest`). Before #899 deacon rejected the command line (`--template-id` unknown) and, given its own spelling, could not parse the template (`installZsh`'s default is the spec's string `\"true\"`). Both now exit 0 and write `.devcontainer/devcontainer.json`, and deacon's file carries every line upstream asserts. File CONTENT is deliberately not compared, and README.md/NOTES.md are deliberately not in the allowlist: deacon resolves `${localWorkspaceFolder}` in scaffolded files where the reference leaves it literal, and copies the template's README.md and NOTES.md where the reference omits them. Both are pre-existing `templates apply` differences outside #899's flags, measured 2026-12-24 and reported for their own issue; `case-templates-apply-upstream-flags-differential` compares content on a fixture that avoids them."
+      "notes": "#899: the reference's own e2e invocation, verbatim — `templatesCLICommands.test.ts` 'templates apply subcommand' (v0.93.0) — with the template pinned to `1.0.3` (upstream uses `latest`). Before #899 deacon rejected the command line (`--template-id` unknown) and, given its own spelling, could not parse the template (`installZsh`'s default is the spec's string `\"true\"`). Both now exit 0 and write `.devcontainer/devcontainer.json`, and deacon's file carries every line upstream asserts. TIGHTENED by #908, which fixed the differences that kept it loose: both CLIs now print `{\"files\":[\"./.devcontainer/devcontainer.json\"]}` for this template and neither applies its root `README.md`/`NOTES.md` (now in the allowlist, asserted absent). File CONTENT is still not pinned here, because the published template can change under a moving `:1` Feature reference; `case-templates-apply-output-differential` compares content against the reference on a fixture the suite owns."
+    },
+    {
+      "id": "case-templates-apply-output",
+      "behaviors": [
+        "bhv-templates-apply-output"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "--template-id",
+            "${WORKSPACE}/template",
+            "--workspace-folder",
+            "${WORKSPACE}/applied"
+          ],
+          "fixtures": [
+            "fx-templates-apply-output"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "{\n\t\"name\": \"apply-output\",\n\t\"image\": \"alpine:3.20\",\n\t\"containerEnv\": {\n\t\t\"LOCAL_WORKSPACE_FOLDER\": \"${localWorkspaceFolder}\"\n\t}\n}\n",
+              "applied/docs/README.md": "Docs for alpine 3.20.\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/README.md"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/NOTES.md"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/devcontainer-template.json"
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-apply",
+          "assertion": {
+            "contains": "{\"files\":[\"./.devcontainer/devcontainer.json\",\"./docs/README.md\"]}"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "applied/docs/README.md",
+        "applied/README.md",
+        "applied/NOTES.md",
+        "applied/devcontainer-template.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#908: what `templates apply` writes, on a local template so it gates every pull request. Each assertion fails on its own. `chan-file-content` pins `${templateOption:imageVariant}` substituted from the option's default and `${localWorkspaceFolder}` LEFT AS WRITTEN, since the variable belongs to whatever later reads the configuration, which resolves it against wherever the workspace then is; deacon used to bake in the absolute target path. `docs/README.md` is applied with its placeholder substituted, while the template's ROOT `README.md` and `NOTES.md` are absent, because the reference omits those two as exact paths (`Yc(…, [...omitPaths, \"devcontainer-template.json\", \"README.md\", \"NOTES.md\"])` in oracle 0.93.0). The fixture's `NOTES.md` carries the shell expansion `${LOCAL_WORKSPACE_FOLDER//\\\\/\\/}` that made deacon warn about unknown variables when it applied the file. `chan-stdout` pins the reference's result document, `{\"files\":[…]}` with `./`-prefixed paths; deacon prints the list in path order. The same template against the reference itself is `case-templates-apply-output-differential`."
+    },
+    {
+      "id": "case-templates-apply-output-differential",
+      "behaviors": [
+        "bhv-templates-apply-output"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "fs-heavy",
+      "localRegistry": {
+        "templates": {
+          "tmpl/apply-output": "fx-templates-apply-output/template"
+        }
+      },
+      "operations": [
+        {
+          "id": "op-apply",
+          "subcommand": "templates-apply",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/applied",
+            "--template-id",
+            "${REGISTRY}/tmpl/apply-output:1.0.0"
+          ],
+          "fixtures": [
+            "fx-templates-apply-output"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-apply",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-apply",
+          "assertion": {
+            "jsonSubset": {
+              "applied/.devcontainer/devcontainer.json": "{\n\t\"name\": \"apply-output\",\n\t\"image\": \"alpine:3.20\",\n\t\"containerEnv\": {\n\t\t\"LOCAL_WORKSPACE_FOLDER\": \"${localWorkspaceFolder}\"\n\t}\n}\n",
+              "applied/docs/README.md": "Docs for alpine 3.20.\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/README.md"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/NOTES.md"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-apply",
+          "assertion": {
+            "absent": "applied/devcontainer-template.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "applied/.devcontainer/devcontainer.json",
+        "applied/docs/README.md",
+        "applied/README.md",
+        "applied/NOTES.md",
+        "applied/devcontainer-template.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#908: `case-templates-apply-output`'s template, published to the case-local registry and applied by BOTH CLIs, so the reference itself confirms the file content and the absent root `README.md`/`NOTES.md`. stdout is not asserted here: the reference lists files in the order its tar archive holds them and deacon in path order, so the order is not a shared contract; the hermetic case pins deacon's document."
     },
     {
       "id": "case-templates-apply-upstream-flags-differential",

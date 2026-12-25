@@ -48,9 +48,12 @@ async fn test_template_apply_with_options() -> anyhow::Result<()> {
 
     // Create template files with templateOption variables
     fs::write(
-        template_dir.join("README.md"),
+        template_dir.join("src").join("info.txt"),
         "# ${templateOption:projectName}\n\nDebug: ${templateOption:enableDebug}\nVersion: ${templateOption:version}\nWorkspace: ${localWorkspaceFolder}",
     )?;
+    // The template's own root README.md documents the template and is not applied,
+    // as in the reference CLI (#908).
+    fs::write(template_dir.join("README.md"), "# About this template")?;
 
     fs::write(
         template_dir.join("src").join("config.json"),
@@ -89,21 +92,23 @@ async fn test_template_apply_with_options() -> anyhow::Result<()> {
         );
     }
 
-    // Verify files were created
-    assert!(workspace_dir.join("README.md").exists());
+    // The reference CLI's result document lists every file written, in path order.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim_end(),
+        r#"{"files":["./src/config.json","./src/info.txt"]}"#
+    );
+
+    // Verify files were created; the template's root README.md was not applied
+    assert!(!workspace_dir.join("README.md").exists());
     assert!(workspace_dir.join("src").join("config.json").exists());
 
-    // Verify template option substitution
-    let readme_content = fs::read_to_string(workspace_dir.join("README.md"))?;
-
-    assert!(readme_content.contains("# awesome-app"));
-    assert!(readme_content.contains("Debug: true"));
-    assert!(readme_content.contains("Version: v3"));
-
-    // Absolutized, not canonicalized — since #665 substitution reports the workspace path as
-    // named, so canonicalizing here would pass on Linux and fail on macOS's `/var` symlink.
-    let expected_workspace = deacon_core::workspace::absolutize(&workspace_dir);
-    assert!(readme_content.contains(&format!("Workspace: {}", expected_workspace.display())));
+    // Only `${templateOption:…}` is substituted: `${localWorkspaceFolder}` stays as
+    // written, for whatever later reads the configuration to resolve (#908).
+    let info_content = fs::read_to_string(workspace_dir.join("src").join("info.txt"))?;
+    assert_eq!(
+        info_content,
+        "# awesome-app\n\nDebug: true\nVersion: v3\nWorkspace: ${localWorkspaceFolder}"
+    );
 
     let config_content = fs::read_to_string(workspace_dir.join("src").join("config.json"))?;
     assert!(config_content.contains(r#""name": "awesome-app""#));
