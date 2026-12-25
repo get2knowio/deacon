@@ -103,6 +103,8 @@ Deacon labels containers with `devcontainer.local_folder` and `devcontainer.conf
 
 Giving both spellings of one input is refused. Unlike the reference, deacon validates option values against the template (an unknown option, a non-boolean for a boolean option, or a value outside a declared `enum` is an error) and keeps existing files unless you pass `--force`. `DEACON_WORKSPACE_FOLDER` does not change where `templates apply` writes.
 
+As in the reference, only `${templateOption:…}` placeholders are substituted (`${localWorkspaceFolder}` is left for whatever reads the configuration), the template's root `README.md` and `NOTES.md` are not applied, and a successful apply prints `{"files":[…]}` on stdout.
+
 ## Lockfiles
 
 `up` and `build` write a feature lockfile beside the config. The name follows the config's leading dot: `devcontainer.json` → `devcontainer-lock.json`, `.devcontainer.json` → `.devcontainer-lock.json`.

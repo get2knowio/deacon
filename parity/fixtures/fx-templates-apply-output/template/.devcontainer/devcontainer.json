@@ -1,0 +1,7 @@
+{
+	"name": "apply-output",
+	"image": "alpine:${templateOption:imageVariant}",
+	"containerEnv": {
+		"LOCAL_WORKSPACE_FOLDER": "${localWorkspaceFolder}"
+	}
+}

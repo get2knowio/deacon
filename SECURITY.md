@@ -2,24 +2,22 @@
 
 ## Supported versions
 
-| Version | Supported |
-|---------|-----------|
-| `main`  | ✅ (active development) |
-| `1.0.x` | ✅ (once cut) |
-| Latest published `0.x` release (until `1.0.0`) | ✅ urgent security fixes only (patch release on the same minor line) |
-| Older, non-Latest `0.x` releases | ❌ upgrade to the Latest release |
-| Any `0.x` after `1.0.0` is published | ❌ upgrade to a supported `1.0.x` (or later) line |
+**Status: pre-1.0.** The latest release and `main` are supported. Older releases get no backports.
 
-"Latest" `0.x` means the newest non-prerelease GitHub Release whose tag is in
-the `0.x` line (see <https://github.com/get2knowio/deacon/releases>), **while
-no `1.0.0` (or later) release exists**. This table is which *releases* receive
-security fixes. It is not a platform support claim. OS and runtime tiers are
-[docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md); no
-combination there is Primary on current evidence. A `0.x` release stops receiving
-security fixes when either (a) a newer `0.x` release is published, or (b) the
-first stable `1.0.0` is published — whichever comes first. Pre-1.0 is not a
-long-term support line; after `1.0.0`, security response moves to the `1.0.x`
-row (and later major lines as they are cut).
+Security fixes ship in a new release on the latest supported line. We do not backport them unless a table here says so.
+
+"The latest release" is the newest non-prerelease GitHub Release
+(<https://github.com/get2knowio/deacon/releases>); release candidates are not
+a supported line. A fix for it ships as a patch release on its minor line. A
+release stops receiving fixes when a newer one is published. Pre-1.0 is not a
+long-term support line. Once `1.0.0` is published, this section moves to the
+versioned status, with a table of supported lines, and no `0.x` release is
+supported after that.
+
+This section covers which *releases* receive security fixes. It is not a
+platform support claim: OS and runtime tiers are in
+[docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md), and no
+combination there is Primary on current evidence.
 
 ## Reporting a vulnerability
 
@@ -38,11 +36,11 @@ Please include:
 - The affected version(s) (commit hash or release tag).
 - Your name/handle for credit (or "anonymous" if you prefer).
 
-The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every
-report within **7 days**. Once a report is confirmed, we share a plan for the
-fix; we do not promise a fix date. We follow a 90-day coordinated-disclosure
-window (see [Coordinated disclosure](#coordinated-disclosure)). Critical issues
-affecting users of released versions will be prioritized.
+The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every report within 7 days. Once a report is confirmed, we share a plan for the fix; we do not promise a fix date. We follow a 90-day coordinated-disclosure window.
+
+Critical issues affecting users of released versions are prioritized. See
+[Coordinated disclosure](#coordinated-disclosure) for when advisories are
+published.
 
 ## Scope
 
@@ -71,6 +69,88 @@ The following are **out of scope**:
   privileges the container/Dockerfile grant.
 - Denial-of-service against the local CLI process (e.g. crafted
   `devcontainer.json` that triggers an OOM).
+
+## Security model
+
+This is the short version. The sections after it give the detail for each
+deacon-specific surface.
+
+### What deacon trusts
+
+- **The machine owner.** CLI flags, environment variables,
+  `{user_data_folder}/settings.json`, owner-authored profile fragments and the
+  workspace-trust store decide the trust-gate mode, host-CA injection and the
+  browser program. None of these is read from the workspace.
+- **The workspace you run.** Running a repository's dev container means
+  trusting that repository. Its `devcontainer.json` can ask for bind mounts,
+  the Docker socket, `privileged`, `capAdd` and `securityOpt`, and its
+  Features' `install.sh` runs with the container's privileges.
+- **The host and the container runtime** (Docker, Podman, BuildKit).
+- **Registries, over verified TLS.** deacon's own OCI client trusts its bundled
+  public roots, the host trust store and `DEACON_CUSTOM_CA_BUNDLE`. It never
+  weakens verification to make a registry succeed.
+
+### What it protects, and from whom
+
+- **Machine-owner settings, from a hostile workspace.** A cloned repository
+  cannot switch the trust gate off, enable or redirect CA injection, or choose
+  the browser program
+  ([workspace trust](#workspace-trust-model-host-side-lifecycle-hooks),
+  [CA injection](#corporate-ca-injection---inject-host-ca)).
+- **The host, from `initializeCommand`, when you enable the gate.** In
+  `allowlist` or `deny` mode, host-side hooks from an untrusted workspace do
+  not run, and a corrupt trust store fails closed.
+- **Forwarded ports, from the network.** `--auto-forward` binds `127.0.0.1`
+  only and never needs host root
+  ([port forwarding](#dynamic-port-forwarding-up---auto-forward)).
+- **Secrets, from output.** Values deacon knows to be secret are redacted from
+  logs and JSON output (`crates/core/src/redaction.rs`).
+- **You, from a tampered download.** The installers verify the checksum and
+  GitHub's build attestation by default
+  ([verification](#release-artifacts-and-platform-trust)).
+- **Your files, from `deacon clean`.** It deletes only paths it has classified
+  as deacon-owned.
+
+### What it does not protect against
+
+- **A hostile repository.** The workspace-trust gate is opt-in and off by
+  default, and consent is not a sandbox. On a rootful Docker daemon, a
+  `devcontainer.json` that mounts `/` or the Docker socket reaches the host
+  without any host hook.
+- **Third-party Features**, and anything their install scripts do inside the
+  container.
+- **Vulnerabilities in Docker, Podman or BuildKit.** Report those upstream.
+- **Denial of service** against the local CLI, such as a crafted
+  `devcontainer.json` that exhausts memory.
+- **Platform code-signing checks.** Binaries are not Apple-notarized or
+  Authenticode-signed, so Gatekeeper and SmartScreen may warn.
+
+### Where secrets and credentials live
+
+- **Registry credentials** are read, never stored, from the same sources as
+  the reference CLI: `DEVCONTAINERS_OCI_AUTH`, the Docker config
+  (`$DOCKER_CONFIG/config.json` or `~/.docker/config.json`) and its credential
+  helpers, deacon's `DEACON_REGISTRY_*` variables, the platform's default
+  helper, and `GITHUB_TOKEN` for `ghcr.io` (`crates/core/src/oci/credentials.rs`).
+- **`--secrets-file`** values (`KEY=VALUE`) are used for substitution and
+  registered for redaction. `--no-redact` (or `DEACON_NO_REDACT`) turns
+  redaction off, for debugging only.
+- **The environment-probe cache**, written only when `--container-data-folder`
+  is given, stores the container user's environment as JSON
+  (`env_probe_<container>_<user>.json`). Treat that folder as holding whatever
+  that environment holds.
+- **`{user_data_folder}`** (default `~/.deacon`) holds `settings.json`,
+  `trusted_workspaces.json` and `forwarded_ports.json`. They hold no
+  credentials.
+
+### How to verify a release
+
+Every release ships `SHA256SUMS`, SLSA build provenance and SBOM attestations,
+and a keyless Sigstore signature on `SHA256SUMS`. Check the archive against
+`SHA256SUMS`, then run `gh attestation verify` against this repository's
+release workflow. The installers do both and refuse to install on a failure.
+The exact commands, the opt-outs and the SBOM and signature checks are in
+[Release artifacts and platform trust](#release-artifacts-and-platform-trust).
 
 ## Workspace-trust model (host-side lifecycle hooks)
 
