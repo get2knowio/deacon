@@ -215,6 +215,17 @@ fn hermetic_lane_runs_without_a_network() {
         .env("DEACON_PARITY_REPORT_DIR", scratch.join("report"))
         .env("DEACON_CACHE_DIR", scratch.join("cache"))
         .env("HOME", scratch.join("home"))
+        // The child must not inherit the host's runtime directory. It keeps the caller's
+        // kernel uid, so it can still WRITE there, but it sits in a sibling user namespace
+        // and so cannot JOIN rootless Podman's pause process. Podman treats a pause.pid it
+        // cannot join as stale and deletes it (`TryJoinPauseProcess`); the next ordinary
+        // `podman` then starts a second user namespace while `podman system service` (and
+        // every Compose container it made) stays in the first. `doctor` cases in this lane
+        // run `podman info`/`ps`/`compose`, so under DEACON_CONTAINER_RUNTIME=podman this
+        // guard split the Podman lane's namespaces and failed unrelated Compose tests with
+        // `crun: open /proc/<pid>/ns/mnt: Permission denied` and netavark `setns` errors
+        // (#860). Named under `scratch` so the child can create it and it is removed below.
+        .env("XDG_RUNTIME_DIR", scratch.join("run"))
         .env("TMPDIR", std::env::temp_dir())
         .output()
         .expect("re-exec this test binary inside the namespace");
