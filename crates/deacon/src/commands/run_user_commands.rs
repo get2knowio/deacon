@@ -652,6 +652,7 @@ async fn execute_lifecycle_commands(
 
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
         capture_output: false,
         container_id: container_id.to_string(),
         user: config

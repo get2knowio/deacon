@@ -17,6 +17,10 @@ pub struct EnvUserResolution {
     /// distribution default is the job of the one-time `/etc/profile` patch `up` applies
     /// (`shared::etc_profile`, #844), not of anything done to the value here.
     pub probed_env: HashMap<String, String>,
+    /// The probe this resolution ran, for a later consumer in the same invocation
+    /// (`up`'s lifecycle hooks) to reuse instead of probing again. `None` when
+    /// probing was off or failed.
+    pub probe: Option<deacon_core::container_env_probe::PriorProbe>,
     /// Raw container environment from container inspect (`Config.Env`), before userEnvProbe.
     /// This is the canonical source for `${containerEnv:VAR}` substitutions.
     pub container_env: HashMap<String, String>,
@@ -41,6 +45,7 @@ pub async fn resolve_env_and_user<D: Docker>(
     let effective_user = cli_user.or(config_remote_user);
 
     let mut probed_env = HashMap::new();
+    let mut probe = None;
     let mut container_env = HashMap::new();
 
     match docker_client.inspect_container(container_id).await {
@@ -74,6 +79,11 @@ pub async fn resolve_env_and_user<D: Docker>(
             .await
         {
             Ok(result) => {
+                probe = deacon_core::container_env_probe::PriorProbe::from_result(
+                    effective_user.as_deref(),
+                    probe_mode,
+                    &result,
+                );
                 probed_env = result.env_vars;
             }
             Err(error) => {
@@ -95,6 +105,7 @@ pub async fn resolve_env_and_user<D: Docker>(
         effective_env,
         effective_user,
         probed_env,
+        probe,
         container_env,
     }
 }

@@ -680,6 +680,7 @@ async fn execute_lifecycle_hooks(
         deacon_core::container::ContainerIdentity::new(marker_anchor, merged_config).config_hash;
 
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
         capture_output: false,
         container_id: container.id.clone(),
         user: merged_config

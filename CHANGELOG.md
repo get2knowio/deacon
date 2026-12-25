@@ -52,6 +52,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **`up` and `exec` reach a running container in a fraction of the time**
+  ([#912](https://github.com/get2knowio/deacon/issues/912)). A warm `up` used to
+  make 18 sequential `docker exec` calls: the shell was detected three times and
+  the environment probed twice. It now probes once and hands the result to the
+  lifecycle hooks, and shell detection is one `docker exec` instead of up to six.
+  On the spec 025 benchmark host, warm `up` went from 1.94 s to 0.61 s (the
+  reference CLI: 0.57 s), cold `up` from 2.26 s to 0.86 s, and `exec` from 0.83 s to
+  0.42 s. The order in which the shell is chosen is unchanged.
 - **`templates apply` writes and prints what the reference CLI does**
   ([#908](https://github.com/get2knowio/deacon/issues/908)). Only
   `${templateOption:…}` is substituted in the scaffolded files, so

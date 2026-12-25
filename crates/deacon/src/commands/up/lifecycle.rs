@@ -144,6 +144,7 @@ pub(crate) async fn execute_lifecycle_commands(
     config_hash: Option<&str>,
     runtime: &deacon_core::runtime::ContainerRuntimeImpl,
     container_workspace_folder_override: Option<String>,
+    prior_probe: Option<deacon_core::container_env_probe::PriorProbe>,
 ) -> Result<()> {
     use deacon_core::container_lifecycle::{
         ContainerLifecycleCommands, ContainerLifecycleConfig,
@@ -261,6 +262,7 @@ pub(crate) async fn execute_lifecycle_commands(
 
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe,
         // Part 3: buffer lifecycle output behind the per-phase spinner in compact
         // mode; verbose/non-TTY/JSON keeps streaming it live.
         capture_output: args.build_output_mode == deacon_core::build::BuildOutputMode::Compact,
@@ -610,6 +612,7 @@ pub(crate) async fn execute_initialize_command(
 
     // Create a dummy lifecycle config (only needed for container phases, not host phases)
     let lifecycle_config = deacon_core::container_lifecycle::ContainerLifecycleConfig {
+        prior_probe: None,
         capture_output: false,
         container_id: "<host-only-no-container>".to_string(),
         user: None,
