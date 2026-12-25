@@ -524,7 +524,7 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
 
     if !result.substitution_report.unknown_variables.is_empty() {
         warn!(
-            "Unknown variables found: {:?}",
+            "Template options with no value were replaced with an empty string: {:?}",
             result.substitution_report.unknown_variables
         );
     }
@@ -537,6 +537,14 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
         "Template application completed. Files processed: {}, skipped: {}",
         result.files_processed, result.files_skipped
     );
+
+    // The reference CLI's result document: every file the apply wrote, relative to the
+    // target and spelled `./<path>` with `/` separators. A dry run wrote nothing and has
+    // already printed its preview.
+    if !dry_run {
+        write_stdout_document(&applied_files_document(&result, &output_dir)?)
+            .context("Failed to write the applied files to stdout")?;
+    }
 
     Ok(())
 }
@@ -735,6 +743,35 @@ fn parse_omit_paths(raw: Option<&str>) -> Result<Vec<String>> {
         paths.push(path.to_string());
     }
     Ok(paths)
+}
+
+/// `{"files":["./<path>", …]}`: the files a `templates apply` wrote, as the reference
+/// CLI prints them. Kept files (no `--force`) were not written and are not listed;
+/// the list is in path order, so it is the same on every filesystem.
+fn applied_files_document(
+    result: &deacon_core::templates::ApplyResult,
+    output_dir: &std::path::Path,
+) -> Result<String> {
+    let mut files: Vec<String> = result
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            deacon_core::templates::PlannedAction::CopyFile { dest, .. }
+            | deacon_core::templates::PlannedAction::OverwriteFile { dest, .. } => Some(dest),
+            deacon_core::templates::PlannedAction::SkipExistingFile { .. } => None,
+        })
+        .map(|dest| {
+            let relative = dest.strip_prefix(output_dir).unwrap_or(dest);
+            let parts: Vec<String> = relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            format!("./{}", parts.join("/"))
+        })
+        .collect();
+    files.sort();
+    serde_json::to_string(&serde_json::json!({ "files": files }))
+        .context("Failed to serialize the applied files")
 }
 
 #[cfg(test)]
