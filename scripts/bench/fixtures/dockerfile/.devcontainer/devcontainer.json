@@ -1,0 +1,5 @@
+{
+	"name": "bench-dockerfile",
+	"build": { "dockerfile": "Dockerfile" },
+	"overrideCommand": true
+}

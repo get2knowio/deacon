@@ -1,0 +1,9 @@
+{
+	// A tiny web project: BusyBox httpd serving one page on port 8000.
+	"name": "deacon-demo",
+	"image": "busybox:1.36",
+	"forwardPorts": [8000],
+	"containerEnv": { "GREETING": "hello from a dev container" },
+	"postCreateCommand": "mkdir -p /srv/www && echo \"<h1>$GREETING</h1>\" > /srv/www/index.html",
+	"postStartCommand": "httpd -p 8000 -h /srv/www"
+}

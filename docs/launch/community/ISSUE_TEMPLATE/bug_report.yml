@@ -1,0 +1,74 @@
+name: Bug report
+description: deacon does something wrong with a configuration, or differs from the reference CLI
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. A bug we can reproduce becomes a parity scenario
+        before it is fixed, so the configuration and the exact command matter most.
+        **Security problems:** do not file them here; use
+        [a private advisory](https://github.com/get2knowio/deacon/security/advisories/new).
+        Remove secrets, internal hostnames and personal paths from anything you paste.
+  - type: input
+    id: version
+    attributes:
+      label: deacon version
+      description: Output of `deacon --version`
+      placeholder: deacon 0.6.0
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command you ran.
+      render: shell
+      placeholder: deacon up --workspace-folder .
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: |
+        The smallest `devcontainer.json` that shows the problem (plus any
+        Dockerfile or Compose file it names). A public repository link also works.
+      render: jsonc
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: If the reference CLI (`devcontainer`) behaves differently, say what it does and which version.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Output and exit code. stdout and stderr separately helps.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: deacon doctor
+      description: Output of `deacon doctor` (it redacts secrets; check before pasting).
+      render: text
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Container runtime
+      options: ["Docker Engine", "Docker Desktop", "OrbStack", "Podman (rootless)", "Podman (rootful)", "Other"]
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Host OS and architecture
+      placeholder: Ubuntu 24.04 x86_64
+    validations:
+      required: true
