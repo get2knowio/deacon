@@ -551,6 +551,10 @@ pub struct ContainerLifecycleConfig {
     pub user_env_probe: crate::container_env_probe::ContainerProbeMode,
     /// Optional cache folder for env probe results
     pub cache_folder: Option<std::path::PathBuf>,
+    /// A probe the caller already ran in this invocation. When it ran as `user`
+    /// (and, for the environment, in `user_env_probe` mode), its shell and
+    /// environment are used instead of probing the container again.
+    pub prior_probe: Option<crate::container_env_probe::PriorProbe>,
     /// Host user-data folder (global `--user-data-folder`); `None` → `~/.deacon`.
     /// Roots lifecycle phase markers so they live outside the project (#280).
     pub user_data_folder: Option<std::path::PathBuf>,
@@ -759,7 +763,17 @@ where
     let mut result = ContainerLifecycleResult::new();
 
     // Detect shell early if using login shell mode
-    let detected_shell = if config.use_login_shell {
+    let prior_shell = config
+        .prior_probe
+        .as_ref()
+        .and_then(|prior| prior.shell_for(config.user.as_deref()));
+    let detected_shell = if let (true, Some(shell)) = (config.use_login_shell, prior_shell) {
+        debug!(
+            "Reusing the shell this invocation already detected: {}",
+            shell
+        );
+        Some(shell.to_string())
+    } else if config.use_login_shell {
         let prober = crate::container_env_probe::ContainerEnvironmentProber::new();
         let shell = prober
             .detect_container_shell(docker, &config.container_id, config.user.as_deref())
@@ -781,42 +795,51 @@ where
     };
 
     // Probe container environment if enabled
-    let probed_env =
-        if config.user_env_probe != crate::container_env_probe::ContainerProbeMode::None {
-            info!(
-                "Probing container environment with mode: {:?}",
-                config.user_env_probe
-            );
-            let prober = crate::container_env_probe::ContainerEnvironmentProber::new();
-            match prober
-                .probe_container_environment(
-                    docker,
-                    &config.container_id,
-                    config.user_env_probe,
-                    config.user.as_deref(),
-                    config.cache_folder.as_deref(),
-                )
-                .await
-            {
-                Ok(probe_result) => {
-                    info!(
-                        "Container environment probe completed: {} variables captured using {}",
-                        probe_result.var_count, probe_result.shell_used
-                    );
-                    Some(probe_result.env_vars)
-                }
-                Err(e) => {
-                    warn!(
-                        "Container environment probe failed, continuing without probed env: {}",
-                        e
-                    );
-                    None
-                }
+    let prior_env = config
+        .prior_probe
+        .as_ref()
+        .and_then(|prior| prior.env_for(config.user.as_deref(), config.user_env_probe));
+    let probed_env = if let Some(env) = prior_env {
+        debug!(
+            "Reusing the environment this invocation already probed: {} variables",
+            env.len()
+        );
+        Some(env.clone())
+    } else if config.user_env_probe != crate::container_env_probe::ContainerProbeMode::None {
+        info!(
+            "Probing container environment with mode: {:?}",
+            config.user_env_probe
+        );
+        let prober = crate::container_env_probe::ContainerEnvironmentProber::new();
+        match prober
+            .probe_container_environment(
+                docker,
+                &config.container_id,
+                config.user_env_probe,
+                config.user.as_deref(),
+                config.cache_folder.as_deref(),
+            )
+            .await
+        {
+            Ok(probe_result) => {
+                info!(
+                    "Container environment probe completed: {} variables captured using {}",
+                    probe_result.var_count, probe_result.shell_used
+                );
+                Some(probe_result.env_vars)
             }
-        } else {
-            debug!("Container environment probing disabled");
-            None
-        };
+            Err(e) => {
+                warn!(
+                    "Container environment probe failed, continuing without probed env: {}",
+                    e
+                );
+                None
+            }
+        }
+    } else {
+        debug!("Container environment probing disabled");
+        None
+    };
 
     // Merge probed environment with container_env (probed env is lowest priority).
     // This is the environment *injected into* lifecycle command processes — the
@@ -3088,6 +3111,7 @@ mod tests {
     #[test]
     fn test_container_lifecycle_config_creation() {
         let config = ContainerLifecycleConfig {
+            prior_probe: None,
             capture_output: false,
             container_id: "test-container".to_string(),
             user: Some("root".to_string()),
@@ -3286,6 +3310,7 @@ mod tests {
         });
 
         let lifecycle_config = ContainerLifecycleConfig {
+            prior_probe: None,
             capture_output: false,
             container_id: "test-container".to_string(),
             user: Some("vscode".to_string()),
@@ -3363,6 +3388,7 @@ mod tests {
         // Host-side phase markers land here, not in the developer's real `~/.deacon`.
         let user_data = tempfile::TempDir::new().unwrap();
         let config = ContainerLifecycleConfig {
+            prior_probe: None,
             capture_output: false,
             container_id: "c".to_string(),
             user: None,
@@ -3421,6 +3447,118 @@ mod tests {
         );
         assert!(checks[1].contains(".postCreateCommandMarker") && checks[1].contains(CREATED));
         assert!(checks[2].contains(".postStartCommandMarker") && checks[2].contains(STARTED));
+    }
+
+    /// Runs one onCreate hook as `user` with login-shell and probe settings that
+    /// would each `docker exec` into the container, handing it `prior`. Returns the
+    /// mock's exec history.
+    async fn run_with_prior_probe(
+        user: Option<&str>,
+        prior: Option<crate::container_env_probe::PriorProbe>,
+    ) -> Vec<crate::docker::mock::MockExecCall> {
+        use crate::docker::mock::{MockContainer, MockDocker};
+
+        let docker = MockDocker::new();
+        docker.add_container(MockContainer::new(
+            "c".into(),
+            "c".into(),
+            "alpine:3.19".into(),
+        ));
+        let user_data = tempfile::TempDir::new().unwrap();
+        let config = ContainerLifecycleConfig {
+            prior_probe: prior,
+            capture_output: false,
+            container_id: "c".to_string(),
+            user: user.map(String::from),
+            container_workspace_folder: "/workspace".to_string(),
+            substitution_workspace_folder: Some("/workspace".to_string()),
+            container_env: HashMap::new(),
+            skip_post_create: true,
+            skip_non_blocking_commands: true,
+            non_blocking_timeout: Duration::from_secs(30),
+            use_login_shell: true,
+            user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
+            cache_folder: None,
+            user_data_folder: Some(user_data.path().to_path_buf()),
+            force_pty: false,
+            dotfiles: None,
+            is_prebuild: false,
+            config_hash: None,
+        };
+        let commands = ContainerLifecycleCommands::new()
+            .with_on_create(make_shell_command_list(&["echo hook-onCreate"]));
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let context = SubstitutionContext::new(temp_dir.path()).unwrap();
+        execute_container_lifecycle_with_docker(&config, &commands, &context, &docker)
+            .await
+            .expect("lifecycle runs");
+        docker.get_exec_history()
+    }
+
+    fn is_shell_detection(call: &crate::docker::mock::MockExecCall) -> bool {
+        call.command
+            .get(2)
+            .is_some_and(|c| c.as_str() == crate::container_env_probe::shell_detection_script(true))
+    }
+
+    fn is_env_probe(call: &crate::docker::mock::MockExecCall) -> bool {
+        call.command
+            .get(2)
+            .is_some_and(|c| c.ends_with("'env 2>/dev/null'"))
+    }
+
+    fn dev_probe() -> crate::container_env_probe::PriorProbe {
+        crate::container_env_probe::PriorProbe {
+            user: Some("dev".to_string()),
+            mode: crate::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
+            shell: Some("/bin/bash".to_string()),
+            env_vars: HashMap::from([("PROBED_BY_UP".to_string(), "1".to_string())]),
+        }
+    }
+
+    /// `up` probes once and hands the result to the lifecycle runner, which must
+    /// neither detect the shell nor probe the environment again, and must still
+    /// give the hook the probed environment and the detected shell.
+    #[tokio::test]
+    async fn a_matching_prior_probe_is_reused_not_repeated() {
+        let history = run_with_prior_probe(Some("dev"), Some(dev_probe())).await;
+
+        assert!(
+            !history
+                .iter()
+                .any(|c| is_shell_detection(c) || is_env_probe(c)),
+            "no second detection or probe: {history:#?}"
+        );
+        let hook = history
+            .iter()
+            .find(|c| c.command.iter().any(|a| a.contains("hook-onCreate")))
+            .expect("the hook ran");
+        assert_eq!(
+            hook.command[0], "/bin/bash",
+            "hook runs in the reused shell"
+        );
+        assert_eq!(
+            hook.config.env.get("PROBED_BY_UP").map(String::as_str),
+            Some("1"),
+            "hook gets the reused probed environment"
+        );
+    }
+
+    /// A probe run as someone else (or with no prior probe at all) proves nothing
+    /// about this user's shell or environment: the runner probes afresh.
+    #[tokio::test]
+    async fn a_prior_probe_for_another_user_is_not_reused() {
+        for prior in [None, Some(dev_probe())] {
+            let history = run_with_prior_probe(Some("other"), prior.clone()).await;
+            assert!(
+                history.iter().any(is_shell_detection),
+                "detects the shell for `other` (prior: {prior:?})"
+            );
+            assert!(
+                history.iter().any(is_env_probe),
+                "probes the environment for `other` (prior: {prior:?})"
+            );
+        }
     }
 
     /// #895: with a container marker, the reference's `.dotfilesMarker` guard is the
@@ -3559,6 +3697,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3626,6 +3765,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3707,6 +3847,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3775,6 +3916,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3865,6 +4007,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'postStart'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3893,6 +4036,7 @@ mod tests {
             phase: LifecyclePhase::PostAttach,
             commands: make_config_commands(&["echo 'postAttach'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3973,6 +4117,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["exit 1"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4059,6 +4204,7 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'postStart'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4087,6 +4233,7 @@ mod tests {
             phase: LifecyclePhase::PostAttach,
             commands: make_config_commands(&["echo 'postAttach'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,

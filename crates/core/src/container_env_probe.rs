@@ -86,6 +86,68 @@ pub struct ContainerProbeResult {
     pub var_count: usize,
 }
 
+/// A probe this invocation has already run, handed to a later consumer so the
+/// container is not probed again.
+///
+/// `up` resolves the environment once (for its result and `remoteEnv`) and then
+/// runs the lifecycle hooks, which need the same login shell and the same probed
+/// environment. Probing a second time cost a `docker exec` per shell candidate
+/// plus another login-shell `env`, on every `up`. The reference probes once per
+/// invocation too. A consumer uses it only when it would have probed as the same
+/// `user` in the same `mode`; anything else probes afresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorProbe {
+    /// User the probe ran as (`None` = the container's default user).
+    pub user: Option<String>,
+    /// Probe mode it ran in.
+    pub mode: ContainerProbeMode,
+    /// Shell it detected, or `None` when the result came from the on-disk cache,
+    /// which records the environment but not the shell.
+    pub shell: Option<String>,
+    /// Environment it captured.
+    pub env_vars: HashMap<String, String>,
+}
+
+impl PriorProbe {
+    /// Record a completed probe. `None` for `ContainerProbeMode::None`, which
+    /// captured nothing worth reusing.
+    pub fn from_result(
+        user: Option<&str>,
+        mode: ContainerProbeMode,
+        result: &ContainerProbeResult,
+    ) -> Option<Self> {
+        if mode == ContainerProbeMode::None {
+            return None;
+        }
+        let shell = match result.shell_used.as_str() {
+            "cache" | "none" | "" => None,
+            shell => Some(shell.to_string()),
+        };
+        Some(Self {
+            user: user.map(String::from),
+            mode,
+            shell,
+            env_vars: result.env_vars.clone(),
+        })
+    }
+
+    /// The shell detected for `user`, if this probe ran as that user.
+    pub fn shell_for(&self, user: Option<&str>) -> Option<&str> {
+        (self.user.as_deref() == user)
+            .then_some(self.shell.as_deref())
+            .flatten()
+    }
+
+    /// The environment captured for `user` in `mode`, if this probe matches both.
+    pub fn env_for(
+        &self,
+        user: Option<&str>,
+        mode: ContainerProbeMode,
+    ) -> Option<&HashMap<String, String>> {
+        (self.user.as_deref() == user && self.mode == mode).then_some(&self.env_vars)
+    }
+}
+
 /// Container environment prober
 #[derive(Debug)]
 pub struct ContainerEnvironmentProber {
@@ -97,6 +159,30 @@ pub struct ContainerEnvironmentProber {
 impl Default for ContainerEnvironmentProber {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The one-exec shell detection script run by
+/// [`ContainerEnvironmentProber::detect_container_shell`].
+///
+/// With `consult_passwd`, it also tries the login shell the passwd database
+/// records for the user the exec runs as (`id -un`, which is the user passed to
+/// `docker exec -u`), so no user name is ever spliced into the command. It prints
+/// the chosen shell on its last line.
+pub fn shell_detection_script(consult_passwd: bool) -> &'static str {
+    if consult_passwd {
+        concat!(
+            r#"s="$SHELL"; case "$s" in ''|/bin/sh|sh) ;; *) if test -x "$s"; then echo "$s"; exit 0; fi ;; esac; "#,
+            r#"u=$(id -un 2>/dev/null); "#,
+            r#"p=$( (getent passwd "$u" || grep "^$u:" /etc/passwd) 2>/dev/null | head -n 1 | cut -d: -f7); "#,
+            r#"if [ -n "$p" ] && test -x "$p"; then echo "$p"; exit 0; fi; "#,
+            r#"for s in /bin/zsh /usr/bin/zsh /bin/bash /bin/sh; do if test -x "$s"; then echo "$s"; exit 0; fi; done; echo sh"#,
+        )
+    } else {
+        concat!(
+            r#"s="$SHELL"; case "$s" in ''|/bin/sh|sh) ;; *) if test -x "$s"; then echo "$s"; exit 0; fi ;; esac; "#,
+            r#"for s in /bin/zsh /usr/bin/zsh /bin/bash /bin/sh; do if test -x "$s"; then echo "$s"; exit 0; fi; done; echo sh"#,
+        )
     }
 }
 
@@ -253,10 +339,16 @@ impl ContainerEnvironmentProber {
 
     /// Detect the shell to use in the container
     ///
-    /// Order of detection:
-    /// 1. Check $SHELL environment variable (if valid and executable)
-    /// 2. Check /etc/passwd for user's shell
-    /// 3. Fallback chain: zsh → bash → sh
+    /// Order of detection, unchanged from when each step was its own `docker exec`:
+    /// 1. `$SHELL`, if it is set, is not `sh`/`/bin/sh`, and is executable
+    /// 2. when a user is given, that user's login shell from the passwd database,
+    ///    if executable
+    /// 3. the first executable of `/bin/zsh`, `/usr/bin/zsh`, `/bin/bash`, `/bin/sh`
+    /// 4. `sh`
+    ///
+    /// All four steps run as ONE script in ONE `docker exec` (see
+    /// [`shell_detection_script`]). They used to cost up to six round trips, about
+    /// 90 ms each, on every `up` and `exec`.
     pub async fn detect_container_shell<D>(
         &self,
         docker: &D,
@@ -275,156 +367,26 @@ impl ContainerEnvironmentProber {
             ));
         }
 
-        // Try $SHELL first - but verify it's valid and executable
-        if let Ok(shell) = self
-            .exec_simple_command(
-                docker,
-                container_id,
-                &["sh", "-c", "echo $SHELL 2>/dev/null"],
-                user,
-            )
+        let script = shell_detection_script(user.is_some());
+        match self
+            .exec_simple_command(docker, container_id, &["sh", "-c", script], user)
             .await
         {
-            let shell = shell.trim();
-            if !shell.is_empty() && shell != "/bin/sh" && shell != "sh" {
-                // Verify the shell actually exists and is executable
-                if self
-                    .check_shell_exists(docker, container_id, shell, user)
-                    .await
-                    .unwrap_or(false)
-                {
-                    debug!("Using verified $SHELL from container: {}", shell);
+            Ok(output) => {
+                if let Some(shell) = output.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+                    debug!("Detected container shell: {}", shell);
                     return Ok(shell.to_string());
-                } else {
-                    debug!("$SHELL '{}' is not executable, trying alternatives", shell);
                 }
+                debug!("Shell detection printed nothing; using ultimate fallback: sh");
+            }
+            Err(e) => {
+                debug!(
+                    "Shell detection failed ({}); using ultimate fallback: sh",
+                    e
+                );
             }
         }
-
-        // Try reading from /etc/passwd if user is specified
-        if let Some(user) = user {
-            if let Ok(shell) = self
-                .read_shell_from_passwd(docker, container_id, user, user)
-                .await
-            {
-                // Verify this shell is also executable
-                if self
-                    .check_shell_exists(docker, container_id, &shell, Some(user))
-                    .await
-                    .unwrap_or(false)
-                {
-                    debug!(
-                        "Using verified shell from /etc/passwd for user {}: {}",
-                        user, shell
-                    );
-                    return Ok(shell);
-                } else {
-                    debug!(
-                        "Shell from /etc/passwd '{}' is not executable, trying fallbacks",
-                        shell
-                    );
-                }
-            }
-        }
-
-        // Fallback chain: zsh → bash → sh
-        for shell in &["/bin/zsh", "/usr/bin/zsh", "/bin/bash", "/bin/sh"] {
-            if self
-                .check_shell_exists(docker, container_id, shell, user)
-                .await
-                .unwrap_or(false)
-            {
-                debug!("Using fallback shell: {}", shell);
-                return Ok(shell.to_string());
-            }
-        }
-
-        // Ultimate fallback - sh should always exist
-        debug!("Using ultimate fallback: sh");
         Ok("sh".to_string())
-    }
-
-    /// Read shell from /etc/passwd for a user
-    async fn read_shell_from_passwd<D>(
-        &self,
-        docker: &D,
-        container_id: &str,
-        user: &str,
-        exec_user: &str,
-    ) -> Result<String>
-    where
-        D: Docker,
-    {
-        let output = self
-            .exec_simple_command(
-                docker,
-                container_id,
-                &[
-                    "sh",
-                    "-c",
-                    &format!(
-                        "getent passwd {} 2>/dev/null || grep '^{}:' /etc/passwd 2>/dev/null || echo ''",
-                        user, user
-                    ),
-                ],
-                Some(exec_user),
-            )
-            .await?;
-
-        // Parse passwd line: username:x:uid:gid:comment:home:shell
-        if let Some(line) = output.lines().next() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.len() >= 7 {
-                let shell = parts[6].trim();
-                if !shell.is_empty() {
-                    return Ok(shell.to_string());
-                }
-            }
-        }
-
-        Err(DeaconError::Internal(
-            crate::errors::InternalError::Generic {
-                message: format!("Could not read shell from /etc/passwd for user {}", user),
-            },
-        ))
-    }
-
-    /// Check if a shell exists in the container
-    async fn check_shell_exists<D>(
-        &self,
-        docker: &D,
-        container_id: &str,
-        shell_path: &str,
-        user: Option<&str>,
-    ) -> Result<bool>
-    where
-        D: Docker,
-    {
-        use crate::docker::ExecConfig;
-
-        let command = vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            format!("test -x {} 2>/dev/null", shell_path),
-        ];
-
-        let exec_config = ExecConfig {
-            user: user.map(String::from),
-            working_dir: None,
-            env: HashMap::new(),
-            tty: false,
-            interactive: false,
-            detach: false,
-            silent: true, // Suppress output for shell detection probes
-            stdout_to_stderr: false,
-            terminal_size: None,
-        };
-
-        // Use exit code to determine if shell exists (0 = exists, non-zero = doesn't exist)
-        match docker.exec(container_id, &command, exec_config).await {
-            Ok(result) => Ok(result.success && result.exit_code == 0),
-            Err(_) => Ok(false),
-        }
     }
 
     /// Execute probe command in container
@@ -944,6 +906,38 @@ mod tests {
         assert_eq!(result.get("VALID_KEY"), Some(&"good".to_string()));
         assert!(!result.contains_key("INVALID-KEY"));
         assert!(!result.contains_key("123START"));
+    }
+
+    #[test]
+    fn prior_probe_records_the_shell_only_when_it_was_detected() {
+        let result = |shell: &str| ContainerProbeResult {
+            env_vars: HashMap::from([("A".to_string(), "1".to_string())]),
+            shell_used: shell.to_string(),
+            var_count: 1,
+        };
+        let mode = ContainerProbeMode::LoginShell;
+        let fresh = PriorProbe::from_result(Some("dev"), mode, &result("/bin/zsh")).unwrap();
+        assert_eq!(fresh.shell_for(Some("dev")), Some("/bin/zsh"));
+        assert_eq!(fresh.shell_for(Some("root")), None, "another user");
+        assert_eq!(
+            fresh.shell_for(None),
+            None,
+            "the default user is another user"
+        );
+        assert!(fresh.env_for(Some("dev"), mode).is_some());
+        assert!(
+            fresh
+                .env_for(Some("dev"), ContainerProbeMode::LoginInteractiveShell)
+                .is_none(),
+            "another mode captures another environment"
+        );
+
+        // The on-disk cache stores the environment but not the shell.
+        let cached = PriorProbe::from_result(Some("dev"), mode, &result("cache")).unwrap();
+        assert_eq!(cached.shell_for(Some("dev")), None);
+        assert!(cached.env_for(Some("dev"), mode).is_some());
+
+        assert!(PriorProbe::from_result(None, ContainerProbeMode::None, &result("none")).is_none());
     }
 
     #[test]

@@ -1049,6 +1049,7 @@ pub(crate) async fn execute_container_up(
         // Host-side derivation is correct here: `up` created this container and
         // injected its workspace mount, so the derived path is the mounted one.
         None,
+        env_user_resolution.probe.clone(),
     )
     .await?;
 

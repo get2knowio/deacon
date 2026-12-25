@@ -1320,6 +1320,7 @@ async fn execute_compose_lifecycle(
         Some(&identity.config_hash),
         runtime,
         Some(container_workspace_folder),
+        env_user.probe,
     )
     .await
 }
