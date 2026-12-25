@@ -3,17 +3,19 @@
 //! This module handles template metadata parsing and application with variable substitution.
 //! It supports the core template workflow defined in the CLI specification:
 //! - Template metadata parsing from devcontainer-template.json
-//! - File copying with variable substitution
+//! - File copying with `${templateOption:…}` substitution
 //! - Dry-run mode for previewing changes
 //! - Overwrite protection
 
 use crate::errors::{Result, TemplateError};
 use crate::features::{FeatureOption, OptionValue};
-use crate::variable::{SubstitutionContext, SubstitutionReport, VariableSubstitution};
+use crate::variable::SubstitutionReport;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tracing::{debug, info, instrument, warn};
 
 /// Template metadata structure representing devcontainer-template.json
@@ -321,18 +323,15 @@ pub fn apply_template(
         .into());
     }
 
-    // Create substitution context for the destination workspace
-    let mut context = SubstitutionContext::new(dest_workspace)?;
-
-    // Add template options to substitution context
-    if !apply_options.options.is_empty() {
-        let template_options: HashMap<String, String> = apply_options
-            .options
-            .iter()
-            .map(|(key, value)| (key.clone(), value.to_string()))
-            .collect();
-        context.template_options = Some(template_options);
-    }
+    // Option values as the strings that replace `${templateOption:<id>}`. Nothing else
+    // in a template file is substituted: `${localWorkspaceFolder}` and the other
+    // configuration variables are resolved later, by whatever reads the configuration,
+    // against wherever the workspace then is.
+    let template_options: HashMap<String, String> = apply_options
+        .options
+        .iter()
+        .map(|(key, value)| (key.clone(), value.to_string()))
+        .collect();
 
     let mut substitution_report = SubstitutionReport::new();
 
@@ -360,7 +359,7 @@ pub fn apply_template(
 
     // Execute actions if not in dry run mode
     if !apply_options.dry_run {
-        execute_planned_actions(&actions, &context, &mut substitution_report)?;
+        execute_planned_actions(&actions, &template_options, &mut substitution_report)?;
         info!("Template application completed successfully");
     } else {
         info!("Dry run completed - no files were modified");
@@ -473,6 +472,18 @@ fn plan_template_application(
             continue;
         }
 
+        // The template's own documentation stays with the template. The reference
+        // CLI extracts with `README.md` and `NOTES.md` appended to the omit list as
+        // EXACT paths, so only the copies at the template's root are left out; a
+        // `docs/README.md` is still applied.
+        if !src_path.is_dir() && is_root_template_doc(relative_path) {
+            debug!(
+                "Skipping template documentation: {}",
+                relative_path.display()
+            );
+            continue;
+        }
+
         let dest_path = dest_workspace.join(relative_path);
 
         if src_path.is_dir() {
@@ -519,7 +530,7 @@ fn plan_template_application(
                     PlannedAction::OverwriteFile {
                         src: src_path.clone(),
                         dest: dest_path,
-                        has_substitutions: should_apply_substitution(&src_path),
+                        has_substitutions: has_template_option_placeholder(&src_path),
                     }
                 } else {
                     *files_skipped += 1;
@@ -530,7 +541,7 @@ fn plan_template_application(
                 PlannedAction::CopyFile {
                     src: src_path.clone(),
                     dest: dest_path,
-                    has_substitutions: should_apply_substitution(&src_path),
+                    has_substitutions: has_template_option_placeholder(&src_path),
                 }
             };
 
@@ -545,7 +556,7 @@ fn plan_template_application(
 #[instrument(level = "debug", skip_all)]
 fn execute_planned_actions(
     actions: &[PlannedAction],
-    context: &SubstitutionContext,
+    template_options: &HashMap<String, String>,
     substitution_report: &mut SubstitutionReport,
 ) -> Result<()> {
     for action in actions {
@@ -566,7 +577,7 @@ fn execute_planned_actions(
                 }
 
                 if *has_substitutions {
-                    copy_file_with_substitution(src, dest, context, substitution_report)?;
+                    copy_file_with_substitution(src, dest, template_options, substitution_report)?;
                 } else {
                     fs::copy(src, dest).map_err(TemplateError::Io)?;
                 }
@@ -582,15 +593,68 @@ fn execute_planned_actions(
     Ok(())
 }
 
-/// Copy file with variable substitution applied to text content
+/// `${templateOption:<id>}`, spelled as the reference CLI matches it: optional
+/// whitespace around a word-character id (`/\${templateOption:\s*(\w+?)\s*}/g`).
+static TEMPLATE_OPTION_PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\$\{templateOption:\s*(\w+?)\s*\}")
+        .expect("the templateOption placeholder pattern is a valid regex")
+});
+
+/// Whether a template file is one of the template's own root documents, which the
+/// reference CLI never applies (`README.md`, `NOTES.md`).
+fn is_root_template_doc(relative: &Path) -> bool {
+    matches!(
+        cleaned_relative(relative).as_str(),
+        "README.md" | "NOTES.md"
+    )
+}
+
+/// Whether a template file holds a `${templateOption:…}` placeholder to substitute.
+///
+/// The reference substitutes in every file it extracts. A file that is not UTF-8 text
+/// cannot hold a placeholder deacon would rewrite, and is copied byte for byte.
+fn has_template_option_placeholder(path: &Path) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|text| TEMPLATE_OPTION_PLACEHOLDER.is_match(&text))
+}
+
+/// Replace every `${templateOption:<id>}` in `text` with that option's value, or with
+/// the empty string when the option has no value (the reference CLI's `r[s] || ""`).
+/// Every other `${…}` is left exactly as written.
+pub fn substitute_template_options(
+    text: &str,
+    template_options: &HashMap<String, String>,
+    report: &mut SubstitutionReport,
+) -> String {
+    TEMPLATE_OPTION_PLACEHOLDER
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let name = format!("templateOption:{}", &caps[1]);
+            match template_options.get(&caps[1]) {
+                Some(value) => {
+                    report.replacements.insert(name, value.clone());
+                    value.clone()
+                }
+                None => {
+                    if !report.unknown_variables.contains(&name) {
+                        report.unknown_variables.push(name);
+                    }
+                    String::new()
+                }
+            }
+        })
+        .into_owned()
+}
+
+/// Copy a text file with its `${templateOption:…}` placeholders substituted.
 #[instrument(level = "debug", skip_all)]
 fn copy_file_with_substitution(
     src: &Path,
     dest: &Path,
-    context: &SubstitutionContext,
+    template_options: &HashMap<String, String>,
     substitution_report: &mut SubstitutionReport,
 ) -> Result<()> {
-    // Read source file as string (assume text file for substitution)
     let content = fs::read_to_string(src).map_err(|e| {
         warn!(
             "Failed to read file as text for substitution: {} - {}",
@@ -600,49 +664,10 @@ fn copy_file_with_substitution(
         TemplateError::Io(e)
     })?;
 
-    // Apply variable substitution
-    let substituted_content =
-        VariableSubstitution::substitute_string(content.as_str(), context, substitution_report);
-
-    // Write substituted content to destination
-    fs::write(dest, substituted_content).map_err(TemplateError::Io)?;
+    let substituted = substitute_template_options(&content, template_options, substitution_report);
+    fs::write(dest, substituted).map_err(TemplateError::Io)?;
 
     Ok(())
-}
-
-/// Determine if variable substitution should be applied to a file
-/// For now, we apply substitution to common text file extensions
-fn should_apply_substitution(path: &Path) -> bool {
-    if let Some(extension) = path.extension().and_then(|ext| ext.to_str()) {
-        matches!(
-            extension.to_lowercase().as_str(),
-            "json"
-                | "yaml"
-                | "yml"
-                | "sh"
-                | "bash"
-                | "zsh"
-                | "txt"
-                | "md"
-                | "dockerfile"
-                | "conf"
-                | "config"
-                | "rs"
-                | "py"
-                | "js"
-                | "ts"
-        )
-    } else {
-        // Files without extension - check if they have common names that should be substituted
-        if let Some(filename) = path.file_name().and_then(|name| name.to_str()) {
-            matches!(
-                filename.to_lowercase().as_str(),
-                "dockerfile" | "makefile" | "readme" | ".gitignore" | ".dockerignore"
-            )
-        } else {
-            false
-        }
-    }
 }
 
 #[cfg(test)]
@@ -865,21 +890,31 @@ mod tests {
         assert_eq!(options.options.len(), 0);
     }
 
+    /// The reference CLI's placeholder: optional whitespace around a word-character id
+    /// (`/\${templateOption:\s*(\w+?)\s*}/g`). A missing option becomes the empty
+    /// string (`r[s] || ""`), and nothing else in the text is touched.
     #[test]
-    fn test_should_apply_substitution() {
-        // Text files that should have substitution
-        assert!(should_apply_substitution(Path::new("config.json")));
-        assert!(should_apply_substitution(Path::new("docker-compose.yml")));
-        assert!(should_apply_substitution(Path::new("script.sh")));
-        assert!(should_apply_substitution(Path::new("README.md")));
-        assert!(should_apply_substitution(Path::new("Dockerfile")));
-        assert!(should_apply_substitution(Path::new("Makefile")));
-
-        // Binary files that should not have substitution
-        assert!(!should_apply_substitution(Path::new("image.png")));
-        assert!(!should_apply_substitution(Path::new("binary.exe")));
-        assert!(!should_apply_substitution(Path::new("data.bin")));
-        assert!(!should_apply_substitution(Path::new("unknown")));
+    fn template_option_placeholders_follow_the_reference_spelling() {
+        let options: HashMap<String, String> = [("flavor".to_string(), "bookworm".to_string())]
+            .into_iter()
+            .collect();
+        let mut report = SubstitutionReport::new();
+        let text = "a=${templateOption:flavor} b=${templateOption: flavor } \
+                    c=${templateOption:missing} d=${localWorkspaceFolder} e=${templateOption:a-b}";
+        let out = substitute_template_options(text, &options, &mut report);
+        assert_eq!(
+            out,
+            "a=bookworm b=bookworm \
+                    c= d=${localWorkspaceFolder} e=${templateOption:a-b}"
+        );
+        assert_eq!(report.unknown_variables, vec!["templateOption:missing"]);
+        assert_eq!(
+            report
+                .replacements
+                .get("templateOption:flavor")
+                .map(String::as_str),
+            Some("bookworm")
+        );
     }
 
     #[test]
@@ -887,45 +922,33 @@ mod tests {
         let temp_dir = TempDir::new()?;
         let src_dir = temp_dir.path().join("template");
         let dest_dir = temp_dir.path().join("workspace");
-
-        // Create template structure
         fs::create_dir_all(&src_dir)?;
         fs::create_dir_all(&dest_dir)?;
 
-        // Create template metadata
-        let metadata = r#"
-        {
-            "id": "test-template",
-            "name": "Test Template"
-        }
-        "#;
-        fs::write(src_dir.join("devcontainer-template.json"), metadata)?;
+        fs::write(
+            src_dir.join("devcontainer-template.json"),
+            r#"{"id": "test-template", "name": "Test Template"}"#,
+        )?;
+        fs::write(
+            src_dir.join("Dockerfile"),
+            "FROM debian:${templateOption:flavor}\nWORKDIR ${localWorkspaceFolder}",
+        )?;
+        fs::write(src_dir.join("config.json"), r#"{"name": "plain"}"#)?;
 
-        // Create template files
-        let dockerfile_content = "FROM ubuntu:20.04\nWORKDIR ${localWorkspaceFolder}";
-        fs::write(src_dir.join("Dockerfile"), dockerfile_content)?;
-
-        let readme_content = "# Project\nWorkspace: ${localWorkspaceFolder}";
-        fs::write(src_dir.join("README.md"), readme_content)?;
-
-        // Apply template in dry run mode
         let options = ApplyOptions {
             dry_run: true,
             ..Default::default()
         };
-
         let result = apply_template(&src_dir, &dest_dir, &options)?;
 
-        // Check dry run results
         assert_eq!(result.files_processed, 2);
         assert_eq!(result.files_skipped, 0);
         assert_eq!(result.actions.len(), 2);
-
-        // Verify no files were actually created
         assert!(!dest_dir.join("Dockerfile").exists());
-        assert!(!dest_dir.join("README.md").exists());
+        assert!(!dest_dir.join("config.json").exists());
 
-        // Check actions
+        // Only a file with a `${templateOption:…}` placeholder is marked for
+        // substitution; `${localWorkspaceFolder}` alone would not mark it.
         for action in &result.actions {
             match action {
                 PlannedAction::CopyFile {
@@ -935,77 +958,76 @@ mod tests {
                 } => {
                     assert!(src.exists());
                     assert!(!dest.exists());
-                    // Should mark text files for substitution
-                    if src.file_name().unwrap() == "Dockerfile"
-                        || src.file_name().unwrap() == "README.md"
-                    {
-                        assert!(*has_substitutions);
-                    }
+                    let is_dockerfile = src.file_name() == Some(std::ffi::OsStr::new("Dockerfile"));
+                    assert_eq!(*has_substitutions, is_dockerfile, "{}", src.display());
                 }
-                _ => panic!("Expected CopyFile action in dry run"),
+                other => panic!("Expected CopyFile action in dry run, got {other:?}"),
             }
         }
 
         Ok(())
     }
 
+    /// Only `${templateOption:…}` is substituted (#908): `${localWorkspaceFolder}` stays
+    /// as written, because whatever later reads the configuration resolves it against
+    /// wherever the workspace then is. The template's root `README.md`/`NOTES.md` and
+    /// its metadata are not applied, and a binary file is copied byte for byte.
     #[test]
     fn test_apply_template_with_substitution() -> anyhow::Result<()> {
         let temp_dir = TempDir::new()?;
         let src_dir = temp_dir.path().join("template");
         let dest_dir = temp_dir.path().join("workspace");
-
-        // Create template structure
         fs::create_dir_all(&src_dir)?;
         fs::create_dir_all(&dest_dir)?;
 
-        // Create template metadata (should be excluded from copying)
-        let metadata = r#"
-        {
-            "id": "test-template",
-            "name": "Test Template"
-        }
-        "#;
-        fs::write(src_dir.join("devcontainer-template.json"), metadata)?;
-
-        // Create template files with variables
-        let dockerfile_content = "FROM ubuntu:20.04\nWORKDIR ${localWorkspaceFolder}\nCOPY ${localWorkspaceFolder}/src .";
-        fs::write(src_dir.join("Dockerfile"), dockerfile_content)?;
-
-        let config_content = r#"{"workspaceFolder": "${localWorkspaceFolder}"}"#;
-        fs::write(src_dir.join("config.json"), config_content)?;
-
-        // Binary file (should be copied without substitution)
+        fs::write(
+            src_dir.join("devcontainer-template.json"),
+            r#"{"id": "test-template", "name": "Test Template"}"#,
+        )?;
+        fs::write(
+            src_dir.join("Dockerfile"),
+            "FROM debian:${templateOption:flavor}\nWORKDIR ${localWorkspaceFolder}",
+        )?;
+        fs::write(
+            src_dir.join("config.json"),
+            r#"{"workspaceFolder": "${localWorkspaceFolder}", "flavor": "${templateOption:flavor}"}"#,
+        )?;
+        fs::write(
+            src_dir.join("README.md"),
+            "# Template ${localWorkspaceFolder}",
+        )?;
+        fs::write(
+            src_dir.join("NOTES.md"),
+            "${LOCAL_WORKSPACE_FOLDER//\\\\/\\/}",
+        )?;
         fs::write(src_dir.join("binary.bin"), b"\x00\x01\x02\x03")?;
 
-        // Apply template
-        let options = ApplyOptions::default();
+        let options = ApplyOptions {
+            options: [(
+                "flavor".to_string(),
+                OptionValue::String("bookworm".to_string()),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
         let result = apply_template(&src_dir, &dest_dir, &options)?;
 
-        // Check results
         assert_eq!(result.files_processed, 3);
         assert_eq!(result.files_skipped, 0);
-        assert!(result.substitution_report.has_substitutions());
+        assert!(result.substitution_report.unknown_variables.is_empty());
 
-        // Verify files were created and the workspace path was substituted in.
-        // Match on the workspace dir's leaf component (unique temp name): it is
-        // robust to Windows path canonicalization (the `\\?\` prefix / 8.3
-        // short-name expansion that `SubstitutionContext` applies), which the full
-        // path string is not.
-        let dest_leaf = dest_dir.file_name().unwrap().to_string_lossy().to_string();
-        let dockerfile = fs::read_to_string(dest_dir.join("Dockerfile"))?;
-        assert!(dockerfile.contains(&dest_leaf));
-        assert!(!dockerfile.contains("${localWorkspaceFolder}"));
-
-        let config = fs::read_to_string(dest_dir.join("config.json"))?;
-        assert!(config.contains(&dest_leaf));
-        assert!(!config.contains("${localWorkspaceFolder}"));
-
-        // Binary file should be unchanged
-        let binary = fs::read(dest_dir.join("binary.bin"))?;
-        assert_eq!(binary, b"\x00\x01\x02\x03");
-
-        // Template metadata should not be copied
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("Dockerfile"))?,
+            "FROM debian:bookworm\nWORKDIR ${localWorkspaceFolder}"
+        );
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("config.json"))?,
+            r#"{"workspaceFolder": "${localWorkspaceFolder}", "flavor": "bookworm"}"#
+        );
+        assert_eq!(fs::read(dest_dir.join("binary.bin"))?, b"\x00\x01\x02\x03");
+        assert!(!dest_dir.join("README.md").exists());
+        assert!(!dest_dir.join("NOTES.md").exists());
         assert!(!dest_dir.join("devcontainer-template.json").exists());
 
         Ok(())
@@ -1060,45 +1082,42 @@ mod tests {
         let temp_dir = TempDir::new()?;
         let src_dir = temp_dir.path().join("template");
         let dest_dir = temp_dir.path().join("workspace");
-
-        // Create template structure with subdirectories
-        fs::create_dir_all(&src_dir)?;
-        fs::create_dir_all(&dest_dir)?;
         fs::create_dir_all(src_dir.join("src"))?;
-        fs::create_dir_all(src_dir.join("config"))?;
+        fs::create_dir_all(src_dir.join("docs"))?;
+        fs::create_dir_all(&dest_dir)?;
 
-        // Create template files in subdirectories
         fs::write(
             src_dir.join("src/main.rs"),
-            "fn main() { /* ${localWorkspaceFolder} */ }",
+            "fn main() { /* ${templateOption:greeting} ${localWorkspaceFolder} */ }",
         )?;
+        // Only the ROOT README.md/NOTES.md are the template's own documents; the
+        // reference omits them as exact paths, so a nested one is applied.
         fs::write(
-            src_dir.join("config/app.conf"),
-            "workspace=${localWorkspaceFolder}",
+            src_dir.join("docs/README.md"),
+            "docs for ${templateOption:greeting}",
         )?;
 
-        // Apply template
-        let options = ApplyOptions::default();
+        let options = ApplyOptions {
+            options: [(
+                "greeting".to_string(),
+                OptionValue::String("hello".to_string()),
+            )]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
         let result = apply_template(&src_dir, &dest_dir, &options)?;
 
-        // Check results
         assert_eq!(result.files_processed, 2);
         assert_eq!(result.files_skipped, 0);
-
-        // Verify subdirectories and files were created
-        assert!(dest_dir.join("src").is_dir());
-        assert!(dest_dir.join("config").is_dir());
-        assert!(dest_dir.join("src/main.rs").exists());
-        assert!(dest_dir.join("config/app.conf").exists());
-
-        // Verify substitution in subdirectory files. Match the workspace dir's
-        // leaf component (robust to Windows path canonicalization).
-        let dest_leaf = dest_dir.file_name().unwrap().to_string_lossy().to_string();
-        let main_rs = fs::read_to_string(dest_dir.join("src/main.rs"))?;
-        assert!(main_rs.contains(&dest_leaf));
-
-        let app_conf = fs::read_to_string(dest_dir.join("config/app.conf"))?;
-        assert!(app_conf.contains(&dest_leaf));
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("src/main.rs"))?,
+            "fn main() { /* hello ${localWorkspaceFolder} */ }"
+        );
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("docs/README.md"))?,
+            "docs for hello"
+        );
 
         Ok(())
     }
