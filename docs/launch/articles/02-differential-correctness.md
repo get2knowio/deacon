@@ -46,9 +46,9 @@ When the two CLIs differ, the difference is classified and written down in
 - **extension**: the reference has nothing to compare against;
 - **open gap**: deacon is wrong, and there is an issue.
 
-**[re-measure]** At the time of writing: 281 behaviours, 217 matching, 11 where
-deacon follows the specification, 18 documented choices, 34 extensions, and one
-open gap, with its fix in review.
+**[re-measure]** At the time of writing: 281 behaviours, 218 matching, 11 where
+deacon follows the specification, 18 documented choices, 34 extensions, and no
+open gaps.
 
 That is measured coverage, not a proof of compliance. A behaviour nobody has
 written a scenario for is not counted either way, and the ledger lists the kinds

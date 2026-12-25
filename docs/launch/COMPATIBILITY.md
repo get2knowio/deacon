@@ -10,7 +10,7 @@ ledger rather than written by hand. Regenerate the table at the release commit w
 |---|---|---|
 | Specification | [devcontainers/spec](https://github.com/devcontainers/spec) at `c95ffeed` (2026-03-20) | `parity/spec/c95ffeed/` |
 | Reference CLI (oracle) | `@devcontainers/cli` `0.93.0` | `parity/oracle.json` |
-| Ledger | `parity/SPEC_STATUS.md` | read at `main` `3c6b108` (2026-12-25) |
+| Ledger | `parity/SPEC_STATUS.md` | read at `main` `c80341d` (2026-12-25) |
 | Platforms | `docs/readiness/SUPPORT_TIERS.md`, evidence in `PLATFORM_MATRIX.md` | measured 2026-12-13/14 against `v0.5.0` |
 
 Both pins are watched weekly by `scripts/parity/check-pinned-authorities.sh`.
@@ -46,16 +46,15 @@ Both pins are watched weekly by `scripts/parity/check-pinned-authorities.sh`.
 | `secrets` |  |  |  | 1 |  | 1 |
 | `set-up` | 8 |  |  |  |  | 8 |
 | `settings` |  |  |  | 1 |  | 1 |
-| `templates-apply` | 2 |  |  |  | 1 | 3 |
+| `templates-apply` | 3 |  |  |  |  | 3 |
 | `trust` |  |  |  | 1 |  | 1 |
 | `up` | 76 | 1 | 4 | 9 |  | 90 |
 | `upgrade` | 1 | 1 |  | 1 |  | 3 |
-| **All** | **217** | **11** | **18** | **34** | **1** | **281** |
+| **All** | **218** | **11** | **18** | **34** | **0** | **281** |
 
-The one open gap at `3c6b108` is `templates apply`'s output
-([#908](https://github.com/get2knowio/deacon/issues/908)); its fix is
-[#910](https://github.com/get2knowio/deacon/pull/910), which moves it to
-"matches" and leaves **0** open gaps.
+There are **0** open gaps at `c80341d`. The last one, `templates apply`'s output
+([#908](https://github.com/get2knowio/deacon/issues/908)), was fixed by
+[#910](https://github.com/get2knowio/deacon/pull/910).
 
 ## What this report does not claim
 
