@@ -45,4 +45,4 @@ Discussions or an approved channel, an issue reproduction template, support and 
 
 ## Out of scope for this branch
 
-US2–US5 are specified here and tracked in [tasks.md](tasks.md); this branch delivers US1.
+This branch delivers US1 and drafts of US2–US5 under `docs/launch/`. Publication (copying the staged site to `scripts/pages/`, posting articles, enabling templates or Discussions) is out of scope until the owner approves.

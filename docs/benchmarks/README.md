@@ -88,6 +88,12 @@ What these results support, scoped to this host and these fixtures:
   and the environment probe twice. That repetition is a deacon inefficiency to fix, not
   a property of the approach.
 
+**Since this run:** [#912](https://github.com/get2knowio/deacon/issues/912) fixes the
+repetition (warm `up` makes 3 `docker exec` calls). On the same host, with the same
+harness and its fix applied, 5 samples each: warm `up` 0.605 s (reference 0.570 s),
+cold `up` 0.860 s (0.863 s), `exec` 0.420 s (0.617 s). Those figures are from the fix
+branch, not from `main`; record a full run here once it lands.
+
 What they do **not** support: any claim that deacon is faster overall, any claim about
 Feature installation or image pulls (not measured), and any claim on another OS,
 architecture, Docker version or Podman (not run).

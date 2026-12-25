@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/get2knowio/deacon/security/advisories/new
+    about: Private report. Please do not open a public issue for security problems.
+  - name: Migration guide and known differences
+    url: https://github.com/get2knowio/deacon/blob/main/docs/MIGRATION.md
+    about: Check whether a difference from the reference CLI is already documented.

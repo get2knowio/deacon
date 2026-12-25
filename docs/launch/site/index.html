@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Deacon: Dev Containers, beyond the IDE</title>
+  <meta name="description" content="Deacon is a native command-line tool for Dev Containers: build, start and manage them from a terminal, CI pipeline or coding agent, with no Node.js runtime.">
+  <style>
+    :root {
+      --bg: #ffffff; --fg: #1f2328; --muted: #57606a; --accent: #0a58ca;
+      --code-bg: #f3f4f6; --border: #d0d7de; --banner-bg: #fff4ce; --banner-fg: #5c4400;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117; --fg: #e6edf3; --muted: #9da7b3; --accent: #6cb6ff;
+        --code-bg: #161b22; --border: #30363d; --banner-bg: #3d2e00; --banner-fg: #ffe08a;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--fg);
+      font: 1rem/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .skip { position: absolute; left: -999px; top: 0; }
+    .skip:focus { left: 1rem; top: 1rem; background: var(--bg); padding: .5rem; z-index: 1; }
+    a { color: var(--accent); }
+    a:focus-visible, button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    header, main, footer { max-width: 52rem; margin: 0 auto; padding: 0 1.25rem; }
+    header { padding-top: 2.5rem; }
+    nav ul { list-style: none; padding: 0; margin: 1rem 0 0; display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; }
+    h1 { font-size: clamp(1.9rem, 5vw, 2.6rem); line-height: 1.2; margin: 0 0 .5rem; }
+    h2 { margin-top: 2.5rem; border-bottom: 1px solid var(--border); padding-bottom: .3rem; }
+    .lede { font-size: 1.15rem; color: var(--muted); margin: 0; }
+    code { background: var(--code-bg); padding: .15em .35em; border-radius: 4px; font-size: .92em; }
+    pre { background: var(--code-bg); padding: 1rem; border-radius: 6px; overflow-x: auto; border: 1px solid var(--border); }
+    pre code { background: none; padding: 0; }
+    table { border-collapse: collapse; width: 100%; display: block; overflow-x: auto; }
+    th, td { text-align: left; padding: .45rem .6rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; padding: 0; list-style: none; }
+    .grid li { border: 1px solid var(--border); border-radius: 6px; padding: 1rem; }
+    .grid h3 { margin: 0 0 .4rem; font-size: 1.05rem; }
+    .note { color: var(--muted); font-size: .95rem; }
+    .banner { background: var(--banner-bg); color: var(--banner-fg); padding: .75rem 1.25rem; text-align: center; }
+    footer { margin-top: 3rem; padding-bottom: 2.5rem; color: var(--muted); border-top: 1px solid var(--border); padding-top: 1rem; }
+  </style>
+</head>
+<body>
+  <!-- STAGING: remove this banner when the owner approves publication. -->
+  <aside class="banner" id="staging-banner" aria-label="Draft notice">
+    Draft. This page is staged for review and is not published. Figures marked
+    "re-measure" must be refreshed against the release being announced.
+  </aside>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header>
+    <h1>Deacon</h1>
+    <p class="lede">Dev Containers, beyond the IDE. Build, start and manage the
+      environments your <code>devcontainer.json</code> already describes, from a
+      terminal, a CI pipeline or a coding agent. One native binary, no Node.js.</p>
+    <nav aria-label="Sections">
+      <ul>
+        <li><a href="#install">Install</a></li>
+        <li><a href="#what">What it does</a></li>
+        <li><a href="#compatibility">Compatibility</a></li>
+        <li><a href="#performance">Performance</a></li>
+        <li><a href="#migrate">Migrate</a></li>
+        <li><a href="#security">Security</a></li>
+        <li><a href="#community">Community</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section id="install" aria-labelledby="install-h">
+      <h2 id="install-h">Install</h2>
+      <p>Linux and macOS:</p>
+      <pre tabindex="0"><code>curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash</code></pre>
+      <p>Windows (PowerShell):</p>
+      <pre tabindex="0"><code>irm https://get2knowio.github.io/deacon/install.ps1 | iex</code></pre>
+      <p>The installer takes the <a href="https://github.com/get2knowio/deacon/releases/latest">latest
+        stable release</a>, verifies its SHA-256 checksum, and verifies its GitHub build
+        attestation with <code>gh</code>. Both checks are required by default: if either fails, or
+        <code>gh</code> is missing, nothing is installed. Pin a version with
+        <code>DEACON_VERSION=0.6.0</code>; choose the directory with <code>DEACON_INSTALL_DIR</code>.
+        <code>DEACON_SKIP_ATTESTATION=true</code> falls back to the checksum alone, with a warning.</p>
+      <p class="note">Releases are not Apple-notarized or Windows Authenticode-signed, and the
+        installer does not remove macOS quarantine. Every archive ships with an SPDX SBOM and
+        build provenance; verify by hand with
+        <code>gh attestation verify --repo get2knowio/deacon &lt;archive&gt;</code>.</p>
+    </section>
+
+    <section id="what" aria-labelledby="what-h">
+      <h2 id="what-h">What it does</h2>
+      <pre tabindex="0"><code>deacon up                  # build and start the dev container
+deacon exec make test      # run a command inside it
+deacon up --auto-forward   # forward its ports to localhost
+deacon down --remove       # tear down what up made</code></pre>
+      <ul class="grid">
+        <li><h3>Your existing configuration</h3>Images, Dockerfiles, Compose, Features,
+          lifecycle hooks, dotfiles and templates, from the same
+          <code>devcontainer.json</code> your editor uses.</li>
+        <li><h3>Made for automation</h3>One JSON document on stdout, logs on stderr,
+          no prompts in CI, exit codes that mean something.</li>
+        <li><h3>Native and small</h3>A single self-contained binary. Nothing to
+          <code>npm install</code>, no Node version to manage.</li>
+        <li><h3>Docker and Podman</h3>Docker Engine and Desktop, and rootless Podman,
+          with each platform's limits stated plainly.</li>
+        <li><h3>Behind a corporate proxy</h3>With <code>--inject-host-ca</code>, the
+          corporate root CA your host already trusts is carried into builds and
+          containers. Only the machine owner can turn it on.</li>
+        <li><h3>More than the reference CLI</h3><code>down</code>, <code>doctor</code>,
+          <code>config substitute</code>, <code>trust</code>, <code>settings</code> and
+          <code>clean</code>. <a href="https://github.com/get2knowio/deacon/blob/main/docs/DIFFERENTIATORS.md">All the differences</a>.</li>
+      </ul>
+      <p class="note">Deacon is the consumer side of the
+        <a href="https://containers.dev">Dev Containers specification</a> only. Authoring
+        Features and templates is out of scope.</p>
+    </section>
+
+    <section id="compatibility" aria-labelledby="compat-h">
+      <h2 id="compat-h">Compatibility, measured</h2>
+      <p>Deacon is compared with the reference CLI (<code>@devcontainers/cli</code> 0.93.0)
+        scenario by scenario, nightly. Of <strong>281</strong> recorded behaviours (re-measure at
+        release): 217 match, 11 are places where deacon follows the specification and the
+        reference does not, 18 are documented choices, 34 are deacon extensions, and
+        <strong>1</strong> is a known gap, with its fix in review.</p>
+      <p class="note">That is measured coverage, not a claim of exhaustive compliance. Every bug
+        a user reports becomes a scenario before it is fixed.
+        <a href="https://github.com/get2knowio/deacon/blob/main/docs/launch/COMPATIBILITY.md">Full report</a> ·
+        <a href="https://github.com/get2knowio/deacon/blob/main/parity/SPEC_STATUS.md">Ledger</a></p>
+      <h3>Platforms</h3>
+      <table tabindex="0">
+        <thead><tr><th scope="col">Combination</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+          <tr><td>Linux x86_64, Docker Engine</td><td>Qualified (re-qualify for the release)</td></tr>
+          <tr><td>Linux x86_64, rootless Podman</td><td>Not yet qualified as a packaged binary</td></tr>
+          <tr><td>Windows, Podman</td><td>Preview</td></tr>
+          <tr><td>macOS, Windows, Linux ARM64, WSL2</td><td>Binaries published; not yet qualified</td></tr>
+        </tbody>
+      </table>
+      <p class="note"><a href="https://github.com/get2knowio/deacon/blob/main/docs/readiness/SUPPORT_TIERS.md">Support tiers and evidence</a></p>
+    </section>
+
+    <section id="performance" aria-labelledby="perf-h">
+      <h2 id="perf-h">Performance, measured</h2>
+      <p>Measured on one Linux host against the reference CLI on Node 22, same daemon and
+        configuration, medians (re-measure at release):</p>
+      <table tabindex="0">
+        <thead><tr><th scope="col">Operation</th><th scope="col">Deacon</th><th scope="col">Reference CLI</th></tr></thead>
+        <tbody>
+          <tr><td><code>--version</code></td><td>0.006 s</td><td>0.130 s</td></tr>
+          <tr><td><code>read-configuration</code></td><td>0.033 s</td><td>0.223 s</td></tr>
+          <tr><td><code>build</code>, fully cached</td><td>0.222 s</td><td>0.646 s</td></tr>
+          <tr><td>Peak memory of the CLI process</td><td>8–14 MiB</td><td>58–69 MiB</td></tr>
+          <tr><td>Install size</td><td>13.6 MiB binary</td><td>2.1 MiB package + Node.js</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Starting and re-entering containers (<code>up</code>, <code>exec</code>) depends on
+        Docker more than on either tool; those figures are published with the method rather
+        than summarized here. There is no single "times faster" number.
+        <a href="https://github.com/get2knowio/deacon/blob/main/docs/benchmarks/README.md">Method, raw data and limitations</a></p>
+    </section>
+
+    <section id="migrate" aria-labelledby="migrate-h">
+      <h2 id="migrate-h">Coming from <code>@devcontainers/cli</code></h2>
+      <p>Most commands and flags carry over unchanged. The
+        <a href="https://github.com/get2knowio/deacon/blob/main/docs/MIGRATION.md">migration guide</a>
+        lists every difference, how lockfiles and container identity work, and how to switch
+        back.</p>
+      <ul>
+        <li><a href="https://github.com/get2knowio/deacon/blob/main/README.md">README</a></li>
+        <li><a href="https://github.com/get2knowio/deacon/blob/main/docs/CLI_REFERENCE.md">Command reference</a></li>
+        <li><a href="https://github.com/get2knowio/deacon/blob/main/CHANGELOG.md">Changelog</a></li>
+      </ul>
+    </section>
+
+    <section id="security" aria-labelledby="security-h">
+      <h2 id="security-h">Security</h2>
+      <p>Host-side hooks such as <code>initializeCommand</code> run on your machine, not in the
+        container. Deacon can require explicit workspace trust before running them. Trust is
+        consent, not a sandbox: a container's privileges, mounts and Features are still
+        yours to review.</p>
+      <p>Report a vulnerability privately through
+        <a href="https://github.com/get2knowio/deacon/security/advisories/new">GitHub Security Advisories</a>.
+        <a href="https://github.com/get2knowio/deacon/blob/main/SECURITY.md">Security policy</a></p>
+    </section>
+
+    <section id="community" aria-labelledby="community-h">
+      <h2 id="community-h">Community and support</h2>
+      <ul>
+        <li><a href="https://github.com/get2knowio/deacon/issues/new/choose">Report a bug</a>, with
+          <code>deacon doctor</code> output and the configuration that fails.</li>
+        <li><a href="https://github.com/get2knowio/deacon/blob/main/CONTRIBUTING.md">Contribute</a>: start
+          by turning a bug into a parity scenario.</li>
+        <li><a href="https://github.com/get2knowio/deacon">Source on GitHub</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <p>Deacon is open source under the
+      <a href="https://github.com/get2knowio/deacon/blob/main/LICENSE">MIT license</a>.
+      It is an independent project, not affiliated with Microsoft or the Dev Containers
+      maintainers.</p>
+  </footer>
+</body>
+</html>
