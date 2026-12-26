@@ -1,0 +1,7 @@
+{
+  "name": "ConformanceUpContainerEnvNameMissing",
+  "image": "alpine:3.19",
+  "remoteEnv": {
+    "BARE_CONTAINER": "[${containerEnv}]"
+  }
+}

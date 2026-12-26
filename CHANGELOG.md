@@ -63,6 +63,27 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **`${localEnv}`, `${env}` and `${containerEnv}` with no variable name now fail
+  the run, as in the reference CLI**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon used to
+  leave the token unchanged and exit 0. `read-configuration` now exits 1 with
+  nothing on stdout, and `up`, `build` and `run-user-commands` exit 1 with the
+  reference's message, `'${localEnv}' in devcontainer.json can not be resolved
+  because no environment variable name is given.`, in their result document.
+  deacon also prints that message on stderr. `${containerEnv}` fails only once
+  there is a container to look it up in. `${localEnv:}`, with an empty name,
+  still resolves to the empty string.
+
+- **A Dockerfile whose target stage is built `FROM scratch` now fails `build`,
+  `up` and `read-configuration --include-merged-configuration`, as in the
+  reference CLI** ([#916](https://github.com/get2knowio/deacon/issues/916)). The
+  reference reads the base image's `devcontainer.metadata` and `USER` and fails
+  because `scratch` can't be pulled. deacon used to skip `scratch` and build
+  the image. `up` then created a container it couldn't start. deacon now fails
+  before it builds anything, and the error says that `scratch` can't be
+  inspected. A `FROM` whose `ARG` resolves to nothing is still not inspected,
+  as in the reference.
+
 - **`up` and `exec` reach a running container in a fraction of the time**
   ([#912](https://github.com/get2knowio/deacon/issues/912)). A warm `up` used to
   make 18 sequential `docker exec` calls: the shell was detected three times and

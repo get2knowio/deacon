@@ -518,8 +518,9 @@ impl Dockerfile {
     /// ultimately derives from.
     ///
     /// Returns exactly what the reference returns, including `"scratch"` and the
-    /// empty string for an unresolvable `ARG`. Callers that need an *inspectable*
-    /// image should use [`resolve_base_image`], which applies that guard.
+    /// empty string for an unresolvable `ARG`. Callers about to inspect the
+    /// result should use [`resolve_base_image`], which drops the empty answer as
+    /// the reference's caller does, and [`ensure_inspectable_base_image`].
     ///
     /// `global_buildx_args` are BuildKit's predefined platform arguments
     /// (`TARGETARCH` and the rest, [`crate::build_platform`]), the last place a
@@ -612,14 +613,20 @@ impl Dockerfile {
     }
 }
 
-/// Resolve the EXTERNAL image the build's target stage derives from, restricted
-/// to images that can actually be inspected.
+/// Resolve the EXTERNAL image the build's target stage derives from: the image
+/// whose `devcontainer.metadata` and baked-in `USER` the build inherits.
 ///
-/// This is [`Dockerfile::base_image`] plus the guard our callers need: the
-/// reference reports `scratch` and the empty string (an `ARG` that resolved to
-/// nothing) as base images, but neither can be pulled or inspected, and every
-/// consumer here uses the result to read `devcontainer.metadata` and the baked-in
-/// `USER` off a real image. `None` means "nothing to inherit", not an error.
+/// This is [`Dockerfile::base_image`] — the reference's `findBaseImage` — followed
+/// by the one step its caller applies before inspecting the result
+/// (`baseImage && await inspectDockerImage(baseImage)`, `imageMetadata.ts`): an
+/// EMPTY answer, which is what an `ARG` that resolved to nothing gives, means
+/// "nothing to inspect", and is reported here as `None`.
+///
+/// `scratch` IS reported, as the reference reports it (#916). It names no image
+/// that can be inspected, and the reference fails the run when it tries to
+/// (`docker pull scratch`); callers that are about to inspect the base image
+/// pass it through [`ensure_inspectable_base_image`] first, which fails the same
+/// way without asking the engine.
 pub fn resolve_base_image(
     dockerfile_content: &str,
     build_args: &HashMap<String, String>,
@@ -628,7 +635,37 @@ pub fn resolve_base_image(
 ) -> Option<String> {
     extract_dockerfile(dockerfile_content)
         .base_image(build_args, target, global_buildx_args)
-        .filter(|image| !image.is_empty() && !image.eq_ignore_ascii_case("scratch"))
+        .filter(|image| !image.is_empty())
+}
+
+/// Whether `image` is `scratch`, BuildKit's reserved name for the empty image.
+pub fn is_scratch_image(image: &str) -> bool {
+    image.eq_ignore_ascii_case("scratch")
+}
+
+/// Fail when the base image about to be inspected is `scratch`.
+///
+/// The reference inspects whatever [`resolve_base_image`] answers, and `scratch`
+/// is not an image a daemon or a registry holds: its inspect falls back to
+/// `docker pull scratch`, which always fails, so `build`, `up` and
+/// `read-configuration --include-merged-configuration` on a configuration whose
+/// target stage derives from `scratch` all exit 1 there (MEASURED at oracle
+/// 0.93.0, #916). deacon fails at the same point, but names the cause instead of
+/// reporting a pull nobody asked for, and without five retries against the engine.
+pub fn ensure_inspectable_base_image(image: Option<&str>) -> crate::errors::Result<()> {
+    match image {
+        Some(image) if is_scratch_image(image) => Err(crate::errors::DeaconError::Config(
+            crate::errors::ConfigError::Validation {
+                message: format!(
+                    "The base image '{image}' cannot be inspected: it is Docker's reserved \
+                     empty image, not an image that can be pulled, so there is no \
+                     devcontainer.metadata or USER to read from it. Base the Dockerfile's \
+                     target stage on a pullable image."
+                ),
+            },
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// Report the user the build's target stage runs as, when the Dockerfile itself
@@ -1139,9 +1176,9 @@ mod tests {
             None
         );
         assert_eq!(
-            resolve_base_image("FROM scratch\n", &no_args(), None, &no_args()),
-            None,
-            "`scratch` is not an inspectable image"
+            resolve_base_image("FROM scratch\n", &no_args(), None, &no_args()).as_deref(),
+            Some("scratch"),
+            "`scratch` is reported, as the reference reports it (#916)"
         );
         assert_eq!(
             resolve_base_image("FROM alpine AS a\n", &no_args(), Some("nope"), &no_args()),
@@ -1150,9 +1187,8 @@ mod tests {
         );
     }
 
-    /// The guard `resolve_base_image` applies is OURS, not the reference's: the
-    /// reference reports these verbatim and its callers cope. Keeping both
-    /// visible is what stops the guard from being mistaken for parity.
+    /// `resolve_base_image` drops only the EMPTY answer, which is the reference
+    /// caller's own `baseImage && …` step; `scratch` survives it (#916).
     #[test]
     fn base_image_reports_what_the_reference_reports_before_our_guard() {
         assert_eq!(
@@ -1164,13 +1200,26 @@ mod tests {
             Some("")
         );
         assert_eq!(
-            resolve_base_image("FROM scratch\n", &no_args(), None, &no_args()),
-            None
+            resolve_base_image("FROM scratch\n", &no_args(), None, &no_args()).as_deref(),
+            Some("scratch")
         );
         assert_eq!(
             resolve_base_image("FROM $UNSET\n", &no_args(), None, &no_args()),
             None
         );
+    }
+
+    #[test]
+    fn scratch_is_refused_before_inspection_and_nothing_else_is() {
+        let err = ensure_inspectable_base_image(Some("scratch")).unwrap_err();
+        assert!(
+            err.to_string().contains("'scratch' cannot be inspected"),
+            "{err}"
+        );
+        assert!(ensure_inspectable_base_image(Some("SCRATCH")).is_err());
+        assert!(ensure_inspectable_base_image(Some("alpine:3.19")).is_ok());
+        assert!(ensure_inspectable_base_image(Some("scratchpad:1")).is_ok());
+        assert!(ensure_inspectable_base_image(None).is_ok());
     }
 
     fn platform_args(build: &str, target: &str) -> HashMap<String, String> {

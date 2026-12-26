@@ -1,0 +1,6 @@
+{
+  "name": "ConformanceBuildFromEmptyArg",
+  "build": {
+    "dockerfile": "Dockerfile"
+  }
+}
