@@ -98,6 +98,20 @@ The 1.0 release is being assembled across a series of PRs tracked in
   inspected. A `FROM` whose `ARG` resolves to nothing is still not inspected,
   as in the reference.
 
+- **`read-configuration` echoes a property authored as `null`, and
+  `mergedConfiguration` carries the properties the reference always computes**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)), as the reference CLI
+  does. `{"name": null}` is reported as `"name": null` rather than as a property
+  that was never written, including inside `hostRequirements` / `portsAttributes`,
+  and `"features": null` / `"customizations": null` now load instead of being
+  rejected; the `null` changes nothing deacon does. `mergedConfiguration` always
+  reports `containerEnv`, `remoteEnv` and `portsAttributes` (as `{}` when nothing
+  contributed), reports `hostRequirements.cpus` as `0` beside a contributed
+  `memory`, `storage` or `gpu`, and, for a configuration with no image metadata,
+  no Features and none of the properties the merge picks, reports the reference's
+  `hostRequirements: {"cpus": null, "memory": "-Infinity", "storage": "-Infinity"}`.
+  The same applies to `set-up`'s `configuration` and `mergedConfiguration` blocks.
+
 - **`up` and `exec` reach a running container in a fraction of the time**
   ([#912](https://github.com/get2knowio/deacon/issues/912)). A warm `up` used to
   make 18 sequential `docker exec` calls: the shell was detected three times and

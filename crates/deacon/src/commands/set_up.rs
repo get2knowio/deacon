@@ -149,6 +149,8 @@ fn configuration_document(
 ) -> Result<serde_json::Value> {
     let mut document =
         serde_json::to_value(config).context("Failed to serialize set-up configuration")?;
+    // The reference echoes an authored `null` on every property (#916).
+    config.insert_authored_nulls(&mut document, |_| false);
     if let Some(path) = config_path {
         crate::commands::read_configuration::insert_config_file_path(&mut document, path, true);
     }
@@ -197,14 +199,22 @@ fn configuration_document(
 /// fragments by then. The per-fragment objects now ride down on
 /// [`DevContainerConfig::metadata_customizations_layers`], the same carrier
 /// [`DevContainerConfig::metadata_lifecycle_layers`] gave the hooks in #477.
+///
+/// `label_has_entries` says whether the container's `devcontainer.metadata` label
+/// contributed at least one entry: with none, and nothing picked off the `--config`
+/// either, upstream's merge runs over ZERO entries and reports the `hostRequirements`
+/// that produces (`read_configuration::insert_host_requirements_of_no_entries`).
 fn merged_configuration_document(
     merged: &DevContainerConfig,
     base_config: &DevContainerConfig,
     config_path: Option<&std::path::Path>,
+    label_has_entries: bool,
 ) -> Result<serde_json::Value> {
     use crate::commands::read_configuration::{
         apply_customizations_shape, apply_upstream_merge_shape, collect_entry_from_config_json,
-        insert_config_file_path, normalize_merged_configuration_shape,
+        config_contributes_metadata_entry, insert_config_file_path,
+        insert_host_requirements_of_no_entries, normalize_merged_configuration_shape,
+        skip_in_merged_configuration,
     };
 
     let merged_json =
@@ -243,6 +253,11 @@ fn merged_configuration_document(
     let mut shaped = apply_upstream_merge_shape(merged_json, &entries);
     shaped = apply_customizations_shape(shaped, &customizations_entries);
     normalize_merged_configuration_shape(&mut shaped);
+    // An authored `null` the merge does not recompute survives the reference's
+    // `{...config}` spread (#916).
+    base_config.insert_authored_nulls(&mut shaped, skip_in_merged_configuration);
+    let any_entry = label_has_entries || config_contributes_metadata_entry(base_config)?;
+    insert_host_requirements_of_no_entries(&mut shaped, any_entry);
     if let Some(path) = config_path {
         insert_config_file_path(&mut shaped, path, true);
     }
@@ -419,6 +434,7 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
                     &reported_merged,
                     &reported_config,
                     args.config_path.as_deref(),
+                    metadata_config.is_some(),
                 )
             })
             .transpose()?,
@@ -1409,7 +1425,7 @@ mod tests {
     #[test]
     fn merged_configuration_reports_the_collected_plural_arrays() {
         let (merged, file_cfg) = merged_for_report();
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert_eq!(
             doc["onCreateCommands"],
@@ -1474,9 +1490,13 @@ mod tests {
     fn merged_configuration_reports_config_file_path_only_when_config_was_named() {
         let (merged, file_cfg) = merged_for_report();
 
-        let named =
-            merged_configuration_document(&merged, &file_cfg, Some(Path::new("/ws/overlay.json")))
-                .expect("shaping a named config succeeds");
+        let named = merged_configuration_document(
+            &merged,
+            &file_cfg,
+            Some(Path::new("/ws/overlay.json")),
+            true,
+        )
+        .expect("shaping a named config succeeds");
         assert_eq!(named["configFilePath"]["scheme"], serde_json::json!("file"));
         assert!(
             named["configFilePath"]["fsPath"]
@@ -1485,7 +1505,7 @@ mod tests {
             "the reported path names the file the caller passed: {named:#}"
         );
 
-        let unnamed = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let unnamed = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
         assert!(unnamed.get("configFilePath").is_none());
     }
 
@@ -1535,7 +1555,7 @@ mod tests {
             serde_json::json!({"customizations": {"vscode": {"settings": {"fromConfig": true}}}}),
         );
 
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert_eq!(
             doc["customizations"],
@@ -1565,7 +1585,7 @@ mod tests {
             serde_json::json!({"customizations": {}}),
         );
 
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert!(
             doc.get("customizations").is_none(),
@@ -1588,7 +1608,7 @@ mod tests {
             serde_json::json!({"customizations": {"vscode": {"settings": {"fromConfig": 2}}}}),
         );
 
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert_eq!(
             doc["customizations"]["vscode"],
@@ -1636,7 +1656,8 @@ mod tests {
         let (substituted_config, _) = file_cfg.apply_variable_substitution(&context);
 
         let doc =
-            merged_configuration_document(&substituted_merged, &substituted_config, None).unwrap();
+            merged_configuration_document(&substituted_merged, &substituted_config, None, true)
+                .unwrap();
 
         assert_eq!(
             doc["customizations"]["vscode"],

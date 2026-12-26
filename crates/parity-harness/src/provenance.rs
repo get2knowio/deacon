@@ -53,8 +53,11 @@ use serde_json::Value;
 /// `feature_staging_dir_token` rewrites each side's Feature staging directory — the
 /// per-run path that appears as `featuresConfiguration.dstFolder` and as the prefix of
 /// every `cachePath` — to one token, so the two sides' staging locations stop being
-/// compared while their PRESENCE still is.
-pub const NORMALIZER_VERSION: &str = "8";
+/// compared while their PRESENCE still is. #916 set it to `"9"`: `drop_absent_optional`
+/// is deleted, its `mergedConfiguration` half retired now that deacon emits the computed
+/// properties the reference synthesizes there, so an empty value on that block is
+/// compared rather than elided.
+pub const NORMALIZER_VERSION: &str = "9";
 
 /// The `provenance.json` record — the FR-017 identity/environment elements (data-model
 /// §7, contract snapshot-provenance.md). Thirteen fields: twelve identity/environment

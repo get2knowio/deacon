@@ -2444,7 +2444,7 @@
     {
       "id": "case-readconfig-merged-computed-empties",
       "behaviors": [
-        "bhv-readconfig-merged-computed-empties-omitted"
+        "bhv-readconfig-merged-computed-empties-emitted"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -2475,24 +2475,68 @@
           "operation": "op-read"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Closed by #916 (2026-12-26): the case now declares NO tolerance and passes because deacon emits what the reference synthesizes. Re-measured against oracle 0.93.0 on this fixture, which authors only `image`: the reference's `mergedConfiguration` carries `containerEnv: {}`, `remoteEnv: {}`, `portsAttributes: {}` and `hostRequirements: {cpus: null, memory: \"-Infinity\", storage: \"-Infinity\"}`, and deacon now emits all four. The first three are upstream's `Object.assign({}, ...entries.map(e => e.X))`, an object even when no entry contributed; `hostRequirements` is `Math.max()` over ZERO metadata entries — `-Infinity` is truthy, so the property is emitted, `cpus` serializing as `null` and the two byte counts as the template string `\"-Infinity\"`. That is why the FIXTURE CONSTRAINT below still holds and is now the subject of the case: any property upstream's `pickConfigProperties` names (`remoteUser`, `containerEnv`, ... — even one authored as `null`, because upstream tests `key in config`) or any Feature gives the merge an entry, and the property is then omitted on both sides. Since #916 `drop_absent_optional` no longer runs on `mergedConfiguration` either, so the three empty objects are COMPARED rather than elided: with the computed-empty emission removed from deacon, this case diverges at `mergedConfiguration.containerEnv` / `remoteEnv` / `portsAttributes` and `mergedConfiguration.hostRequirements`. History: first scenario for the behavior at #423, when it was a documented choice backed by `wvr-readconfig-merged-computed-empties` (deleted by #916). FIXTURE CONSTRAINT: the configuration must author `image` and at most `name`."
+    },
+    {
+      "id": "case-readconfig-merged-computed-empties-pinned",
+      "behaviors": [
+        "bhv-readconfig-merged-computed-empties-emitted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-merged-computed-empties-omitted",
-          "context": [],
-          "observablePath": "chan-structured-output.mergedConfiguration.hostRequirements",
-          "rationale": "`mergedConfiguration` is SYNTHESIZED by both CLIs rather than echoed, so a computed-empty value there carries no authorship information. For a configuration authoring only an image the reference emits `hostRequirements: {cpus: null, memory: \"-Infinity\", storage: \"-Infinity\"}` — `Math.max()` over an empty set, serialized — and deacon omits the property. Reproducing that shape would be adopting a quirk rather than achieving parity, so the difference is tolerated on this one path.",
-          "waiverId": "wvr-readconfig-merged-computed-empties"
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-merged-computed-empties"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "containerEnv": {},
+                "remoteEnv": {},
+                "portsAttributes": {},
+                "hostRequirements": {
+                  "cpus": null,
+                  "memory": "-Infinity",
+                  "storage": "-Infinity"
+                }
+              }
+            }
+          }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "First scenario for `bhv-readconfig-merged-computed-empties-omitted` (#423). Until now this was the one behavior whose SPEC_STATUS row cited an allowlist record and no scenario — and the record it cited did not exist: #435 folded the waiver files into `parity/ALLOWLIST.json`, whose loader rejects any record no case references, so the four waivers nothing consumed were dropped. The row read \"allowlist only\" over an empty allowlist. MEASURED at oracle 0.87.0 on this fixture rather than taken from the record: the reference emits `containerEnv: {}`, `remoteEnv: {}`, `portsAttributes: {}` and `hostRequirements: {cpus: null, memory: \"-Infinity\", storage: \"-Infinity\"}`; deacon emits none of the four. ONE of the four is observable, and the tolerance says so. `normalize.rs::drop_absent_optional` runs on BOTH sides of `mergedConfiguration` and removes a listed key whose value carries no information, so the reference's three empty objects and deacon's three absences normalize alike and AGREE; a tolerance naming them would be stale the day it was written. `hostRequirements` is the exception only because its value is a POPULATED object, so it survives the rule. Confirmed by running this case with no tolerance at all: the group reported exactly one divergence over 68 cases, `Diverge at chan-structured-output.mergedConfiguration.hostRequirements`, and nothing else. FIXTURE CONSTRAINT, measured while scoping this: the configuration must author `image` and at most `name`. Adding `remoteUser` or any `features` entry gives the merged configuration a metadata entry that contributes host requirements and the reference then emits `hostRequirements: null`, which `drop_absent_optional` removes — leaving nothing to observe and making this case vacuous. That is precisely why the 24 `case-merged-decl-*` variants, which all author more than an image, never surfaced this difference."
+      "notes": "Added by #916: deacon's side of `case-readconfig-merged-computed-empties`, pinned on the PR lane (the differential twin runs only nightly). The values are the pinned reference's, measured on the same fixture — including `hostRequirements`, upstream's `Math.max()` over zero metadata entries."
     },
     {
       "id": "case-readconfig-null-empty-omitted",
       "behaviors": [
-        "bhv-readconfig-authored-null-omitted-collapsed"
+        "bhv-readconfig-authored-null-echoed"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -2523,7 +2567,7 @@
           "assertion": {
             "jsonSubset": {
               "nullEmptyOmitted": {
-                "name": "omitted",
+                "name": "null",
                 "forwardPorts": "empty",
                 "containerEnv": "empty",
                 "image": "present",
@@ -2536,12 +2580,12 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-055, deacon's side pinned outright. Four states in one document: an authored `null`, two authored empty collections, a populated property, and `mounts`, which the configuration does NOT author — named in the fixture's `.conformance-observed-properties` sidecar, because nothing inside a document can name a property that is not in it. UPDATED BY #398: the three collection states now match the reference — `forwardPorts` and `containerEnv` are emitted because the author wrote them, and the unauthored `mounts` reports `omitted` where it previously reported `empty`, which WAS the defect. `name: \"omitted\"` is what remains: the author wrote `null` and deacon cannot tell that from an omission. Pinning deacon's side means the differential below cannot lose the direction if the difference ever stops reproducing."
+      "notes": "FR-055, deacon's side pinned outright. Four states in one document: an authored `null`, two authored empty collections, a populated property, and `mounts`, which the configuration does NOT author — named in the fixture's `.conformance-observed-properties` sidecar, because nothing inside a document can name a property that is not in it. UPDATED BY #916 (2026-12-26): `name` now classifies as `null`, as the reference's does — deacon records an authored `null` outside its typed fields and echoes it, so the authored null and the omitted `mounts` are finally different observations on deacon's side too. UPDATED BY #398: the three collection states match the reference — `forwardPorts` and `containerEnv` are emitted because the author wrote them, and the unauthored `mounts` reports `omitted`. Pinning deacon's side here keeps the direction on the PR lane, where the differential twin does not run."
     },
     {
       "id": "case-readconfig-null-empty-omitted-differential",
       "behaviors": [
-        "bhv-readconfig-authored-null-omitted-collapsed"
+        "bhv-readconfig-authored-null-echoed"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -2568,26 +2612,132 @@
           "operation": "op-read"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Closed by #916 (2026-12-26): the cross-CLI half of FR-055 now declares NO tolerance. Both CLIs report the authored `\"name\": null` as `null`, on the raw key and on the derived `nullEmptyOmitted.name` classification, as well as the two authored empty collections (`forwardPorts`, `containerEnv`) that #398 already made agree. deacon keeps the third state outside its typed fields: `ConfigLoader::load_from_path` records each authored-`null` key path in `DevContainerConfig::authored_nulls` before typing, and `read-configuration` re-inserts the `null` where the serialized document has no value for it. With that re-insertion removed, this case diverges at `configuration.name` and `nullEmptyOmitted.name`, which were the two tolerated paths before #916 (`wvr-readconfig-authored-empty-omitted`, deleted). The case the 024 US5 normalizer narrowing exists to make possible: while `drop_absent_optional` ran on both sides, all three states normalized to 'absent on both sides' and this comparison was green while proving nothing."
+    },
+    {
+      "id": "case-readconfig-authored-nulls-echoed",
+      "behaviors": [
+        "bhv-readconfig-authored-null-echoed",
+        "bhv-readconfig-merged-computed-empties-emitted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-authored-null-omitted-collapsed",
-          "context": [],
-          "observablePath": "chan-structured-output.configuration.name",
-          "rationale": "The author wrote `\"name\": null`. The reference echoes it; deacon now omits it, because #398 made unset optionals skip serialization and deacon holds an authored null and an omission in the same `None`. This is the null-vs-omitted half of the defect, which that fix deliberately left open — the boundary moved rather than closed: before the fix both CLIs emitted `null` here and agreed.",
-          "waiverId": "wvr-readconfig-authored-empty-omitted"
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-authored-nulls"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
         },
         {
-          "behavior": "bhv-readconfig-authored-null-omitted-collapsed",
-          "context": [],
-          "observablePath": "chan-structured-output.nullEmptyOmitted.name",
-          "rationale": "The same difference stated over the derived FR-055 field: the reference reports `null` for the authored null, deacon reports `omitted`. Named separately from `configuration.name` because the derived field is what makes the three-state distinction legible, and a tolerance on the raw key alone would leave the classification uncompared.",
-          "waiverId": "wvr-readconfig-authored-empty-omitted"
+          "channel": "chan-structured-output",
+          "operation": "op-read"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The cross-CLI half of FR-055, and the case the 024 US5 normalizer narrowing exists to make possible: while `drop_absent_optional` ran on both sides, all three states normalized to 'absent on both sides' and this comparison was green while proving nothing. UPDATED BY #398, which retired that rule on the `configuration` block entirely — nothing is compensated here now, so every tolerance below names a difference the two CLIs really produce. THREE TOLERANCES WERE DELETED, not narrowed: `configuration.forwardPorts`, `configuration.containerEnv` and `nullEmptyOmitted.mounts` stopped reproducing once deacon began emitting only what the author wrote, and a tolerance whose difference no longer reproduces is reported STALE by design. The two that remain both concern the authored `\"name\": null`, stated on the raw key and on the derived FR-055 classification, because a tolerance on the raw key alone would leave the classification uncompared."
+      "notes": "Added by #916. An authored `null` on every shape the configuration can carry it in, against both blocks. Measured against oracle 0.93.0: the reference's `configuration` echoes every `null` verbatim — top-level modeled (`name`, `remoteUser`, `postCreateCommand`), top-level object-typed (`features`, `customizations`, which deacon used to REJECT through `deserialize_object_value`), unmodeled (`x-unmodeled`), and nested inside a typed struct (`hostRequirements.cpus`, `portsAttributes.3000.label`, `otherPortsAttributes.label`, which deacon used to flatten away). Its `mergedConfiguration` keeps a `null` only where upstream's `{...config}` spread survives: `name`, `features` and `x-unmodeled` are there as `null`, while `remoteUser`, `postCreateCommand`, `customizations` and `hostRequirements` are RECOMPUTED from the metadata entries and so carry no `null` — and `portsAttributes` / `otherPortsAttributes` are the config's own objects carried through (`Object.assign`, `find`), so their nested `null`s survive. `hostRequirements` there is `{cpus: 0, memory: \"4294967296\"}`: upstream's `max(cpus || 0)` makes `cpus` a number whenever the property is emitted at all, which deacon used to omit. And because the configuration authors properties upstream's `pickConfigProperties` names, the merge has an entry, so this case also pins the OTHER branch of `case-readconfig-merged-computed-empties`: no `-Infinity` here. `chan-stdout` is deliberately not declared, for the key-order reason every sibling gives. Perturbed: with the authored-null re-insertion removed the case diverges at every path above; with the `cpus` default removed it diverges at `mergedConfiguration.hostRequirements.cpus`."
+    },
+    {
+      "id": "case-readconfig-authored-nulls-echoed-pinned",
+      "behaviors": [
+        "bhv-readconfig-authored-null-echoed",
+        "bhv-readconfig-merged-computed-empties-emitted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-authored-nulls"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "name": null,
+                "remoteUser": null,
+                "features": null,
+                "customizations": null,
+                "postCreateCommand": null,
+                "x-unmodeled": null,
+                "hostRequirements": {
+                  "cpus": null
+                },
+                "portsAttributes": {
+                  "3000": {
+                    "label": null
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": null
+                }
+              },
+              "mergedConfiguration": {
+                "name": null,
+                "features": null,
+                "x-unmodeled": null,
+                "containerEnv": {},
+                "remoteEnv": {},
+                "portsAttributes": {
+                  "3000": {
+                    "label": null
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": null
+                },
+                "hostRequirements": {
+                  "cpus": 0,
+                  "memory": "4294967296"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Added by #916: deacon's side of `case-readconfig-authored-nulls-echoed`, pinned on the PR lane (the differential twin runs only nightly). Every value here is what the pinned reference emitted for the same fixture. `jsonSubset` cannot assert an ABSENCE, so the recomputed properties that must NOT carry a `null` in `mergedConfiguration` (`remoteUser`, `postCreateCommand`, `customizations`) are left to the differential twin."
     },
     {
       "id": "case-readconfig-overlay-dockerfile-depends",
