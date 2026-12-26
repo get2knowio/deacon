@@ -17,7 +17,7 @@ use deacon_core::container_lifecycle::{
 use deacon_core::features::ResolvedFeature;
 use deacon_core::lifecycle::{
     InvocationContext, InvocationFlags, LifecyclePhase, LifecyclePhaseState,
-    should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for, wait_for_phase,
+    should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for, wait_for_phase_with,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -225,7 +225,7 @@ pub(crate) async fn execute_lifecycle_commands(
         force_pty, json_mode, args.force_tty_if_json,
     );
 
-    let wait_for = wait_for_phase(config.wait_for.as_deref())?;
+    let wait_for = wait_for_phase_with(config.wait_for.as_deref(), args.strictness)?;
     if args.skip_non_blocking_commands {
         debug!(
             "Lifecycle will stop after waitFor phase {} because --skip-non-blocking-commands is set",
@@ -277,7 +277,9 @@ pub(crate) async fn execute_lifecycle_commands(
         skip_non_blocking_commands: args.skip_non_blocking_commands,
         non_blocking_timeout: Duration::from_secs(300), // 5 minutes default timeout
         use_login_shell: true, // Default: use login shell for lifecycle commands
-        user_env_probe: config.user_env_probe.unwrap_or(args.default_user_env_probe),
+        user_env_probe: config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         cache_folder: cache_folder.clone(),
         user_data_folder: args.user_data_folder.clone(),
         force_pty,
@@ -508,10 +510,15 @@ pub(crate) async fn initialize_command_author_trusted(
     }
 
     async fn override_sets_initialize(path: &Path) -> bool {
-        deacon_core::config::ConfigLoader::load_from_path(path)
-            .await
-            .map(|c| c.initialize_command.is_some())
-            .unwrap_or(false)
+        // A trust decision, so fail-closed: a fragment that is not valid as
+        // written does not vouch for anything (#916 keeps security checks strict).
+        deacon_core::config::ConfigLoader::load_from_path(
+            path,
+            deacon_core::strict::Strictness::Strict,
+        )
+        .await
+        .map(|c| c.initialize_command.is_some())
+        .unwrap_or(false)
     }
 
     // CLI `--merge-config` fragments are the highest layer, never owner-authored.
@@ -657,7 +664,7 @@ pub(crate) async fn execute_initialize_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deacon_core::lifecycle::{InvocationMode, PhaseStatus};
+    use deacon_core::lifecycle::{InvocationMode, PhaseStatus, wait_for_phase};
 
     fn default_args() -> UpArgs {
         UpArgs::default()

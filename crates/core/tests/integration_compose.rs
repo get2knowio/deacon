@@ -264,9 +264,10 @@ async fn test_config_loading_from_file() {
     fs::write(&config_file, devcontainer_content.to_string()).expect("Failed to write config file");
 
     // Load configuration using ConfigLoader
-    let loaded_config = ConfigLoader::load_from_path(&config_file)
-        .await
-        .expect("Failed to load configuration");
+    let loaded_config =
+        ConfigLoader::load_from_path(&config_file, deacon_core::strict::Strictness::Strict)
+            .await
+            .expect("Failed to load configuration");
 
     assert_eq!(
         loaded_config.name,
@@ -351,9 +352,10 @@ services:
         .expect("Failed to write devcontainer config");
 
     // Load and validate configuration
-    let config = ConfigLoader::load_from_path(&config_file)
-        .await
-        .expect("Failed to load devcontainer config");
+    let config =
+        ConfigLoader::load_from_path(&config_file, deacon_core::strict::Strictness::Strict)
+            .await
+            .expect("Failed to load devcontainer config");
 
     assert_eq!(config.name, Some("Full Stack Development".to_string()));
     assert!(config.uses_compose());

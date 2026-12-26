@@ -16,7 +16,7 @@ use deacon_core::container_lifecycle::{
 use deacon_core::docker::CliRuntime;
 use deacon_core::lifecycle::{
     LifecyclePhase, should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for,
-    wait_for_phase,
+    wait_for_phase_with,
 };
 use deacon_core::runtime::RuntimeKind;
 use deacon_core::variable::SubstitutionContext;
@@ -30,6 +30,9 @@ use crate::commands::exec::resolve_target_container;
 /// Arguments for the run-user-commands command
 #[derive(Debug, Clone)]
 pub struct RunUserCommandsArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     pub skip_post_create: bool,
     pub skip_post_attach: bool,
     pub skip_non_blocking_commands: bool,
@@ -363,6 +366,7 @@ async fn execute_run_user_commands_inner(
             identity_config_path,
             ..
         } = load_config(ConfigLoadArgs {
+            strictness: args.strictness,
             workspace_folder: args.workspace_folder.as_deref(),
             config_path: args.config_path.as_deref(),
             settings_merge_paths: &[],
@@ -648,7 +652,7 @@ async fn execute_lifecycle_commands(
 
     // containerEnv < --remote-env < config remoteEnv, the reference's layering.
     let lifecycle_env = lifecycle_environment(config, &args.remote_env);
-    let wait_for = wait_for_phase(config.wait_for.as_deref())?;
+    let wait_for = wait_for_phase_with(config.wait_for.as_deref(), args.strictness)?;
 
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
@@ -1010,6 +1014,7 @@ mod tests {
     fn args_for_dotfiles(repository: Option<&str>) -> RunUserCommandsArgs {
         let progress_tracker: Option<deacon_core::progress::ProgressTracker> = None;
         RunUserCommandsArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             skip_post_create: false,
             skip_post_attach: false,
             skip_non_blocking_commands: false,
@@ -1132,6 +1137,7 @@ mod tests {
         let progress_tracker = std::sync::Arc::new(std::sync::Mutex::new(progress_tracker));
 
         let args = RunUserCommandsArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             skip_post_create: false,
             skip_post_attach: false,
             skip_non_blocking_commands: false,
@@ -1170,6 +1176,7 @@ mod tests {
         let progress_tracker = std::sync::Arc::new(std::sync::Mutex::new(progress_tracker));
 
         let args = RunUserCommandsArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             skip_post_create: false,
             skip_post_attach: false,
             skip_non_blocking_commands: false,

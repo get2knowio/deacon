@@ -768,15 +768,6 @@
           "operation": "op-ruc"
         }
       ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-readconfig-wrong-type-forwardports-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects the document, so no hooks run; the reference runs them in the container it created.",
-          "waiverId": "wvr-wrong-type-forwardports"
-        }
-      ],
       "cleanup": {
         "containers": true,
         "images": false,
@@ -784,7 +775,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 reference-lenient class for `run-user-commands`: the reference accepts the wrongly-typed `forwardPorts`, creates the container and runs the hooks; deacon refuses the document at every stage. Direction pinned by `case-errors-decl-wrong-type-forwardports`."
+      "notes": "FR-040 reference-lenient class for `run-user-commands`: the reference accepts the wrongly-typed `forwardPorts`, creates the container and runs the hooks; deacon refuses the document at every stage. Direction pinned by `case-errors-decl-wrong-type-forwardports`. Since #916 deacon accepts it too (one warning) and runs the hooks, so the case agrees with no tolerance."
     },
     {
       "id": "case-run-user-commands-unsupported-no-container",

@@ -501,7 +501,9 @@ async fn detect_relay_program(
 /// Load the devcontainer config for port attributes (best-effort).
 async fn load_config(config_path: Option<&Path>) -> Option<DevContainerConfig> {
     let path = config_path?;
-    match ConfigLoader::load_with_extends(path).await {
+    // The document `up` acted on: recovered as the reference does (#916). Any
+    // warning lands in the daemon's own log; `up` has already printed it.
+    match ConfigLoader::load_with_extends(path, crate::strict::Strictness::Reference).await {
         Ok(cfg) => Some(cfg),
         Err(e) => {
             warn!(path = %path.display(), error = %e, "failed to load config for port attributes");

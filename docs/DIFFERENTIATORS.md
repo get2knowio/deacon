@@ -70,40 +70,35 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
   `parity/SPEC_STATUS.md` as a deacon extension (`ext-secrets-file-env-format`, backed
   by scenario `case-secrets-dotenv`).
 
-- **Config validation that fails fast on *your* mistakes, but never loses *your* data.**
-  Deacon applies one consistent rule the reference CLI does not: **fail fast and
-  precisely where the developer made a mistake; preserve silently where deacon
-  doesn't model the field.**
-  - *Precise early errors instead of confusing late ones.* The reference's
-    `read-configuration` is a lenient parse-and-echo: it recovers from malformed
-    JSONC by silently dropping the broken property, and accepts type errors like
-    `forwardPorts: "3000"` or `features: "<ref>"` verbatim. Those mistakes don't
-    vanish — they resurface much later as a misleading downstream failure (e.g. a
-    dropped `"image":` becomes *"No image information specified"* at build time,
-    pointing nowhere near the typo). Deacon rejects them up front with the exact
-    cause and location (`JSONC parsing error: … line 6`, `expected an object (map),
-    found a string`), and does so *consistently* across modeled fields — typed
-    fields (`forwardPorts`) and object-shaped fields (`features`, `customizations`)
-    are all held to their spec shape, so there's no "deacon caught this one but not
-    that one" surprise.
-  - *Forward-compatible field preservation.* For fields deacon does **not** model
-    (new spec properties, editor-specific keys), it neither rejects (which would
-    break a config that's valid in VS Code / the reference) nor silently drops them
-    — it passes them through verbatim, matching the reference's fidelity. The spec's
-    extensibility model assumes tools tolerate unknown fields; deacon honors that.
-    (`crates/core/src/config.rs` — strict `deserialize_object_value` for
-    `features`/`customizations`; `#[serde(flatten)] extra` round-trips unknown
-    top-level fields. Differential coverage: the `case-errors-decl-*` scenarios in `parity/cases/`.)
+- **A strict mode that fails fast on *your* mistakes, and a default that never loses
+  *your* data.** The reference's `read-configuration` is a lenient parse-and-echo: it
+  recovers from malformed JSONC by dropping the broken property, and accepts type errors
+  like `forwardPorts: "3000"` or `features: "<ref>"` verbatim. Those mistakes resurface
+  later as a misleading downstream failure (a dropped `"image":` becomes *"No image
+  information specified"*, nowhere near the typo).
+  - *By default deacon reads such a file exactly as the reference does* (#916) — the same
+    recovered document, the same echoed values, the same downstream outcome — and prints
+    one warning per mistake on stderr naming the cause and location, so the mistake is
+    visible without breaking a configuration that works in the reference.
+  - *`--strict` / `DEACON_STRICT` rejects it up front* with the exact cause and location
+    (`JSONC parsing error: … line 6`, `expected an object (map), found a string`),
+    consistently across modeled fields — typed fields (`forwardPorts`), object-shaped
+    fields (`features`, `customizations`) and closed enums (`userEnvProbe`, `waitFor`,
+    `shutdownAction`) are all held to their spec shape.
+  - *Forward-compatible field preservation, in both modes.* For fields deacon does **not**
+    model (new spec properties, editor-specific keys), it neither rejects nor drops them —
+    it passes them through verbatim, matching the reference's fidelity.
+    (`crates/core/src/config.rs` — `#[serde(flatten)] extra` round-trips unknown
+    top-level fields; `crates/core/src/jsonc_recover.rs` is the reference's recovering
+    parser. Coverage: the `case-errors-decl-*` and `case-*-reference-lenient-*` scenarios
+    in `parity/cases/`.)
 
-  Recorded in `parity/SPEC_STATUS.md` under the `read-configuration` area: the
-  strict-early-error cases as `intentional-divergence` behaviors
+  Recorded in `parity/SPEC_STATUS.md` under the `read-configuration` area
   (`bhv-readconfig-malformed-jsonc-rejected`,
   `bhv-readconfig-wrong-type-forwardports-rejected`,
-  `bhv-readconfig-wrong-type-features-rejected`) and the preservation case as the
-  `follow-spec` behavior `bhv-readconfig-unknown-field-preserved` — each backed by
-  scenarios in `parity/cases/`. See `parity/SPEC_STATUS.md` (and, for documented
-  choices, `parity/ALLOWLIST.json`) for the full per-case detail rather than
-  duplicating it here.
+  `bhv-readconfig-wrong-type-features-rejected`,
+  `bhv-readconfig-unsupported-enum-rejected` — all matching the reference by default)
+  and the preservation case `bhv-readconfig-unknown-field-preserved`.
 
 ## Capability
 

@@ -564,7 +564,10 @@
           "fixtures": [
             "fx-errors-malformed-json"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -583,7 +586,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 malformed class for `exec`: the target container is identified from the configuration, so a document that cannot be parsed stops the run before any container is looked up. The container-state is `none` deliberately — the case never gets far enough for one to exist."
+      "notes": "FR-040 malformed class for `exec`: the target container is identified from the configuration, so a document that cannot be parsed stops the run before any container is looked up. The container-state is `none` deliberately — the case never gets far enough for one to exist. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-exec-reference-lenient-wrong-type",
@@ -624,15 +627,6 @@
           "operation": "op-exec"
         }
       ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-readconfig-wrong-type-forwardports-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects the document before a container exists, so the exec never runs; the reference execs successfully in the container it created.",
-          "waiverId": "wvr-wrong-type-forwardports"
-        }
-      ],
       "cleanup": {
         "containers": true,
         "images": false,
@@ -640,7 +634,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 reference-lenient class for `exec`: the reference accepts a wrongly-typed `forwardPorts`, creates the container and then execs into it successfully; deacon refuses the document and never reaches the container. Same fixture, same waiver, one stage further along than the `up` case — which is the evidence that the leniency is not a read-time quirk."
+      "notes": "FR-040 reference-lenient class for `exec`: the reference accepts a wrongly-typed `forwardPorts`, creates the container and then execs into it successfully; deacon refuses the document and never reaches the container. Same fixture, same waiver, one stage further along than the `up` case — which is the evidence that the leniency is not a read-time quirk. Since #916 deacon accepts it too (one warning), creates the container and execs in it, so the case agrees with no tolerance."
     },
     {
       "id": "case-exec-remote-env-propagation",

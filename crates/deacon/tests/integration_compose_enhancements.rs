@@ -71,9 +71,10 @@ async fn test_multiservice_fixture_loading() {
 
     // Only run if fixture exists (in case tests run in different environments)
     if fixture_path.exists() {
-        let config = ConfigLoader::load_from_path(&fixture_path)
-            .await
-            .expect("Should load multi-service fixture");
+        let config =
+            ConfigLoader::load_from_path(&fixture_path, deacon_core::strict::Strictness::Strict)
+                .await
+                .expect("Should load multi-service fixture");
 
         assert!(config.uses_compose());
         assert_eq!(config.service.as_ref().unwrap(), "app");

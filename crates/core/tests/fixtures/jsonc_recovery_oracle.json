@@ -1,0 +1,2560 @@
+{
+ "_measured": "Each `expected` is the value the reference CLI's bundled jsonc-parser `parse()` returned for `text` (@devcontainers/cli 0.93.0, dist/spec-node/devContainersSpecCLI.js, functions GB/Yd/wa extracted verbatim and run under Node). `null` means it returned undefined. Do not hand-edit; re-measure.",
+ "cases": [
+  {
+   "id": "missing-value",
+   "text": "{\n\t\"name\": \"malformed-json\",\n\t// comment\n\t\"image\":\n}\n",
+   "expected": {
+    "name": "malformed-json"
+   }
+  },
+  {
+   "id": "missing-value-mid",
+   "text": "{\"name\": \"x\", \"image\": , \"remoteUser\": \"vscode\"}",
+   "expected": {
+    "name": "x",
+    "remoteUser": "vscode"
+   }
+  },
+  {
+   "id": "unclosed-object",
+   "text": "{\"name\": \"x\", \"image\": \"alpine:3.20\"",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "unclosed-nested-object",
+   "text": "{\"name\": \"x\", \"features\": {\"ghcr.io/devcontainers/features/git:1\": {\"version\": \"latest\"}",
+   "expected": {
+    "name": "x",
+    "features": {
+     "ghcr.io/devcontainers/features/git:1": {
+      "version": "latest"
+     }
+    }
+   }
+  },
+  {
+   "id": "unclosed-array",
+   "text": "{\"forwardPorts\": [3000, 3001",
+   "expected": {
+    "forwardPorts": [
+     3000,
+     3001
+    ]
+   }
+  },
+  {
+   "id": "unclosed-string",
+   "text": "{\"name\": \"x\", \"image\": \"alpine:3.20}",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20}"
+   }
+  },
+  {
+   "id": "newline-in-string",
+   "text": "{\"name\": \"x\n\", \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "missing-colon",
+   "text": "{\"name\" \"x\", \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "missing-comma",
+   "text": "{\"name\": \"x\" \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "double-comma",
+   "text": "{\"name\": \"x\",, \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "leading-comma",
+   "text": "{, \"name\": \"x\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "trailing-comma-object",
+   "text": "{\"name\": \"x\", \"image\": \"alpine:3.20\",}",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "trailing-comma-array",
+   "text": "{\"runArgs\": [\"--init\", \"--privileged\",]}",
+   "expected": {
+    "runArgs": [
+     "--init",
+     "--privileged"
+    ]
+   }
+  },
+  {
+   "id": "array-holes",
+   "text": "{\"runArgs\": [, \"--init\", , \"x\"]}",
+   "expected": {
+    "runArgs": [
+     "--init",
+     "x"
+    ]
+   }
+  },
+  {
+   "id": "line-and-block-comments",
+   "text": "{\n// a\n\"name\": /* b */ \"x\" // c\n}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "unterminated-block-comment",
+   "text": "{\"name\": \"x\" /* never closed",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "unterminated-block-comment-at-end",
+   "text": "{\"name\": \"x\"}/*",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "lone-slash",
+   "text": "{\"name\": \"x\", / \"image\": \"alpine\"}",
+   "expected": {
+    "name": "x",
+    "image": "alpine"
+   }
+  },
+  {
+   "id": "unquoted-key",
+   "text": "{name: \"x\", \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "single-quoted-string",
+   "text": "{\"name\": 'x', \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "hex-number",
+   "text": "{\"n\": 0x10, \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "n": 0,
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "leading-zeros",
+   "text": "{\"n\": 007, \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "n": 0,
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "number-trailing-dot",
+   "text": "{\"n\": 1., \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "n": 1,
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "number-bare-exponent",
+   "text": "{\"n\": 1e, \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "n": 1,
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "number-signed-exponent",
+   "text": "{\"n\": -2.5E+3, \"m\": 4e-2}",
+   "expected": {
+    "n": -2500,
+    "m": 0.04
+   }
+  },
+  {
+   "id": "number-unary-plus",
+   "text": "{\"n\": +1, \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "number-lone-minus",
+   "text": "{\"n\": -, \"image\": \"alpine:3.20\"}",
+   "expected": {
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "number-big",
+   "text": "{\"n\": 123456789012345678901234567890, \"m\": 1e400}",
+   "expected": {
+    "n": 1.2345678901234568e+29,
+    "m": null
+   }
+  },
+  {
+   "id": "number-negative-zero",
+   "text": "{\"n\": -0}",
+   "expected": {
+    "n": 0
+   }
+  },
+  {
+   "id": "nan-infinity",
+   "text": "{\"a\": NaN, \"b\": Infinity, \"c\": \"ok\"}",
+   "expected": {
+    "c": "ok"
+   }
+  },
+  {
+   "id": "literals",
+   "text": "{\"t\": true, \"f\": false, \"z\": null, \"bad\": nul, \"x\": truex}",
+   "expected": {
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "bom",
+   "text": "﻿{\"name\": \"x\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "nbsp-whitespace",
+   "text": "{ \"name\": \"x\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "crlf",
+   "text": "{\r\n\"name\": \"x\",\r\n\"image\":\r\n}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "duplicate-keys",
+   "text": "{\"name\": \"a\", \"image\": \"alpine\", \"name\": \"b\"}",
+   "expected": {
+    "name": "b",
+    "image": "alpine"
+   }
+  },
+  {
+   "id": "duplicate-object-key",
+   "text": "{\"features\": {\"a\": {}}, \"x\": 1, \"features\": {\"b\": {}}}",
+   "expected": {
+    "features": {
+     "b": {}
+    },
+    "x": 1
+   }
+  },
+  {
+   "id": "proto-key",
+   "text": "{\"__proto__\": {\"image\": \"evil\"}, \"name\": \"x\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "proto-key-primitive",
+   "text": "{\"__proto__\": 5, \"name\": \"x\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "empty",
+   "text": "",
+   "expected": null
+  },
+  {
+   "id": "whitespace-only",
+   "text": "  \n\t ",
+   "expected": null
+  },
+  {
+   "id": "comment-only",
+   "text": "// nothing here\n",
+   "expected": null
+  },
+  {
+   "id": "top-level-string",
+   "text": "\"just a string\"",
+   "expected": "just a string"
+  },
+  {
+   "id": "top-level-number",
+   "text": "42",
+   "expected": 42
+  },
+  {
+   "id": "top-level-array",
+   "text": "[1, {\"a\": 2}",
+   "expected": [
+    1,
+    {
+     "a": 2
+    }
+   ]
+  },
+  {
+   "id": "garbage-after-value",
+   "text": "{\"name\": \"x\"} {\"image\": \"y\"}",
+   "expected": {
+    "name": "x"
+   }
+  },
+  {
+   "id": "close-brace-first",
+   "text": "}{\"name\": \"x\"}",
+   "expected": null
+  },
+  {
+   "id": "invalid-escape",
+   "text": "{\"name\": \"a\\qb\", \"image\": \"alpine\"}",
+   "expected": {
+    "name": "ab",
+    "image": "alpine"
+   }
+  },
+  {
+   "id": "short-unicode-escape",
+   "text": "{\"name\": \"a\\u12b\", \"image\": \"alpine\"}",
+   "expected": {
+    "name": "a",
+    "image": "alpine"
+   }
+  },
+  {
+   "id": "unicode-escape",
+   "text": "{\"name\": \"\\u00e9\\u0041\\n\\t\\\"\\\\\\/\"}",
+   "expected": {
+    "name": "éA\n\t\"\\/"
+   }
+  },
+  {
+   "id": "control-char-in-string",
+   "text": "{\"name\": \"a\u0001b\"}",
+   "expected": {
+    "name": "a\u0001b"
+   }
+  },
+  {
+   "id": "tab-in-string",
+   "text": "{\"name\": \"a\tb\"}",
+   "expected": {
+    "name": "a\tb"
+   }
+  },
+  {
+   "id": "string-escape-at-eof",
+   "text": "{\"name\": \"a\\",
+   "expected": {
+    "name": "a"
+   }
+  },
+  {
+   "id": "nested-break",
+   "text": "{\"a\": {\"b\": [1, {\"c\": }], \"d\": 2}, \"e\": 3}",
+   "expected": {
+    "a": {
+     "b": [
+      1,
+      {}
+     ],
+     "d": 2
+    },
+    "e": 3
+   }
+  },
+  {
+   "id": "value-is-colon",
+   "text": "{\"a\": :, \"b\": 1}",
+   "expected": {
+    "b": 1
+   }
+  },
+  {
+   "id": "key-is-number",
+   "text": "{1: \"x\", \"b\": 2}",
+   "expected": {
+    "b": 2
+   }
+  },
+  {
+   "id": "integer-like-keys",
+   "text": "{\"b\": 1, \"10\": 2, \"2\": 3}",
+   "expected": {
+    "2": 3,
+    "10": 2,
+    "b": 1
+   }
+  },
+  {
+   "id": "surrogate-pair-escape",
+   "text": "{\"e\": \"\\ud83d\\ude00\"}",
+   "expected": {
+    "e": "😀"
+   }
+  },
+  {
+   "id": "astral-literal",
+   "text": "{\"e\": \"😀 ok\", \"image\": }",
+   "expected": {
+    "e": "😀 ok"
+   }
+  },
+  {
+   "id": "fuzz-000",
+   "text": "[1,e \"two\", {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-001",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c\":{\"d\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": "f"
+    }
+   }
+  },
+  {
+   "id": "fuzz-002",
+   "text": "[1, \"two\", {\"three\": 3} [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-003",
+   "text": "é//1null,\nfalse",
+   "expected": false
+  },
+  {
+   "id": "fuzz-004",
+   "text": "[1, \"t\", 0{\"t]]",
+   "expected": [
+    1,
+    "t",
+    0,
+    {}
+   ]
+  },
+  {
+   "id": "fuzz-005",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"aline:3.20\",\n\t\"features\": {ghcr.io/a/b:1\": {\"v\": \"1.2\"},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "aline:3.20",
+    "features": {
+     "containerEnv": {
+      "A": "b\nA\"q"
+     },
+     "runArgs": [
+      "--cap-add",
+      "X"
+     ],
+     "n": -1500,
+     "t": true,
+     "f": false,
+     "z": null
+    }
+   }
+  },
+  {
+   "id": "fuzz-006",
+   "text": "[1, 3}, [4]]",
+   "expected": [
+    1,
+    3,
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-007",
+   "text": "[1,+ two\", {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    ", {",
+    ": 3}, [4]]"
+   ]
+  },
+  {
+   "id": "fuzz-008",
+   "text": "é\r+true\r. //.\n \"k\"0\\u12[",
+   "expected": "k"
+  },
+  {
+   "id": "fuzz-009",
+   "text": "[1, \"two\", {\"three\": 3}, [4]null]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ],
+    null
+   ]
+  },
+  {
+   "id": "fuzz-010",
+   "text": "e\"k\"\\u12 false+,[\"/*// /*-/*x:",
+   "expected": "k"
+  },
+  {
+   "id": "fuzz-011",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [: [\"--cap-add\"false, \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-012",
+   "text": "[1\\\\, \"two\", +{\"thre*e\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "thre*e": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-013",
+   "text": ",[1, \"to\",  {\"three\": 3}, []]",
+   "expected": null
+  },
+  {
+   "id": "fuzz-014",
+   "text": "{\"a\":[1,2,",
+   "expected": {
+    "a": [
+     1,
+     2
+    ]
+   }
+  },
+  {
+   "id": "fuzz-015",
+   "text": "[1, \"two\", {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-016",
+   "text": "true:\"0}x//. :\\*\t[0\nfalse-e\\u12{,{",
+   "expected": true
+  },
+  {
+   "id": "fuzz-017",
+   "text": "{\"\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-018",
+   "text": "false\"k\".\"k\"x/1\\/*false}\\*{e:false,false/*",
+   "expected": false
+  },
+  {
+   "id": "fuzz-019",
+   "text": "\n[1, \"woé\", {\"three\": 3},[4]]",
+   "expected": [
+    1,
+    "woé",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-020",
+   "text": "{\"a\n\":[,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-021",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"f:542\"],\n\t/* block */ \"containerEnv\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "containerEnv": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-022",
+   "text": "{\"a\":[1,2,{\"d\":{\"e\":\"f\"}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "d": {
+       "e": "f"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-023",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:5432",
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-024",
+   "text": "{\n\t\"name\": \"x\",\n\t// \n\t\"image\": \"alpine:3.20\", -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-025",
+   "text": "{\"a\":[1,2,{\"b\":[}],\"c\":{\"d\":{\"e*/\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": [],
+      "c": {
+       "d": {
+        "e*/": "f"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-026",
+   "text": "[1, \"two\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    ": 3}, [4]]"
+   ]
+  },
+  {
+   "id": "fuzz-027",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u10041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nင1\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false
+   }
+  },
+  {
+   "id": "fuzz-028",
+   "text": "{\"a\":[\"f\"}}}",
+   "expected": {
+    "a": [
+     "f"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-029",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"l,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "l,"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-030",
+   "text": "{\"a\":[1,2*,{\"b\":[]}],\"ec\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "ec": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-031",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e\"3, ,\"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1.5
+   }
+  },
+  {
+   "id": "fuzz-032",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\ué0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\né0041\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-033",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c{\"d\"}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-034",
+   "text": "]\"*/e\\u12:1*/\"/e[0,\n///*x1eé",
+   "expected": null
+  },
+  {
+   "id": "fuzz-035",
+   "text": "\\null\\u12 \\u121false-falsetrue\"\n0//}",
+   "expected": ""
+  },
+  {
+   "id": "fuzz-036",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c\":\"d\":{\"e\":\"f\"}}}\t}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": "d"
+   }
+  },
+  {
+   "id": "fuzz-037",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"\"}}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-038",
+   "text": "",
+   "expected": null
+  },
+  {
+   "id": "fuzz-039",
+   "text": "{\":a\":[1,2,{\"b\":[]}],\"c\":{\"d\":{\"\":\"f\"}}}/",
+   "expected": {
+    ":a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-040",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\n\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-041",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-042",
+   "text": "[1], \":tw",
+   "expected": [
+    1
+   ]
+  },
+  {
+   "id": "fuzz-043",
+   "text": "{\"a\":[1,2,{\"b\":[[]}],\"c\"{\"d\":{\"e\":\"f\"}*}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": [
+       []
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-044",
+   "text": "{\n\t\"name\": \"x\",\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": \"--cap-add\", \"X\",true],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": "--cap-add",
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-045",
+   "text": "{\"a2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-046",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c\"\":\"f\"}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-047",
+   "text": "[1, \"wo\"[, {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "wo",
+    [
+     {
+      "three": 3
+     },
+     [
+      4
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-048",
+   "text": "\"k\"\t x*true\"k\"+\"k\" é://\n",
+   "expected": "k"
+  },
+  {
+   "id": "fuzz-049",
+   "text": "+// true\r",
+   "expected": null
+  },
+  {
+   "id": "fuzz-050",
+   "text": "[1, \"two\", {\"thre\"k\"e\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {},
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-051",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\"null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true
+   }
+  },
+  {
+   "id": "fuzz-052",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"\\},\n\t\"runArgs\": [\"--cap-add*/\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add*/",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-053",
+   "text": "\\u12nullé\r\n]//[\r\\u12\rx\"k\"",
+   "expected": null
+  },
+  {
+   "id": "fuzz-054",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c\":{\"d\":{\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {}
+    }
+   }
+  },
+  {
+   "id": "fuzz-055",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.0\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u004\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.0",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\n\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-056",
+   "text": "{]\"a\"}:[1,2,{\"b\":[]}],\"c\":{\"d\":\"e\":\"\"}}}",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-057",
+   "text": "[1, /*\"two\", {\"three\": 3}, [4\\u12]",
+   "expected": [
+    1
+   ]
+  },
+  {
+   "id": "fuzz-058",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */null \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"f\": false, \"z\": n/*ull,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-059",
+   "text": "{\"a\":[1,2,{\"b\t\":\n]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {}
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-060",
+   "text": "[1, \"t/*wo\", {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "t/*wo",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-061",
+   "text": "//\\u12",
+   "expected": null
+  },
+  {
+   "id": "fuzz-062",
+   "text": "{\"a\":[12,{\"b\":[]},\"c\":{\"d\":{\"e\"}",
+   "expected": {
+    "a": [
+     12,
+     {
+      "b": []
+     },
+     "c"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-063",
+   "text": "{\"a:[1,2,{\"\\u12b\":[]}],\"c\":{\"d:{\"e\r\":\"f\"}}}",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-064",
+   "text": "{\"a\":[1,2,{\"b:[]}],\"c\":{\"\":\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {}
+    ]
+   }
+  },
+  {
+   "id": "fuzz-065",
+   "text": "[1, \"two\", {\"tree\":}, [4] ]",
+   "expected": [
+    1,
+    "two",
+    {},
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-066",
+   "text": "[1hree\"\n: 3, [4]]",
+   "expected": [
+    1,
+    "",
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-067",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2:\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\"\"q\"},\n\t\"runArgs\": [\"-cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2:"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-068",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"ima*ge\": \"alpine:3.20\"\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"]\n\t/* block */ \"cotainerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "ima*ge": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "cotainerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-069",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t+\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghecr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"contai41\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghecr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-070",
+   "text": "{\"a\":[1,,{\"b \":[]}],\"c\":{\"nulld\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     {
+      "b ": []
+     }
+    ],
+    "c": {
+     "nulld": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-071",
+   "text": "{\"a\":[1,2,{\"b\"e:[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-072",
+   "text": "[1, \"two\", {\"tree\": 3},  [true4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "tree": 3
+    },
+    []
+   ]
+  },
+  {
+   "id": "fuzz-073",
+   "text": "[1,]",
+   "expected": [
+    1
+   ]
+  },
+  {
+   "id": "fuzz-074",
+   "text": "[1, \"two\", {\"three\": 3},[4]true]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ],
+    true
+   ]
+  },
+  {
+   "id": "fuzz-075",
+   "text": "[1, \"two,{\"three\": 3}, \\u12[4]]",
+   "expected": [
+    1,
+    "two,{",
+    ": 3}, [4]]"
+   ]
+  },
+  {
+   "id": "fuzz-076",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3é000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-077",
+   "text": "{\"a\":[1,2,{\"b:[]}],\"c\":{\"d\":{\"e\":\\u12\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {}
+    ]
+   }
+  },
+  {
+   "id": "fuzz-078",
+   "text": ",{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": null
+  },
+  {
+   "id": "fuzz-079",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cp-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cp-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-080",
+   "text": "[1, \"two\", {\"three\": 34]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 34
+    }
+   ]
+  },
+  {
+   "id": "fuzz-081",
+   "text": "\"k\"[1, \"two\", {\"thre{e\": 3}, [4]\t]",
+   "expected": "k"
+  },
+  {
+   "id": "fuzz-082",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b/*:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\":true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b/*:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-083",
+   "text": "[1, \"two\", {\"three\": :3},4]]",
+   "expected": [
+    1,
+    "two",
+    {},
+    4
+   ]
+  },
+  {
+   "id": "fuzz-084",
+   "text": "{\n\t\"ap-dd\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-085",
+   "text": "{\"a \":[1,2,{\"b\":[]}],\\\"c\":{\"d\":{}\"e\":\"f\"}\\}}",
+   "expected": {
+    "a ": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {},
+     "e": "f"
+    }
+   }
+  },
+  {
+   "id": "fuzz-086",
+   "text": "[1, \"two\", {\"thee\":3//}, []]",
+   "expected": [
+    1,
+    "two",
+    {
+     "thee": 3
+    }
+   ]
+  },
+  {
+   "id": "fuzz-087",
+   "text": "{\"a\":[1,:[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1
+    ]
+   }
+  },
+  {
+   "id": "fuzz-088",
+   "text": "[1, \"to\", {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "to",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-089",
+   "text": "[1, \"two\", {\"three\"\\u12: 3, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    }
+   ]
+  },
+  {
+   "id": "fuzz-090",
+   "text": "{\"a\":[1,2,{\"b\":[\t]}],\"\":{\"d\":{\" e",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "": {
+     "d": {}
+    }
+   }
+  },
+  {
+   "id": "fuzz-091",
+   "text": "{1,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-092",
+   "text": "[1, \"tw o\", {]",
+   "expected": [
+    1,
+    "tw o",
+    {}
+   ]
+  },
+  {
+   "id": "fuzz-093",
+   "text": "].0}nullx\"k\"}:\"k\".\t-//\t\\é\t\"k\"truefalse,\\/-",
+   "expected": null
+  },
+  {
+   "id": "fuzz-094",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\":/ {\"A\": \"b\\n\\u0041\\q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-095",
+   "text": "{\"a\":1,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": 1
+   }
+  },
+  {
+   "id": "fuzz-096",
+   "text": "1, \"two, {\"three\": 3}, [4]",
+   "expected": 1
+  },
+  {
+   "id": "fuzz-097",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpin\"k\"e:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwadPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}",
+   "expected": {
+    "name": "x",
+    "image": "alpin",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwadPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-098",
+   "text": "[1, \"two\", {\"three\": }, [4]]",
+   "expected": [
+    1,
+    "two",
+    {},
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-099",
+   "text": "{\"a\"[1,2,{\"-b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-100",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"imagA\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": falull,\n}\n",
+   "expected": {
+    "name": "x",
+    "imagA": "b\nA\"q"
+   }
+  },
+  {
+   "id": "fuzz-101",
+   "text": "{\"a\":[1,2,{\"b\":[]],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": [],
+      "c": {
+       "d": {
+        "e": "f"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-102",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\":// {\"v\": \"1.2\"}},\n\t\"forwardPorts\":[3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-ad\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": "forwardPorts",
+     "containerEnv": {
+      "A": "b\nA\"q"
+     },
+     "runArgs": [
+      "--cap-ad",
+      "X"
+     ],
+     "n": -1500,
+     "t": true,
+     "f": false,
+     "z": null
+    }
+   }
+  },
+  {
+   "id": "fuzz-103",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:532\"],\n\t/* block */ \"conainerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:532"
+    ],
+    "conainerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-104",
+   "text": "é1/{\ne{// \\null",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-105",
+   "text": "[}1, \"t{\"three\": 3}, []]",
+   "expected": [
+    "t{",
+    ": 3}, []]"
+   ]
+  },
+  {
+   "id": "fuzz-106",
+   "text": "{\"a.\":[,,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a.": [
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-107",
+   "text": "[1, {\"three\": 3} [4]",
+   "expected": [
+    1,
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-108",
+   "text": "] ,*/*null*/0*/-\\u12true\\false\rnull-null",
+   "expected": null
+  },
+  {
+   "id": "fuzz-109",
+   "text": " ",
+   "expected": null
+  },
+  {
+   "id": "fuzz-110",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-ad\", \"X\",],\n\t\"n: -1.5e3, \"t\": true, \"f\": faltruese, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-ad",
+     "X"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-111",
+   "text": "\r\t\r\"k\"-\"k\"e/*]é}]1x+\\  ",
+   "expected": "k"
+  },
+  {
+   "id": "fuzz-112",
+   "text": "{\"a\":[1,2,0{\"b\":[]}],\"c\":{\"d\":{\"e/\":\"f\"}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     0,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e/": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-113",
+   "text": "{\"a\":[12,{\"",
+   "expected": {
+    "a": [
+     12,
+     {}
+    ]
+   }
+  },
+  {
+   "id": "fuzz-114",
+   "text": "\\u12+\"true\t.{{\t*1\" //\t*///\n///\n+x",
+   "expected": "true\t.{{\t*1"
+  },
+  {
+   "id": "fuzz-115",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"fe \"b[\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20"
+   }
+  },
+  {
+   "id": "fuzz-116",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"d/b:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "d/b:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-117",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block * \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ]
+   }
+  },
+  {
+   "id": "fuzz-118",
+   "text": "[1,\\u12 \"two\", {\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-119",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \".2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block*/ \"+containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, alse, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": ".2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "+containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-120",
+   "text": "  }\"",
+   "expected": null
+  },
+  {
+   "id": "fuzz-121",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"feature\": {\"ghcr.io/atrue/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "feature": {
+     "ghcr.io/atrue/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-122",
+   "text": "[1, \"two\", :{\"three\": 3, [4]]",
+   "expected": [
+    1,
+    "two",
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-123",
+   "text": "]0,}0truefalse]1]-false} x false\\u12+ -é",
+   "expected": null
+  },
+  {
+   "id": "fuzz-124",
+   "text": "{\"\":[1 ,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-125",
+   "text": "{\"a\":[,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}",
+   "expected": {
+    "a": [
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-126",
+   "text": "[1, \"two\", {\"three\":3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-127",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2}},",
+      "forwardPorts": [
+       3000,
+       "db:5432"
+      ],
+      "containerEnv": {
+       "A": "b\nA\"q"
+      },
+      "runArgs": [
+       "--cap-add",
+       "X"
+      ],
+      "n": -1
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-128",
+   "text": "\":{d\":{\"e\":\"f\"}}}",
+   "expected": ":{d"
+  },
+  {
+   "id": "fuzz-129",
+   "text": "[1 \"two\", {\"thr []4]]",
+   "expected": [
+    1,
+    "two",
+    {}
+   ]
+  },
+  {
+   "id": "fuzz-130",
+   "text": "[1, \"two\", {\"thretruee\": 3}, [4]]\t",
+   "expected": [
+    1,
+    "two",
+    {
+     "thretruee": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-131",
+   "text": "{a\":[1,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {}
+  },
+  {
+   "id": "fuzz-132",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}}/,\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cp-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cp-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-133",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    }
+   }
+  },
+  {
+   "id": "fuzz-134",
+   "text": "{\"a\":[1,2,{\"b\":[]}],\"c\"{\"d\":{\"}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {
+      "b": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "fuzz-135",
+   "text": "[, \"two\",true {\"three\": 3}, [4]]",
+   "expected": [
+    "two",
+    true,
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-136",
+   "text": "{\"a\":[}}",
+   "expected": {
+    "a": []
+   }
+  },
+  {
+   "id": "fuzz-137",
+   "text": "[1\", {\"t/*hree\": 3}, [4]]",
+   "expected": [
+    1,
+    ", {"
+   ]
+  },
+  {
+   "id": "fuzz-138",
+   "text": "{\"a\":[12,.{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     12,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-139",
+   "text": "[1, \\u12\"two\", {\"tree\": 3}, [4]]",
+   "expected": [
+    1,
+    "two",
+    {
+     "tree": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-140",
+   "text": "{\n\t\"nae\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"featues\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\"\t: {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": nu:ll,\n}\n",
+   "expected": {
+    "nae": "x",
+    "image": "alpine:3.20",
+    "featues": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false
+   }
+  },
+  {
+   "id": "fuzz-141",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEnv\": {\"A\": \"b\\n\\u0041\\ \"q\"},\n\t\"runArg/s\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEnv": {
+     "A": "b\nA",
+     "n": -1500,
+     "t": true,
+     "f": false,
+     "z": null
+    }
+   }
+  },
+  {
+   "id": "fuzz-142",
+   "text": "[1, [\"two\",{\"three\": 3}, [4]]",
+   "expected": [
+    1,
+    [
+     "two",
+     {
+      "three": 3
+     },
+     [
+      4
+     ]
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-143",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forward32\"],\n\t/* block / \"containerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-144",
+   "text": "[1, \"wo\", {t\\u12hree\": 3{}, [4]]",
+   "expected": [
+    1,
+    "wo",
+    {}
+   ]
+  },
+  {
+   "id": "fuzz-145",
+   "text": "{\"a\":[1,2,{:[[]}],\"c\":{\"d\":{\"e\":\"f\"}}",
+   "expected": {
+    "a": [
+     1,
+     2,
+     {}
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  },
+  {
+   "id": "fuzz-146",
+   "text": "{\n\t\"name\": \"x\",\n\t// c\n\t\"image\": \"alpine:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPorts\": [3000, \"db:5432\"],\n\t/* block */ \"containerEv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3,\"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpine:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPorts": [
+     3000,
+     "db:5432"
+    ],
+    "containerEv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-147",
+   "text": "{\n\t\"name\": \"x\",\ne\t// c\n\t\"image\": \"alpin:3.20\",\n\t\"features\": {\"ghcr.io/a/b:1\": {\"v\": \"1.2\"}},\n\t\"forwardPots\": [3000, \"db:5432\"],\n\t/* block */ \"c\tontainerEnv\": {\"A\": \"b\\n\\u0041\\\"q\"},\n\t\"runArgs\": [\"--cap-add\", \"X\",],\n\t\"n\": -1.5e3, \"t\": true, \"f\": false, \"z\": null,\n}\n",
+   "expected": {
+    "name": "x",
+    "image": "alpin:3.20",
+    "features": {
+     "ghcr.io/a/b:1": {
+      "v": "1.2"
+     }
+    },
+    "forwardPots": [
+     3000,
+     "db:5432"
+    ],
+    "c\tontainerEnv": {
+     "A": "b\nA\"q"
+    },
+    "runArgs": [
+     "--cap-add",
+     "X"
+    ],
+    "n": -1500,
+    "t": true,
+    "f": false,
+    "z": null
+   }
+  },
+  {
+   "id": "fuzz-148",
+   "text": "[1, \"two\", {\"three\": 3}, [4]",
+   "expected": [
+    1,
+    "two",
+    {
+     "three": 3
+    },
+    [
+     4
+    ]
+   ]
+  },
+  {
+   "id": "fuzz-149",
+   "text": "{\"a\":[e1,2,{\"b\":[]}],\"c\":{\"d\":{\"e\":\"f\"}}}",
+   "expected": {
+    "a": [
+     2,
+     {
+      "b": []
+     }
+    ],
+    "c": {
+     "d": {
+      "e": "f"
+     }
+    }
+   }
+  }
+ ]
+}

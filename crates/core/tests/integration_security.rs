@@ -27,7 +27,8 @@ async fn test_security_options_in_config_parsing() -> anyhow::Result<()> {
     std::fs::write(&config_path, config_content.to_string())?;
 
     // Load and parse the configuration
-    let config = ConfigLoader::load_from_path(&config_path).await?;
+    let config =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await?;
 
     // Verify security options are parsed correctly
     assert_eq!(config.privileged, Some(true));

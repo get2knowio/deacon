@@ -25,6 +25,7 @@
 use crate::container_env_probe::ContainerProbeMode;
 use crate::errors::{ConfigError, DeaconError, Result};
 use crate::features::canonical_feature_id;
+use crate::strict::Strictness;
 use crate::variable::{SubstitutionContext, SubstitutionReport, VariableSubstitution};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -115,6 +116,50 @@ fn combine_if_authored<T, U>(
     combine: impl FnOnce() -> U,
 ) -> Option<U> {
     (base.is_some() || overlay.is_some()).then(combine)
+}
+
+/// [`Strictness::tolerate`], but warning at most once per process for a message.
+///
+/// A subcommand can read the same document more than once (`read-configuration`
+/// re-reads the entry file for its `configuration` block; an extends chain can
+/// reach one file twice), and the contract is ONE warning per mistake (#916).
+fn tolerate_once(
+    strictness: Strictness,
+    message: String,
+) -> std::result::Result<(), crate::strict::StrictViolation> {
+    static WARNED: LazyLock<std::sync::Mutex<HashSet<String>>> =
+        LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+    if !strictness.is_strict() {
+        let first = WARNED
+            .lock()
+            .map(|mut warned| warned.insert(message.clone()))
+            .unwrap_or(true);
+        if !first {
+            return Ok(());
+        }
+    }
+    strictness.tolerate(message)
+}
+
+/// Drop a passthrough entry that a typed property of the same name now shadows.
+///
+/// In default mode a modelled property that does not type is kept verbatim in
+/// `extra` under its own name (#916). Once a merge has also produced a TYPED
+/// value for that name, both would serialize under one key; the typed value is
+/// the one deacon acts on, so it is the one kept.
+fn drop_shadowed_extra(config: &mut DevContainerConfig) {
+    if config.extra.is_empty() {
+        return;
+    }
+    let extra = std::mem::take(&mut config.extra);
+    let typed_keys: HashSet<String> = match serde_json::to_value(&*config) {
+        Ok(serde_json::Value::Object(typed)) => typed.keys().cloned().collect(),
+        _ => HashSet::new(),
+    };
+    config.extra = extra
+        .into_iter()
+        .filter(|(key, _)| !typed_keys.contains(key))
+        .collect();
 }
 
 /// Deep-merge two flattened "extra" maps of unmodeled fields, with the overlay
@@ -1176,6 +1221,62 @@ impl DevContainerConfig {
         self.features.as_ref().unwrap_or(&EMPTY_OBJECT)
     }
 
+    /// The `userEnvProbe` this configuration asks for, as the reference reads it.
+    ///
+    /// A recognized value is the typed field. A value outside the closed enum is
+    /// kept verbatim in the passthrough by default (#916), and the reference
+    /// probes with a plain `shell -c` for any truthy value it does not recognize
+    /// (its mode comparisons all miss); a falsy one (`""`, `0`, `false`, `null`)
+    /// selects the default, as if unset.
+    pub fn effective_user_env_probe(&self) -> Option<ContainerProbeMode> {
+        if self.user_env_probe.is_some() {
+            return self.user_env_probe;
+        }
+        let truthy = match self.extra.get("userEnvProbe")? {
+            serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+            serde_json::Value::String(text) => !text.is_empty(),
+            serde_json::Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+            _ => true,
+        };
+        truthy.then_some(ContainerProbeMode::PlainShell)
+    }
+
+    /// `features` the way the reference CLI iterates it, when it is not an object.
+    ///
+    /// The reference reads Feature ids with `Object.keys(config.features || {})`
+    /// and never checks the type (#916). For a non-empty string or array that is
+    /// the INDEX keys — `"ghcr.io/…"` iterates as Features `"0"`, `"1"`, … whose
+    /// options are its characters, so the first id is the bare `"0"` and the run
+    /// fails with "Legacy feature '0' not supported" — and for anything else (an
+    /// empty string or array, a number, a boolean, `null`) it is no Features at
+    /// all. A consumer that RESOLVES Features goes through this view so it fails or
+    /// proceeds exactly where the reference does; `read-configuration` still
+    /// reports `features` as authored.
+    ///
+    /// `None` when `features` is absent or already an object.
+    pub fn features_as_reference_iterates(&self) -> Option<serde_json::Value> {
+        let mut view = serde_json::Map::new();
+        match self.features.as_ref()? {
+            serde_json::Value::Object(_) => return None,
+            // JavaScript indexes a string by UTF-16 code unit.
+            serde_json::Value::String(text) => {
+                for (index, unit) in text.encode_utf16().enumerate() {
+                    view.insert(
+                        index.to_string(),
+                        serde_json::Value::String(String::from_utf16_lossy(&[unit])),
+                    );
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    view.insert(index.to_string(), item.clone());
+                }
+            }
+            _ => {}
+        }
+        Some(serde_json::Value::Object(view))
+    }
+
     /// Tool-specific customizations, an empty object when unauthored.
     pub fn customizations(&self) -> &serde_json::Value {
         self.customizations.as_ref().unwrap_or(&EMPTY_OBJECT)
@@ -1989,7 +2090,7 @@ impl ConfigMerger {
         base: &DevContainerConfig,
         overlay: &DevContainerConfig,
     ) -> DevContainerConfig {
-        DevContainerConfig {
+        let mut merged = DevContainerConfig {
             // extends is not merged - it's resolved before merging
             extends: overlay.extends.clone().or_else(|| base.extends.clone()),
 
@@ -2189,7 +2290,9 @@ impl ConfigMerger {
             // Unmodeled fields: deep-merge, overlay wins (preserved for
             // forward-compat rather than dropped). Mirrors customizations/features.
             extra: merge_extra_maps(&base.extra, &overlay.extra),
-        }
+        };
+        drop_shadowed_extra(&mut merged);
+        merged
     }
 
     /// Merge two optional secrets maps, with the overlay (leaf) winning
@@ -2705,7 +2808,7 @@ async fn enumerate_named_configs(devcontainer_dir: &Path) -> Result<Vec<PathBuf>
 /// use std::path::Path;
 ///
 /// # async fn example() -> anyhow::Result<()> {
-/// let config = ConfigLoader::load_from_path(Path::new("devcontainer.jsonc")).await?;
+/// let config = ConfigLoader::load_from_path(Path::new("devcontainer.jsonc"), deacon_core::strict::Strictness::default()).await?;
 /// println!("Loaded configuration: {}", config.name.unwrap_or_default());
 /// # Ok(())
 /// # }
@@ -2869,7 +2972,7 @@ impl ConfigLoader {
     /// use std::path::Path;
     ///
     /// # async fn example() -> anyhow::Result<()> {
-    /// let config = ConfigLoader::load_from_path(Path::new(".devcontainer/devcontainer.json")).await?;
+    /// let config = ConfigLoader::load_from_path(Path::new(".devcontainer/devcontainer.json"), deacon_core::strict::Strictness::default()).await?;
     /// if let Some(name) = &config.name {
     ///     println!("Container name: {}", name);
     /// }
@@ -2877,7 +2980,7 @@ impl ConfigLoader {
     /// # }
     /// ```
     #[instrument(skip_all, fields(path = %path.display()))]
-    pub async fn load_from_path(path: &Path) -> Result<DevContainerConfig> {
+    pub async fn load_from_path(path: &Path, strictness: Strictness) -> Result<DevContainerConfig> {
         debug!("Loading DevContainer configuration from {}", path.display());
 
         // Check if file exists
@@ -2893,11 +2996,10 @@ impl ConfigLoader {
             DeaconError::Config(ConfigError::Io(e))
         })?;
 
-        // Parse JSONC (JSON with comments and trailing commas).
-        let mut raw_value: serde_json::Value = crate::jsonc::parse(&content).map_err(|e| {
-            debug!("Failed to parse configuration file: {}", e);
-            e
-        })?;
+        // Parse JSONC (JSON with comments and trailing commas). A document that is
+        // not valid JSONC is recovered the way the reference CLI recovers it
+        // (#916) unless strict mode is on, in which case the parse error stands.
+        let mut raw_value = Self::parse_document(&content, path, strictness)?;
 
         // Ensure root is a JSON object per spec
         if !raw_value.is_object() {
@@ -2931,17 +3033,12 @@ impl ConfigLoader {
         }
 
         // Deserialize into strongly typed structure
-        let mut config: DevContainerConfig = serde_json::from_value(raw_value).map_err(|e| {
-            debug!("Failed to deserialize configuration: {}", e);
-            DeaconError::Config(ConfigError::Validation {
-                message: format!("Deserialization error: {}", e),
-            })
-        })?;
+        let mut config = Self::type_document(raw_value, path, strictness)?;
 
         config.authored_nulls = authored_nulls;
 
         // Basic validation
-        Self::validate_config(&config)?;
+        Self::validate_config(&config, path, strictness)?;
 
         debug!(
             "Successfully loaded configuration with name: {:?}",
@@ -2970,20 +3067,23 @@ impl ConfigLoader {
     /// use std::path::Path;
     ///
     /// # async fn example() -> anyhow::Result<()> {
-    /// let config = ConfigLoader::load_with_extends(Path::new(".devcontainer/devcontainer.json")).await?;
+    /// let config = ConfigLoader::load_with_extends(Path::new(".devcontainer/devcontainer.json"), deacon_core::strict::Strictness::default()).await?;
     /// println!("Loaded merged config: {:?}", config.name);
     /// # Ok(())
     /// # }
     /// ```
     #[instrument(skip_all, fields(path = %path.display()))]
-    pub async fn load_with_extends(path: &Path) -> Result<DevContainerConfig> {
+    pub async fn load_with_extends(
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<DevContainerConfig> {
         debug!(
             "Loading configuration with extends resolution from {}",
             path.display()
         );
 
         let mut visited = HashSet::new();
-        let configs = Self::resolve_extends_chain(path, &mut visited).await?;
+        let configs = Self::resolve_extends_chain(path, &mut visited, strictness).await?;
 
         debug!(
             "Resolved extends chain with {} configurations",
@@ -3014,6 +3114,7 @@ impl ConfigLoader {
     fn resolve_extends_chain<'a>(
         config_path: &'a Path,
         visited: &'a mut HashSet<PathBuf>,
+        strictness: Strictness,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Vec<DevContainerConfig>>> + Send + 'a>,
     > {
@@ -3061,7 +3162,7 @@ impl ConfigLoader {
             visited.insert(canonical_path.clone());
 
             // Load the current configuration
-            let config = Self::load_from_path(&canonical_path).await?;
+            let config = Self::load_from_path(&canonical_path, strictness).await?;
 
             let mut all_configs = Vec::new();
 
@@ -3096,7 +3197,7 @@ impl ConfigLoader {
 
                     // Recursively resolve the extended configuration
                     let mut extended_configs =
-                        Self::resolve_extends_chain(&resolved_path, visited).await?;
+                        Self::resolve_extends_chain(&resolved_path, visited, strictness).await?;
                     all_configs.append(&mut extended_configs);
                 }
             }
@@ -3135,6 +3236,7 @@ impl ConfigLoader {
     pub async fn load_with_extends_and_metadata(
         path: &Path,
         include_metadata: bool,
+        strictness: Strictness,
     ) -> Result<crate::config::merge::MergedDevContainerConfig> {
         debug!(
             "Loading configuration with extends resolution and metadata from {}",
@@ -3142,7 +3244,8 @@ impl ConfigLoader {
         );
 
         let mut visited = HashSet::new();
-        let configs_with_paths = Self::resolve_extends_chain_with_paths(path, &mut visited).await?;
+        let configs_with_paths =
+            Self::resolve_extends_chain_with_paths(path, &mut visited, strictness).await?;
 
         debug!(
             "Resolved extends chain with {} configurations",
@@ -3180,6 +3283,7 @@ impl ConfigLoader {
     fn resolve_extends_chain_with_paths<'a>(
         config_path: &'a Path,
         visited: &'a mut HashSet<PathBuf>,
+        strictness: Strictness,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<Vec<(DevContainerConfig, PathBuf)>>>
@@ -3231,7 +3335,7 @@ impl ConfigLoader {
             visited.insert(canonical_path.clone());
 
             // Load the current configuration
-            let config = Self::load_from_path(&canonical_path).await?;
+            let config = Self::load_from_path(&canonical_path, strictness).await?;
 
             let mut all_configs = Vec::new();
 
@@ -3266,7 +3370,8 @@ impl ConfigLoader {
 
                     // Recursively resolve the extended configuration
                     let mut extended_configs =
-                        Self::resolve_extends_chain_with_paths(&resolved_path, visited).await?;
+                        Self::resolve_extends_chain_with_paths(&resolved_path, visited, strictness)
+                            .await?;
                     all_configs.append(&mut extended_configs);
                 }
             }
@@ -3312,6 +3417,7 @@ impl ConfigLoader {
         secrets: Option<&crate::secrets::SecretsCollection>,
         workspace_path: &Path,
         include_metadata: bool,
+        strictness: Strictness,
     ) -> Result<(
         crate::config::merge::MergedDevContainerConfig,
         crate::variable::SubstitutionReport,
@@ -3324,7 +3430,7 @@ impl ConfigLoader {
         // Load base config with extends resolution and path tracking
         let mut configs_with_paths = {
             let mut visited = HashSet::new();
-            Self::resolve_extends_chain_with_paths(path, &mut visited).await?
+            Self::resolve_extends_chain_with_paths(path, &mut visited, strictness).await?
         };
 
         // Add override config if provided
@@ -3333,7 +3439,7 @@ impl ConfigLoader {
                 "Loading override configuration from {}",
                 override_path.display()
             );
-            let override_config = Self::load_from_path(override_path).await?;
+            let override_config = Self::load_from_path(override_path, strictness).await?;
             configs_with_paths.push((override_config, override_path.to_path_buf()));
         }
 
@@ -3410,6 +3516,7 @@ impl ConfigLoader {
         secrets: Option<&crate::secrets::SecretsCollection>,
         workspace_path: &Path,
         resolve_devcontainer_id: bool,
+        strictness: Strictness,
     ) -> Result<(DevContainerConfig, crate::variable::SubstitutionReport)> {
         let (_raw, substituted, report) = Self::load_with_overrides_raw_and_substituted(
             path,
@@ -3420,6 +3527,7 @@ impl ConfigLoader {
             // No `--id-label` on this convenience wrapper: it is used where the
             // default `{local_folder, config_file}` pair is the answer.
             &[],
+            strictness,
         )
         .await?;
         Ok((substituted, report))
@@ -3476,6 +3584,7 @@ impl ConfigLoader {
         workspace_path: &Path,
         resolve_devcontainer_id: bool,
         id_labels: &[(String, String)],
+        strictness: Strictness,
     ) -> Result<(
         DevContainerConfig,
         DevContainerConfig,
@@ -3489,7 +3598,7 @@ impl ConfigLoader {
         // Load base config with extends resolution
         let mut configs = {
             let mut visited = HashSet::new();
-            Self::resolve_extends_chain(path, &mut visited).await?
+            Self::resolve_extends_chain(path, &mut visited, strictness).await?
         };
 
         // Deep-overlay each merge fragment in order (low→high precedence).
@@ -3497,7 +3606,7 @@ impl ConfigLoader {
         // chain the caller expects.
         for merge_path in merge_config_paths {
             debug!("Loading merge fragment from {}", merge_path.display());
-            let merge_fragment = Self::load_from_path(merge_path).await?;
+            let merge_fragment = Self::load_from_path(merge_path, strictness).await?;
             configs.push(merge_fragment);
         }
 
@@ -3582,7 +3691,8 @@ impl ConfigLoader {
     /// # async fn example() -> anyhow::Result<()> {
     /// let (config, report) = ConfigLoader::load_with_substitution(
     ///     Path::new(".devcontainer/devcontainer.json"),
-    ///     Path::new("/workspace")
+    ///     Path::new("/workspace"),
+    ///     deacon_core::strict::Strictness::default(),
     /// ).await?;
     ///
     /// println!("Loaded config with {} substitutions", report.replacements.len());
@@ -3593,6 +3703,7 @@ impl ConfigLoader {
     pub async fn load_with_substitution(
         path: &Path,
         workspace: &Path,
+        strictness: Strictness,
     ) -> Result<(DevContainerConfig, SubstitutionReport)> {
         debug!(
             "Loading configuration with substitution from {}",
@@ -3600,7 +3711,7 @@ impl ConfigLoader {
         );
 
         // Load base configuration
-        let config = Self::load_from_path(path).await?;
+        let config = Self::load_from_path(path, strictness).await?;
 
         // Create substitution context
         let context = SubstitutionContext::new(workspace)?;
@@ -3670,7 +3781,115 @@ impl ConfigLoader {
     ///
     /// Validates that the configuration is internally consistent and contains
     /// valid combinations of fields.
-    fn validate_config(config: &DevContainerConfig) -> Result<()> {
+    /// Parse a configuration document's JSONC text.
+    ///
+    /// A document that is not valid JSONC is, by default, recovered exactly as the
+    /// reference CLI recovers it (#916): its `jsonc-parser` skips what it cannot
+    /// parse and keeps the rest, so `"image":` with no value yields a document
+    /// with no `image`. deacon warns once and goes on with that document
+    /// ([`crate::jsonc_recover`] is a port of the reference's parser). Strict mode
+    /// keeps the parse error.
+    fn parse_document(
+        content: &str,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<serde_json::Value> {
+        let error = match crate::jsonc::parse(content) {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        debug!("Failed to parse configuration file: {}", error);
+        let detail = match &error {
+            DeaconError::Config(ConfigError::Parsing { message }) => message.clone(),
+            other => other.to_string(),
+        };
+        let warning = format!(
+            "{}: {detail}; recovered by dropping what could not be parsed, as the reference CLI does",
+            path.display()
+        );
+        tolerate_once(strictness, warning).map_err(|_| error)?;
+        Ok(crate::jsonc_recover::parse_recovering(content)
+            .value
+            .unwrap_or(serde_json::Value::Null))
+    }
+
+    /// Type a parsed configuration document.
+    ///
+    /// The reference CLI never types its configuration: a modelled property with
+    /// the wrong JSON type (`"features": "ghcr.io/…"`, `"forwardPorts": "3000"`)
+    /// or a value outside a closed enum (`"userEnvProbe": "telepathy"`) is kept
+    /// as written and echoed by `read-configuration` (#916). By default deacon
+    /// does the same: each top-level property that does not type ON ITS OWN is
+    /// set aside with one warning, the rest is typed, and the set-aside value is
+    /// put back verbatim — `features` into its own (raw-JSON) field, anything
+    /// else into the unmodelled passthrough, so it is reported where it was
+    /// authored and no typed consumer acts on it. Strict mode keeps today's
+    /// deserialization error.
+    fn type_document(
+        raw: serde_json::Value,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<DevContainerConfig> {
+        let typing_error = |e: serde_json::Error| {
+            debug!("Failed to deserialize configuration: {}", e);
+            DeaconError::Config(ConfigError::Validation {
+                message: format!("Deserialization error: {}", e),
+            })
+        };
+        let whole_error = match serde_json::from_value::<DevContainerConfig>(raw.clone()) {
+            Ok(config) => return Ok(config),
+            Err(e) => e,
+        };
+        if strictness.is_strict() {
+            return Err(typing_error(whole_error));
+        }
+        let serde_json::Value::Object(mut map) = raw else {
+            return Err(typing_error(whole_error));
+        };
+
+        let mut set_aside = Vec::new();
+        let keys: Vec<String> = map.keys().cloned().collect();
+        for key in keys {
+            let mut single = serde_json::Map::new();
+            if let Some(value) = map.get(&key) {
+                single.insert(key.clone(), value.clone());
+            }
+            let Err(error) = serde_json::from_value::<DevContainerConfig>(single.into()) else {
+                continue;
+            };
+            tolerate_once(
+                strictness,
+                format!(
+                    "{}: `{key}`: {error}; kept as written, as the reference CLI does",
+                    path.display()
+                ),
+            )
+            .map_err(|_| typing_error(error))?;
+            if let Some(value) = map.shift_remove(&key) {
+                set_aside.push((key, value));
+            }
+        }
+        if set_aside.is_empty() {
+            return Err(typing_error(whole_error));
+        }
+
+        let mut config: DevContainerConfig =
+            serde_json::from_value(serde_json::Value::Object(map)).map_err(typing_error)?;
+        for (key, value) in set_aside {
+            if key == "features" {
+                config.features = Some(value);
+            } else {
+                config.extra.insert(key, value);
+            }
+        }
+        Ok(config)
+    }
+
+    fn validate_config(
+        config: &DevContainerConfig,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
         // Validate that either image or dockerfile is specified (but not both)
         match (&config.image, &config.dockerfile) {
             (Some(_), Some(_)) => {
@@ -3696,12 +3915,20 @@ impl ConfigLoader {
                     // Valid values
                 }
                 _ => {
-                    return Err(DeaconError::Config(ConfigError::Validation {
-                        message: format!(
-                            "Invalid shutdownAction '{}' - must be 'none', 'stopContainer', or 'stopCompose'",
-                            action
+                    let message = format!(
+                        "Invalid shutdownAction '{}' - must be 'none', 'stopContainer', or 'stopCompose'",
+                        action
+                    );
+                    // The reference never reads `shutdownAction` (an editor
+                    // concern): it echoes the value and carries on (#916).
+                    tolerate_once(
+                        strictness,
+                        format!(
+                            "{}: {message}; kept as written, as the reference CLI does",
+                            path.display()
                         ),
-                    }));
+                    )
+                    .map_err(|_| DeaconError::Config(ConfigError::Validation { message }))?;
                 }
             }
         }
@@ -3790,7 +4017,9 @@ mod tests {
                 "portsAttributes": {"3000": {"label": null}}
             }"#,
         );
-        let config = ConfigLoader::load_from_path(&path).await.unwrap();
+        let config = ConfigLoader::load_from_path(&path, Strictness::Reference)
+            .await
+            .unwrap();
         assert!(config.name.is_none());
         assert!(config.features.is_none());
         assert!(config.customizations.is_none());
@@ -4080,7 +4309,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(config.name, Some("Test Container".to_string()));
         assert_eq!(config.image, Some("ubuntu:20.04".to_string()));
@@ -4097,7 +4326,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_file_not_found() {
-        let result = ConfigLoader::load_from_path(Path::new("nonexistent.json")).await;
+        let result =
+            ConfigLoader::load_from_path(Path::new("nonexistent.json"), Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::NotFound { path }) => {
@@ -4116,7 +4346,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Parsing { message }) => {
@@ -4142,7 +4372,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -4164,7 +4394,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -4186,7 +4416,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_ok());
         let config = result.unwrap();
         assert_eq!(
@@ -4202,7 +4432,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_ok());
         let config = result.unwrap();
         assert_eq!(
@@ -4251,7 +4481,9 @@ mod tests {
         std::fs::write(&a, r#"{ "name": "A", "extends": "b.json" }"#)?;
         std::fs::write(&b, r#"{ "name": "B", "extends": "a.json" }"#)?;
 
-        let err = ConfigLoader::load_with_extends(&a).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&a, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("Cycle detected"),
@@ -4279,7 +4511,9 @@ mod tests {
         let a = dir.path().join("a.json");
         std::fs::write(&a, r#"{ "name": "A", "extends": "a.json" }"#)?;
 
-        let err = ConfigLoader::load_with_extends(&a).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&a, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("Cycle detected"),
@@ -4306,7 +4540,7 @@ mod tests {
         }
 
         let top = dir.path().join("c0.json");
-        let config = ConfigLoader::load_with_extends(&top).await?;
+        let config = ConfigLoader::load_with_extends(&top, Strictness::Strict).await?;
         // Innermost extends has highest precedence, so the leaf (c19) wins for "name".
         assert_eq!(config.name, Some("c0".to_string()));
         Ok(())
@@ -4328,7 +4562,9 @@ mod tests {
         }
 
         let top = dir.path().join("c0.json");
-        let err = ConfigLoader::load_with_extends(&top).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&top, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("too deep"),
@@ -4356,7 +4592,9 @@ mod tests {
         // c re-extends b to close the cycle
         std::fs::write(&c, r#"{ "name": "C", "extends": "b.json" }"#)?;
 
-        let err = ConfigLoader::load_with_extends(&a).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&a, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("b.json"),
@@ -4378,7 +4616,7 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         // This should succeed despite unknown keys
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.name, Some("Test".to_string()));
         assert_eq!(config.image, Some("ubuntu:20.04".to_string()));
 
@@ -4401,7 +4639,7 @@ mod tests {
         }"#;
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         let customizations = config.customizations.expect("migrated customizations");
         assert_eq!(
             customizations.pointer("/vscode"),
@@ -4444,7 +4682,7 @@ mod tests {
         }"#;
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         let customizations = config.customizations.clone().expect("customizations");
         assert_eq!(
             customizations.pointer("/vscode/extensions"),
@@ -4477,7 +4715,7 @@ mod tests {
     async fn test_load_without_legacy_properties_leaves_customizations_absent() -> anyhow::Result<()>
     {
         let (_temp_dir, config_path) = write_devcontainer_json(r#"{ "image": "ubuntu:20.04" }"#);
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert!(config.customizations.is_none());
         Ok(())
     }
@@ -4491,7 +4729,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         // Arrays should default to empty
         assert_eq!(config.mounts().len(), 0);
@@ -4936,7 +5174,8 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         let (config, report) =
-            ConfigLoader::load_with_substitution(&config_path, workspace).await?;
+            ConfigLoader::load_with_substitution(&config_path, workspace, Strictness::Strict)
+                .await?;
 
         // Check that substitution was applied
         assert!(report.has_substitutions());
@@ -5234,6 +5473,7 @@ mod tests {
                 None,
                 temp_dir.path(),
                 true,
+                Strictness::Strict,
             ))
             .unwrap();
         assert_eq!(
@@ -5500,7 +5740,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(
             config.app_port,
@@ -5539,7 +5779,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(config.name, Some("Test Container".to_string()));
         assert_eq!(config.forward_ports().len(), 2);
@@ -5614,7 +5854,7 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         // This should not fail validation
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.ports_attributes().len(), 3);
 
         Ok(())
@@ -5634,7 +5874,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.ports_attributes().len(), 2);
 
         Ok(())
@@ -5655,7 +5895,7 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         // This should load but log warnings about missing port 8080
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.ports_attributes().len(), 2);
 
         Ok(())
@@ -5685,7 +5925,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(
             config.name,
@@ -5730,7 +5970,7 @@ mod tests {
     async fn test_load_root_is_array() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json("[]");
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -5751,7 +5991,7 @@ mod tests {
     async fn test_load_root_is_null() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json("null");
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -5772,7 +6012,7 @@ mod tests {
     async fn test_load_root_is_number() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json("123");
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -5793,7 +6033,7 @@ mod tests {
     async fn test_load_root_is_string() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json(r#""hello""#);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -7584,5 +7824,113 @@ pub mod merge {
             assert_eq!(meta.layers[1].precedence, 1);
             assert_eq!(meta.layers[2].precedence, 2);
         }
+    }
+}
+
+/// #916: default mode reads a mistake the reference tolerates the way the
+/// reference does; strict mode keeps today's rejection.
+#[cfg(test)]
+mod reference_leniency {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write_devcontainer_json(contents: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer.json");
+        std::fs::write(&path, contents).unwrap();
+        (dir, path)
+    }
+
+    async fn load(text: &str, strictness: Strictness) -> Result<DevContainerConfig> {
+        let (_dir, path) = write_devcontainer_json(text);
+        ConfigLoader::load_from_path(&path, strictness).await
+    }
+
+    #[tokio::test]
+    async fn malformed_jsonc_is_recovered_by_default_and_rejected_when_strict() {
+        let text = "{\n\t\"name\": \"m\",\n\t\"image\":\n}\n";
+        let config = load(text, Strictness::Reference).await.expect("recovered");
+        assert_eq!(config.name.as_deref(), Some("m"));
+        // The broken property is dropped, as the reference drops it.
+        assert_eq!(config.image, None);
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("JSONC parsing error"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_string_features_is_kept_as_written_by_default() {
+        let text = r#"{"image": "alpine:3.20", "features": "ghcr.io/x/y:1"}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        assert_eq!(config.features, Some(serde_json::json!("ghcr.io/x/y:1")));
+        // Resolution iterates it as the reference's Object.keys does.
+        let view = config.features_as_reference_iterates().expect("a view");
+        assert_eq!(view.as_object().map(|m| m.len()), Some(13));
+        assert_eq!(view["0"], serde_json::json!("g"));
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("expected an object"), "{err}");
+    }
+
+    #[test]
+    fn a_falsy_or_scalar_features_iterates_as_no_features() {
+        for raw in [
+            serde_json::json!(""),
+            serde_json::json!(5),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!([]),
+        ] {
+            let config = DevContainerConfig {
+                features: Some(raw.clone()),
+                ..Default::default()
+            };
+            assert_eq!(
+                config.features_as_reference_iterates(),
+                Some(serde_json::json!({})),
+                "{raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_string_forward_ports_is_echoed_and_not_applied() {
+        let text = r#"{"image": "alpine:3.20", "forwardPorts": "3000"}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        assert!(config.forward_ports.is_none());
+        let echoed = serde_json::to_value(&config).unwrap();
+        assert_eq!(echoed["forwardPorts"], serde_json::json!("3000"));
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("invalid type: string"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn out_of_range_enums_are_echoed_by_default() {
+        let text = r#"{"image": "alpine:3.20", "userEnvProbe": "telepathy",
+            "shutdownAction": "detonate", "waitFor": "neverCommand"}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        let echoed = serde_json::to_value(&config).unwrap();
+        assert_eq!(echoed["userEnvProbe"], serde_json::json!("telepathy"));
+        assert_eq!(echoed["shutdownAction"], serde_json::json!("detonate"));
+        // The reference probes an unrecognized mode with a plain `shell -c`.
+        assert_eq!(
+            config.effective_user_env_probe(),
+            Some(ContainerProbeMode::PlainShell)
+        );
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
+    }
+
+    #[test]
+    fn a_typed_value_shadows_a_set_aside_one_after_a_merge() {
+        let mut base = DevContainerConfig::default();
+        base.extra
+            .insert("forwardPorts".into(), serde_json::json!("3000"));
+        let overlay = DevContainerConfig {
+            forward_ports: Some(vec![PortSpec::Number(8080)]),
+            ..Default::default()
+        };
+        let merged = ConfigMerger::merge_configs(&[base, overlay]);
+        assert!(!merged.extra.contains_key("forwardPorts"));
+        let echoed = serde_json::to_string(&merged).unwrap();
+        assert_eq!(echoed.matches("forwardPorts").count(), 1, "{echoed}");
     }
 }

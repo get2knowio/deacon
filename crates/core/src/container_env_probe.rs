@@ -46,6 +46,15 @@ pub enum ContainerProbeMode {
     InteractiveShell,
     /// Login + Interactive shell (`shell -lic 'env'`)
     LoginInteractiveShell,
+    /// A plain shell, neither login nor interactive (`shell -c 'env'`).
+    ///
+    /// Not a spec value, and never parsed from a configuration or the command
+    /// line: it is what the reference CLI runs for a `userEnvProbe` value it does
+    /// not recognize, which falls through every comparison to its `-c` branch
+    /// (#916). Reached only through
+    /// [`crate::config::DevContainerConfig::effective_user_env_probe`].
+    #[serde(skip)]
+    PlainShell,
 }
 
 impl std::str::FromStr for ContainerProbeMode {
@@ -414,6 +423,7 @@ impl ContainerEnvironmentProber {
             ContainerProbeMode::LoginShell => "-lc",
             ContainerProbeMode::InteractiveShell => "-ic",
             ContainerProbeMode::LoginInteractiveShell => "-lic",
+            ContainerProbeMode::PlainShell => "-c",
         };
 
         let probe_cmd = format!("{} {} 'env 2>/dev/null'", shell, shell_flags);
@@ -659,6 +669,7 @@ pub fn get_shell_command_for_lifecycle(
         ContainerProbeMode::LoginShell => &["-l", "-c"],
         ContainerProbeMode::InteractiveShell => &["-i", "-c"],
         ContainerProbeMode::LoginInteractiveShell => &["-l", "-i", "-c"],
+        ContainerProbeMode::PlainShell => &["-c"],
     };
 
     let mut args = Vec::with_capacity(flags.len() + 2);

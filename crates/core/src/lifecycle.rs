@@ -154,6 +154,34 @@ pub fn wait_for_phase(wait_for: Option<&str>) -> Result<LifecyclePhase> {
     }
 }
 
+/// [`wait_for_phase`], tolerating an unknown value the way the reference does.
+///
+/// The reference CLI never validates `waitFor`: it only compares it with each
+/// phase name as it goes, so a value naming no phase never matches and every
+/// lifecycle command runs — with `--skip-non-blocking-commands` too (#916). By
+/// default deacon warns once and treats it as `postAttachCommand`, the last
+/// phase, which runs the same commands. Strict mode keeps the error.
+pub fn wait_for_phase_with(
+    wait_for: Option<&str>,
+    strictness: crate::strict::Strictness,
+) -> Result<LifecyclePhase> {
+    match wait_for_phase(wait_for) {
+        Ok(phase) => Ok(phase),
+        Err(error) => {
+            let detail = match &error {
+                DeaconError::Config(ConfigError::Validation { message }) => message.clone(),
+                other => other.to_string(),
+            };
+            strictness
+                .tolerate(format!(
+                    "{detail} Running every lifecycle command, as the reference CLI does."
+                ))
+                .map_err(|_| error)?;
+            Ok(LifecyclePhase::PostAttach)
+        }
+    }
+}
+
 fn lifecycle_wait_rank(phase: LifecyclePhase) -> u8 {
     match phase {
         LifecyclePhase::Initialize => 0,
@@ -1506,6 +1534,21 @@ mod tests {
     /// value and maps it to the right phase. Anchored to the spec's authoritative
     /// set (not deacon's enum) so a future missing value fails the test rather
     /// than silently rejecting a valid config (cf. the onAutoForward gap).
+    #[test]
+    fn an_unknown_wait_for_runs_every_phase_by_default_and_fails_when_strict() {
+        use crate::strict::Strictness;
+        assert_eq!(
+            wait_for_phase_with(Some("neverCommand"), Strictness::Reference).unwrap(),
+            LifecyclePhase::PostAttach
+        );
+        assert_eq!(
+            wait_for_phase_with(Some("postCreateCommand"), Strictness::Strict).unwrap(),
+            LifecyclePhase::PostCreate
+        );
+        let err = wait_for_phase_with(Some("neverCommand"), Strictness::Strict).unwrap_err();
+        assert!(err.to_string().contains("Invalid waitFor value"), "{err}");
+    }
+
     #[test]
     fn test_wait_for_phase_accepts_all_spec_values() {
         let cases = [

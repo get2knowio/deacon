@@ -65,6 +65,7 @@ UNUSED_SECRET=ignored-value
         Some(&secrets),
         temp_dir.path(),
         true,
+        deacon_core::strict::Strictness::Strict,
     )
     .await?;
 

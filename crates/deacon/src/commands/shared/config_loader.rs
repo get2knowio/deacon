@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 /// Inputs for configuration loading.
 pub struct ConfigLoadArgs<'a> {
+    /// How a configuration mistake the reference CLI tolerates is treated (#916).
+    pub strictness: deacon_core::strict::Strictness,
     /// Optional workspace folder (defaults to current directory)
     pub workspace_folder: Option<&'a Path>,
     /// Explicit config path (--config)
@@ -204,6 +206,7 @@ pub async fn load_config(args: ConfigLoadArgs<'_>) -> Result<ConfigLoadResult> {
             &workspace_folder,
             args.resolve_devcontainer_id,
             id_labels,
+            args.strictness,
         )
         .await?;
 
@@ -234,6 +237,7 @@ mod tests {
         .unwrap();
 
         let result = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(temp.path()),
             config_path: None,
             settings_merge_paths: &[],
@@ -272,6 +276,7 @@ mod tests {
         .unwrap();
 
         let result = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(temp.path()),
             config_path: None,
             settings_merge_paths: &[],
@@ -305,6 +310,7 @@ mod tests {
         std::fs::write(&fragment, r#"{"name":"fragment-wins"}"#).unwrap();
 
         let result = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(temp.path()),
             config_path: None,
             settings_merge_paths: &[],
@@ -328,6 +334,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
 
         let err = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(temp.path()),
             config_path: None,
             settings_merge_paths: &[],
@@ -367,6 +374,7 @@ mod tests {
         .unwrap();
 
         let result = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(temp.path()),
             config_path: Some(config_path.as_path()),
             settings_merge_paths: &[],
@@ -408,6 +416,7 @@ mod tests {
             .join("devcontainer.json");
 
         let result = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(workspace),
             config_path: Some(explicit_config.as_path()),
             settings_merge_paths: &[],
@@ -433,6 +442,7 @@ mod tests {
         // Do NOT create the file
 
         let err = load_config(ConfigLoadArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: Some(temp.path()),
             config_path: Some(nonexistent_path.as_path()),
             settings_merge_paths: &[],

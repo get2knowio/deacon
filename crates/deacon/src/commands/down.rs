@@ -21,6 +21,9 @@ use tracing::{debug, info, instrument, warn};
 /// Down command arguments
 #[derive(Debug, Clone)]
 pub struct DownArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// Remove containers after stopping them
     pub remove: bool,
     /// Sweep every container labelled for the workspace folder (stale ones and
@@ -80,12 +83,12 @@ pub async fn execute_down(
     let (config_file, config_result) = if let Some(config_path) = args.config_path.as_ref() {
         (
             config_path.clone(),
-            ConfigLoader::load_from_path(config_path).await,
+            ConfigLoader::load_from_path(config_path, args.strictness).await,
         )
     } else {
         match ConfigLoader::discover_config(workspace_folder).await? {
             DiscoveryResult::Single(path) => {
-                let loaded = ConfigLoader::load_from_path(&path).await;
+                let loaded = ConfigLoader::load_from_path(&path, args.strictness).await;
                 (path, loaded)
             }
             DiscoveryResult::Multiple(paths) => {
@@ -1033,6 +1036,7 @@ mod tests {
     #[test]
     fn test_down_args_creation() {
         let args = DownArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             remove: true,
             all: false,
             volumes: false,

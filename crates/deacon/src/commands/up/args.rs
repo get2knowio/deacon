@@ -413,6 +413,9 @@ impl NormalizedUpInput {
 /// Up command arguments
 #[derive(Debug, Clone)]
 pub struct UpArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     // Container identity and discovery
     pub id_label: Vec<String>,
 
@@ -571,6 +574,7 @@ impl UpArgs {
 impl Default for UpArgs {
     fn default() -> Self {
         Self {
+            strictness: deacon_core::strict::Strictness::default(),
             control_manifest: None,
             id_label: Vec::new(),
             remove_existing_container: false,

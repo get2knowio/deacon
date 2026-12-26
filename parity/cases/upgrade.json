@@ -300,7 +300,10 @@
           "fixtures": [
             "fx-errors-malformed-json"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -315,7 +318,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-040 malformed class: the Feature set to pin comes from the configuration, so an unparseable document has to stop the regeneration rather than produce an empty lockfile — which is a legitimate result for a different input and would be indistinguishable here."
+      "notes": "FR-040 malformed class: the Feature set to pin comes from the configuration, so an unparseable document has to stop the regeneration rather than produce an empty lockfile — which is a legitimate result for a different input and would be indistinguishable here. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-upgrade-no-features-differential",
@@ -457,7 +460,10 @@
           "fixtures": [
             "fx-readconfig-unsupported-values"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -472,7 +478,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-040 unsupported class for `upgrade`: a closed-enum violation is refused here as it is at configuration read. Repeating the input under a second operation is what shows the validation is a property of the configuration loader rather than of one command."
+      "notes": "FR-040 unsupported class for `upgrade`: a closed-enum violation is refused here as it is at configuration read. Repeating the input under a second operation is what shows the validation is a property of the configuration loader rather than of one command. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     }
   ]
 }

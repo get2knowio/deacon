@@ -2256,6 +2256,7 @@ impl Cli {
                 );
 
                 let args = UpArgs {
+                    strictness: strictness?,
                     id_label,
                     remove_existing_container,
                     expect_existing_container,
@@ -2501,6 +2502,7 @@ impl Cli {
                 );
 
                 let args = BuildArgs {
+                    strictness: strictness?,
                     control_manifest: control_manifest_source.clone(),
                     no_cache,
                     platform,
@@ -2575,6 +2577,7 @@ impl Cli {
                 }
 
                 let args = ExecArgs {
+                    strictness: strictness?,
                     user,
                     no_tty,
                     remote_env,
@@ -2642,6 +2645,7 @@ impl Cli {
                 )?;
 
                 let args = ReadConfigurationArgs {
+                    strictness: strictness?,
                     include_merged_configuration,
                     include_features_configuration,
                     container_id,
@@ -2672,6 +2676,7 @@ impl Cli {
                 use crate::commands::config::{ConfigArgs, execute_config};
 
                 let args = ConfigArgs {
+                    strictness: strictness?,
                     command,
                     workspace_folder: self.workspace_folder,
                     config_path: self.config,
@@ -2716,6 +2721,7 @@ impl Cli {
                 )?;
 
                 let args = UpgradeArgs {
+                    strictness: strictness?,
                     workspace_folder: self.workspace_folder,
                     config_path: self.config,
                     override_config: self.override_config,
@@ -2755,6 +2761,7 @@ impl Cli {
                 let remote_env = parse_cli_remote_env(&remote_env)?;
 
                 let args = RunUserCommandsArgs {
+                    strictness: strictness?,
                     skip_post_create,
                     skip_post_attach,
                     skip_non_blocking_commands,
@@ -2799,6 +2806,7 @@ impl Cli {
                 use crate::commands::set_up::{SetUpArgs, execute_set_up};
 
                 let args = SetUpArgs {
+                    strictness: strictness?,
                     container_id,
                     // Per spec §2: --config is local to set-up and overrides
                     // the global --config when both are present.
@@ -2834,6 +2842,7 @@ impl Cli {
                 use crate::commands::down::{DownArgs, execute_down};
 
                 let args = DownArgs {
+                    strictness: strictness?,
                     remove,
                     all,
                     volumes,
@@ -2913,6 +2922,7 @@ impl Cli {
                 };
 
                 let args = OutdatedArgs {
+                    strictness: strictness?,
                     workspace_folder: wf.to_string_lossy().to_string(),
                     config: self.config.clone(),
                     override_config: self.override_config.clone(),

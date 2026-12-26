@@ -214,6 +214,7 @@ pub(crate) async fn execute_up_with_runtime(
         identity_config_path,
         ..
     } = load_config(ConfigLoadArgs {
+        strictness: args.strictness,
         workspace_folder: args.workspace_folder.as_deref(),
         config_path: args.config_path.as_deref(),
         settings_merge_paths: &args.settings_merge_paths,
@@ -271,6 +272,14 @@ pub(crate) async fn execute_up_with_runtime(
     //
     // It is also after the `identity_config` snapshot above, so the container
     // identity still hashes the as-loaded configuration.
+    // #916: a `features` that is not an object is iterated the way the reference
+    // iterates it (`Object.keys`), so a string fails here on the Feature id `"0"`
+    // exactly as it fails there. After the identity snapshot, which hashes the
+    // configuration as loaded.
+    if let Some(view) = config.features_as_reference_iterates() {
+        config.features = Some(view);
+    }
+
     if args.additional_features.is_some() || args.feature_install_order.is_some() {
         // Say plainly that the overlay was dropped, so a caller passing both flags is
         // never left wondering where its Features went.
