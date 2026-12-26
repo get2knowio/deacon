@@ -320,6 +320,32 @@ pub(crate) async fn execute_container_up(
                 .is_some_and(|features| !features.is_empty())
             {
                 if let Some(build_config) = dockerfile_build {
+                    // The reference inspects the Dockerfile's base image before it
+                    // builds, and fails the run on `scratch` (#916) — before it has
+                    // built or created anything.
+                    let dockerfile_content = tokio::fs::read_to_string(&build_config.dockerfile)
+                        .await
+                        .with_context(|| {
+                            format!("Failed to read Dockerfile '{}'", build_config.dockerfile)
+                        })?;
+                    let global_buildx_args =
+                        deacon_core::build_platform::resolve_global_buildx_args(
+                            &runtime.cli_docker(),
+                            None,
+                        )
+                        .await
+                        .context(
+                            "Failed to resolve the build platform for the Dockerfile's FROM",
+                        )?;
+                    deacon_core::dockerfile_utils::ensure_inspectable_base_image(
+                        deacon_core::dockerfile_utils::resolve_base_image(
+                            &dockerfile_content,
+                            &build_config.build_args,
+                            build_config.target.as_deref(),
+                            &global_buildx_args,
+                        )
+                        .as_deref(),
+                    )?;
                     info!("Building image from Dockerfile configuration");
                     let built_image_id = {
                         // Pause the spinner so the build's streaming renderer owns stderr.
@@ -976,6 +1002,18 @@ pub(crate) async fn execute_container_up(
         cache_folder.as_deref(),
     )
     .await;
+
+    // The reference's `containerSubstitute` runs here, over the whole configuration,
+    // and fails the run on a `${containerEnv}` that names no variable (#916). An
+    // empty map means the inspect failed; there is nothing to look anything up in.
+    if !env_user_resolution.container_env.is_empty() {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            &config,
+            workspace_folder,
+            &env_user_resolution.container_env,
+            Some(config_path),
+        )?;
+    }
 
     // T014: Read prior lifecycle markers for resume decision logic
     // Per SC-002: On resume, skip onCreate, updateContent, postCreate, dotfiles; run postStart, postAttach

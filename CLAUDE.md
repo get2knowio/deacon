@@ -677,8 +677,10 @@ touching `FROM`/`USER` resolution must keep `crates/core/tests/dockerfile_utils_
 at zero divergences. **Every expectation in its fixture was MEASURED against the reference's
 own compiled source at the pinned oracle version — never hand-edit one to make a test pass**;
 regenerating it means re-measuring. `Dockerfile::base_image` is the faithful answer;
-`resolve_base_image` is that plus deacon's inspectable-image guard, and the two are asserted
-separately so the guard cannot be mistaken for reference behavior.
+`resolve_base_image` is that plus the reference CALLER's one step (an empty answer means
+"nothing to inspect"), and it reports `scratch` as the reference does (#916). A run that would
+then inspect `scratch` fails, as the reference's does on `docker pull scratch`: every caller
+about to inspect the base image goes through `ensure_inspectable_base_image` first.
 
 **Never chain a build through a daemon-local tag** (#595). A `docker-container` driver
 builder runs in an isolated BuildKit container that cannot read the daemon's image store,

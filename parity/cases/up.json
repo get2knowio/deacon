@@ -6551,6 +6551,189 @@
         "tempdir": true
       },
       "notes": "#843. When `up` fails AFTER the container exists, the reference's error document names it (`containerId`, set in its `up` catch whenever a container was found or created) and, like every `up` document, carries `ociAuthDiagnostics`. deacon's error document had neither: `UpResult::with_container_id` had no caller.\n\nThe failure is a `postCreateCommand` that exits 3, the shape the G09 real-configuration run met (`try-node`, `try-python`). MEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference's error document carries a 64-character `containerId` and the default `ociAuthDiagnostics`; deacon before the fix carried neither. Hence `spec-expectation`, on the gating Docker lane.\n\n`containerId` is asserted by SHAPE through `chan-stdout`, for the reason `case-up-compose-result-reports-effective-user` gives. The exit code is 1 on both sides."
+    },
+    {
+      "id": "case-up-env-name-missing-differential",
+      "behaviors": [
+        "bhv-readconfig-env-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-env-name-missing"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` over a configuration holding `${localEnv}` with NO variable name fails at configuration load, before anything touches the engine: exit 1 and `{\"outcome\":\"error\",\"message\":\"'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given.\",\"description\":<the same>}` on BOTH sides (MEASURED at oracle 0.93.0, [#916](https://github.com/get2knowio/deacon/issues/916)). The result document is compared whole: the sentence is the reference's own, and deacon prints it verbatim. Docker-backed only for the reference's sake — it may probe the engine before it reads the configuration."
+    },
+    {
+      "id": "case-up-container-env-name-missing",
+      "behaviors": [
+        "bhv-up-container-env-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-name-missing"
+          ],
+          "expectFailurePhase": "container-create"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "message": "'${containerEnv}' in devcontainer.json can not be resolved because no environment variable name is given.",
+              "description": "'${containerEnv}' in devcontainer.json can not be resolved because no environment variable name is given."
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`${containerEnv}` with NO variable name fails `up` once the container exists, before any lifecycle hook: the reference's `containerSubstitute` pass runs over the whole configuration there and throws on the token. MEASURED at oracle 0.93.0: exit 1, the sentence above as both `message` and `description`, and the `containerId` of the container it created. deacon resolves `${containerEnv:*}` where each value is used rather than in one pass, so `ensure_container_lookups_name_a_variable` stands in for that pass's failure at the same point ([#916](https://github.com/get2knowio/deacon/issues/916)). With no container (`read-configuration` on the same fixture) both CLIs leave the token alone."
+    },
+    {
+      "id": "case-up-container-env-name-missing-differential",
+      "behaviors": [
+        "bhv-up-container-env-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-name-missing"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-up-container-env-name-missing`: both sides exit 1. Exit code only because the result document carries the id of a container each side created for itself; the message is pinned by the twin."
+    },
+    {
+      "id": "case-up-from-scratch-fails",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "The base image 'scratch' cannot be inspected"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` on a Dockerfile whose target stage derives from `scratch` fails BEFORE it builds or creates anything, as the reference's does (MEASURED at oracle 0.93.0: exit 1, `Command failed: docker pull scratch`, no container). deacon used to build the image, create a container from it and fail starting it (`exec: \"/bin/sh\": stat /bin/sh: no such file or directory`), leaving the container behind ([#916](https://github.com/get2knowio/deacon/issues/916))."
     }
   ]
 }

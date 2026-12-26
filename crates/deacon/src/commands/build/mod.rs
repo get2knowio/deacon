@@ -2196,12 +2196,16 @@ async fn resolve_compose_base_image(
                     .context(
                         "Failed to resolve the build platform for the Compose service's FROM",
                     )?;
-            Ok(deacon_core::dockerfile_utils::resolve_base_image(
+            let base = deacon_core::dockerfile_utils::resolve_base_image(
                 &content,
                 &HashMap::new(),
                 build.target.as_deref(),
                 &global_buildx_args,
-            ))
+            );
+            // The caller inspects it, as the reference does, and the reference fails
+            // the run on `scratch` (#916).
+            deacon_core::dockerfile_utils::ensure_inspectable_base_image(base.as_deref())?;
+            Ok(base)
         }
         Err(e) => {
             debug!(
@@ -2580,6 +2584,9 @@ async fn execute_single_container_build(
             &global_buildx_args,
         ),
     };
+    // Everything below inspects this image, as the reference does, and the reference
+    // fails the run on `scratch` (#916).
+    deacon_core::dockerfile_utils::ensure_inspectable_base_image(base_image_ref.as_deref())?;
 
     let mut overlay = BuildOverlay::default();
     let mut resolved_features: Vec<ResolvedFeature> = Vec::new();
@@ -2645,7 +2652,8 @@ async fn execute_single_container_build(
                 )
                 .await
             }
-            // Nothing inspectable to derive from (`FROM scratch`, an unset `ARG`):
+            // Nothing to derive from (an `ARG` that resolved to nothing; `scratch`
+            // has already failed the run above):
             // the config and whatever the Dockerfile itself declares are all there is.
             None => deacon_core::dockerfile_generator::FeatureInstallEnv::resolve(
                 config.remote_user.as_deref(),

@@ -172,8 +172,9 @@ pub(crate) fn resolve_devcontainer_build_config(
 /// Resolve the external base image a Dockerfile's target stage ultimately
 /// derives from — the reference's `findBaseImage`, via
 /// [`deacon_core::dockerfile_utils::resolve_base_image`]. Returns `None` when the
-/// base cannot be statically determined (`FROM scratch`, an unresolved `ARG`, a
-/// `target` that names no stage, or no `FROM` at all).
+/// base cannot be statically determined (an `ARG` that resolved to nothing, a
+/// `target` that names no stage, or no `FROM` at all). `FROM scratch` answers
+/// `scratch`, as the reference's does (#916).
 ///
 /// Used by `read-configuration --include-merged-configuration` to locate the
 /// image whose `devcontainer.metadata` label seeds `mergedConfiguration` for
@@ -513,10 +514,11 @@ RUN echo dev
     }
 
     #[test]
-    fn base_image_scratch_and_empty_are_none() {
+    fn base_image_scratch_is_reported_and_none_is_none() {
         assert_eq!(
-            resolve_dockerfile_base_image("FROM scratch\n", &HashMap::new(), None, &HashMap::new()),
-            None
+            resolve_dockerfile_base_image("FROM scratch\n", &HashMap::new(), None, &HashMap::new())
+                .as_deref(),
+            Some("scratch")
         );
         assert_eq!(
             resolve_dockerfile_base_image("RUN echo hi\n", &HashMap::new(), None, &HashMap::new()),

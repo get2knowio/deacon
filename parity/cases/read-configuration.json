@@ -5142,9 +5142,9 @@
       "notes": "An authored `workspaceFolder` that is ITSELF a template seeds `${containerWorkspaceFolder}` with its RESOLVED value. deacon refused to seed any value containing `${` — a deliberate guard, with a comment saying so, in both the shared loader and `read-configuration` — so the token survived as a literal for exactly the common idiom `\"workspaceFolder\": \"/workspaces/${localWorkspaceFolderBasename}\"` ([#669](https://github.com/get2knowio/deacon/issues/669)).\n\nThe reference resolves that one value in `substitute()`'s prologue, before it substitutes the document (`spec-common/variableSubstitution.ts:30-32`), and tests the shape at `src/test/variableSubstitution.test.ts:60`.\n\n**`workspaceFolder` is asserted alongside the two probes on purpose, and it is the sharp part of the case.** That field was substituted correctly BEFORE the fix as well — the defect was never in the document, it was in the CONTEXT built from it. Asserting the resolved field and the two tokens together is what says the two agree; a case that asserted only `workspaceFolder` would have been green throughout.\n\nThe two neighbouring shapes are NOT in this fixture and are carried by hermetic tests instead (`the_untemplated_workspace_folder_shapes_are_unchanged`): a literal `workspaceFolder` is seeded verbatim, and an unauthored one falls back to the container-side default `/workspaces/<basename>`. Both already matched the reference, measured at 0.87.0, and both must keep matching — without them, \"seed whatever is authored\" and \"always use the default\" would each pass this case.\n\nWritten in POST-NORMALIZATION vocabulary: `<WORKSPACE_NAME>` is the normalizer's token for the workspace basename, which is what `${localWorkspaceFolderBasename}` resolves to and therefore appears inside `/baz/…` here rather than only in a `/workspaces/…` path. That token reaches `chan-structured-output` because #636's case brought it there.\n\nHermetic, so it gates every pull request on all three operating systems. Mined from the reference CLI's own unit suite at v0.87.0 ([#480](https://github.com/get2knowio/deacon/issues/480) batch 16).\n\nThe `live-differential` twin of `case-readconfig-upstream-templated-workspace-folder` — the hermetic one pins deacon's answer and gates every pull request, this one asserts the two CLIs still AGREE and runs only in the nightly lane, which gates nothing. Worth landing because the agreement was measured rather than assumed: at oracle 0.87.0, after the fix, both CLIs print the same `containerEnv` for this fixture, and before it they differed on the keys named above — so the comparison is over a surface where a real difference shows."
     },
     {
-      "id": "case-readconfig-upstream-env-name-missing-left-literal",
+      "id": "case-readconfig-upstream-env-name-missing-fails",
       "behaviors": [
-        "bhv-readconfig-env-name-missing-left-literal"
+        "bhv-readconfig-env-name-missing-fails"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -5163,34 +5163,33 @@
           "channel": "chan-exit-code",
           "operation": "op-read",
           "assertion": {
-            "equals": 0
+            "equals": 1
           }
         },
         {
-          "channel": "chan-structured-output",
+          "channel": "chan-stdout",
           "operation": "op-read",
           "assertion": {
-            "jsonSubset": {
-              "configuration": {
-                "containerEnv": {
-                  "BARE_LOCAL": "[${localEnv}]",
-                  "BARE_ALIAS": "[${env}]",
-                  "BARE_CONTAINER": "[${containerEnv}]"
-                }
-              }
-            }
+            "equals": ""
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given."
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "`${localEnv}` with NO variable name — and its `${env}` and `${containerEnv}` siblings — is left LITERAL, and `read-configuration` exits 0. **This case pins deacon's own answer, because the reference has no usable one to match.**\n\nMEASURED at oracle 0.87.0 on this fixture: the reference exits **1** and prints NOTHING to stdout, and nothing to stderr beyond its version banner. Its `lookupValue` throws a `ContainerError` whose message would read *\"'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given\"* (`spec-common/variableSubstitution.ts:156-158`), but on this path the message never reaches the caller — so what a user actually gets is a silent exit 1 on a whole configuration because one token in it was malformed.\n\n**DOCUMENTED CHOICE rather than a nonconformance, and the standing spec-silent rule is why the distinction has to be stated.** That rule — on a surface the spec does not describe, the reference is the authority — presupposes the reference produces an observable answer. A silent non-zero exit is a failure mode, not a behavior to conform to, and the spec describes neither this token nor any diagnostic for it. deacon's answer falls out of a rule it already has and applies everywhere else: an unrecognised variable is left unchanged (the module's documented workflow step 5, and the same answer this suite pins for `${notAVariable}`). `${localEnv}` names no variable, so it is not a variable reference.\n\nThe related shapes that DO agree are deliberately not in this fixture, and are pinned by `case-readconfig-upstream-env-default-multi-colon` instead: `${localEnv:}` — an empty name, which the reference resolves to the empty string rather than throwing — resolves to empty on both. The line between the two is one colon, which is exactly why this is worth a record: the neighbouring token is agreed behavior, not an error on either side.\n\nBacked by `bhv-readconfig-env-name-missing-left-literal` in `parity/ALLOWLIST.json`, whose tolerances live on the `live-differential` twin. The twin is worth having even though the two sides differ on BOTH declared channels, because the tolerances are SELF-INVALIDATING: if upstream ever lets that diagnostic reach the caller, or stops failing the whole document over one malformed token, the record fails as stale and that failure is the signal to revisit the choice. This case is the one that gates, and it is hermetic, so it gates every pull request on all three operating systems. Mined from the reference CLI's own unit suite at v0.87.0, `src/test/variableSubstitution.test.ts` ([#480](https://github.com/get2knowio/deacon/issues/480) batch 16)."
+      "notes": "`${localEnv}` with NO variable name — and its `${env}` alias — fails the whole `read-configuration`: exit 1 and NOTHING on stdout, as the reference does ([#916](https://github.com/get2knowio/deacon/issues/916)).\n\nMEASURED at oracle 0.93.0 on this fixture: the reference exits **1**, prints nothing to stdout and nothing to stderr past its version banner. Its `lookupValue` throws when a lookup carries no arguments (`spec-common/variableSubstitution.ts`), and the whole document fails with it. deacon matches the exit code and the empty stdout, and prints the sentence the reference's own code composes — `'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given.` — on stderr, where the reference loses it. stderr is not a channel the differential twin compares, so the diagnostic costs no parity.\n\n`${containerEnv}` in the same fixture does NOT fail here: with no container there is nothing to look it up in, and both CLIs leave it alone, exactly as every `${containerEnv:*}`. It fails once a container exists (`case-up-container-env-name-missing`).\n\nThis used to pin the opposite: deacon left all three tokens literal and exited 0, recorded as a documented choice (`bhv-readconfig-env-name-missing-left-literal`) on the grounds that a silent exit 1 is a failure mode rather than a behavior. #916 moved the default to match the reference; deacon's stderr line answers the silent-failure objection.\n\nThe neighbouring token AGREES and is pinned separately: `${localEnv:}`, with an EMPTY name, resolves to the empty string on both CLIs (`case-readconfig-upstream-env-default-multi-colon`). One colon separates the two. Mined from the reference CLI's own unit suite at v0.87.0, `src/test/variableSubstitution.test.ts` ([#480](https://github.com/get2knowio/deacon/issues/480) batch 16)."
     },
     {
       "id": "case-readconfig-upstream-env-name-missing-differential",
       "behaviors": [
-        "bhv-readconfig-env-name-missing-left-literal"
+        "bhv-readconfig-env-name-missing-fails"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -5210,30 +5209,14 @@
           "operation": "op-read"
         },
         {
-          "channel": "chan-structured-output",
+          "channel": "chan-stdout",
           "operation": "op-read"
-        }
-      ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-readconfig-env-name-missing-left-literal",
-          "context": [],
-          "observablePath": "chan-exit-code",
-          "rationale": "deacon exits 0 and reports the configuration with the malformed tokens left literal; the reference exits 1. Measured at oracle 0.87.0.",
-          "divergenceId": "bhv-readconfig-env-name-missing-left-literal"
-        },
-        {
-          "behavior": "bhv-readconfig-env-name-missing-left-literal",
-          "context": [],
-          "observablePath": "chan-structured-output",
-          "rationale": "The reference prints no result document at all on this input, so there is no key to name — the tolerance is the channel, which is the honest scope here and nowhere else. Measured at oracle 0.87.0.",
-          "divergenceId": "bhv-readconfig-env-name-missing-left-literal"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The `live-differential` twin of `case-readconfig-upstream-env-name-missing-left-literal`. Its sibling pins deacon's answer and gates every pull request; this one re-measures the difference every nightly run.\n\n**Both declared channels carry a tolerance, which is unusual enough to justify.** The reference exits 1 and prints NO result document at all, so there is no narrower path to name — the difference is the whole operation, not a key inside it. What makes the twin worth landing anyway is that the tolerances are self-invalidating: the day upstream surfaces the diagnostic its own code composes, or stops failing a whole configuration over one malformed token, this record fails as STALE rather than quietly outliving the difference it describes. That failure is the signal to reopen the choice recorded in `bhv-readconfig-env-name-missing-left-literal`.\n\nMEASURED at oracle 0.87.0: reference exit 1, empty stdout, nothing on stderr past its version banner; deacon exit 0 with the three tokens reported unchanged."
+      "notes": "The `live-differential` twin of `case-readconfig-upstream-env-name-missing-fails`, with NO tolerance since [#916](https://github.com/get2knowio/deacon/issues/916): both sides exit 1 with an empty stdout. It compares `chan-stdout` rather than `chan-structured-output` because neither side prints a document — the empty string is the observable, and naming it keeps a future deacon that prints a partial document from passing. Before #916 both declared channels carried a tolerance (the reference exits 1 with nothing; deacon exited 0 with the tokens literal), MEASURED at oracle 0.87.0; re-MEASURED at 0.93.0 with the same reference answer."
     },
     {
       "id": "case-readconfig-cross-origin-auth-host-requires-hardening",
@@ -5386,6 +5369,47 @@
         "tempdir": true
       },
       "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
+    },
+    {
+      "id": "case-readconfig-merged-from-scratch-differential",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`read-configuration --include-merged-configuration` inspects the Dockerfile's base image for the `devcontainer.metadata` that seeds `mergedConfiguration`, and the reference fails the run when that image is `scratch` (MEASURED at oracle 0.93.0: exit 1, empty stdout, after five `docker pull scratch` retries). deacon fails at the same point without asking the engine ([#916](https://github.com/get2knowio/deacon/issues/916)). Without `--include-merged-configuration` neither side inspects anything and both exit 0."
     }
   ]
 }

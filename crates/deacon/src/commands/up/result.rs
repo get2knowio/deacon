@@ -425,6 +425,11 @@ impl UpResult {
                         }
                         result
                     }
+                    // The reference reports the same sentence as both message and
+                    // description.
+                    e @ ConfigError::VariableNameMissing { .. } => {
+                        UpResult::error(e.to_string(), e.to_string())
+                    }
                     ConfigError::Parsing { message } => UpResult::error(
                         "Failed to parse configuration file".to_string(),
                         message.clone(),

@@ -1260,6 +1260,17 @@ async fn execute_compose_lifecycle(
     )
     .await;
 
+    // The reference's `containerSubstitute` runs here, over the whole configuration,
+    // and fails the run on a `${containerEnv}` that names no variable (#916).
+    if !env_user.container_env.is_empty() {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            config,
+            workspace_folder,
+            &env_user.container_env,
+            identity.config_file.as_deref(),
+        )?;
+    }
+
     // The lifecycle cwd, resolved against the RUNNING container rather than
     // derived host-side. deacon injects no workspace bind mount for compose (the
     // user's compose file provides it, or does not), so the single-container
