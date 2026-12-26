@@ -29,6 +29,7 @@ These flags apply to every command. clap `env=` precedence is flag, then the var
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## Top-level commands
 
@@ -259,6 +260,13 @@ Options:
           **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
           
           [env: DEACON_CONTROL_MANIFEST=]
+
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
 
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
@@ -556,29 +564,36 @@ Options:
       --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
           Dotfiles installation command
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Dotfiles target path inside container
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
       --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
           Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
-      --dotfiles-target-path <DOTFILES_TARGET_PATH>
-          Dotfiles target path inside container
-
       --omit-config-remote-env-from-metadata
           Omit config remoteEnv from image metadata
-
-      --terminal-columns <TERMINAL_COLUMNS>
-          Terminal columns for output formatting (requires --terminal-rows)
 
       --include-configuration
           Include configuration in JSON output
 
-      --terminal-rows <TERMINAL_ROWS>
-          Terminal rows for output formatting (requires --terminal-columns)
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
 
       --include-merged-configuration
           Include merged configuration in JSON output
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
 
       --gpu-availability <GPU_MODE>
           GPU availability handling for container operations
@@ -649,6 +664,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `build`
 
@@ -928,6 +944,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -967,6 +990,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `exec`
 
@@ -1205,6 +1229,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -1240,6 +1271,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `read-configuration`
 
@@ -1467,6 +1499,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -1497,6 +1536,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `config`
 
@@ -1692,6 +1732,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -1728,6 +1775,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `config substitute`
 
@@ -1945,6 +1993,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -1981,6 +2036,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `templates`
 
@@ -2177,6 +2233,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -2213,6 +2276,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `templates apply`
 
@@ -2446,6 +2510,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -2482,6 +2553,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `templates pull`
 
@@ -2680,6 +2752,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -2716,6 +2795,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `upgrade`
 
@@ -2913,6 +2993,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -2947,6 +3034,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `set-up`
 
@@ -3168,6 +3256,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -3203,6 +3298,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `run-user-commands`
 
@@ -3436,6 +3532,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -3472,6 +3575,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `down`
 
@@ -3693,6 +3797,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -3729,6 +3840,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust`
 
@@ -3928,6 +4040,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -3964,6 +4083,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust list`
 
@@ -4165,6 +4285,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -4201,6 +4328,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust revoke`
 
@@ -4408,6 +4536,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -4444,6 +4579,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust check`
 
@@ -4651,6 +4787,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -4687,13 +4830,14 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings`
 
 ```text
 Read and write machine-owner settings (`{user_data_folder}/settings.json`).
 
-Never writes into the workspace. Valid keys: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred; `list` still shows profiles.
+Never writes into the workspace. Valid keys: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust`, `strict`. Nested `profiles.*` editing is deferred; `list` still shows profiles.
 
 Usage: deacon settings [OPTIONS] <COMMAND>
 
@@ -4887,6 +5031,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -4923,6 +5074,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings list`
 
@@ -5124,6 +5276,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -5160,6 +5319,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings get`
 
@@ -5170,7 +5330,7 @@ Usage: deacon settings get [OPTIONS] <KEY>
 
 Arguments:
   <KEY>
-          Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`
+          Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust` or `strict`
 
 Options:
       --log-format <LOG_FORMAT>
@@ -5365,6 +5525,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -5401,6 +5568,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings set`
 
@@ -5411,10 +5579,10 @@ Usage: deacon settings set [OPTIONS] <KEY> <VALUE>
 
 Arguments:
   <KEY>
-          Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`
+          Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust` or `strict`
 
   <VALUE>
-          Value. `mergeConfig` accepts an absolute path or a JSON array of them
+          Value. `mergeConfig` accepts an absolute path or a JSON array of them; `strict` accepts `true` or `false`
 
 Options:
       --log-format <LOG_FORMAT>
@@ -5599,6 +5767,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -5635,6 +5810,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings reset`
 
@@ -5836,6 +6012,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -5872,6 +6055,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `clean`
 
@@ -6092,6 +6276,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -6128,6 +6319,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `doctor`
 
@@ -6327,6 +6519,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -6363,6 +6562,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `outdated`
 
@@ -6567,6 +6767,13 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --oci-auth-hardening
           Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
 
@@ -6602,6 +6809,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## Environment variables with no matching flag
 

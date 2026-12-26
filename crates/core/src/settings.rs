@@ -49,6 +49,7 @@ pub const WRITABLE_KEYS: &[&str] = &[
     "mergeConfig",
     "defaultProfile",
     "workspaceTrust",
+    "strict",
 ];
 
 /// User-level machine settings, persisted at `{user_data_folder}/settings.json`.
@@ -109,6 +110,13 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub workspace_trust: Option<String>,
+
+    /// Strict mode (#916): `true` rejects mistakes the reference CLI tolerates
+    /// (see [`crate::strict::Strictness`]). Absent ⇒ no setting, and with no
+    /// `--strict` / `DEACON_STRICT` either deacon matches the reference.
+    /// Root-only: a profile cannot change it.
+    #[serde(rename = "strict", default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
 
     /// Unknown top-level keys, preserved verbatim for forward/backward
     /// compatibility (a newer file loads on an older deacon and vice versa).
@@ -477,6 +485,13 @@ impl Settings {
                 .ok_or_else(|| SettingsWriteError::MissingKey {
                     key: key.to_string(),
                 }),
+            "strict" => {
+                self.strict
+                    .map(Value::Bool)
+                    .ok_or_else(|| SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    })
+            }
             "profiles" => Err(SettingsWriteError::NestedProfilesDeferred {
                 key: key.to_string(),
             }),
@@ -536,6 +551,9 @@ impl Settings {
                             reason,
                         })?;
                 self.workspace_trust = Some(mode.as_str().to_string());
+            }
+            "strict" => {
+                self.strict = Some(parse_strict(value)?);
             }
             "profiles" => {
                 return Err(SettingsWriteError::NestedProfilesDeferred {
@@ -598,6 +616,14 @@ impl Settings {
                     });
                 }
                 self.workspace_trust = None;
+            }
+            "strict" => {
+                if self.strict.is_none() {
+                    return Err(SettingsWriteError::MissingKey {
+                        key: key.to_string(),
+                    });
+                }
+                self.strict = None;
             }
             "profiles" => {
                 return Err(SettingsWriteError::NestedProfilesDeferred {
@@ -728,6 +754,18 @@ fn validate_host_ca(value: &str) -> std::result::Result<(), SettingsWriteError> 
         });
     }
     Ok(())
+}
+
+/// Parse a `strict` value: the same boolish spellings `DEACON_STRICT` accepts.
+fn parse_strict(value: &str) -> std::result::Result<bool, SettingsWriteError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(SettingsWriteError::InvalidValue {
+            key: "strict".to_string(),
+            reason: format!("expected true or false, got '{}'", value.trim()),
+        }),
+    }
 }
 
 fn validate_browser(value: &str) -> std::result::Result<String, SettingsWriteError> {
@@ -1257,6 +1295,42 @@ mod tests {
     }
 
     /// A hand-edited bad value fails rather than leaving the gate off.
+    #[test]
+    fn strict_set_get_reset() {
+        let dir = TempDir::new().unwrap();
+        let folder = Some(dir.path());
+        let mut settings = Settings::load(folder).unwrap();
+        assert_eq!(settings.strict, None);
+        assert!(matches!(
+            settings.get_value("strict"),
+            Err(SettingsWriteError::MissingKey { .. })
+        ));
+        settings.set_key("strict", "true").unwrap();
+        settings.save(folder).unwrap();
+        let raw = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        let json: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["strict"], Value::Bool(true), "{raw}");
+        let mut settings = Settings::load(folder).unwrap();
+        assert_eq!(settings.strict, Some(true));
+        assert_eq!(settings.get_value("strict").unwrap(), Value::Bool(true));
+        settings.set_key("strict", "off").unwrap();
+        assert_eq!(settings.strict, Some(false));
+        settings.reset_key("strict").unwrap();
+        assert_eq!(settings.strict, None);
+        assert!(settings.reset_key("strict").is_err());
+    }
+
+    #[test]
+    fn strict_rejects_a_non_boolean() {
+        let mut settings = Settings::default();
+        let err = settings.set_key("strict", "maybe").unwrap_err();
+        assert!(err.to_string().contains("expected true or false"), "{err}");
+        // A hand-edited non-boolean fails the load rather than leaving strict off.
+        let dir = TempDir::new().unwrap();
+        write_settings(dir.path(), r#"{"strict": "yes"}"#);
+        assert!(Settings::load(Some(dir.path())).is_err());
+    }
+
     #[test]
     fn workspace_trust_rejects_a_bad_file_value() {
         let settings: Settings = serde_json::from_str(r#"{"workspaceTrust": "strict"}"#).unwrap();

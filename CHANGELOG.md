@@ -11,6 +11,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon's default
+  is moving to match the reference CLI on mistakes the reference tolerates,
+  with one warning line on stderr for each; strict mode turns those warnings
+  into errors. Precedence is `--strict` > `DEACON_STRICT` (`true`/`false`,
+  `1`/`0`, `yes`/`no`, `on`/`off`) > `deacon settings set strict true` > off,
+  and nothing in the workspace can change it. `deacon doctor` reports the
+  resolved mode (`strict_mode` in `--json`) and whether `DEACON_STRICT` is set.
+  This release adds the switch and the principle; the individual behaviours
+  move to reference-by-default in follow-up changes.
+
 - **`--oci-auth-hardening` and `--allow-cross-origin-auth-host`**
   ([#894](https://github.com/get2knowio/deacon/issues/894)), the reference CLI's
   global flags. With hardening on, a registry's credentials go only to its own

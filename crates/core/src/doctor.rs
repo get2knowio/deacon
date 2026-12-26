@@ -50,6 +50,10 @@ pub struct DoctorContext {
     /// Host-side user data folder. `None` uses the default `~/.deacon` root.
     /// Doctor only reads the trust store; it never adds or removes entries.
     pub user_data_folder: Option<PathBuf>,
+    /// Strict mode this invocation resolved to (`--strict` > `DEACON_STRICT` >
+    /// the `strict` setting > reference; #916), or the reason it could not be
+    /// resolved (a corrupt settings file). Doctor reports it, never fails on it.
+    pub strictness: std::result::Result<crate::strict::Strictness, String>,
 }
 
 /// Doctor information collected from the system
@@ -84,6 +88,9 @@ pub struct DoctorInfo {
     /// Diagnostic only: doctor never writes the trust store.
     #[serde(default)]
     pub trust_store: TrustStoreSummary,
+    /// Resolved strict mode (#916): `reference` (the default) or `strict`.
+    #[serde(default)]
+    pub strict_mode: StrictModeSummary,
     /// Capability probes. Each entry is `pass`, `fail`, or `skip` with a cause.
     ///
     /// A skip is never reported as a pass, and a missing tool does not fail the
@@ -147,6 +154,45 @@ pub struct TrustStoreSummary {
     /// when the store is missing (treated as empty) or readable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// The strict mode a run would use (#916).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StrictModeSummary {
+    /// `reference` (match the reference CLI, warn on tolerated mistakes) or
+    /// `strict` (reject them). `unknown` when it could not be resolved.
+    pub mode: String,
+    /// Set when the mode could not be resolved (e.g. a corrupt settings file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Default for StrictModeSummary {
+    fn default() -> Self {
+        Self::from_resolved(&Ok(crate::strict::Strictness::Reference))
+    }
+}
+
+impl StrictModeSummary {
+    /// Summarize a resolution result.
+    pub fn from_resolved(
+        resolved: &std::result::Result<crate::strict::Strictness, String>,
+    ) -> Self {
+        match resolved {
+            Ok(crate::strict::Strictness::Reference) => Self {
+                mode: "reference".to_string(),
+                error: None,
+            },
+            Ok(crate::strict::Strictness::Strict) => Self {
+                mode: "strict".to_string(),
+                error: None,
+            },
+            Err(e) => Self {
+                mode: "unknown".to_string(),
+                error: Some(e.clone()),
+            },
+        }
+    }
 }
 
 /// Host operating system information
@@ -611,6 +657,7 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
     let resources = collect_resource_info();
     let trust_store = collect_trust_store_summary(context.user_data_folder.as_deref()).await;
     let probes = collect_capability_probes(&docker_info, runtime_path, PROBE_TIMEOUT).await;
+    let strict_mode = StrictModeSummary::from_resolved(&context.strictness);
 
     Ok(DoctorInfo {
         cli_version,
@@ -626,6 +673,7 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
         runtime_config,
         resources,
         trust_store,
+        strict_mode,
         probes,
     })
 }
@@ -1320,6 +1368,9 @@ fn collect_environment_info() -> EnvironmentInfo {
         // unless one of them, a flag or the setting enables it; #892).
         "DEACON_NO_PROMPT",
         "DEACON_WORKSPACE_TRUST",
+        // Strict mode (#916): set, it turns tolerated mistakes into errors,
+        // which a support bundle must be able to explain.
+        "DEACON_STRICT",
         // A policy knob with no backing flag, so `--help` never mentions it and
         // its effect (a refused `up`/`build`) reads like a configuration error
         // to anyone who did not set it. Reporting whether it is set is the only
@@ -1681,6 +1732,13 @@ fn write_text_output_with_redaction(
         info.trust_store.entry_count
     );
     if let Some(error) = &info.trust_store.error {
+        writeln_redacted!(out, redaction_config, "  Error: {}", error);
+    }
+    writeln!(out)?;
+
+    writeln_redacted!(out, redaction_config, "Strict Mode:");
+    writeln_redacted!(out, redaction_config, "  Mode: {}", info.strict_mode.mode);
+    if let Some(error) = &info.strict_mode.error {
         writeln_redacted!(out, redaction_config, "  Error: {}", error);
     }
     writeln!(out)?;
@@ -2629,6 +2687,7 @@ mod tests {
                 load_average: None,
             },
             trust_store: TrustStoreSummary::default(),
+            strict_mode: StrictModeSummary::default(),
             probes: vec![DoctorProbe::skip("runtime", "binary missing", None)],
         }
     }
@@ -2646,6 +2705,7 @@ mod tests {
             config: None,
             runtime: None,
             user_data_folder: None,
+            strictness: Ok(crate::strict::Strictness::Reference),
         };
         create_support_bundle(fixture_info(secret), bundle.clone(), &context, redaction)
             .await
