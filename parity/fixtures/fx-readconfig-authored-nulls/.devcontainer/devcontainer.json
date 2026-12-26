@@ -1,0 +1,12 @@
+{
+	"image": "alpine:3.19",
+	"name": null,
+	"remoteUser": null,
+	"features": null,
+	"customizations": null,
+	"postCreateCommand": null,
+	"x-unmodeled": null,
+	"hostRequirements": {"cpus": null, "memory": "4gb"},
+	"portsAttributes": {"3000": {"label": null, "onAutoForward": "silent"}},
+	"otherPortsAttributes": {"label": null}
+}

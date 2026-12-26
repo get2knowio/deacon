@@ -22,8 +22,9 @@
 //! - the blanket config `prune` and `sanitize_dynamic_values`/`replace_hex12` helpers
 //!   are GONE (023 T062/T063, research D3): `prune` removed every null/empty value at
 //!   every depth plus `configFilePath`, and `replace_hex12` rewrote any 12-char hex run
-//!   anywhere. They are replaced by the named, enumerated, justified rules
-//!   [`drop_absent_optional`] and [`devcontainer_id_token`]. (The unrelated
+//!   anywhere. They were replaced by the named, enumerated, justified rules
+//!   `drop_absent_optional` (itself retired: #398 on `configuration`, #916 on
+//!   `mergedConfiguration`) and [`devcontainer_id_token`]. (The unrelated
 //!   `core::port_forward::registry::prune`, which reaps dead daemon records, is not
 //!   normalization.);
 //! - the three Python corpus runners that carried duplicate `prune` copies were
@@ -68,67 +69,6 @@ use crate::exec::Side;
 /// it into `Provenance.normalizerVersion`; staleness compares the recorded value
 /// against it (T032).
 pub use crate::provenance::NORMALIZER_VERSION;
-
-/// The FINITE, ENUMERATED key names [`drop_absent_optional`] may remove when their value
-/// carries no information (023 T062).
-///
-/// Measured, not guessed: these are exactly the keys observed to be present-but-absent
-/// in deacon's `read-configuration` output and omitted by the pinned reference across
-/// all 24 Tier-1 corpus workspaces in both plain and `--include-merged-configuration`
-/// modes. Every one is a modeled `devcontainer.json` property (or a nested property of
-/// `hostRequirements` / `portsAttributes`).
-///
-/// **This list is the whole safety property.** It is why the rule is not `prune`: a key
-/// not named here is compared, so a newly added property cannot silently disappear.
-/// Extending it is a reviewable, deliberate act — never a side effect.
-pub const ABSENT_OPTIONAL_KEYS: &[&str] = &[
-    "appPort",
-    "build",
-    "capAdd",
-    "containerEnv",
-    "containerUser",
-    "customizations",
-    "description",
-    "dockerComposeFile",
-    "dockerFile",
-    "elevateIfNeeded",
-    "features",
-    "forwardPorts",
-    "gpu",
-    "hostRequirements",
-    "image",
-    "init",
-    "initializeCommand",
-    "label",
-    "mounts",
-    "onAutoForward",
-    "onCreateCommand",
-    "openPreview",
-    "otherPortsAttributes",
-    "overrideCommand",
-    "overrideFeatureInstallOrder",
-    "portsAttributes",
-    "postAttachCommand",
-    "postCreateCommand",
-    "postStartCommand",
-    "privileged",
-    "protocol",
-    "remoteEnv",
-    "remoteUser",
-    "requireLocalPort",
-    "runArgs",
-    "runServices",
-    "secrets",
-    "securityOpt",
-    "service",
-    "shutdownAction",
-    "updateContentCommand",
-    "updateRemoteUserUID",
-    "userEnvProbe",
-    "waitFor",
-    "workspaceFolder",
-    "workspaceMount",
-];
 
 /// The FINITE, ENUMERATED properties inside which [`devcontainer_id_token`] applies its
 /// hex rewrite (023 T063) — the fields a substituted `${devcontainerId}` can reach.
@@ -636,9 +576,9 @@ fn normalize_injected_process(value: &Value, tokens: &TokenMap) -> Value {
 /// `prune` is gone (023 T062, research D3). It removed every null, empty object, empty
 /// array and empty string ANYWHERE in the document, plus `configFilePath`
 /// unconditionally — an unbounded removal set that hid a deacon-only field simply for
-/// being empty, and hid `configFilePath` outright. What replaces it is
-/// [`drop_absent_optional`]: a finite, enumerated key list, dropped only when the value
-/// carries no information. A field NOT on that list now surfaces, which is the point.
+/// being empty, and hid `configFilePath` outright. Its successor, `drop_absent_optional`
+/// (a finite, enumerated key list), is retired too (#398, #916): deacon now emits what
+/// the reference emits on both blocks, so nothing is elided and every field surfaces.
 pub fn config(case: &str, raw: &str, side: Side) -> Result<Value, HarnessError> {
     let v = parse(case, raw)?;
     let inner = match &v {
@@ -676,10 +616,10 @@ pub fn merged_config(case: &str, raw: &str, side: Side) -> Result<Value, Harness
 
 /// Which resolved-configuration block a normalization is being applied to.
 ///
-/// The two blocks are NOT interchangeable for [`drop_absent_optional`] (024 US5, T123):
-/// `configuration` is an echo of what the author wrote, so an empty value there is
-/// authorship information; `mergedConfiguration` is synthesized by both CLIs, so an empty
-/// value there is a computed default on both sides.
+/// The blocks used to be normalized differently: the retired `drop_absent_optional`
+/// elided empty values on `mergedConfiguration` only (024 US5, #398). Since #916 the two
+/// share one rule chain and nothing is elided on either; the parameter stays so a
+/// block-specific rule, should one ever be needed, has somewhere to go.
 ///
 /// [`DocumentBlock::Wrapper`] is the whole CLI document, where each block is resolved by
 /// its own key.
@@ -697,208 +637,19 @@ pub enum DocumentBlock {
 /// shared by the legacy [`config`] / [`merged_config`] entry points and the declarative
 /// `chan-structured-output` channel (constitution VIII: one normalizer, not two).
 ///
-/// In order: [`devcontainer_id_token`] (rewrite), [`drop_absent_optional`] (drop, finite
-/// enumerated key set, narrowed to deacon's `configuration` block), then
-/// [`null_preserving`] — which is identity and exists to state, at the end of the chain,
-/// that NOTHING else is removed.
-pub fn config_document_rules(value: &Value, side: Side, block: DocumentBlock) -> Value {
-    null_preserving(&drop_absent_optional(
-        &devcontainer_id_token(value),
-        side,
-        block,
-    ))
-}
-
-/// **Rule `drop_absent_optional`** (023 T062, action `drop`, scope
-/// `field:/configuration` + `field:/mergedConfiguration`).
+/// In order: [`devcontainer_id_token`] (rewrite), then [`null_preserving`] — which is
+/// identity and exists to state, at the end of the chain, that NOTHING is removed.
 ///
-/// Removes a key **named in [`ABSENT_OPTIONAL_KEYS`]** when its value carries no
-/// information (`null`, `[]`, `{}`, `""`). Nothing else, ever.
-///
-/// **Why it exists**: deacon serialized every modeled optional property of
-/// `devcontainer.json` unconditionally, while the reference omits keys that were not
-/// authored. The two documents therefore described the SAME resolved configuration in
-/// different JSON shapes, and without this rule that one serializer difference produced
-/// ~48 spurious divergences per corpus case and buried the real ones.
-///
-/// **Why it is not `prune`**: the removal set is a finite, enumerated list of key names
-/// (FR-021). A property added to `DevContainerConfig` tomorrow is NOT on the list, so it
-/// surfaces as a divergence rather than vanishing — which is the exact regression
-/// `prune` made invisible. The value guard means a populated `appPort` is always
-/// compared; only an absent one is elided.
-///
-/// # The `configuration` half is RETIRED (#398)
-///
-/// #398 made every modeled optional genuinely optional — `Option<_>` plus
-/// `skip_serializing_if`, including the eleven properties that had been typed as bare
-/// collections (`capAdd`, `containerEnv`, `customizations`, `features`, `forwardPorts`,
-/// `mounts`, `portsAttributes`, `remoteEnv`, `runArgs`, `runServices`, `securityOpt`).
-/// deacon now emits exactly the keys the author wrote, so on the `configuration` block
-/// the compensation has nothing left to compensate. [`applies_to`] returns `false` there.
-///
-/// Retiring it was not merely tidying. Once deacon emits an authored `"capAdd": []` and
-/// the reference emits the same, a deacon-side-only drop turns that AGREEMENT into a
-/// reported divergence. A compensation kept past its defect does not go quiet; it starts
-/// lying in the other direction.
-///
-/// # What the rule still does: `mergedConfiguration`, both sides
-///
-/// `mergedConfiguration` is SYNTHESIZED rather than echoed, and there the two CLIs still
-/// disagree — but the other way around. For a configuration authoring only `image`, the
-/// pinned reference emits computed empties deacon omits:
-///
-/// ```text
-/// reference   remoteEnv {}   containerEnv {}   portsAttributes {}
-///             hostRequirements { cpus: null, memory: "-Infinity", storage: "-Infinity" }
-/// deacon      (all four omitted)
-/// ```
-///
-/// That is a distinct deacon gap from the one this rule was written for, and it is
-/// characterized in the registry rather than papered over here — see
-/// `bhv-readconfig-merged-computed-empties-omitted`. Until it is closed the rule keeps
-/// the merged comparison legible; every name in [`ABSENT_OPTIONAL_KEYS`] is load-bearing
-/// on that block, which is why the list is not pruned to match the retired half.
-///
-/// # The FR-055 narrowing this preserves (024 US5, T123)
-///
-/// The rule used to run on BOTH sides of every differential, which made the three FR-055
-/// states indistinguishable: an authored `"forwardPorts": null`, an authored
-/// `"forwardPorts": []`, and an omitted `forwardPorts` all ended as "the key is absent on
-/// both sides". It was, in effect, deleting the reference's answer to the question. On
-/// `mergedConfiguration` that objection does not apply — an empty value there is a
-/// computed default on either side, never an authorship signal.
-pub fn drop_absent_optional(value: &Value, side: Side, block: DocumentBlock) -> Value {
-    // ANCHOR the rule at its declared scope — `field:/configuration` and
-    // `field:/mergedConfiguration` — not at whatever object it happens to be handed.
-    //
-    // Two shapes reach this function. `config`/`merged_config` extract the inner document
-    // first, so the value IS the configuration. The `chan-structured-output` channel
-    // passes the whole CLI document, where the configuration sits one level down under
-    // `configuration` / `mergedConfiguration`. Treating the wrapper as the root would
-    // apply the rule at the wrong level in the second case (eliding nothing inside the
-    // configuration, and eliding wrapper keys that share a name).
-    if let Value::Object(map) = value {
-        let wrapped: Vec<&str> = SCOPE_FIELDS
-            .iter()
-            .copied()
-            .filter(|f| map.contains_key(*f))
-            .collect();
-        if !wrapped.is_empty() {
-            let mut out = map.clone();
-            for field in wrapped {
-                let field_block = match field {
-                    "configuration" => DocumentBlock::Configuration,
-                    _ => DocumentBlock::Merged,
-                };
-                if !applies_to(side, field_block) {
-                    continue;
-                }
-                if let Some(inner) = map.get(field) {
-                    out.insert(
-                        field.to_string(),
-                        drop_absent_optional_scoped(inner, DropScope::Root),
-                    );
-                }
-            }
-            return Value::Object(out);
-        }
-    }
-    if !applies_to(side, block) {
-        return value.clone();
-    }
-    drop_absent_optional_scoped(value, DropScope::Root)
-}
-
-/// Whether [`drop_absent_optional`] applies to `block` on `side` — the whole of the 024
-/// US5 narrowing, in one place a reviewer can read.
-fn applies_to(_side: Side, block: DocumentBlock) -> bool {
-    match block {
-        // RETIRED in #398. The rule compensated for deacon serializing every modeled
-        // optional unconditionally; deacon now omits what the author did not write, so
-        // there is nothing left here to elide — and leaving the rule on would MANUFACTURE
-        // divergences: an authored `"capAdd": []` is now emitted by both CLIs, and a
-        // deacon-side-only drop would report the agreement as a difference.
-        DocumentBlock::Configuration => false,
-        DocumentBlock::Merged => true,
-        // A wrapper reaching here has neither block key, so there is nothing to elide.
-        DocumentBlock::Wrapper => false,
-    }
-}
-
-/// The document fields this rule is registered against (`field:/configuration`,
-/// `field:/mergedConfiguration`). Each names a configuration document root.
-const SCOPE_FIELDS: &[&str] = &["configuration", "mergedConfiguration"];
-
-/// The two spec-defined nested containers whose own properties were part of the measured
-/// set (see [`ABSENT_OPTIONAL_KEYS`]). The rule applies inside these, and nowhere else
-/// below the document root.
-const NESTED_CONTAINERS: &[&str] = &["hostRequirements", "portsAttributes"];
-
-/// Where [`drop_absent_optional`] is permitted to elide a key.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DropScope {
-    /// The configuration document's own top level.
-    Root,
-    /// Anywhere inside a [`NESTED_CONTAINERS`] entry (these are small, spec-defined
-    /// structures — `portsAttributes` nests its attribute objects one level down).
-    Container,
-    /// Everything else: arbitrary sub-documents the rule was never measured against.
-    Off,
-}
-
-/// The scoped implementation.
-///
-/// **Why this is scoped rather than recursive-everywhere**: the earlier version walked the
-/// whole document, so an enumerated key NAME was elided at any depth — including inside
-/// `customizations.vscode.settings`, which is arbitrary user data that merely happens to
-/// contain keys called `label` or `description`. The key list was measured, but the
-/// LOCATION was unbounded, which is the blanket behavior FR-029 forbids and understated
-/// what the rule's registered `field:/configuration` + `field:/mergedConfiguration` scope
-/// claimed. A rule a reviewer cannot bound by reading its registry entry is not auditable,
-/// which is the property V24 exists to provide.
-fn drop_absent_optional_scoped(value: &Value, scope: DropScope) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut out = Map::new();
-            for (k, v) in map {
-                if scope != DropScope::Off
-                    && ABSENT_OPTIONAL_KEYS.contains(&k.as_str())
-                    && carries_no_information(v)
-                {
-                    continue;
-                }
-                let child = match scope {
-                    DropScope::Root if NESTED_CONTAINERS.contains(&k.as_str()) => {
-                        DropScope::Container
-                    }
-                    DropScope::Container => DropScope::Container,
-                    _ => DropScope::Off,
-                };
-                out.insert(k.clone(), drop_absent_optional_scoped(v, child));
-            }
-            Value::Object(out)
-        }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|v| drop_absent_optional_scoped(v, scope))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
-/// Whether a value carries no information: JSON `null`, or an empty array / object /
-/// string. Deliberately exact — a `0`, a `false`, or a one-element array all carry
-/// information and are always compared.
-fn carries_no_information(v: &Value) -> bool {
-    match v {
-        Value::Null => true,
-        Value::Array(a) => a.is_empty(),
-        Value::Object(o) => o.is_empty(),
-        Value::String(s) => s.is_empty(),
-        _ => false,
-    }
+/// **`drop_absent_optional` is gone (#916).** It elided an enumerated set of keys whose
+/// value carried no information (`null`, `[]`, `{}`, `""`), because deacon once
+/// serialized every modeled optional unconditionally. #398 retired it on
+/// `configuration`, once deacon emitted exactly the keys the author wrote. It survived on
+/// `mergedConfiguration` because the reference SYNTHESIZES `containerEnv` / `remoteEnv` /
+/// `portsAttributes` as `{}` there and deacon omitted them; #916 made deacon emit them
+/// (and the reference's computed `hostRequirements`), so the compensation had nothing
+/// left to compensate — and a compensation kept past its defect hides the next one.
+pub fn config_document_rules(value: &Value, _side: Side, _block: DocumentBlock) -> Value {
+    null_preserving(&devcontainer_id_token(value))
 }
 
 /// **Rule `devcontainer_id_token`** (023 T063, action `rewrite`, scope
@@ -1625,13 +1376,12 @@ mod tests {
     #[test]
     fn normalizer_version_is_bumped_for_named_rules() {
         assert_eq!(
-            NORMALIZER_VERSION, "8",
-            "#439 added `feature_staging_dir_token`: each side's Feature staging \
-             directory — `featuresConfiguration.dstFolder` and the prefix of every \
-             `cachePath` — is rewritten to one token, so two paths that differ by \
-             construction stop being compared while their presence still is. A change to \
-             what \"equal\" means, so every recorded snapshot must go stale and be \
-             re-reviewed"
+            NORMALIZER_VERSION, "9",
+            "#916 deleted `drop_absent_optional`: its `mergedConfiguration` half retired \
+             once deacon emitted the computed `containerEnv` / `remoteEnv` / \
+             `portsAttributes` / `hostRequirements` the reference synthesizes, so an \
+             empty value on that block is compared rather than elided. A change to what \
+             \"equal\" means, so every recorded snapshot must go stale and be re-reviewed"
         );
     }
 
@@ -1862,95 +1612,6 @@ mod tests {
     }
 
     #[test]
-    fn drop_absent_optional_removes_only_enumerated_absent_keys() {
-        let raw = r#"{
-            "configFilePath": "/x/.devcontainer/devcontainer.json",
-            "name": "demo",
-            "image": "",
-            "customizations": {},
-            "forwardPorts": [],
-            "appPort": null,
-            "unlistedEmpty": {},
-            "unlistedNull": null,
-            "hostRequirements": { "gpu": null, "cpus": 4 },
-            "list_keeps_nulls": [1, null, ""]
-        }"#;
-        // Through `mergedConfiguration`, the block the rule still applies to (#398).
-        let wrapped = format!(r#"{{ "mergedConfiguration": {raw} }}"#);
-        let normalized = merged_config("drop", &wrapped, Side::Deacon).expect("normalize");
-        let obj = normalized.as_object().expect("object");
-
-        // Enumerated + absent → removed.
-        for key in ["image", "customizations", "forwardPorts", "appPort"] {
-            assert!(!obj.contains_key(key), "{key} should be elided");
-        }
-        // Nested enumerated + absent → removed; its populated sibling survives.
-        assert_eq!(obj.get("hostRequirements"), Some(&json!({ "cpus": 4 })));
-
-        // NOT enumerated → preserved, even when empty. This is the property `prune`
-        // destroyed.
-        assert_eq!(obj.get("unlistedEmpty"), Some(&json!({})));
-        assert_eq!(obj.get("unlistedNull"), Some(&json!(null)));
-        // No longer dropped: `configFilePath` is a compared value now.
-        assert_eq!(
-            obj.get("configFilePath"),
-            Some(&json!("/x/.devcontainer/devcontainer.json"))
-        );
-        assert_eq!(obj.get("name"), Some(&json!("demo")));
-        // List elements are preserved verbatim.
-        assert_eq!(obj.get("list_keeps_nulls"), Some(&json!([1, null, ""])));
-    }
-
-    /// The rule's REACH is bounded, not just its key list (024 review finding).
-    ///
-    /// An enumerated key name outside the document root and the two nested containers is
-    /// compared, not elided. Before this was scoped, the walk was unbounded: a `label: ""`
-    /// inside `customizations.vscode.settings` — arbitrary user data — was dropped merely
-    /// for sharing a name with a modeled property, so the registered
-    /// `field:/configuration` scope understated what the rule removed.
-    #[test]
-    fn drop_absent_optional_is_bounded_to_the_root_and_named_containers() {
-        let raw = r#"{
-            "image": "",
-            "customizations": { "vscode": { "settings": { "label": "", "init": null } } },
-            "hostRequirements": { "gpu": null, "cpus": 4 },
-            "portsAttributes": { "3000": { "label": "", "protocol": "https" } }
-        }"#;
-        // Applied through the block the rule still runs on (#398 retired the
-        // `configuration` half); the boundedness property is the same either way.
-        let wrapped = format!(r#"{{ "mergedConfiguration": {raw} }}"#);
-        let obj = merged_config("bounded", &wrapped, Side::Deacon).expect("normalize");
-
-        // Root: enumerated + absent → elided.
-        assert!(!obj.as_object().expect("object").contains_key("image"));
-
-        // Inside an arbitrary sub-document → PRESERVED, despite the names being on the
-        // list. This is the property the unbounded walk destroyed.
-        assert_eq!(
-            obj.pointer("/customizations/vscode/settings"),
-            Some(&json!({ "label": "", "init": null })),
-        );
-
-        // Inside the two named containers → still elided, at whatever depth they nest.
-        assert_eq!(obj.pointer("/hostRequirements"), Some(&json!({"cpus": 4})));
-        assert_eq!(
-            obj.pointer("/portsAttributes/3000"),
-            Some(&json!({ "protocol": "https" })),
-        );
-    }
-
-    #[test]
-    fn the_enumerated_key_list_is_sorted_and_unique() {
-        // The list IS the safety property; keeping it sorted and duplicate-free keeps it
-        // reviewable.
-        let mut sorted = ABSENT_OPTIONAL_KEYS.to_vec();
-        sorted.sort_unstable();
-        assert_eq!(ABSENT_OPTIONAL_KEYS, sorted.as_slice());
-        let unique: std::collections::BTreeSet<&&str> = ABSENT_OPTIONAL_KEYS.iter().collect();
-        assert_eq!(unique.len(), ABSENT_OPTIONAL_KEYS.len());
-    }
-
-    #[test]
     fn config_unwraps_configuration_wrapper() {
         let wrapped = r#"{ "configuration": { "name": "x" }, "configFilePath": "/p" }"#;
         let bare = r#"{ "name": "x" }"#;
@@ -2051,11 +1712,14 @@ mod tests {
 
     #[test]
     fn merged_config_extracts_block() {
-        // `empty` is NOT on the enumerated list, so it survives — only listed keys with
-        // an absent value are elided (023 T062).
+        // Nothing is elided from the extracted block, empty or null (#916 deleted
+        // `drop_absent_optional`, the rule that used to drop `image: null` here).
         let raw = r#"{ "configuration": {"name":"x"}, "mergedConfiguration": { "onCreateCommand": "echo hi", "empty": {}, "image": null } }"#;
         let n = merged_config("m", raw, Side::Deacon).unwrap();
-        assert_eq!(n, json!({ "onCreateCommand": "echo hi", "empty": {} }));
+        assert_eq!(
+            n,
+            json!({ "onCreateCommand": "echo hi", "empty": {}, "image": null })
+        );
     }
 
     #[test]
@@ -2089,13 +1753,14 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_enumerated_optional_no_longer_diverges_on_the_merged_block() {
-        // `image` IS on the enumerated list, and `mergedConfiguration` is synthesized by
-        // both CLIs: absent on one side, omitted on the other → the same computed
-        // configuration, so no divergence.
+    fn an_absent_optional_diverges_on_the_merged_block_too() {
+        // #916: `mergedConfiguration` is compared as emitted. deacon now synthesizes the
+        // computed empties the reference does, so an absent value on one side against an
+        // omission on the other is a real difference there as well — the elision that
+        // used to hide it would hide the next deacon gap on that block.
         let a = merged_config(
             "a",
-            r#"{ "mergedConfiguration": { "name": "x", "image": null } }"#,
+            r#"{ "mergedConfiguration": { "name": "x", "containerEnv": {} } }"#,
             Side::Deacon,
         )
         .unwrap();
@@ -2105,7 +1770,7 @@ mod tests {
             Side::Deacon,
         )
         .unwrap();
-        assert!(diverging_paths(&a, &b).is_empty());
+        assert_eq!(diverging_paths(&a, &b), vec!["containerEnv".to_string()]);
     }
 
     #[test]
