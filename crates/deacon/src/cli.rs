@@ -884,8 +884,8 @@ pub enum Commands {
     /// Read and write machine-owner settings (`{user_data_folder}/settings.json`).
     ///
     /// Never writes into the workspace. Valid keys: `hostCa`, `browser`,
-    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred;
-    /// `list` still shows profiles.
+    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`, `strict`. Nested
+    /// `profiles.*` editing is deferred; `list` still shows profiles.
     Settings {
         #[command(subcommand)]
         command: SettingsCommands,
@@ -1076,7 +1076,8 @@ pub enum SettingsCommands {
     },
     /// Print one settings key. Exit 1 when it is unset or unknown.
     Get {
-        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        /// Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`,
+        /// `workspaceTrust` or `strict`.
         key: String,
         /// Output format (text or json).
         #[arg(
@@ -1089,9 +1090,11 @@ pub enum SettingsCommands {
     },
     /// Validate and store one settings key.
     Set {
-        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        /// Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`,
+        /// `workspaceTrust` or `strict`.
         key: String,
-        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them.
+        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them;
+        /// `strict` accepts `true` or `false`.
         value: String,
     },
     /// Remove one key, or replace the file with `--all --yes`.

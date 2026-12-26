@@ -154,6 +154,7 @@ does not have. `deacon --help` marks each with `[deacon]`. The list lives in one
 Notable flags the reference does not have:
 
 - `--workspace-trust off|allowlist|deny` (`DEACON_WORKSPACE_TRUST`): an opt-in gate on the host-side `initializeCommand`, off by default; `--trust-workspace` / `--trust-workspace-persist` allow one workspace past it.
+- `--strict` (`DEACON_STRICT`, or `deacon settings set strict true`): reject mistakes the reference tolerates. See [Strict mode](#strict-mode---strict).
 - `--runtime docker|podman` (`DEACON_CONTAINER_RUNTIME`): select the runtime explicitly; Podman gets rootless handling.
 - `--profile` and `--merge-config`: overlay machine-owner profiles and configuration fragments on the workspace config.
 - `--control-manifest`: an opt-in Feature deny/advisory list. The reference always fetches a hard-coded one.
@@ -613,6 +614,28 @@ echo "$OUTPUT" | jq -r '.configuration.configFilePath.fsPath'
 ### Docker Integration
 All Docker functionality is available when Docker is installed and running. If the Docker daemon isn’t available, deacon emits a clear runtime error with guidance to install or start Docker.
 Podman is supported via `--runtime podman` (see [Runtime Selection](#runtime-selection)).
+
+## Strict mode (`--strict`)
+
+By default deacon matches the reference CLI: stdout, exit code and the files it writes. Where
+the reference quietly accepts or drops a mistake in `devcontainer.json` or its inputs, deacon
+does the same and prints **one warning line on stderr** naming the problem. Strict mode turns
+each of those warnings into an error with a non-zero exit, for a stricter reading of the
+specification (useful in CI).
+
+```bash
+deacon --strict read-configuration      # this run only
+DEACON_STRICT=1 deacon up               # true/false, 1/0, yes/no, on/off
+deacon settings set strict true         # every run on this machine
+DEACON_STRICT=false deacon up           # opt one run back out of the setting
+```
+
+Precedence: `--strict` > `DEACON_STRICT` > the `strict` setting > off. Strict mode is
+machine-owner controlled: nothing in the workspace can turn it on or off. `deacon doctor`
+reports the resolved mode. Security checks, such as a `--control-manifest` that cannot be read,
+fail in both modes. Which mistakes are tolerated, and what strict mode does with each, is
+recorded per behaviour in [parity/SPEC_STATUS.md](parity/SPEC_STATUS.md)
+([#916](https://github.com/get2knowio/deacon/issues/916)).
 
 ## Workspace Trust
 
