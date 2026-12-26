@@ -646,10 +646,16 @@ mistake the reference tolerates means strict mode; default mode tolerates it wit
   real contribution — `get_or_insert_default()` inside a guard, never before an `extend`
   that may be a no-op, or you re-create a key nobody wrote. Merging goes through
   `combine_if_authored`, which stays `None` when neither side authored the property.
-  `mergedConfiguration` is the exception and is SYNTHESIZED, not echoed: the reference
-  materializes `containerEnv`/`remoteEnv`/`portsAttributes`/`hostRequirements` there and
-  deacon omits them (`bhv-readconfig-merged-computed-empties-omitted`), which is why
-  `drop_absent_optional` survives on that block alone.
+  An authored `null` is the third state: the loader strips top-level nulls before typing
+  (typed behaviour is as if the key were omitted) and records their key paths in
+  `DevContainerConfig::authored_nulls`; `insert_authored_nulls` puts each back where the
+  serialized output has no value, as the reference echoes them
+  (`bhv-readconfig-authored-null-echoed`). `mergedConfiguration` is SYNTHESIZED, not
+  echoed: like the reference, deacon materializes `containerEnv`/`remoteEnv`/
+  `portsAttributes`/`hostRequirements` there even when empty, and recomputes
+  `hostRequirements` (`normalize_merged_configuration_shape`,
+  `bhv-readconfig-merged-computed-empties-emitted`). The parity normalizer no longer
+  drops absent optionals on that block, so a regression there is visible.
 
 **Dockerfile location parity:** the canonical containers.dev form is nested
 `build.dockerfile`; the top-level `dockerFile` is legacy. Any code resolving the Dockerfile
