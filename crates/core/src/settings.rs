@@ -110,6 +110,13 @@ pub struct Settings {
     )]
     pub workspace_trust: Option<String>,
 
+    /// Strict mode (#916): `true` rejects mistakes the reference CLI tolerates
+    /// (see [`crate::strict::Strictness`]). Absent ⇒ no setting, and with no
+    /// `--strict` / `DEACON_STRICT` either deacon matches the reference.
+    /// Root-only: a profile cannot change it.
+    #[serde(rename = "strict", default, skip_serializing_if = "Option::is_none")]
+    pub strict: Option<bool>,
+
     /// Unknown top-level keys, preserved verbatim for forward/backward
     /// compatibility (a newer file loads on an older deacon and vice versa).
     #[serde(flatten)]
