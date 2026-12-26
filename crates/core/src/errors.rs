@@ -19,6 +19,23 @@ pub enum ConfigError {
     #[error("Configuration validation error: {message}")]
     Validation { message: String },
 
+    /// An environment lookup that names no variable: `${localEnv}`, `${env}`, or
+    /// `${containerEnv}` once a container is available.
+    ///
+    /// The display is the reference CLI's own sentence, verbatim
+    /// (`spec-common/variableSubstitution.ts`, `lookupValue`): the token, then
+    /// ` in <config file base name>` when the file is known.
+    #[error(
+        "'{token}'{} can not be resolved because no environment variable name is given.",
+        file.as_ref().map(|f| format!(" in {f}")).unwrap_or_default()
+    )]
+    VariableNameMissing {
+        /// The whole token as authored, e.g. `${localEnv}`.
+        token: String,
+        /// Base name of the configuration file it came from, when known.
+        file: Option<String>,
+    },
+
     /// A Feature the run would install is on the operator's disallowed list.
     ///
     /// Carries both halves because the entry that matched is usually NOT the

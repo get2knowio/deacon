@@ -3257,6 +3257,7 @@ impl ConfigLoader {
         let (substituted_config, substitution_report) = merged_result
             .config
             .apply_variable_substitution(&substitution_context);
+        substitution_report.ensure_variable_names_given(Some(path))?;
 
         // Reconstruct the result with the substituted config
         let final_result = crate::config::merge::MergedDevContainerConfig {
@@ -3442,6 +3443,7 @@ impl ConfigLoader {
 
         let (substituted_config, substitution_report) =
             merged.apply_variable_substitution(&substitution_context);
+        substitution_report.ensure_variable_names_given(Some(path))?;
 
         debug!("Configuration loading with overrides and substitution complete");
         Ok((merged, substituted_config, substitution_report))
@@ -3496,6 +3498,7 @@ impl ConfigLoader {
 
         // Apply variable substitution
         let (substituted_config, report) = config.apply_variable_substitution(&context);
+        report.ensure_variable_names_given(Some(path))?;
 
         debug!(
             "Configuration loaded and substituted - {} replacements",

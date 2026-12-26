@@ -338,6 +338,15 @@ pub struct SubstitutionReport {
     pub cycle_warnings: Vec<String>,
     /// Number of substitution passes performed
     pub passes: usize,
+    /// Environment lookups that name NO variable — `${localEnv}`, `${env}`, and
+    /// `${containerEnv}` once a container environment is available — as the
+    /// token's inner text (`localEnv`). The token is left literal in the output;
+    /// the caller turns the first entry into an error with
+    /// [`SubstitutionReport::ensure_variable_names_given`], because the reference
+    /// CLI fails the whole operation on one (`lookupValue` throws when a lookup
+    /// carries no arguments, `spec-common/variableSubstitution.ts`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missing_variable_names: Vec<String>,
 }
 
 impl SubstitutionReport {
@@ -364,6 +373,34 @@ impl SubstitutionReport {
     /// Record a cycle detection warning
     pub fn add_cycle_warning(&mut self, warning: String) {
         self.cycle_warnings.push(warning);
+    }
+
+    /// Record an environment lookup that names no variable (`${localEnv}`).
+    pub fn add_missing_variable_name(&mut self, variable_expr: String) {
+        self.missing_variable_names.push(variable_expr);
+    }
+
+    /// Fail when any lookup in this pass named no variable.
+    ///
+    /// The reference CLI throws on the first `${localEnv}` / `${env}` /
+    /// `${containerEnv}` that carries no variable name, and that fails the whole
+    /// operation: `up`, `build` and `run-user-commands` exit 1 with the message
+    /// in their result document, `read-configuration` exits 1 with an empty
+    /// stdout. The message is the reference's own sentence, naming the token and
+    /// — when the caller knows it — the configuration file's base name.
+    ///
+    /// `${localEnv:}`, with an EMPTY name, is a different token: it resolves to
+    /// the empty string on both CLIs and is never recorded here.
+    pub fn ensure_variable_names_given(&self, config_file: Option<&Path>) -> Result<()> {
+        match self.missing_variable_names.first() {
+            None => Ok(()),
+            Some(expr) => Err(DeaconError::Config(ConfigError::VariableNameMissing {
+                token: format!("${{{}}}", expr),
+                file: config_file
+                    .and_then(|p| p.file_name())
+                    .map(|name| name.to_string_lossy().into_owned()),
+            })),
+        }
     }
 
     /// Increment the pass counter
@@ -538,6 +575,22 @@ impl VariableSubstitution {
             let variable_expr = &caps[1];
 
             debug!("Processing variable: {}", variable_expr);
+
+            // A lookup with NO variable name. The reference splits the token on
+            // `:` and throws when nothing follows the lookup kind; `${localEnv:}`
+            // has one (empty) argument and is not this case. `${containerEnv}` is
+            // only looked up once a container environment exists — before that
+            // the reference leaves it alone, as every `${containerEnv:*}` is.
+            let names_no_variable = match variable_expr {
+                "localEnv" | "env" => true,
+                "containerEnv" => context.container_env.is_some(),
+                _ => false,
+            };
+            if names_no_variable {
+                debug!("Lookup '{}' names no variable", variable_expr);
+                report.add_missing_variable_name(variable_expr.to_string());
+                return format!("${{{}}}", variable_expr);
+            }
 
             match Self::resolve_variable(variable_expr, context) {
                 Some(value) => {
@@ -1336,6 +1389,56 @@ mod tests {
         assert_eq!(result, "Environment: ");
         assert!(report.replacements.contains_key("containerEnv:MISSING_VAR"));
 
+        Ok(())
+    }
+
+    /// #916: a lookup that names NO variable is recorded and reported as the
+    /// reference's error; `${localEnv:}` (an EMPTY name) is not, and neither is a
+    /// bare `${containerEnv}` before there is a container to look it up in.
+    #[test]
+    fn a_lookup_naming_no_variable_fails_as_in_the_reference() -> anyhow::Result<()> {
+        let temp_dir = TempDir::new()?;
+        let context = SubstitutionContext::new(temp_dir.path())?;
+
+        for token in ["${localEnv}", "${env}"] {
+            let mut report = SubstitutionReport::new();
+            let out = VariableSubstitution::substitute_string(
+                &format!("[{token}]"),
+                &context,
+                &mut report,
+            );
+            assert_eq!(out, format!("[{token}]"), "the token is left as authored");
+            let err = report
+                .ensure_variable_names_given(Some(Path::new("/w/.devcontainer/devcontainer.json")))
+                .expect_err("a lookup with no variable name must fail");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Configuration error: '{token}' in devcontainer.json can not be resolved \
+                     because no environment variable name is given."
+                )
+            );
+        }
+
+        let mut report = SubstitutionReport::new();
+        let out = VariableSubstitution::substitute_string(
+            "[${localEnv:}][${containerEnv}][${LOCALENV}]",
+            &context,
+            &mut report,
+        );
+        assert_eq!(out, "[][${containerEnv}][${LOCALENV}]");
+        report.ensure_variable_names_given(None)?;
+
+        let with_container = context.clone().with_container_env(HashMap::new());
+        let mut report = SubstitutionReport::new();
+        VariableSubstitution::substitute_string("${containerEnv}", &with_container, &mut report);
+        let err = report.ensure_variable_names_given(None).unwrap_err();
+        assert!(
+            err.to_string().ends_with(
+                "'${containerEnv}' can not be resolved because no environment variable name is given."
+            ),
+            "{err}"
+        );
         Ok(())
     }
 

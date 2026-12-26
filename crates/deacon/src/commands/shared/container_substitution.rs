@@ -28,6 +28,29 @@ use std::collections::HashMap;
 use std::path::Path;
 use tracing::{debug, warn};
 
+/// Fail when the configuration holds a `${containerEnv}` that names no variable,
+/// now that a container environment exists to look it up in.
+///
+/// The reference's `containerSubstitute` pass runs over the WHOLE configuration as
+/// soon as the container is up and before any lifecycle hook, and its `lookupValue`
+/// throws on a lookup with no variable name, so `up` exits 1 with that sentence in
+/// its result document (MEASURED at oracle 0.93.0). deacon resolves
+/// `${containerEnv:*}` where each value is USED rather than in one pass, so this
+/// check stands in for that pass's failure mode, run at the same point. It reports
+/// only: nothing is substituted. `${localEnv}` / `${env}` never reach here — they
+/// fail pass 1, at configuration load.
+pub(crate) fn ensure_container_lookups_name_a_variable(
+    config: &DevContainerConfig,
+    anchor: &Path,
+    container_env: &HashMap<String, String>,
+    config_file: Option<&Path>,
+) -> deacon_core::errors::Result<()> {
+    let mut context = SubstitutionContext::without_workspace(anchor)?;
+    context.container_env = Some(container_env.clone());
+    let (_, report) = config.apply_variable_substitution(&context);
+    report.ensure_variable_names_given(config_file)
+}
+
 /// Re-run variable substitution against the live container, so the document the
 /// caller is HANDED resolves the container-aware tokens. `up`'s entry point.
 ///
