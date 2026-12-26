@@ -548,6 +548,10 @@ pub struct UpArgs {
     /// means deacon consults no manifest and performs no fetch or read
     /// (see [`deacon_core::control_manifest`] and issue #676).
     pub control_manifest: Option<deacon_core::control_manifest::ControlManifestSource>,
+
+    /// Strict mode (#916), resolved at the CLI tier from `--strict` >
+    /// `DEACON_STRICT` > the `strict` setting; never from the workspace.
+    pub strictness: deacon_core::strict::Strictness,
 }
 
 impl UpArgs {
@@ -637,6 +641,7 @@ impl Default for UpArgs {
             trust_workspace_persist: false,
             workspace_trust: None,
             host_ca_activation: deacon_core::host_ca::HostCaActivation::Off,
+            strictness: deacon_core::strict::Strictness::default(),
         }
     }
 }

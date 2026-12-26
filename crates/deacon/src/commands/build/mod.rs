@@ -110,6 +110,10 @@ pub struct BuildArgs {
     /// Roots the build cache so it never lands inside the project (#280).
     pub user_data_folder: Option<PathBuf>,
 
+    /// Strict mode (#916), resolved at the CLI tier from `--strict` >
+    /// `DEACON_STRICT` > the `strict` setting; never from the workspace.
+    pub strictness: deacon_core::strict::Strictness,
+
     /// Control-manifest source, resolved at the CLI tier from
     /// `--control-manifest`/`DEACON_CONTROL_MANIFEST`. `None` — the default —
     /// means deacon consults no manifest and performs no fetch or read
@@ -162,6 +166,7 @@ impl Default for BuildArgs {
             omit_syntax_directive: false,
             host_ca_activation: deacon_core::host_ca::HostCaActivation::Off,
             user_data_folder: None,
+            strictness: deacon_core::strict::Strictness::default(),
         }
     }
 }
@@ -647,11 +652,10 @@ fn refuse_without_buildkit(
 /// builder cannot target a platform and would build for the host while reporting
 /// success (#592); `--push` only when there is no buildx, see below.
 ///
-/// Beyond the reference, `--output` and `--cache-to` are refused too. The
+/// `--output` and `--cache-to` are refused here only under `--strict` (#916). The
 /// reference appends both only on its `buildx build` branch and drops them
-/// silently otherwise, exiting 0 with no export and no cache written. That is
-/// the silent fallback constitution IV rules out, and deacon already refused
-/// them under `--buildkit never` (#592, #595).
+/// otherwise, exiting 0 with no export and no cache written; by default deacon
+/// does the same, with a warning, in [`drop_classic_builder_export_flags`].
 ///
 /// `--push` is NOT refused when BuildKit is merely switched off: a
 /// single-platform build defers it ([`defers_publish`]) to a `docker push` over
@@ -665,16 +669,79 @@ fn validate_buildkit_flags(args: &BuildArgs, builder: &PrimaryBuilder) -> Result
     if args.push && matches!(cause, ClassicCause::NoBuildx { .. }) {
         return Err(refuse_without_buildkit(fmt, "push", "--push", cause));
     }
+    let strict = args.strictness.is_strict();
     for (present, feature, flag) in [
-        (args.output.is_some(), "output", "--output"),
+        (args.output.is_some() && strict, "output", "--output"),
         (args.platform.is_some(), "platform", "--platform"),
-        (!args.cache_to.is_empty(), "cache-to", "--cache-to"),
+        (
+            !args.cache_to.is_empty() && strict,
+            "cache-to",
+            "--cache-to",
+        ),
     ] {
         if present {
             return Err(refuse_without_buildkit(fmt, feature, flag, cause));
         }
     }
     Ok(())
+}
+
+/// Drop `--output` and `--cache-to` from a build that runs on the classic
+/// builder, as the reference does, and say so (#916).
+///
+/// MEASURED at oracle 0.93.0 on a Dockerfile configuration with one Feature,
+/// both on a docker whose `buildx version` fails and under `--buildkit never`:
+/// the reference exits 0, builds the image, and neither flag reaches any
+/// recorded argv, so nothing is exported and no cache is written. Its dist
+/// appends both only on the `buildx build` branch. deacon matches that, with ONE
+/// warning per dropped flag through [`Strictness::tolerate`]; under `--strict`
+/// [`validate_buildkit_flags`] has already refused them, before the
+/// configuration was read.
+///
+/// Called after the Compose checks on purpose: a Compose configuration refuses
+/// `--output` and `--cache-to` whatever the builder, as the reference refuses
+/// them, and dropping them first would turn that refusal into a silent success.
+///
+/// Returns whether the caller must drop them.
+///
+/// [`Strictness::tolerate`]: deacon_core::strict::Strictness::tolerate
+fn drop_classic_builder_export_flags(args: &BuildArgs, builder: &PrimaryBuilder) -> Result<bool> {
+    let PrimaryBuilder::Classic(cause) = builder else {
+        return Ok(false);
+    };
+    let why = match cause {
+        ClassicCause::Disabled(switch) => format!("{switch} selected the classic builder"),
+        ClassicCause::NoBuildx { runtime } => {
+            format!("`{runtime} buildx version` failed, so this build runs on the classic builder")
+        }
+    };
+    for (present, feature, flag) in [
+        (args.output.is_some(), "output", "--output"),
+        (!args.cache_to.is_empty(), "cache-to", "--cache-to"),
+    ] {
+        if !present {
+            continue;
+        }
+        let tolerated = args.strictness.tolerate(format!(
+            "dropping {flag}: {why}, which cannot honour it; nothing will be {done}, \
+             and the reference drops it the same way. Build with BuildKit to use {flag}, \
+             or pass --strict to refuse it",
+            done = if flag == "--output" {
+                "exported"
+            } else {
+                "cached"
+            },
+        ));
+        if tolerated.is_err() {
+            return Err(refuse_without_buildkit(
+                &args.output_format,
+                feature,
+                flag,
+                cause,
+            ));
+        }
+    }
+    Ok(true)
 }
 
 /// The value of the `type=` field in a BuildKit `key=value[,key=value…]` spec
@@ -988,6 +1055,14 @@ async fn execute_build_inner(
                 ));
             }
         }
+    }
+
+    // What the classic builder cannot honour and the reference drops, dropped
+    // here with a warning (#916). After the Compose checks, which refuse these
+    // flags whatever the builder.
+    if drop_classic_builder_export_flags(&args, &primary_builder)? {
+        args.output = None;
+        args.cache_to.clear();
     }
 
     // Validate host requirements if specified in configuration

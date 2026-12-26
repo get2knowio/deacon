@@ -7,6 +7,7 @@ use deacon_core::config::{ConfigLoader, DiscoveryResult};
 use deacon_core::errors::{ConfigError, DeaconError};
 use deacon_core::lockfile as core_lockfile;
 use deacon_core::outdated as core_outdated;
+use deacon_core::strict::Strictness;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,6 +41,9 @@ pub struct OutdatedArgs {
     /// If true, the command will exit with code 2 when outdated features are detected.
     /// This is useful for CI/CD pipelines to gate on outdated dependencies.
     pub fail_on_outdated: bool,
+    /// Whether a lockfile that parses but fails validation is tolerated with a
+    /// warning, as the reference tolerates it, or fails the run (`--strict`).
+    pub strictness: Strictness,
 }
 
 /// Error type used to signal an intended exit code for outdated CI gating
@@ -79,6 +83,7 @@ impl std::error::Error for OutdatedExitCode {}
 /// ```no_run
 /// use deacon::commands::outdated::{run, OutdatedArgs};
 /// use deacon::cli::OutputFormat;
+/// use deacon_core::strict::Strictness;
 ///
 /// # async fn example() -> anyhow::Result<()> {
 /// let args = OutdatedArgs {
@@ -89,6 +94,7 @@ impl std::error::Error for OutdatedExitCode {}
 ///     cli_merge_paths: Vec::new(),
 ///     output: OutputFormat::Text,
 ///     fail_on_outdated: false,
+///     strictness: Strictness::default(),
 /// };
 ///
 /// run(args).await?;
@@ -160,29 +166,51 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
     let features_map = features_map_opt.unwrap();
 
-    // Read the lockfile if present. `read_lockfile` already distinguishes the two
-    // states that matter: an ABSENT lockfile is `Ok(None)` and stays silent, because
-    // most workspaces have none. A PRESENT but unreadable or invalid one is an error
-    // and must stay one (#406).
+    // Read the lockfile the way the reference reads it for `outdated` (#916): for
+    // the `version` of each entry, nothing else. Absent or empty is no lockfile.
+    // Unreadable, not JSON, or JSON with no `features` fails the run in either mode,
+    // as it does in the reference (measured at 0.93.0: exit 1, nothing on stdout).
     //
-    // This used to swallow the error at `debug!` and continue as though no lockfile
-    // existed. That is not equivalent: the lockfile supplies `current` (see
-    // `derive_current_version`), so a typo in it silently changed the reported answer —
-    // a configuration declaring `git:1` reported `current: 1` instead of the locked
-    // `1.3.0`, exit 0, indistinguishable from having no lockfile at all. The validator's
-    // message is precise and was being discarded.
+    // A document that parses but fails deacon's schema check — a `resolved` that is
+    // not a digest reference, a missing `integrity` — is where the two modes part.
+    // The reference never makes that check and reports from the file's versions with
+    // exit 0, so the default does too, saying once on stderr what it ignored. Under
+    // `--strict` it fails the run, as it did unconditionally before (#406): the
+    // lockfile supplies `current`, and the validator's message is precise.
     let lockfile_path = core_lockfile::get_lockfile_path(&base_config_path);
-    let lockfile_opt = core_lockfile::read_lockfile(&lockfile_path)
+    let read_failure = || {
+        format!(
+            "Failed to read lockfile at '{}'. \
+             The file may be corrupted or contain invalid JSON. \
+             Remove it to report versions from the configuration alone, \
+             or run `deacon upgrade` to regenerate it.",
+            lockfile_path.display()
+        )
+    };
+    let lenient = core_lockfile::read_lockfile_versions(&lockfile_path)
         .await
-        .with_context(|| {
-            format!(
-                "Failed to read lockfile at '{}'. \
-                 The file may be corrupted or contain invalid JSON. \
-                 Remove it to report versions from the configuration alone, \
-                 or run `deacon upgrade` to regenerate it.",
+        .with_context(read_failure)?;
+    let locked_versions = match lenient {
+        None => None,
+        Some(core_lockfile::LenientLockfile {
+            versions,
+            invalid: None,
+        }) => Some(versions),
+        Some(core_lockfile::LenientLockfile {
+            versions,
+            invalid: Some(problem),
+        }) => {
+            let tolerated = args.strictness.tolerate(format!(
+                "ignoring what is invalid in '{}' and reporting `current` from its `version` \
+                 fields, as the reference does: {problem}",
                 lockfile_path.display()
-            )
-        })?;
+            ));
+            if tolerated.is_err() {
+                return Err(anyhow::Error::new(problem).context(read_failure()));
+            }
+            Some(versions)
+        }
+    };
 
     // Prepare results vector
     let mut results: Vec<core_outdated::FeatureVersionInfo> = Vec::new();
@@ -293,7 +321,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         let tags: &[String] = tag_lists.get(i).and_then(|o| o.as_deref()).unwrap_or(&[]);
         let wanted = core_outdated::resolve_wanted_version(declared_ref, tags);
         let current =
-            core_outdated::derive_current_version(declared_ref, lockfile_opt.as_ref(), tags);
+            core_outdated::derive_current_version(declared_ref, locked_versions.as_ref(), tags);
         let latest = tags.first().cloned();
 
         let wanted_major = core_outdated::wanted_major(&wanted);

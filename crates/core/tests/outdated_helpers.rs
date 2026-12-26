@@ -1,4 +1,4 @@
-use deacon_core::lockfile::{Lockfile, LockfileFeature};
+use deacon_core::lockfile::{LockedVersions, Lockfile, LockfileFeature};
 use deacon_core::outdated::{
     canonical_feature_id, compute_wanted_version, derive_current_version, latest_major,
     wanted_major,
@@ -40,8 +40,12 @@ fn test_derive_current_version_from_lockfile() {
     );
 
     // When lockfile has entry, derive_current_version should return the locked version
-    let current =
-        derive_current_version("ghcr.io/devcontainers/features/node:10.0.0", Some(&lf), &[]);
+    let locked = LockedVersions::from(&lf);
+    let current = derive_current_version(
+        "ghcr.io/devcontainers/features/node:10.0.0",
+        Some(&locked),
+        &[],
+    );
     assert_eq!(current.as_deref(), Some("7.8.9"));
 
     // When lockfile is absent, it should fall back to the wanted tag

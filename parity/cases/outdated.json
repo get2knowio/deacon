@@ -648,9 +648,53 @@
       "notes": "FR-040 malformed class: the Feature set to report on comes from the configuration, so an unparseable document leaves nothing to resolve versions for."
     },
     {
-      "id": "case-outdated-malformed-lockfile-rejected",
+      "id": "case-outdated-invalid-lockfile-strict-rejected",
       "behaviors": [
-        "bhv-outdated-malformed-lockfile-rejected"
+        "bhv-outdated-invalid-lockfile-tolerated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-outdated-malformed-lockfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-outdated",
+          "assertion": {
+            "contains": "Failed to read lockfile at"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "The strict half of `bhv-outdated-invalid-lockfile-tolerated` (#916). The lockfile parses but fails validation (`resolved` is `\"x\"`, not an OCI digest reference). Under `DEACON_STRICT=1` deacon fails the run naming the file, which is what it did unconditionally from #406 until #916 made the reference's tolerance the default. Exit code and a stderr diagnostic naming the file are both asserted: exiting non-zero without saying which file is wrong leaves the user no better off than the silent version. `spec-expectation` necessarily: a `DEACON_`-prefixed variable is refused on a live differential, because the reference cannot honour one. PERTURBED at the input: with `DEACON_STRICT` removed, deacon exits 0 and both assertions fail."
+    },
+    {
+      "id": "case-outdated-invalid-lockfile-tolerated-warns",
+      "behaviors": [
+        "bhv-outdated-invalid-lockfile-tolerated"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -672,26 +716,76 @@
           "channel": "chan-exit-code",
           "operation": "op-outdated",
           "assertion": {
-            "equals": 1
+            "equals": 0
           }
         },
         {
           "channel": "chan-stderr",
           "operation": "op-outdated",
           "assertion": {
-            "contains": "devcontainer-lock.json"
+            "contains": "ignoring what is invalid in"
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "Regression evidence for #406. The lockfile is present and fails validation (`resolved` is not an OCI digest reference). Before the fix the error was swallowed at `debug!` and the command reported `current` from the configuration instead of the lockfile, exit 0 — indistinguishable from having no lockfile at all, which is precisely the state it must NOT be confused with. Exit code and a stderr diagnostic naming the file are both asserted: exiting non-zero without saying which file is wrong leaves the user no better off than the silent version. Deliberately spec-expectation and waiver-backed rather than a live differential: the reference exits 0 on this same input because it never reads the lockfile for `outdated` at all (#407 divergence 3), so the difference is deacon consuming an input the reference does not, characterized by wvr-outdated-malformed-lockfile-rejected."
+      "notes": "Default mode, gating every pull request from the hermetic lane (#916). The lockfile parses but fails validation; deacon reports as the reference does and says so ONCE on stderr, naming the file. The exit is 0 with no registry reachable as well: `latest` is then unknown, which is not an error. The stderr sentence is asserted because only the tolerance produces it. PERTURBED: with the tolerance removed, deacon exits 1 and both assertions fail."
     },
     {
-      "id": "case-outdated-malformed-lockfile-rejected-differential",
+      "id": "case-outdated-invalid-lockfile-tolerated-differential",
       "behaviors": [
-        "bhv-outdated-malformed-lockfile-rejected"
+        "bhv-outdated-invalid-lockfile-tolerated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-malformed-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git:1.3.0": {
+                  "current": "1.3.0",
+                  "wanted": "1.3.0"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode, no tolerance (#916). The lockfile parses but fails deacon's schema check (`resolved` is `\"x\"`). The reference never makes that check: it reads `features[id].version` and reports with exit 0. MEASURED at oracle 0.93.0 on this fixture: the reference exits 0 with `current 1.3.0, wanted 1.3.0`; deacon now does the same and warns once on stderr. The configuration pins `git:1.3.0` exactly so the report does not depend on how a lockfile entry is keyed: the reference looks an entry up by the reference the configuration wrote, deacon by its untagged id, and with an exact pin both answers are `1.3.0` (that keying difference is tracked separately). `chan-structured-output` is compared whole, so a difference in any reported field fails here. The assertion pins deacon's side at exit 0, so a regression to the #406 refusal fails rather than being absorbed. PERTURBED: with the default refusing again, deacon exits 1 and both channels diverge."
+    },
+    {
+      "id": "case-outdated-unparseable-lockfile-differential",
+      "behaviors": [
+        "bhv-outdated-invalid-lockfile-tolerated"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -704,7 +798,7 @@
             "${WORKSPACE}"
           ],
           "fixtures": [
-            "fx-outdated-malformed-lockfile"
+            "fx-outdated-unparseable-lockfile"
           ]
         }
       ],
@@ -717,19 +811,10 @@
           }
         }
       ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-outdated-malformed-lockfile-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "The lockfile is present and fails validation (`resolved` is `\"x\"`, not an OCI digest reference). deacon reads `devcontainer-lock.json` for `outdated` — it is where the reported `current` comes from — so an invalid one fails the run rather than silently changing the answer (#406). The reference never reads a lockfile for this subcommand, so it has nothing to reject and reports from the configuration alone. Measured at oracle 0.87.0 on this fixture: deacon 1, reference 0.",
-          "waiverId": "wvr-outdated-malformed-lockfile-rejected"
-        }
-      ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The differential half of `case-outdated-malformed-lockfile-rejected`, which pins deacon's exit 1 and never runs the reference. Restores the self-invalidating enforcement `wvr-outdated-malformed-lockfile-rejected` lost when #435 dropped it as an unreferenced record (#423 named the class): a tolerance that is never computed can never report stale, so the record's claim went unchecked for as long as it stood.\n\nObserved on `chan-exit-code` and nothing else, deliberately. `chan-structured-output` would diverge too, but for a reason that says nothing: deacon's failed run writes no parseable document, so its evidence is `present:false` against the reference's report, and the diverging path is the bare channel id no tolerance may name (FR-032). The exit code is where the difference is both real and addressable.\n\nThe assertion pins deacon's side at 1, so a run in which deacon silently succeeded — the #406 regression exactly — fails here rather than being absorbed as 'the two agree'."
+      "notes": "The other half of the line #916 draws: a lockfile that is not JSON fails `outdated` in BOTH CLIs, in both of deacon's modes. MEASURED at oracle 0.93.0: the reference's `JSON.parse` throws and it exits 1, printing nothing on stdout. Only the exit code is compared: deacon writes its error to stderr and the reference writes its stack only at `--log-level trace`, so the two stderr texts say nothing comparable."
     },
     {
       "id": "case-outdated-no-features-empty-report",
