@@ -25,7 +25,7 @@ fn test_outdated_fail_flag_with_outdated_features() -> Result<(), Box<dyn Error>
     // Lockfile shows we have node:18 installed (outdated: current < wanted)
     let lockfile = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/node": {
+    "ghcr.io/devcontainers/features/node:20": {
       "version": "18.0.0",
       "resolved": "ghcr.io/devcontainers/features/node@sha256:abc1234567890abcdef1234567890abcdef1234567890abcdef1234567890abc",
       "integrity": "sha256:abc1234567890abcdef1234567890abcdef1234567890abcdef1234567890abc"
@@ -70,7 +70,7 @@ fn test_outdated_fail_flag_with_up_to_date_features() -> Result<(), Box<dyn Erro
     // Lockfile matches wanted version
     let lockfile = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/node": {
+    "ghcr.io/devcontainers/features/node:18": {
       "version": "18.0.0",
       "resolved": "ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "integrity": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -114,7 +114,7 @@ fn test_outdated_fail_flag_with_json_output() -> Result<(), Box<dyn Error>> {
     // Lockfile shows older version
     let lockfile = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/python": {
+    "ghcr.io/devcontainers/features/python:3.11": {
       "version": "3.10.0",
       "resolved": "ghcr.io/devcontainers/features/python@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "integrity": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -165,7 +165,7 @@ fn test_outdated_fail_flag_without_flag_still_succeeds() -> Result<(), Box<dyn E
 
     let lockfile = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/node": {
+    "ghcr.io/devcontainers/features/node:20": {
       "version": "18.0.0",
       "resolved": "ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "integrity": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

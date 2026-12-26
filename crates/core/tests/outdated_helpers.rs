@@ -30,7 +30,7 @@ fn test_derive_current_version_from_lockfile() {
         features: HashMap::new(),
     };
     lf.features.insert(
-        "ghcr.io/devcontainers/features/node".to_string(),
+        "ghcr.io/devcontainers/features/node:10.0.0".to_string(),
         LockfileFeature {
             version: "7.8.9".to_string(),
             resolved: "ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),

@@ -172,7 +172,7 @@ fn test_outdated_performance_with_lockfile() -> Result<(), Box<dyn Error>> {
         // Deterministic, well-formed 64-hex digest, distinct per feature.
         let digest = format!("{i:02}").repeat(32);
         lockfile_features.push(format!(
-            r#"    "ghcr.io/devcontainers/features/feature{i}": {{
+            r#"    "ghcr.io/devcontainers/features/feature{i}:1.0": {{
       "version": "1.0.0",
       "resolved": "ghcr.io/devcontainers/features/feature{i}@sha256:{digest}",
       "integrity": "sha256:{digest}"

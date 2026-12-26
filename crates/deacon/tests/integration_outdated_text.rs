@@ -66,7 +66,7 @@ fn test_outdated_text_with_lockfile() -> Result<(), Box<dyn Error>> {
     // Lockfile shows older version installed
     let lockfile = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/node": {
+    "ghcr.io/devcontainers/features/node:20": {
       "version": "18.5.0",
       "resolved": "ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "integrity": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

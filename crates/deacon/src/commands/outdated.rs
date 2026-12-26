@@ -330,9 +330,9 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
             // The DECLARED reference, tag and all (#407). Reporting the
             // CANONICAL untagged id collapsed two Features declared at
             // different tags into one row and silently dropped the other.
-            // `canonical_feature_id` is still applied where it belongs —
-            // inside `derive_current_version`, to look the entry up in the
-            // lockfile, which IS keyed canonically.
+            // The lockfile is keyed the same way, by the declared reference
+            // `upgrade` wrote the entry under (#922), so `current` above is
+            // looked up by it too.
             id: declared_ref.to_string(),
             current: current.clone(),
             wanted: wanted.clone(),
