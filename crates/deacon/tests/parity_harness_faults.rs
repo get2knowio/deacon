@@ -492,8 +492,9 @@ fn k_reference_only_difference_is_detected_and_named() {
 /// less interesting than the others.
 #[test]
 fn l_deacon_only_difference_is_detected_and_not_deprioritized() {
-    // `someNewProperty` is deliberately NOT on the enumerated `ABSENT_OPTIONAL_KEYS`
-    // list, so it is compared — the property retiring `prune` restored (023 T062).
+    // `someNewProperty` is compared even though it is empty — the property retiring
+    // `prune` restored (023 T062), and which deleting `drop_absent_optional` (#916)
+    // extended to every key.
     let deacon = normalize::config(
         "l",
         r#"{ "name": "demo", "someNewProperty": {} }"#,

@@ -1030,16 +1030,225 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
         }
     }
 
-    // hostRequirements memory / storage -> byte-count string.
+    // containerEnv / remoteEnv / portsAttributes: always objects in the merged shape.
+    // Upstream builds each as `Object.assign({}, ...entries.map(e => e.X))`, so a merge
+    // no entry contributed to still reports `{}` (#916).
+    for key in ["containerEnv", "remoteEnv", "portsAttributes"] {
+        let needs_default = obj.get(key).map(|v| v.is_null()).unwrap_or(true);
+        if needs_default {
+            obj.insert(
+                key.to_string(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+        }
+    }
+
+    // hostRequirements: upstream's `mergeConfiguration` RECOMPUTES the property from
+    // the entries rather than echoing one (#916, each rule measured against the pinned
+    // oracle): `cpus` is `max(cpus || 0)`, so it is always a number once the property
+    // is emitted (`{"memory": "4gb"}` reports `cpus: 0`); `memory` / `storage` are the
+    // byte count as a STRING when non-zero and absent otherwise (an unparseable value
+    // counts as zero); `gpu` survives only when truthy; and when all four come out
+    // falsy the property is omitted entirely (`{}`, `{"cpus": 0}`, `{"gpu": false}`).
+    // So `"8gb"` becomes `"8589934592"`, matching upstream's binary units.
+    let mut drop_host_requirements = false;
     if let Some(serde_json::Value::Object(hr)) = obj.get_mut("hostRequirements") {
+        let cpus = hr
+            .get("cpus")
+            .filter(|v| v.as_f64().is_some_and(|n| n != 0.0))
+            .cloned()
+            .unwrap_or_else(|| serde_json::Value::from(0));
+        let cpus_truthy = cpus.as_f64().is_some_and(|n| n != 0.0);
+        hr.insert("cpus".to_string(), cpus);
+        let mut any_resource = false;
         for key in ["memory", "storage"] {
-            if let Some(bytes) = hr.get(key).and_then(resource_value_to_bytes) {
-                hr.insert(
-                    key.to_string(),
-                    serde_json::Value::String(bytes.to_string()),
-                );
+            match hr.get(key).and_then(resource_value_to_bytes) {
+                Some(bytes) if bytes > 0 => {
+                    hr.insert(
+                        key.to_string(),
+                        serde_json::Value::String(bytes.to_string()),
+                    );
+                    any_resource = true;
+                }
+                _ => {
+                    hr.remove(key);
+                }
             }
         }
+        let gpu_truthy = match hr.get("gpu") {
+            None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {
+                hr.remove("gpu");
+                false
+            }
+            Some(_) => true,
+        };
+        drop_host_requirements = !cpus_truthy && !any_resource && !gpu_truthy;
+    }
+    if drop_host_requirements {
+        obj.remove("hostRequirements");
+    }
+}
+
+/// Properties upstream's `mergeConfiguration` recomputes from the metadata entries, or
+/// deletes from the `{...config}` spread it starts from (`replaceProperties` plus the
+/// collected singulars). An authored `null` on any OTHER property survives that spread
+/// into `mergedConfiguration`; on these the computed value is what is reported (#916).
+const MERGE_COMPUTED_OR_REMOVED_PROPERTIES: &[&str] = &[
+    "customizations",
+    "entrypoint",
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+    "shutdownAction",
+    "init",
+    "privileged",
+    "capAdd",
+    "securityOpt",
+    "entrypoints",
+    "mounts",
+    "onCreateCommands",
+    "updateContentCommands",
+    "postCreateCommands",
+    "postStartCommands",
+    "postAttachCommands",
+    "waitFor",
+    "remoteUser",
+    "containerUser",
+    "userEnvProbe",
+    "remoteEnv",
+    "containerEnv",
+    "overrideCommand",
+    "portsAttributes",
+    "otherPortsAttributes",
+    "forwardPorts",
+    "updateRemoteUserUID",
+    "hostRequirements",
+];
+
+/// Which authored-`null` paths do NOT reach `mergedConfiguration` (#916).
+///
+/// A top-level property survives upstream's `{...config}` spread unless the merge
+/// recomputes or removes it ([`MERGE_COMPUTED_OR_REMOVED_PROPERTIES`]). Below the top
+/// level, only `portsAttributes` / `otherPortsAttributes` carry the config's own
+/// objects through (`Object.assign` and a `find`, respectively); every other
+/// recomputed property is rebuilt from scratch, so a nested `null` there is gone.
+pub(crate) fn skip_in_merged_configuration(path: &[String]) -> bool {
+    match path {
+        [key] => MERGE_COMPUTED_OR_REMOVED_PROPERTIES.contains(&key.as_str()),
+        [root, ..] => {
+            MERGE_COMPUTED_OR_REMOVED_PROPERTIES.contains(&root.as_str())
+                && !matches!(root.as_str(), "portsAttributes" | "otherPortsAttributes")
+        }
+        [] => true,
+    }
+}
+
+/// The properties upstream's `getDevcontainerMetadata` picks off the configuration to
+/// form its own metadata entry (`pickConfigProperties`). The entry exists when the
+/// configuration has ANY of these keys — upstream tests `key in config`, so a key
+/// authored as `null` counts.
+const PICK_CONFIG_PROPERTIES: &[&str] = &[
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+    "waitFor",
+    "customizations",
+    "mounts",
+    "containerEnv",
+    "containerUser",
+    "init",
+    "privileged",
+    "capAdd",
+    "securityOpt",
+    "remoteUser",
+    "userEnvProbe",
+    "remoteEnv",
+    "overrideCommand",
+    "portsAttributes",
+    "otherPortsAttributes",
+    "forwardPorts",
+    "shutdownAction",
+    "updateRemoteUserUID",
+    "hostRequirements",
+];
+
+/// Whether the configuration contributes a metadata entry of its own: upstream's
+/// `pick(config, pickConfigProperties)`, kept only when non-empty.
+pub(crate) fn config_contributes_metadata_entry(
+    config: &deacon_core::config::DevContainerConfig,
+) -> Result<bool> {
+    let json = serde_json::to_value(config)?;
+    let authored = |key: &str| json.get(key).is_some() || config.authored_null_at_top_level(key);
+    Ok(PICK_CONFIG_PROPERTIES.iter().any(|key| authored(key)))
+}
+
+/// Whether upstream's `mergeConfiguration` would see at least one metadata entry:
+/// a non-empty `devcontainer.metadata` entry on the container or the image, any
+/// Feature (each carries its `id`), or the configuration's own pick.
+fn metadata_entries_exist(
+    config: &deacon_core::config::DevContainerConfig,
+    container_info: Option<&deacon_core::docker::ContainerInfo>,
+    features: Option<&FeaturesConfiguration>,
+    image_metadata_entries: &[deacon_core::config::DevContainerConfig],
+) -> Result<bool> {
+    if features.is_some_and(|fc| fc.feature_sets.iter().any(|set| !set.features.is_empty())) {
+        return Ok(true);
+    }
+    if let Some(label) = container_info.and_then(|c| c.labels.get("devcontainer.metadata")) {
+        let entries = match serde_json::from_str::<serde_json::Value>(label) {
+            Ok(serde_json::Value::Array(entries)) => entries,
+            Ok(other) => vec![other],
+            Err(_) => Vec::new(),
+        };
+        if entries
+            .iter()
+            .any(|e| e.as_object().is_some_and(|o| !o.is_empty()))
+        {
+            return Ok(true);
+        }
+    }
+    for entry in image_metadata_entries {
+        if serde_json::to_value(entry)?
+            .as_object()
+            .is_some_and(|o| !o.is_empty())
+        {
+            return Ok(true);
+        }
+    }
+    config_contributes_metadata_entry(config)
+}
+
+/// Emit the `hostRequirements` upstream's `mergeConfiguration` computes over ZERO
+/// metadata entries (#916).
+///
+/// Upstream takes `Math.max(...)` of each resource across the entries. Over an empty
+/// list that is `-Infinity`, which is truthy, so the property is emitted:
+/// `cpus` serializes as `null` (`JSON.stringify(-Infinity)`), and `memory` / `storage`
+/// are template strings, `"-Infinity"`. With at least one entry, an all-zero result is
+/// falsy and the property is omitted, which deacon already does. Measured against
+/// the pinned oracle on `{"image": "alpine:3.19"}`. The values are not valid by the
+/// spec's own `hostRequirements` format, and they are reproduced anyway because
+/// `read-configuration` output is a surface consumers parse: deacon matches the
+/// reference by default (#916).
+pub(crate) fn insert_host_requirements_of_no_entries(
+    value: &mut serde_json::Value,
+    any_entry: bool,
+) {
+    if any_entry {
+        return;
+    }
+    if let Some(obj) = value.as_object_mut() {
+        obj.entry("hostRequirements").or_insert_with(|| {
+            serde_json::json!({
+                "cpus": null,
+                "memory": "-Infinity",
+                "storage": "-Infinity",
+            })
+        });
     }
 }
 
@@ -2318,6 +2527,16 @@ pub async fn execute_read_configuration(
         )
         .await?;
         normalize_merged_configuration_shape(&mut merged);
+        // An authored `null` on a property the merge does not recompute rides through
+        // the reference's `{...config}` spread into this block too (#916).
+        config.insert_authored_nulls(&mut merged, skip_in_merged_configuration);
+        let any_entry = metadata_entries_exist(
+            &config,
+            container_info.as_ref(),
+            features_for_merge,
+            &image_metadata_entries,
+        )?;
+        insert_host_requirements_of_no_entries(&mut merged, any_entry);
         Some(merged)
     } else {
         None
@@ -2330,9 +2549,14 @@ pub async fn execute_read_configuration(
     } else if let Some(raw) = &raw_config_for_output {
         // Divergence B: emit the raw (un-merged) entry config with `extends`
         // preserved, matching the reference CLI.
-        serde_json::to_value(raw)?
+        let mut document = serde_json::to_value(raw)?;
+        raw.insert_authored_nulls(&mut document, |_| false);
+        document
     } else {
-        serde_json::to_value(&config)?
+        let mut document = serde_json::to_value(&config)?;
+        // The reference echoes an authored `null` on every property (#916).
+        config.insert_authored_nulls(&mut document, |_| false);
+        document
     };
 
     // `configFilePath` rides on both documents, exactly where the reference puts it. It is
@@ -2595,6 +2819,117 @@ mod tests {
         let mut v = json!({ "image": "x" });
         normalize_merged_configuration_shape(&mut v);
         assert!(v.get("hostRequirements").is_none());
+    }
+
+    #[test]
+    fn test_normalize_merged_shape_materializes_computed_empty_objects() {
+        // #916: upstream builds containerEnv / remoteEnv / portsAttributes with
+        // `Object.assign({}, ...)`, so they are always objects in the merged shape.
+        let mut v = json!({ "image": "x", "remoteEnv": null });
+        normalize_merged_configuration_shape(&mut v);
+        assert_eq!(v["containerEnv"], json!({}));
+        assert_eq!(v["remoteEnv"], json!({}));
+        assert_eq!(v["portsAttributes"], json!({}));
+
+        let mut populated = json!({ "containerEnv": { "A": "a" } });
+        normalize_merged_configuration_shape(&mut populated);
+        assert_eq!(populated["containerEnv"], json!({ "A": "a" }));
+    }
+
+    #[test]
+    fn test_normalize_merged_shape_recomputes_host_requirements_like_upstream() {
+        // #916: each row measured against the pinned oracle.
+        let cases = [
+            (json!({}), None),
+            (json!({ "cpus": 0 }), None),
+            (json!({ "cpus": null }), None),
+            (json!({ "gpu": false }), None),
+            (json!({ "memory": "bogus" }), None),
+            (
+                json!({ "memory": "4gb" }),
+                Some(json!({ "cpus": 0, "memory": "4294967296" })),
+            ),
+            (
+                json!({ "gpu": "optional" }),
+                Some(json!({ "cpus": 0, "gpu": "optional" })),
+            ),
+            (
+                json!({ "cpus": 2, "storage": "10gb" }),
+                Some(json!({ "cpus": 2, "storage": "10737418240" })),
+            ),
+        ];
+        for (authored, expected) in cases {
+            let mut v = json!({ "hostRequirements": authored.clone() });
+            normalize_merged_configuration_shape(&mut v);
+            assert_eq!(
+                v.get("hostRequirements").cloned(),
+                expected,
+                "authored hostRequirements {authored}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_host_requirements_of_zero_entries_is_upstreams_max_over_nothing() {
+        // #916: `Math.max()` over no entries is -Infinity — truthy, so emitted.
+        let mut none = json!({ "image": "x" });
+        insert_host_requirements_of_no_entries(&mut none, false);
+        assert_eq!(
+            none["hostRequirements"],
+            json!({ "cpus": null, "memory": "-Infinity", "storage": "-Infinity" })
+        );
+
+        let mut some = json!({ "image": "x" });
+        insert_host_requirements_of_no_entries(&mut some, true);
+        assert!(some.get("hostRequirements").is_none());
+    }
+
+    #[test]
+    fn test_config_pick_counts_a_key_authored_as_null() {
+        // Upstream tests `key in config`, so `remoteUser: null` makes an entry.
+        let image_only = deacon_core::config::DevContainerConfig {
+            image: Some("x".into()),
+            ..Default::default()
+        };
+        assert!(!config_contributes_metadata_entry(&image_only).unwrap());
+
+        let nulled = deacon_core::config::DevContainerConfig {
+            authored_nulls: vec![vec!["remoteUser".to_string()]],
+            ..image_only.clone()
+        };
+        assert!(config_contributes_metadata_entry(&nulled).unwrap());
+
+        let named = deacon_core::config::DevContainerConfig {
+            authored_nulls: vec![vec!["name".to_string()]],
+            ..image_only.clone()
+        };
+        assert!(!config_contributes_metadata_entry(&named).unwrap());
+    }
+
+    #[test]
+    fn test_authored_nulls_reaching_merged_configuration() {
+        let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Spread through: not recomputed by the merge.
+        assert!(!skip_in_merged_configuration(&path(&["name"])));
+        assert!(!skip_in_merged_configuration(&path(&["features"])));
+        // Recomputed or removed.
+        assert!(skip_in_merged_configuration(&path(&["remoteUser"])));
+        assert!(skip_in_merged_configuration(&path(&["postCreateCommand"])));
+        assert!(skip_in_merged_configuration(&path(&[
+            "hostRequirements",
+            "cpus"
+        ])));
+        // The config's own objects ride through these two.
+        assert!(!skip_in_merged_configuration(&path(&[
+            "portsAttributes",
+            "3000",
+            "label"
+        ])));
+        assert!(!skip_in_merged_configuration(&path(&[
+            "otherPortsAttributes",
+            "label"
+        ])));
+        assert!(skip_in_merged_configuration(&path(&["portsAttributes"])));
     }
 
     #[test]

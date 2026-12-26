@@ -588,6 +588,7 @@ mod tests {
             secrets: None,
             metadata_lifecycle_layers: Vec::new(),
             metadata_customizations_layers: Vec::new(),
+            authored_nulls: Vec::new(),
             extra: Default::default(),
         };
 
@@ -669,6 +670,7 @@ mod tests {
             secrets: None,
             metadata_lifecycle_layers: Vec::new(),
             metadata_customizations_layers: Vec::new(),
+            authored_nulls: Vec::new(),
             extra: Default::default(),
         };
 

@@ -689,18 +689,9 @@ pub struct DevContainerConfig {
     /// Reference: [Container Configuration - name](https://containers.dev/implementors/json_reference/#name)
     ///
     /// An authored `"name": null` — schema-invalid, since the schema types this as a
-    /// string — collapses into the same `None` as an omission, so `read-configuration`
-    /// cannot tell them apart where the reference can (#398 residual). That is real, but
-    /// it is **not** a `name`-shaped problem and a double-`Option` here would not close
-    /// it: measured against the pinned oracle, the reference preserves an authored `null`
-    /// on *every* property, because its `read-configuration` echoes the parsed document.
-    /// deacon drops it on every `Option<T>` field (`remoteUser`, `forwardPorts`, `capAdd`,
-    /// `postCreateCommand`, `workspaceFolder`, `shutdownAction`, `init`, … all verified),
-    /// flattens it inside nested structs (`hostRequirements: {cpus: null}` → `{}`), and
-    /// **rejects** it outright on the strict object fields (`features`/`customizations`
-    /// via `deserialize_object_value`). Reaching parity is therefore a whole-struct
-    /// three-state change plus a reversal of that strictness for a schema-invalid value,
-    /// not a one-field patch. Left as measured pending adjudication.
+    /// string — loads as `None`, exactly like an omission; the `null` itself is kept
+    /// on [`Self::authored_nulls`] and echoed by `read-configuration`, as the reference
+    /// does for every property (#916).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
@@ -1062,6 +1053,34 @@ pub struct DevContainerConfig {
     #[serde(skip)]
     pub metadata_customizations_layers: Vec<serde_json::Value>,
 
+    /// Every property the author wrote as `null`, as a key path from the document
+    /// root through objects, in document order (#916).
+    ///
+    /// An authored `null` is schema-invalid for every modeled property, but the
+    /// reference CLI accepts it and `read-configuration` echoes the parsed document,
+    /// so `{"name": null}` is reported as `"name": null` and
+    /// `{"hostRequirements": {"cpus": null}}` keeps its `cpus: null` — not as a
+    /// property that was never written. deacon's typed fields cannot hold that third
+    /// state (`None` means "not authored"), so the loader records each path here
+    /// ([`ConfigLoader::load_from_path`]) and `read-configuration` re-inserts the
+    /// `null` wherever the serialized document has no value for it
+    /// ([`Self::insert_authored_nulls`]). The typed configuration is exactly as if
+    /// the key were omitted, so an authored `null` changes no behavior.
+    ///
+    /// TOP-LEVEL `null`s are also stripped from the document before typing. That is
+    /// what lets `"features": null` and `"customizations": null` load: the reference
+    /// accepts both, and their object-only deserializers would otherwise reject them.
+    /// A nested `null` is left for its field's own deserializer (arrays are not
+    /// walked: a `null` inside one is a type question, not an authored-null one).
+    ///
+    /// Across an `extends` chain the paths are UNIONED (see `merge_two_configs`), and
+    /// the `null` is re-inserted only where no layer supplies a value — a `null`
+    /// contributes nothing, it never clears a lower layer's value.
+    ///
+    /// Not serialized: [`Self::insert_authored_nulls`] is the one writer.
+    #[serde(skip)]
+    pub authored_nulls: Vec<Vec<String>>,
+
     /// Unknown / unmodeled fields, preserved verbatim for forward-compatibility.
     ///
     /// The spec's extensibility model assumes tools tolerate fields they don't
@@ -1108,6 +1127,45 @@ pub struct SecretMetadata {
 /// Field and method share a name; `config.cap_add` is the authored-or-not `Option`,
 /// `config.cap_add()` is the flat view.
 impl DevContainerConfig {
+    /// Re-insert each [`Self::authored_nulls`] path as `null` into a serialized
+    /// document of this configuration, wherever the path's parent object exists and
+    /// has no value for the key, and `skip` does not exclude the path (#916).
+    ///
+    /// `skip` lets a caller leave out properties it synthesizes rather than echoes:
+    /// `mergedConfiguration` recomputes some properties from every metadata entry,
+    /// and an authored `null` on those is not what the reference reports there.
+    pub fn insert_authored_nulls(
+        &self,
+        document: &mut serde_json::Value,
+        skip: impl Fn(&[String]) -> bool,
+    ) {
+        for path in &self.authored_nulls {
+            let Some((key, parents)) = path.split_last() else {
+                continue;
+            };
+            if skip(path) {
+                continue;
+            }
+            // A JSON Pointer to the parent object, with `~` and `/` escaped (RFC 6901).
+            let pointer: String = parents
+                .iter()
+                .map(|p| format!("/{}", p.replace('~', "~0").replace('/', "~1")))
+                .collect();
+            if let Some(serde_json::Value::Object(obj)) = document.pointer_mut(&pointer) {
+                if !obj.contains_key(key) {
+                    obj.insert(key.clone(), serde_json::Value::Null);
+                }
+            }
+        }
+    }
+
+    /// Whether the author wrote this top-level property as `null` (#916).
+    pub fn authored_null_at_top_level(&self, key: &str) -> bool {
+        self.authored_nulls
+            .iter()
+            .any(|path| path.len() == 1 && path[0] == key)
+    }
+
     /// Compose services to start alongside the primary one, empty when unauthored.
     pub fn run_services(&self) -> &[String] {
         self.run_services.as_deref().unwrap_or(&[])
@@ -1771,6 +1829,44 @@ impl DevContainerConfig {
     }
 }
 
+/// Record every `null` in a configuration document as a key path (through objects
+/// only), then remove the TOP-LEVEL ones so the document types as if they were
+/// omitted (#916). See [`DevContainerConfig::authored_nulls`].
+pub fn take_authored_nulls(document: &mut serde_json::Value) -> Vec<Vec<String>> {
+    fn walk(value: &serde_json::Value, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        if let serde_json::Value::Object(obj) = value {
+            for (key, child) in obj {
+                prefix.push(key.clone());
+                if child.is_null() {
+                    out.push(prefix.clone());
+                } else {
+                    walk(child, prefix, out);
+                }
+                prefix.pop();
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    walk(document, &mut Vec::new(), &mut paths);
+    if let Some(obj) = document.as_object_mut() {
+        for path in paths.iter().filter(|p| p.len() == 1) {
+            obj.remove(&path[0]);
+        }
+    }
+    paths
+}
+
+/// `base` followed by every path in `overlay` that `base` does not already hold.
+fn union_in_order(base: &[Vec<String>], overlay: &[Vec<String>]) -> Vec<Vec<String>> {
+    let mut out = base.to_vec();
+    for path in overlay {
+        if !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
 /// Parse a `devcontainer.metadata` image LABEL value into partial config entries.
 ///
 /// Per the containers.dev image-metadata specification, the LABEL may hold either
@@ -1839,6 +1935,7 @@ impl Default for DevContainerConfig {
             secrets: None,
             metadata_lifecycle_layers: Vec::new(),
             metadata_customizations_layers: Vec::new(),
+            authored_nulls: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -2083,6 +2180,11 @@ impl ConfigMerger {
                 .chain(overlay.metadata_customizations_layers.iter())
                 .cloned()
                 .collect(),
+
+            // Authored `null`s: UNIONED, base first (#916). A `null` contributes no
+            // value, so it never clears a lower layer's; `insert_authored_nulls`
+            // re-emits it only where the merged document has no value for the key.
+            authored_nulls: union_in_order(&base.authored_nulls, &overlay.authored_nulls),
 
             // Unmodeled fields: deep-merge, overlay wins (preserved for
             // forward-compat rather than dropped). Mirrors customizations/features.
@@ -2818,18 +2920,25 @@ impl ConfigLoader {
         // reads `devPort` only on a configuration.
         crate::features::migrate_legacy_vscode_properties(&mut raw_value, true);
 
+        // Set aside every top-level property authored as `null` before typing (#916),
+        // so it loads exactly as an omission and is echoed back by
+        // `read-configuration` as the reference does. See `authored_nulls`.
+        let authored_nulls = take_authored_nulls(&mut raw_value);
+
         // Log unknown top-level keys at DEBUG level
         if let serde_json::Value::Object(obj) = &raw_value {
             Self::log_unknown_keys(obj);
         }
 
         // Deserialize into strongly typed structure
-        let config: DevContainerConfig = serde_json::from_value(raw_value).map_err(|e| {
+        let mut config: DevContainerConfig = serde_json::from_value(raw_value).map_err(|e| {
             debug!("Failed to deserialize configuration: {}", e);
             DeaconError::Config(ConfigError::Validation {
                 message: format!("Deserialization error: {}", e),
             })
         })?;
+
+        config.authored_nulls = authored_nulls;
 
         // Basic validation
         Self::validate_config(&config)?;
@@ -3665,6 +3774,90 @@ impl ConfigLoader {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn authored_nulls_load_as_omissions_and_are_echoed_back() {
+        // #916: the reference echoes an authored `null` on every property, modeled or
+        // not, top-level or nested; `features` / `customizations` included.
+        let (_dir, path) = write_devcontainer_json(
+            r#"{
+                "image": "alpine:3.19",
+                "name": null,
+                "features": null,
+                "customizations": null,
+                "unknownKey": null,
+                "hostRequirements": {"cpus": null, "memory": "4gb"},
+                "portsAttributes": {"3000": {"label": null}}
+            }"#,
+        );
+        let config = ConfigLoader::load_from_path(&path).await.unwrap();
+        assert!(config.name.is_none());
+        assert!(config.features.is_none());
+        assert!(config.customizations.is_none());
+        assert!(!config.extra.contains_key("unknownKey"));
+
+        let mut document = serde_json::to_value(&config).unwrap();
+        config.insert_authored_nulls(&mut document, |_| false);
+        assert_eq!(
+            document,
+            serde_json::json!({
+                "image": "alpine:3.19",
+                "name": null,
+                "features": null,
+                "customizations": null,
+                "unknownKey": null,
+                "hostRequirements": {"cpus": null, "memory": "4gb"},
+                "portsAttributes": {"3000": {"label": null}}
+            })
+        );
+    }
+
+    #[test]
+    fn authored_nulls_are_inserted_only_where_nothing_else_answers() {
+        let config = DevContainerConfig {
+            name: Some("kept".into()),
+            authored_nulls: vec![
+                vec!["name".to_string()],
+                vec!["remoteUser".to_string()],
+                vec!["missing".to_string(), "child".to_string()],
+            ],
+            ..Default::default()
+        };
+        let mut document = serde_json::to_value(&config).unwrap();
+        config.insert_authored_nulls(&mut document, |p| p[0] == "remoteUser");
+        // A value wins over a null; a skipped path stays out; an absent parent is not
+        // invented.
+        assert_eq!(document, serde_json::json!({"name": "kept"}));
+    }
+
+    #[test]
+    fn authored_nulls_union_across_an_extends_merge_and_never_clear_a_value() {
+        let base = DevContainerConfig {
+            remote_user: Some("vscode".into()),
+            authored_nulls: vec![vec!["workspaceFolder".to_string()]],
+            ..Default::default()
+        };
+        let overlay = DevContainerConfig {
+            authored_nulls: vec![
+                vec!["remoteUser".to_string()],
+                vec!["workspaceFolder".to_string()],
+            ],
+            ..Default::default()
+        };
+        let merged = ConfigMerger::merge_configs(&[base, overlay]);
+        assert_eq!(merged.remote_user.as_deref(), Some("vscode"));
+        assert_eq!(
+            merged.authored_nulls,
+            vec![
+                vec!["workspaceFolder".to_string()],
+                vec!["remoteUser".to_string()],
+            ]
+        );
+        let mut document = serde_json::to_value(&merged).unwrap();
+        merged.insert_authored_nulls(&mut document, |_| false);
+        assert_eq!(document["remoteUser"], "vscode");
+        assert!(document["workspaceFolder"].is_null());
+    }
 
     /// A test-owned TempDir, not `NamedTempFile::new()`: `.tmpXXXXXX` names in
     /// the shared %TEMP% root can collide with a sibling test's delete-pending
