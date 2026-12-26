@@ -3657,6 +3657,133 @@
         "tempdir": true
       },
       "notes": "The deacon half of the 2026-12-15 `build.context` ruling, which the differential sibling `case-build-context-defaults-to-dockerfile-dir` cannot carry: deacon matches the reference's default (the Dockerfile's directory) AND says so, in one `warn` line on stderr, whenever that directory is not the configuration's own — the one case where the result differs from the spec text's `\".\"`. The line names both directories and suggests setting `build.context` explicitly. It is never emitted when an explicit context is given or when the Dockerfile sits beside `devcontainer.json` (unit tests in `commands/shared/build_resolution.rs` hold those arms). A `spec-expectation` so it gates pull requests in `parity_docker`; the reference prints no such line, so there is nothing to compare. `contains` on the sentence's opening, never on the paths, which differ per run and per operating system. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-build-from-scratch-fails",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "The base image 'scratch' cannot be inspected"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `build` whose Dockerfile's target stage derives from `scratch` FAILS, as the reference's does ([#916](https://github.com/get2knowio/deacon/issues/916)). The reference resolves the base image with `findBaseImage`, which answers `scratch`, and then inspects it for its `devcontainer.metadata` and `USER`; `scratch` is no image a daemon or a registry holds, so the inspect falls back to `docker pull scratch`, which always fails. MEASURED at oracle 0.93.0: exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull scratch\",\"description\":\"An error occurred building the container.\"}`. deacon used to drop `scratch` in `resolve_base_image` and build the image successfully. It now reports `scratch`, as the reference does, and `ensure_inspectable_base_image` fails at the point the reference does, naming the cause rather than a pull, without asking the engine. Docker-backed only because the build resolves BuildKit's platform arguments from the engine before it reads the `FROM`."
+    },
+    {
+      "id": "case-build-from-scratch-differential",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-build-from-scratch-fails`. Exit code only: the two result documents agree on `outcome: error` and differ on the message by design (the reference reports the failed `docker pull scratch`; deacon names `scratch` as uninspectable), which the twin's spec-expectation pins instead. Before #916 deacon exited 0 here."
+    },
+    {
+      "id": "case-build-from-empty-arg-differential",
+      "behaviors": [
+        "bhv-build-from-empty-arg-not-inspected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-empty-arg"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `FROM ${BASE_IMAGE}` whose `ARG` resolves to nothing: the reference's `findBaseImage` answers the EMPTY string and its caller skips the inspect (`baseImage && await inspectDockerImage(baseImage)`), so the run reaches the build, which BuildKit refuses. deacon's `resolve_base_image` applies the same truthiness step and reports `None`. MEASURED at oracle 0.93.0: both exit 1, from the builder. Pins that the empty answer is NOT treated as an uninspectable image the way `scratch` is ([#916](https://github.com/get2knowio/deacon/issues/916))."
     }
   ]
 }

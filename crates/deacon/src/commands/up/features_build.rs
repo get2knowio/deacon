@@ -743,6 +743,8 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         target,
         &global_buildx_args,
     );
+    // The reference inspects this image, and fails the run on `scratch` (#916).
+    deacon_core::dockerfile_utils::ensure_inspectable_base_image(base_image_ref.as_deref())?;
     let base_image_env = match &base_image_ref {
         Some(image) => match cli.ensure_image_available(image).await {
             Ok(info) => info.map(|info| info.env).unwrap_or_default(),

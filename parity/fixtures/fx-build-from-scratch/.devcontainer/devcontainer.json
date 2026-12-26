@@ -1,0 +1,6 @@
+{
+  "name": "ConformanceBuildFromScratch",
+  "build": {
+    "dockerfile": "Dockerfile"
+  }
+}

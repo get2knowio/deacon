@@ -153,12 +153,13 @@ fn dockerfile_utils_matches_the_reference_on_every_measured_case() {
     );
 }
 
-/// `resolve_base_image` is `base_image` plus a guard that is OURS: the reference
-/// reports `scratch` and `""` as base images and its callers cope, while every
-/// deacon caller uses the result to inspect a real image. Asserting the guard
-/// separately keeps it from being mistaken for reference behavior.
+/// `resolve_base_image` is `base_image` plus the one step the reference's caller
+/// applies before inspecting it: an EMPTY answer (an `ARG` that resolved to
+/// nothing) means nothing to inspect. `scratch` is reported, as the reference
+/// reports it (#916); refusing to inspect it is `ensure_inspectable_base_image`'s
+/// job, asserted separately.
 #[test]
-fn resolve_base_image_applies_deacons_inspectable_guard_on_top() {
+fn resolve_base_image_drops_only_the_empty_answer() {
     let no_args = HashMap::new();
     for case in cases() {
         let faithful = extract_dockerfile(&case.dockerfile).base_image(
@@ -172,14 +173,13 @@ fn resolve_base_image_applies_deacons_inspectable_guard_on_top() {
             case.target.as_deref(),
             &MEASURED_BUILDX_ARGS,
         );
-        let expected =
-            faithful.filter(|image| !image.is_empty() && !image.eq_ignore_ascii_case("scratch"));
+        let expected = faithful.filter(|image| !image.is_empty());
         assert_eq!(guarded, expected, "guard mismatch for {}", case.id);
     }
 
     assert_eq!(
-        resolve_base_image("FROM scratch\n", &no_args, None, &no_args),
-        None
+        resolve_base_image("FROM scratch\n", &no_args, None, &no_args).as_deref(),
+        Some("scratch")
     );
     assert_eq!(
         resolve_base_image("FROM $UNSET\n", &no_args, None, &no_args),
