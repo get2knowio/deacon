@@ -39,6 +39,9 @@ use crate::commands::shared::{ConfigLoadArgs, load_config};
 /// (the containers.dev spec / reference CLI).
 #[derive(Debug, Clone)]
 pub struct UpgradeArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// Workspace folder. Required by spec §2; if omitted, defaults to the
     /// current working directory (matches upstream's `getCliHost` behavior
     /// when invoked without `--workspace-folder`).
@@ -91,6 +94,7 @@ pub async fn execute_upgrade(args: UpgradeArgs) -> Result<()> {
     // The shared loader returns the resolved config_path so we can derive the
     // lockfile path adjacent to it (spec §6 naming rule).
     let initial = load_config(ConfigLoadArgs {
+        strictness: args.strictness,
         workspace_folder: args.workspace_folder.as_deref(),
         config_path: args.config_path.as_deref(),
         settings_merge_paths: &args.settings_merge_paths,
@@ -121,6 +125,7 @@ pub async fn execute_upgrade(args: UpgradeArgs) -> Result<()> {
         pin_feature_in_config_file(&config_path, feature, target_version).await?;
         // Re-read the config so downstream resolution sees the pinned tag.
         load_config(ConfigLoadArgs {
+            strictness: args.strictness,
             workspace_folder: args.workspace_folder.as_deref(),
             config_path: args.config_path.as_deref(),
             settings_merge_paths: &args.settings_merge_paths,
@@ -790,6 +795,7 @@ mod tests {
     #[test]
     fn upgrade_args_defaults_are_sensible() {
         let args = UpgradeArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             workspace_folder: None,
             config_path: None,
             override_config: None,

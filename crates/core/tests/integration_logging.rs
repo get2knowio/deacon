@@ -30,7 +30,8 @@ async fn test_debug_logging_from_config_loader() {
     std::fs::write(&config_path, config_content).expect("Should write config content");
 
     // Load the configuration - this should trigger debug logs about unknown keys
-    let result = ConfigLoader::load_from_path(&config_path).await;
+    let result =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await;
     assert!(result.is_ok());
 
     // We can't easily capture the debug output in unit tests, but we can

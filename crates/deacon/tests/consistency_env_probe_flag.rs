@@ -21,6 +21,7 @@ async fn exec_honors_default_user_env_probe_login_shell() {
     ));
 
     let args = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: Vec::new(),

@@ -28,6 +28,9 @@ use tracing::{debug, info, instrument, warn};
 /// Build command arguments
 #[derive(Debug, Clone)]
 pub struct BuildArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     pub no_cache: bool,
     pub platform: Option<String>,
     pub build_arg: Vec<String>,
@@ -110,10 +113,6 @@ pub struct BuildArgs {
     /// Roots the build cache so it never lands inside the project (#280).
     pub user_data_folder: Option<PathBuf>,
 
-    /// Strict mode (#916), resolved at the CLI tier from `--strict` >
-    /// `DEACON_STRICT` > the `strict` setting; never from the workspace.
-    pub strictness: deacon_core::strict::Strictness,
-
     /// Control-manifest source, resolved at the CLI tier from
     /// `--control-manifest`/`DEACON_CONTROL_MANIFEST`. `None` — the default —
     /// means deacon consults no manifest and performs no fetch or read
@@ -124,6 +123,7 @@ pub struct BuildArgs {
 impl Default for BuildArgs {
     fn default() -> Self {
         Self {
+            strictness: deacon_core::strict::Strictness::default(),
             control_manifest: None,
             no_cache: false,
             platform: None,
@@ -166,7 +166,6 @@ impl Default for BuildArgs {
             omit_syntax_directive: false,
             host_ca_activation: deacon_core::host_ca::HostCaActivation::Off,
             user_data_folder: None,
-            strictness: deacon_core::strict::Strictness::default(),
         }
     }
 }
@@ -1008,6 +1007,7 @@ async fn execute_build_inner(
 
     // Load configuration using shared helper for consistency with up/exec
     let load_result = load_config(ConfigLoadArgs {
+        strictness: args.strictness,
         workspace_folder: args.workspace_folder.as_deref(),
         config_path: args.config_path.as_deref(),
         settings_merge_paths: &args.settings_merge_paths,
@@ -1089,6 +1089,14 @@ async fn execute_build_inner(
         }
     } else {
         debug!("No host requirements specified in configuration");
+    }
+
+    // #916: a `features` that is not an object is iterated the way the reference
+    // iterates it (`Object.keys`), so a string fails here on the Feature id `"0"`
+    // exactly as it fails there. After the identity snapshot, which hashes the
+    // configuration as loaded.
+    if let Some(view) = config.features_as_reference_iterates() {
+        config.features = Some(view);
     }
 
     // Apply feature merging if CLI features are provided

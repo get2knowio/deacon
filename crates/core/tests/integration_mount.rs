@@ -285,7 +285,10 @@ async fn test_mount_from_fixture_config() {
         return;
     }
 
-    let config = ConfigLoader::load_from_path(fixture_path).await.unwrap();
+    let config =
+        ConfigLoader::load_from_path(fixture_path, deacon_core::strict::Strictness::Strict)
+            .await
+            .unwrap();
 
     // Verify mount from fixture is parsed correctly
     assert_eq!(config.mounts().len(), 1);
@@ -325,7 +328,10 @@ async fn test_mount_with_variables_fixture() {
     let workspace_dir = TempDir::new().unwrap();
     let workspace_path = workspace_dir.path();
 
-    let config = ConfigLoader::load_from_path(fixture_path).await.unwrap();
+    let config =
+        ConfigLoader::load_from_path(fixture_path, deacon_core::strict::Strictness::Strict)
+            .await
+            .unwrap();
 
     // Apply variable substitution
     let context = SubstitutionContext::new(workspace_path).unwrap();

@@ -7,7 +7,6 @@ use deacon_core::config::{ConfigLoader, DiscoveryResult};
 use deacon_core::errors::{ConfigError, DeaconError};
 use deacon_core::lockfile as core_lockfile;
 use deacon_core::outdated as core_outdated;
-use deacon_core::strict::Strictness;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +23,9 @@ use crate::commands::shared::stdout_document::write_stdout_document;
 /// and how results are presented to the user.
 #[derive(Debug, Clone)]
 pub struct OutdatedArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// Path to the workspace folder containing the dev container configuration.
     /// If empty, the current working directory will be used.
     pub workspace_folder: String,
@@ -41,9 +43,6 @@ pub struct OutdatedArgs {
     /// If true, the command will exit with code 2 when outdated features are detected.
     /// This is useful for CI/CD pipelines to gate on outdated dependencies.
     pub fail_on_outdated: bool,
-    /// Whether a lockfile that parses but fails validation is tolerated with a
-    /// warning, as the reference tolerates it, or fails the run (`--strict`).
-    pub strictness: Strictness,
 }
 
 /// Error type used to signal an intended exit code for outdated CI gating
@@ -94,7 +93,7 @@ impl std::error::Error for OutdatedExitCode {}
 ///     cli_merge_paths: Vec::new(),
 ///     output: OutputFormat::Text,
 ///     fail_on_outdated: false,
-///     strictness: Strictness::default(),
+///     strictness: deacon_core::strict::Strictness::default(),
 /// };
 ///
 /// run(args).await?;
@@ -128,7 +127,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     let (config, base_config_path) =
         if args.settings_merge_paths.is_empty() && args.cli_merge_paths.is_empty() {
             let config_location = resolve_config_path(&workspace_folder, &args).await?;
-            let config = load_config(&config_location).await?;
+            let config = load_config(&config_location, args.strictness).await?;
             let base = config_location.path().to_path_buf();
             (config, base)
         } else {
@@ -536,8 +535,9 @@ async fn resolve_config_path(
 /// Returns appropriate error messages per spec §2, §9.
 async fn load_config(
     config_location: &deacon_core::config::ConfigLocation,
+    strictness: deacon_core::strict::Strictness,
 ) -> Result<deacon_core::config::DevContainerConfig> {
-    match ConfigLoader::load_with_extends(config_location.path()).await {
+    match ConfigLoader::load_with_extends(config_location.path(), strictness).await {
         Ok(cfg) => Ok(cfg),
         Err(e) => match e {
             DeaconError::Config(ConfigError::NotFound { path }) => {
@@ -576,6 +576,7 @@ async fn load_config_with_merge_fragments(
         None,
         workspace_folder,
         true,
+        args.strictness,
     )
     .await
     {

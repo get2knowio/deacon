@@ -52,7 +52,12 @@ async fn test_enhanced_merge_with_metadata() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_result = ConfigLoader::load_with_extends_and_metadata(&config_path, true).await?;
+    let merged_result = ConfigLoader::load_with_extends_and_metadata(
+        &config_path,
+        true,
+        deacon_core::strict::Strictness::Strict,
+    )
+    .await?;
 
     // Check the merged configuration
     assert_eq!(merged_result.config.name, Some("App Container".to_string()));
@@ -123,7 +128,12 @@ async fn test_enhanced_merge_without_metadata() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_result = ConfigLoader::load_with_extends_and_metadata(&config_path, false).await?;
+    let merged_result = ConfigLoader::load_with_extends_and_metadata(
+        &config_path,
+        false,
+        deacon_core::strict::Strictness::Strict,
+    )
+    .await?;
 
     // Check the merged configuration
     assert_eq!(merged_result.config.name, Some("App Container".to_string()));
@@ -153,7 +163,12 @@ async fn test_serialization_with_metadata() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("devcontainer.json");
-    let merged_result = ConfigLoader::load_with_extends_and_metadata(&config_path, true).await?;
+    let merged_result = ConfigLoader::load_with_extends_and_metadata(
+        &config_path,
+        true,
+        deacon_core::strict::Strictness::Strict,
+    )
+    .await?;
 
     // Serialize to JSON
     let json_output = serde_json::to_string_pretty(&merged_result)?;
@@ -217,7 +232,12 @@ async fn test_multi_level_extends_with_metadata() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_result = ConfigLoader::load_with_extends_and_metadata(&config_path, true).await?;
+    let merged_result = ConfigLoader::load_with_extends_and_metadata(
+        &config_path,
+        true,
+        deacon_core::strict::Strictness::Strict,
+    )
+    .await?;
 
     // Check the merged configuration
     assert_eq!(merged_result.config.name, Some("App Container".to_string()));

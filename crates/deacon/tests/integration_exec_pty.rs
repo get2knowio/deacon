@@ -27,6 +27,7 @@ async fn integration_exec_non_tty_preserves_streams_and_tty_flag() {
 
     // Build args for non-TTY run (disable TTY)
     let args = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true, // non-TTY
         remote_env: vec![],
@@ -90,6 +91,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
 
     // Test 1: force_tty_if_json=false (default) with no_tty=false should use standard logic
     let args_without_force = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: false,
         remote_env: vec![],
@@ -131,6 +133,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
 
     // Test 2: force_tty_if_json=true should force PTY allocation
     let args_with_force = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: false,
         remote_env: vec![],
@@ -188,6 +191,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
 
     // Test 3: explicit no_tty=true wins even over force_tty_if_json=true
     let args_no_tty_override = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true, // Explicit no-TTY
         remote_env: vec![],
@@ -230,6 +234,7 @@ fn integration_exec_pty_behavior_unaffected_by_force_tty_if_json() {
 
     // Test 4: no_tty=true without force should disable PTY even with TTY environment
     let args_no_tty = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: vec![],

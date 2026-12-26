@@ -183,7 +183,9 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
     workspace_root: &Path,
     fetcher: &FeatureFetcher<C>,
 ) -> Result<Vec<ResolvedFeature>> {
-    let features_map = match config.features().as_object() {
+    // #916: a non-object `features` is iterated as the reference iterates it.
+    let view = config.features_as_reference_iterates();
+    let features_map = match view.as_ref().unwrap_or(config.features()).as_object() {
         Some(map) if !map.is_empty() => map,
         _ => return Ok(Vec::new()),
     };

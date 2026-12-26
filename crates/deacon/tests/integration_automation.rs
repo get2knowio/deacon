@@ -41,9 +41,12 @@ fn read_configuration_invalid_config_keeps_empty_stdout() {
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(config_dir.join("devcontainer.json"), "{ not json").unwrap();
 
+    // Strict mode: by default deacon recovers a malformed document as the
+    // reference does (#916), so the failure path is only reachable here.
     let output = deacon()
         .env("DEACON_NO_PROMPT", "1")
         .env("CI", "1")
+        .env("DEACON_STRICT", "1")
         .args(["--workspace-folder"])
         .arg(&workspace)
         .arg("read-configuration")

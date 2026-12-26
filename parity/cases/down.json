@@ -195,7 +195,10 @@
           "fixtures": [
             "fx-errors-malformed-json"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -214,7 +217,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 malformed class: `down` derives the resources to remove FROM the configuration, so an unparseable document leaves it with nothing it can trust. Failing is the honest outcome; succeeding would claim a teardown that could not have been scoped. This diverged on the 024 live run and was FIXED in deacon rather than characterized: `down` was falling through to auto-discovery on a parse error, which re-derives the identity from a DEFAULT configuration — so a `down` over an unreadable document silently scoped the teardown differently from the `up` that created the container, then exited 0 having removed nothing. `up` and `exec` already rejected the same document; `down` was the one subcommand that did not."
+      "notes": "FR-040 malformed class: `down` derives the resources to remove FROM the configuration, so an unparseable document leaves it with nothing it can trust. Failing is the honest outcome; succeeding would claim a teardown that could not have been scoped. This diverged on the 024 live run and was FIXED in deacon rather than characterized: `down` was falling through to auto-discovery on a parse error, which re-derives the identity from a DEFAULT configuration — so a `down` over an unreadable document silently scoped the teardown differently from the `up` that created the container, then exited 0 having removed nothing. `up` and `exec` already rejected the same document; `down` was the one subcommand that did not. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-down-removes-container",
