@@ -51,7 +51,12 @@ async fn test_discover_and_load_fixture_config() -> anyhow::Result<()> {
     };
 
     // Test loading with variable substitution
-    let (config, report) = ConfigLoader::load_with_substitution(&config_path, workspace).await?;
+    let (config, report) = ConfigLoader::load_with_substitution(
+        &config_path,
+        workspace,
+        deacon_core::strict::Strictness::Strict,
+    )
+    .await?;
 
     // Verify basic config was loaded
     assert_eq!(
@@ -191,7 +196,8 @@ async fn test_config_discovery_order() -> anyhow::Result<()> {
     assert_eq!(config_path, dir_config);
 
     // Verify we can load the correct config
-    let config = ConfigLoader::load_from_path(&config_path).await?;
+    let config =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await?;
     assert_eq!(config.name, Some("Dir Config".to_string()));
 
     println!("✅ Configuration discovery order test passed");

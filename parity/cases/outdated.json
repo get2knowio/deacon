@@ -630,7 +630,10 @@
           "fixtures": [
             "fx-errors-malformed-json"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -645,7 +648,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-040 malformed class: the Feature set to report on comes from the configuration, so an unparseable document leaves nothing to resolve versions for."
+      "notes": "FR-040 malformed class: the Feature set to report on comes from the configuration, so an unparseable document leaves nothing to resolve versions for. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-outdated-malformed-lockfile-rejected",
@@ -788,19 +791,72 @@
           "operation": "op-outdated"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "The `reference-lenient` input class for `outdated` (FR-040): an input the reference accepts and deacon rejects, run through a subcommand other than `read-configuration` to show that deacon's type-strictness is a property of configuration loading rather than of one command's output path.\n\nThe divergence is deliberately observed on `chan-exit-code` rather than `chan-stdout`. An exit code is addressable as `chan-exit-code.exitCode`, so the tolerance above can actually be consumed; `chan-stdout`'s diverging path is the bare channel id by design (its evidence is arbitrary text, so a whole-channel tolerance would be a wildcard, FR-032), which is what made the previous `reference-lenient` case here unrunnable. Since #916 deacon reads it the way the reference does — the string holds no Feature map to report on — and exits 0 with an empty table, so the case agrees with no tolerance."
+    },
+    {
+      "id": "case-outdated-reference-lenient-malformed-config",
+      "behaviors": [
+        "bhv-readconfig-malformed-jsonc-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-wrong-type-features-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "`features` is a bare string where the schema says object. deacon fails the run (exit 1) before it can report Feature versions; the reference keeps the raw JSON, finds no Feature map to inspect, and exits 0. Measured on this fixture: deacon 1, reference 0.",
-          "waiverId": "wvr-wrong-type-features"
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-malformed-json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The `reference-lenient` input class for `outdated` (FR-040): an input the reference accepts and deacon rejects, run through a subcommand other than `read-configuration` to show that deacon's type-strictness is a property of configuration loading rather than of one command's output path.\n\nThe divergence is deliberately observed on `chan-exit-code` rather than `chan-stdout`. An exit code is addressable as `chan-exit-code.exitCode`, so the tolerance above can actually be consumed; `chan-stdout`'s diverging path is the bare channel id by design (its evidence is arbitrary text, so a whole-channel tolerance would be a wildcard, FR-032), which is what made the previous `reference-lenient` case here unrunnable."
+      "notes": "Default mode (#916) for `outdated` on a document with a hard JSONC syntax error: the reference reads the document leniently, finds no Features and exits 0 with an empty table; so does deacon, with one warning. Measured at oracle 0.93.0: both exit 0."
+    },
+    {
+      "id": "case-outdated-reference-lenient-unsupported-values",
+      "behaviors": [
+        "bhv-readconfig-unsupported-enum-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-unsupported-values"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode (#916) for `outdated` on out-of-range enum values: the reference reads the document leniently, finds no Features and exits 0 with an empty table; so does deacon, with one warning. Measured at oracle 0.93.0: both exit 0."
     },
     {
       "id": "case-outdated-declared-reference-keys",
@@ -924,7 +980,10 @@
           "fixtures": [
             "fx-readconfig-unsupported-values"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -939,7 +998,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-040 unsupported class: the same closed-enum violation that `read-configuration` rejects is rejected here too. The point of repeating it under a second operation is that validation must not be a property of one command's code path."
+      "notes": "FR-040 unsupported class: the same closed-enum violation that `read-configuration` rejects is rejected here too. The point of repeating it under a second operation is that validation must not be a property of one command's code path. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     }
   ]
 }

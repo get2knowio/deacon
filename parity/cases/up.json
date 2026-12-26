@@ -1746,7 +1746,10 @@
           "fixtures": [
             "fx-errors-malformed-json"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -1765,7 +1768,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 malformed class for `up`: a hard JSONC syntax error stops the run at configuration resolution, before any container exists. The declared failure phase is the assertion that matters — an implementation that reached container creation and failed there would produce the same non-zero exit for a different reason."
+      "notes": "FR-040 malformed class for `up`: a hard JSONC syntax error stops the run at configuration resolution, before any container exists. The declared failure phase is the assertion that matters — an implementation that reached container creation and failed there would produce the same non-zero exit for a different reason. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-up-mount-source-shape-differential",
@@ -2005,13 +2008,40 @@
           "operation": "op-up"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "FR-040 reference-lenient class for `up`, and the part of the story a `read-configuration` case cannot tell: the reference's leniency is not confined to its parse-and-echo command. It accepts `forwardPorts` written as a bare string and goes on to CREATE A CONTAINER, where deacon refuses the document. The direction is pinned by the spec-expectation twin on the same fixture. Since #916 deacon accepts it too (one warning) and completes the run, so the case agrees with no tolerance."
+    },
+    {
+      "id": "case-up-reference-lenient-unsupported-enum",
+      "behaviors": [
+        "bhv-readconfig-unsupported-enum-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-wrong-type-forwardports-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects a wrongly-typed `forwardPorts` before creating anything; the reference accepts it and completes the run.",
-          "waiverId": "wvr-wrong-type-forwardports"
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-unsupported-values"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
         }
       ],
       "cleanup": {
@@ -2021,7 +2051,43 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 reference-lenient class for `up`, and the part of the story a `read-configuration` case cannot tell: the reference's leniency is not confined to its parse-and-echo command. It accepts `forwardPorts` written as a bare string and goes on to CREATE A CONTAINER, where deacon refuses the document. The direction is pinned by the spec-expectation twin on the same fixture."
+      "notes": "Default mode (#916) for `up`: `waitFor: neverCommand`, `userEnvProbe: telepathy` and `shutdownAction: detonate` are all outside their schema enums. The reference never validates them — an unknown `waitFor` matches no phase so every lifecycle command runs, an unknown `userEnvProbe` probes with a plain `shell -c`, and `shutdownAction` is an editor concern — and completes the run. deacon does the same with one warning per value. Before #916 deacon failed at configuration read (`unknown variant`), and before that would have failed at the lifecycle (`Invalid waitFor value`)."
+    },
+    {
+      "id": "case-up-reference-lenient-wrong-type-features",
+      "behaviors": [
+        "bhv-readconfig-wrong-type-features-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-wrong-type-features"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Default mode (#916) for `up`: the reference accepts a bare-string `features` at read time but iterates it with `Object.keys`, so the string's first INDEX, `\"0\"`, is resolved as a Feature id and the run fails with \"Legacy feature '0' not supported\" before any container exists. deacon reads the string the same way (`DevContainerConfig::features_as_reference_iterates`) and fails at the same point with the same message, so the two exit codes agree."
     },
     {
       "id": "case-up-running-reattach-process-context",

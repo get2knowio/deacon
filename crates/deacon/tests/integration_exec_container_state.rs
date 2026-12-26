@@ -9,6 +9,7 @@ use deacon_core::docker::mock::{MockContainer, MockDocker};
 
 fn make_args(container_id: Option<String>, id_label: Vec<String>) -> ExecArgs {
     ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: vec![],

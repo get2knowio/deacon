@@ -51,6 +51,9 @@ use tracing::{debug, info, instrument, warn};
 /// (the containers.dev spec / reference CLI).
 #[derive(Debug, Clone)]
 pub struct SetUpArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// Required: container id of the already-running container to set up.
     pub container_id: String,
     /// Optional path to a devcontainer.json to layer on top of the
@@ -286,7 +289,7 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     );
 
     // Phase 3: Load the optional --config and the image-metadata config.
-    let base_config = load_optional_config(args.config_path.as_deref()).await?;
+    let base_config = load_optional_config(args.config_path.as_deref(), args.strictness).await?;
     let metadata_config = extract_image_metadata_config(&container)?;
 
     // Phase 4: Build the merged configuration. Per spec §4 the merge order is
@@ -454,7 +457,10 @@ fn parse_remote_env(entries: &[String]) -> Result<Vec<(String, String)>> {
 /// extends chain is honored (per CLAUDE.md "use `ConfigLoader::load_with_extends`").
 ///
 /// Returns a default `DevContainerConfig` when no path is provided.
-async fn load_optional_config(path: Option<&std::path::Path>) -> Result<DevContainerConfig> {
+async fn load_optional_config(
+    path: Option<&std::path::Path>,
+    strictness: deacon_core::strict::Strictness,
+) -> Result<DevContainerConfig> {
     let Some(path) = path else {
         debug!("No --config provided; using empty base configuration");
         return Ok(DevContainerConfig::default());
@@ -468,7 +474,7 @@ async fn load_optional_config(path: Option<&std::path::Path>) -> Result<DevConta
     }
 
     use deacon_core::config::ConfigLoader;
-    let resolved = ConfigLoader::load_with_extends(path)
+    let resolved = ConfigLoader::load_with_extends(path, strictness)
         .await
         .with_context(|| {
             format!(
@@ -1024,6 +1030,7 @@ mod tests {
 
     fn make_args(container_id: &str) -> SetUpArgs {
         SetUpArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             container_id: container_id.to_string(),
             config_path: None,
             skip_post_create: false,
@@ -1075,7 +1082,9 @@ mod tests {
 
     #[tokio::test]
     async fn load_optional_config_returns_default_when_none() {
-        let cfg = load_optional_config(None).await.unwrap();
+        let cfg = load_optional_config(None, deacon_core::strict::Strictness::Strict)
+            .await
+            .unwrap();
         assert!(cfg.name.is_none());
         assert!(cfg.image.is_none());
     }
@@ -1083,7 +1092,9 @@ mod tests {
     #[tokio::test]
     async fn load_optional_config_errors_on_missing_path() {
         let bogus = std::path::Path::new("/tmp/definitely-does-not-exist/devcontainer.json");
-        let err = load_optional_config(Some(bogus)).await.unwrap_err();
+        let err = load_optional_config(Some(bogus), deacon_core::strict::Strictness::Strict)
+            .await
+            .unwrap_err();
         // Spec §9: "Dev container config (<path>) not found."
         assert!(err.to_string().contains("Dev container config"));
         assert!(err.to_string().contains("not found"));

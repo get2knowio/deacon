@@ -53,7 +53,9 @@ async fn test_simple_extends() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_config = ConfigLoader::load_with_extends(&config_path).await?;
+    let merged_config =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await?;
 
     // Check merged values
     assert_eq!(merged_config.name, Some("App Container".to_string())); // Override
@@ -126,7 +128,9 @@ async fn test_multi_level_extends() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_config = ConfigLoader::load_with_extends(&config_path).await?;
+    let merged_config =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await?;
 
     // Check merged values (app overrides middle overrides base)
     assert_eq!(merged_config.name, Some("App Container".to_string()));
@@ -202,7 +206,9 @@ async fn test_multiple_extends_array() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_config = ConfigLoader::load_with_extends(&config_path).await?;
+    let merged_config =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await?;
 
     // Check merged values (app overrides base2 overrides base1)
     assert_eq!(merged_config.name, Some("App Container".to_string()));
@@ -266,7 +272,9 @@ async fn test_cycle_detection() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("a/devcontainer.json");
-    let result = ConfigLoader::load_with_extends(&config_path).await;
+    let result =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await;
 
     assert!(result.is_err());
     match result.unwrap_err() {
@@ -316,7 +324,9 @@ async fn test_features_merge() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_config = ConfigLoader::load_with_extends(&config_path).await?;
+    let merged_config =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await?;
 
     // Features should deep merge
     let features = merged_config.features();
@@ -365,7 +375,9 @@ async fn test_lifecycle_commands_override() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let merged_config = ConfigLoader::load_with_extends(&config_path).await?;
+    let merged_config =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await?;
 
     // Lifecycle commands should override (not merge)
     assert_eq!(
@@ -399,7 +411,9 @@ async fn test_oci_reference_not_implemented() -> Result<()> {
     )?;
 
     let config_path = temp_dir.path().join("app/devcontainer.json");
-    let result = ConfigLoader::load_with_extends(&config_path).await;
+    let result =
+        ConfigLoader::load_with_extends(&config_path, deacon_core::strict::Strictness::Strict)
+            .await;
 
     assert!(result.is_err());
     match result.unwrap_err() {

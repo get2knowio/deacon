@@ -1251,7 +1251,9 @@ async fn execute_compose_lifecycle(
             .remote_user
             .clone()
             .or_else(|| config.container_user.clone()),
-        config.user_env_probe.unwrap_or(args.default_user_env_probe),
+        config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),

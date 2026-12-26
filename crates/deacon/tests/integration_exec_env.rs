@@ -27,6 +27,7 @@ async fn integration_exec_applies_merged_env() {
 
     // Prepare args to target this container by id
     let args = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: vec!["CLI_B=cli_b".to_string(), "A=cli_override".to_string()],
@@ -93,6 +94,7 @@ async fn integration_exec_preserves_empty_cli_env_values() {
 
     // Case 1: CLI provides non-empty value
     let args_non_empty = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: vec!["FOO=bar".to_string()],
@@ -131,6 +133,7 @@ async fn integration_exec_preserves_empty_cli_env_values() {
 
     // Case 2: CLI provides explicit empty value
     let args_empty = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: vec!["FOO=".to_string()],
@@ -179,6 +182,7 @@ async fn integration_exec_sets_terminal_size_for_stty() {
     mock.add_container(container);
 
     let args = ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: false,
         remote_env: vec![],

@@ -27,7 +27,8 @@ async fn test_user_mapping_config_parsing() -> anyhow::Result<()> {
     let config_path = temp_dir.path().join("devcontainer.json");
     std::fs::write(&config_path, config_content)?;
 
-    let config = ConfigLoader::load_from_path(&config_path).await?;
+    let config =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await?;
 
     assert_eq!(config.name, Some("User Mapping Test".to_string()));
     assert_eq!(config.image, Some("alpine:3.19".to_string()));
@@ -99,7 +100,8 @@ async fn test_config_with_minimal_user_mapping() -> anyhow::Result<()> {
     let config_path = temp_dir.path().join("devcontainer.json");
     std::fs::write(&config_path, config_content)?;
 
-    let config = ConfigLoader::load_from_path(&config_path).await?;
+    let config =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await?;
 
     assert_eq!(config.name, Some("Minimal User Test".to_string()));
     assert_eq!(config.remote_user, Some("vscode".to_string()));

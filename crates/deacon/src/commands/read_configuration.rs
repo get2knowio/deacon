@@ -32,6 +32,9 @@ use tracing::{debug, instrument};
 /// Read configuration command arguments
 #[derive(Debug, Clone)]
 pub struct ReadConfigurationArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     pub include_merged_configuration: bool,
     pub include_features_configuration: bool,
     /// When set, target this container directly for label-based merged-config metadata
@@ -472,6 +475,12 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
 
     // Clone and prepare the config
     let mut config = config.clone();
+
+    // #916: a non-object `features` is resolved the way the reference iterates it
+    // (`Object.keys`); the reported `configuration` keeps it as authored.
+    if let Some(view) = config.features_as_reference_iterates() {
+        config.features = Some(view);
+    }
 
     // Parse and merge additional features if provided
     if let Some(additional_features_str) = additional_features {
@@ -1798,6 +1807,7 @@ pub async fn execute_read_configuration(
         let readconfig_id_labels =
             deacon_core::container::ContainerSelector::parse_labels(&args.id_label)?;
         let config_result = load_config(ConfigLoadArgs {
+            strictness: args.strictness,
             workspace_folder: Some(workspace_folder),
             config_path: args.config_path.as_deref(),
             settings_merge_paths: &args.settings_merge_paths,
@@ -2052,7 +2062,7 @@ pub async fn execute_read_configuration(
     let raw_config_for_output: Option<DevContainerConfig> = if container_only_mode {
         None
     } else if let Some(cfg_path) = resolved_config_path.as_deref() {
-        match deacon_core::config::ConfigLoader::load_from_path(cfg_path).await {
+        match deacon_core::config::ConfigLoader::load_from_path(cfg_path, args.strictness).await {
             Ok(raw) if raw.extends.is_some() => {
                 let substituted = if let Some(ctx) = &container_context {
                     // Reuse the exact container-aware context applied to the merged config.
@@ -2628,6 +2638,7 @@ mod tests {
         secrets_files: Vec<PathBuf>,
     ) -> ReadConfigurationArgs {
         ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: include_merged,
             include_features_configuration: false,
             container_id: None,
@@ -2804,6 +2815,7 @@ API_KEY=another-secret
         let temp_dir = TempDir::new().unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -2853,6 +2865,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None, // No container discovery
@@ -2895,6 +2908,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: true, // Set to true to test failure when container not found
             include_features_configuration: false,
             container_id: Some("abc123".to_string()),
@@ -2948,6 +2962,7 @@ API_KEY=another-secret
 
         // Test with mount_workspace_git_root = false
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -2977,6 +2992,7 @@ API_KEY=another-secret
 
         // Test with mount_workspace_git_root = true (default)
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -3019,6 +3035,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -3072,6 +3089,7 @@ API_KEY=another-secret
         fs::write(&config_file, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -3115,6 +3133,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -3158,6 +3177,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: true, // Request merged config
             include_features_configuration: false,
             container_id: None,
@@ -3217,6 +3237,7 @@ API_KEY=another-secret
         std::fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_features_configuration: true,
             include_merged_configuration: true,
             container_id: None,
@@ -3266,6 +3287,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: true,
             include_features_configuration: false,
             container_id: Some("nonexistent-container-id".to_string()),
@@ -3325,6 +3347,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4240,6 +4263,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4322,6 +4346,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4366,6 +4391,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: true,
             container_id: None,
@@ -4408,6 +4434,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4454,6 +4481,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: true,
             container_id: None,
@@ -4498,6 +4526,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4540,6 +4569,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4588,6 +4618,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4708,6 +4739,7 @@ API_KEY=another-secret
         .unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4754,6 +4786,7 @@ API_KEY=another-secret
         .unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4804,6 +4837,7 @@ API_KEY=another-secret
         .unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4854,6 +4888,7 @@ API_KEY=another-secret
         .unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4892,6 +4927,7 @@ API_KEY=another-secret
         let temp_dir = TempDir::new().unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4927,6 +4963,7 @@ API_KEY=another-secret
         let temp_dir = TempDir::new().unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4962,6 +4999,7 @@ API_KEY=another-secret
         let temp_dir = TempDir::new().unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -4996,6 +5034,7 @@ API_KEY=another-secret
         let data_folder = temp_dir.path().join("data");
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -5041,6 +5080,7 @@ API_KEY=another-secret
         fs::write(&custom_config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -5089,6 +5129,7 @@ API_KEY=another-secret
         fs::write(&custom_override_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,
@@ -5135,6 +5176,7 @@ API_KEY=another-secret
         fs::write(&config_path, config_content).unwrap();
 
         let args = ReadConfigurationArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             include_merged_configuration: false,
             include_features_configuration: false,
             container_id: None,

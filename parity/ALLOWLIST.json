@@ -60,13 +60,6 @@
       "expires": "2027-07-26"
     },
     {
-      "id": "wvr-malformed-json",
-      "summary": "JSONC with a hard syntax error.",
-      "rationale": "JSONC with a hard syntax error. deacon rejects at parse; the reference uses a recovering jsonc parser that accepts and drops whatever follows the break. ADJUDICATED 2026-08-02 and kept, with the measurements folded in because the original two-line rationale asserted the conclusion without them. deacon is NOT stricter than the format, only strict about it — measured against oracle 0.87.0 on four documents: line and block comments ACCEPTED by both; a trailing comma ACCEPTED by both; `\"features\":` with no value REJECTED by deacon, accepted by the reference; an unclosed object REJECTED by deacon, accepted by the reference. Everything valid JSONC permits, deacon takes. WHAT ACCEPTANCE COSTS: in the `\"features\":` document the author wrote a `features` key, and the reference's resolved configuration reports only `name` and `image` — the Features are gone, with no diagnostic and exit 0; the unclosed document loses everything after the break the same way. deacon reports `JSONC parsing error: Unexpected close brace on line 5 column 1`. That is the same failure shape this project refused to ship in its own code the day this was adjudicated: the duplicate-Features fix (#430) was held back precisely because removing a validation made deacon silently drop a declared Feature, and landed on 2026-08-03 only once the whole pipeline installed both. Accepting here would put deacon on both sides of constitution IV. SPEC POSITION: devcontainer-reference.md names the format — metadata 'can be stored in a JSON with Comments file called devcontainer.json' — but says nothing about a file that is not valid JSONC, so the spec is genuinely silent and the behavior's `spec: unspecified` stands. Revisit if the spec ever defines recovery semantics for a malformed configuration, at which point deacon should follow it.",
-      "added": "2026-07-19",
-      "expires": "2027-01-19"
-    },
-    {
       "id": "wvr-outdated-extends-chain-features",
       "summary": "deacon resolves the full `extends` chain before reporting Feature versions, so a Feature declared by a parent link appears in the report; the pinned reference does not implement `extends` at all and prints a header-only empty table.",
       "rationale": "deacon resolves the full `extends` chain before reporting Feature versions, so a Feature declared by a parent link appears in the report; the pinned reference does not implement `extends` at all and prints a header-only empty table. Part of the `ext-extends-resolution` capability — the divergence is the reference's missing feature, not deacon's drift — and the SHAPE of the miss is what makes it worth recording rather than shrugging at: the reference exits 0 on a workspace whose only Feature is declared one link up, so its user reads \"nothing to report\" where an outdated Feature exists. Silence is the worst answer a version report can give. RESTORED AND RE-MEASURED 2026-08-03 against oracle 0.87.0 on `fx-outdated-extends-feature`, with ONE argv driving both sides — `outdated --workspace-folder … --output-format json`, which is the reference's spelling and which deacon accepts as a visible alias for `--output` for exactly this reason (#389). deacon: `{\"features\":{\"ghcr.io/devcontainers/features/git:1.3.2\":{\"current\":\"1.3.2\",\"wanted\":\"1.3.2\",\"latest\":\"1.3.8\",…}}}`. Reference: `{\"features\":{}}`. Both exit 0. The difference still reproduces. WHY THIS RECORD CAME BACK: between #435 and now the behavior was pinned on deacon's side ALONE — a `spec-expectation` case asserts what deacon prints and never runs the reference — so nothing would have noticed the day the reference started resolving `extends`, and a one-sided pin cannot go stale because it never looks at the other side. It is now consumed by `case-outdated-extends-chain-features-differential`, scoped to the single one-sided key in the report, and self-invalidates the moment the two sides agree. Both cases stay: the pinned one gates every pull request, the differential runs nightly.",
@@ -95,32 +88,11 @@
       "expires": "2027-01-31"
     },
     {
-      "id": "wvr-unsupported-enum-values",
-      "summary": "deacon validates modelled fields against the pinned schema's closed enums during configuration resolution; the reference's read-configuration is a lenient parse-and-echo that accepts and prints the value back.",
-      "rationale": "deacon validates modelled fields against the pinned schema's closed enums during configuration resolution; the reference's read-configuration is a lenient parse-and-echo that accepts and prints the value back. This tolerance absorbs the REFERENCE's departure from the schema — bhv-readconfig-unsupported-enum-rejected is `follow-spec`, so nothing here waives a deacon deviation. It exists because the live-differential case would otherwise fail on a difference we expect to keep seeing, and it self-invalidates the day the reference starts validating.",
-      "added": "2026-07-26",
-      "expires": "2027-07-26"
-    },
-    {
       "id": "wvr-upgrade-empty-feature-set",
       "summary": "Asked to regenerate a lockfile for a configuration that declares no Features, the reference fails with `Failed to update lockfile` while deacon emits an empty lockfile and exits 0.",
       "rationale": "Asked to regenerate a lockfile for a configuration that declares no Features, the reference fails with `Failed to update lockfile` while deacon emits an empty lockfile and exits 0. devcontainer-lockfile.md describes the lockfile document and nowhere makes an empty Feature set an error, so this tolerance absorbs the REFERENCE's departure from it — bhv-upgrade-empty-feature-set is `follow-spec`, so nothing here waives a deacon deviation. Unlike its read-configuration siblings the reference is the stricter side, but the direction of the deviation is the same. It exists because the live-differential case would otherwise fail on a difference we expect to keep seeing.",
       "added": "2026-07-26",
       "expires": "2027-07-26"
-    },
-    {
-      "id": "wvr-wrong-type-features",
-      "summary": "features is a bare string instead of the object the schema declares.",
-      "rationale": "features is a bare string instead of the object the schema declares. deacon rejects it (type-strict, matching forwardPorts); the reference keeps the raw JSON and accepts. This tolerance absorbs the REFERENCE's departure from the schema — bhv-readconfig-wrong-type-features-rejected is `follow-spec`, so nothing here waives a deacon deviation. It exists because the live-differential case would otherwise fail on a difference we expect to keep seeing, and it self-invalidates the day the reference starts enforcing the shape.",
-      "added": "2026-07-19",
-      "expires": "2027-01-19"
-    },
-    {
-      "id": "wvr-wrong-type-forwardports",
-      "summary": "forwardPorts is a bare string instead of the array the schema declares.",
-      "rationale": "forwardPorts is a bare string instead of the array the schema declares. deacon deserializes into a typed struct and rejects the type mismatch; the reference keeps the raw JSON and accepts. This tolerance absorbs the REFERENCE's departure from the schema — bhv-readconfig-wrong-type-forwardports-rejected is `follow-spec`, so nothing here waives a deacon deviation. It exists because the live-differential case would otherwise fail on a difference we expect to keep seeing, and it self-invalidates the day the reference starts enforcing the shape. See wrong-type-features for the sibling that closed the strictness inconsistency this note once flagged.",
-      "added": "2026-07-19",
-      "expires": "2027-01-19"
     },
     {
       "id": "bhv-readconfig-env-name-missing-left-literal",

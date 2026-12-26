@@ -21,9 +21,10 @@ async fn test_load_basic_fixture() {
         return;
     }
 
-    let config = ConfigLoader::load_from_path(fixture_path)
-        .await
-        .expect("Should successfully load basic fixture");
+    let config =
+        ConfigLoader::load_from_path(fixture_path, deacon_core::strict::Strictness::Strict)
+            .await
+            .expect("Should successfully load basic fixture");
 
     // Verify basic properties
     assert_eq!(config.name, Some("Rust Development Container".to_string()));
@@ -96,9 +97,10 @@ async fn test_load_copied_fixture() {
         .expect("Should copy fixture to temp directory");
 
     // Load configuration from temporary location
-    let config = ConfigLoader::load_from_path(&temp_config_path)
-        .await
-        .expect("Should successfully load copied fixture");
+    let config =
+        ConfigLoader::load_from_path(&temp_config_path, deacon_core::strict::Strictness::Strict)
+            .await
+            .expect("Should successfully load copied fixture");
 
     // Basic verification
     assert_eq!(config.name, Some("Rust Development Container".to_string()));
@@ -137,9 +139,10 @@ async fn test_loads_additional_developer_facing_spec_fields() {
     )
     .expect("Should write config");
 
-    let config = ConfigLoader::load_from_path(&config_path)
-        .await
-        .expect("Should load config");
+    let config =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict)
+            .await
+            .expect("Should load config");
 
     assert_eq!(
         config.user_env_probe,
@@ -167,7 +170,9 @@ async fn test_error_line_col_information() {
 
     std::fs::write(&temp_config_path, invalid_content).expect("Should write invalid config");
 
-    let result = ConfigLoader::load_from_path(&temp_config_path).await;
+    let result =
+        ConfigLoader::load_from_path(&temp_config_path, deacon_core::strict::Strictness::Strict)
+            .await;
     assert!(result.is_err());
 
     match result.unwrap_err() {

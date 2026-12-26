@@ -9,6 +9,20 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ## [Unreleased]
 
+### Changed
+
+- **A malformed or mistyped `devcontainer.json` is read the way the reference CLI
+  reads it** ([#916](https://github.com/get2knowio/deacon/issues/916)). By
+  default deacon now recovers a hard JSONC syntax error exactly as the reference's
+  recovering parser does (the property it cannot parse is dropped, the rest kept),
+  and keeps a wrong-typed `features` / `forwardPorts` or an out-of-range enum value
+  (`userEnvProbe`, `waitFor`, `shutdownAction`) as written, so `read-configuration`
+  reports it and the run proceeds — or fails — where the reference's does: a string
+  `features` fails on the Feature id `"0"`, an unknown `waitFor` runs every
+  lifecycle command, an unknown `userEnvProbe` probes with a plain `shell -c`. Each
+  mistake prints one warning on stderr. `--strict` / `DEACON_STRICT` keeps the
+  previous errors.
+
 ### Added
 
 - **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**

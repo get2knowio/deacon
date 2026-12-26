@@ -794,27 +794,34 @@ rediscover-and-investigate loop:
   not container-scoped; they get cleared on `up --remove-existing-container` (per #117) —
   on BOTH the single-container path (`commands/up/container.rs`) and the compose path
   (`commands/up/compose.rs`, which now calls `clear_markers()` symmetrically).
-- **deacon `read-configuration` rejects things the reference CLI accepts** — *being reversed by
-  #916: these become default-mode warnings and strict-mode errors; a strict-mode case sets
-  `"env": {"DEACON_STRICT": "1"}` and must therefore be a `spec-expectation` (a `DEACON_`
-  variable is refused on a `live-differential`). Until the per-site PRs land, the text below
-  describes current behaviour* (malformed
-  JSONC, missing/cyclic `extends`, wrong-typed `features`/`forwardPorts`). The reference's
-  `read-configuration` is a **lenient parse-and-echo**; deacon validates eagerly and
-  strictly by design (constitution IV: fail fast). These are characterized, intended
-  divergences, NOT bugs — recorded in the **conformance registry** (the authoritative
-  source; don't re-state the per-case detail here) under the `read-configuration` area:
-  `bhv-readconfig-malformed-jsonc-rejected`,
-  `bhv-readconfig-wrong-type-{features,forwardports}-rejected` (all
-  `intentional-divergence`), and the `extends` family
+- **deacon reads a malformed or mistyped `devcontainer.json` the way the reference does, and
+  that is the design, not a lost validation** (#916). Default mode: a hard JSONC syntax error is
+  recovered by `deacon_core::jsonc_recover` (a token-for-token port of the reference's bundled
+  `jsonc-parser`, consulted only after deacon's own parse fails — keep
+  `crates/core/tests/jsonc_recovery_parity.rs` green and never hand-edit its MEASURED fixture);
+  a top-level property that does not type on its own (wrong JSON type, or a value outside a
+  closed enum such as `userEnvProbe: telepathy`) is set aside verbatim — `features` into its
+  raw-JSON field, anything else into the `extra` passthrough — so `read-configuration` echoes it
+  as authored and no typed consumer acts on it. Each tolerance warns ONCE per process
+  (`config.rs::tolerate_once`, because one run can read a document twice). Consumers then act
+  as the reference acts: Feature resolution iterates a non-object `features` with JavaScript's
+  `Object.keys` (`DevContainerConfig::features_as_reference_iterates`, so a string fails on the
+  id `"0"`), an unknown `waitFor` runs every phase (`lifecycle::wait_for_phase_with`), and an
+  unknown `userEnvProbe` probes with a plain `shell -c` (`effective_user_env_probe` →
+  `ContainerProbeMode::PlainShell`). Strict mode (`--strict` / `DEACON_STRICT`) returns the
+  pre-#916 error verbatim. Rows: `bhv-readconfig-malformed-jsonc-rejected`,
+  `bhv-readconfig-wrong-type-{features,forwardports}-rejected`,
+  `bhv-readconfig-unsupported-enum-rejected` (ids kept for stability; all "matches the
+  reference"). Their live-differential cases carry NO tolerance; the `DEACON_STRICT=1`
+  spec-expectation cases pin the strict errors. Trust decisions stay strict in both modes
+  (`initialize_command_author_trusted` loads fragments with `Strictness::Strict`). Still
+  divergent, unchanged by #916: the `extends` family
   `bhv-readconfig-extends-{missing,cycle}-rejected` / `bhv-readconfig-extends-merged`
-  (`deacon-extension`, linked from `ext-extends-resolution`), each with a migrated
-  `wvr-*` waiver. Conversely, deacon **preserving** unknown fields matches the reference
-  (`bhv-readconfig-unknown-field-preserved`, `follow-spec`); silently dropping them WOULD
-  be a bug. The differential runner (deleted in 023 US7: `parity_corpus_errors`) and its
-  Tier 1c corpus are gone; these are now the declarative `case-errors-decl-*` cases in
-  `parity/cases/`, driven by the parity lane binaries. Their tolerances resolve
-  against `parity/ALLOWLIST.json`.
+  (`deacon-extension`, linked from `ext-extends-resolution`, waiver-backed). Conversely,
+  deacon **preserving** unknown fields matches the reference
+  (`bhv-readconfig-unknown-field-preserved`); silently dropping them WOULD be a bug. These are
+  the declarative `case-errors-decl-*` / `case-*-reference-lenient-*` cases in `parity/cases/`;
+  tolerances resolve against `parity/ALLOWLIST.json`.
 - **The three `bhv-readconfig-extends-*` behaviors carry `reference: divergent`, not
   `not-applicable`, and that is correct** — even though every other `deacon-extension`
   behavior uses `not-applicable`. The axis records whether the reference *has the surface*,

@@ -211,7 +211,10 @@
           ],
           "fixtures": [
             "fx-errors-malformed-json"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -233,7 +236,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects a hard JSONC syntax error where the reference leniently recovers — waiver wvr-malformed-json (deacon-stricter). See case-errors-decl-extends-cycle for why this is a spec-expectation. The stderr assertion is ANCHORED at end-of-text rather than a bare `contains`: the parse diagnostic must be the LAST thing deacon writes, so trailing bytes after it — a stray print, a partially written second error, an un-flushed buffer landing late — are a difference this case notices. A `contains` cannot see appended output at all, which made chan-stderr inert by construction (024 US6, reg-stderr-diagnostic-truncated)."
+      "notes": "Strict mode rejects a hard JSONC syntax error, which the reference leniently recovers (and which default mode now tolerates; the waiver wvr-malformed-json was retired at #916). See case-errors-decl-extends-cycle for why this is a spec-expectation. The stderr assertion is ANCHORED at end-of-text rather than a bare `contains`: the parse diagnostic must be the LAST thing deacon writes, so trailing bytes after it — a stray print, a partially written second error, an un-flushed buffer landing late — are a difference this case notices. A `contains` cannot see appended output at all, which made chan-stderr inert by construction (024 US6, reg-stderr-diagnostic-truncated). STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-errors-decl-missing-config",
@@ -359,7 +362,10 @@
           ],
           "fixtures": [
             "fx-errors-wrong-type-features"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -381,7 +387,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects a `features` value that is a bare string where the reference accepts it — waiver wvr-wrong-type-features (deacon-stricter)."
+      "notes": "Strict mode rejects a `features` value that is a bare string, which the reference accepts it (and which default mode now tolerates; the waiver wvr-wrong-type-features was retired at #916). STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-errors-decl-wrong-type-forwardports",
@@ -400,7 +406,10 @@
           ],
           "fixtures": [
             "fx-errors-wrong-type-forwardports"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -422,7 +431,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects a `forwardPorts` value that is a bare string where the reference accepts it — waiver wvr-wrong-type-forwardports (deacon-stricter)."
+      "notes": "Strict mode rejects a `forwardPorts` value that is a bare string, which the reference accepts it (and which default mode now tolerates; the waiver wvr-wrong-type-forwardports was retired at #916). STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-merged-decl-bare-base-node-feature",
@@ -2351,21 +2360,86 @@
         {
           "channel": "chan-exit-code",
           "operation": "op-read"
-        }
-      ],
-      "allowedDifferences": [
+        },
         {
-          "behavior": "bhv-readconfig-malformed-jsonc-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects a hard JSONC syntax error at parse time; the reference tolerates it.",
-          "waiverId": "wvr-malformed-json"
+          "channel": "chan-structured-output",
+          "operation": "op-read"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The differential half of the migrated `malformed-json` unit. Its spec-expectation twin (`case-errors-decl-malformed-json`) pins that deacon rejects a hard JSONC syntax error; this half records that the reference does not, so the pair states BOTH the direction and the difference rather than either alone."
+      "notes": "The differential half of the migrated `malformed-json` unit. Its spec-expectation twin (`case-errors-decl-malformed-json`) pins that deacon rejects a hard JSONC syntax error; this half records that the reference does not, so the pair states BOTH the direction and the difference rather than either alone. Since #916 deacon recovers / echoes this input exactly as the reference does, so the case agrees with no tolerance, and it compares the reported document too: the recovered `configuration` (the broken property dropped, everything else kept) or the out-of-range values echoed as written."
+    },
+    {
+      "id": "case-readconfig-wrong-type-features-differential",
+      "behaviors": [
+        "bhv-readconfig-wrong-type-features-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-wrong-type-features"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode (#916): both CLIs accept a `features` written as a bare string and report it in `configuration` exactly as authored, exit 0. deacon warns once on stderr (not compared). The strict-mode rejection is pinned by the spec-expectation sibling run with `DEACON_STRICT=1`."
+    },
+    {
+      "id": "case-readconfig-wrong-type-forwardports-differential",
+      "behaviors": [
+        "bhv-readconfig-wrong-type-forwardports-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-wrong-type-forwardports"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode (#916): both CLIs accept a `forwardPorts` written as a bare string and report it in `configuration` exactly as authored, exit 0. deacon warns once on stderr (not compared). The strict-mode rejection is pinned by the spec-expectation sibling run with `DEACON_STRICT=1`."
     },
     {
       "id": "case-readconfig-merged-computed-empties",
@@ -2936,21 +3010,16 @@
         {
           "channel": "chan-exit-code",
           "operation": "op-read"
-        }
-      ],
-      "allowedDifferences": [
+        },
         {
-          "behavior": "bhv-readconfig-unsupported-enum-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects a value outside a closed schema enum; the reference echoes the document unvalidated and exits 0.",
-          "waiverId": "wvr-unsupported-enum-values"
+          "channel": "chan-structured-output",
+          "operation": "op-read"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The reference's `read-configuration` is a lenient parse-and-echo: it accepts `userEnvProbe: telepathy` and prints it back unchanged, where deacon rejects it against the schema's closed value set. Characterized, not repaired — constitution IV is explicit that deacon validates modelled fields eagerly. The direction is pinned by the spec-expectation twin."
+      "notes": "The reference's `read-configuration` is a lenient parse-and-echo: it accepts `userEnvProbe: telepathy` and prints it back unchanged, where deacon rejects it against the schema's closed value set. Characterized, not repaired — constitution IV is explicit that deacon validates modelled fields eagerly. The direction is pinned by the spec-expectation twin. Since #916 deacon recovers / echoes this input exactly as the reference does, so the case agrees with no tolerance, and it compares the reported document too: the recovered `configuration` (the broken property dropped, everything else kept) or the out-of-range values echoed as written."
     },
     {
       "id": "case-readconfig-unsupported-enum-rejected",
@@ -2970,7 +3039,10 @@
           "fixtures": [
             "fx-readconfig-unsupported-values"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -2992,7 +3064,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-040 unsupported class: `userEnvProbe` is a CLOSED enum in the pinned schema and `telepathy` is not one of its four values. The document is well-formed JSON and every field name is real — it names a value the format does not define — so this is not the malformed class, and deacon rejects it at configuration resolution with a diagnostic that names the offending variant and the permitted ones."
+      "notes": "FR-040 unsupported class: `userEnvProbe` is a CLOSED enum in the pinned schema and `telepathy` is not one of its four values. The document is well-formed JSON and every field name is real — it names a value the format does not define — so this is not the malformed class, and deacon rejects it at configuration resolution with a diagnostic that names the offending variant and the permitted ones. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-readconfig-workspace-file-present",

@@ -22,6 +22,9 @@ use tracing::{debug, instrument, warn};
 /// Arguments for the exec command
 #[derive(Debug, Clone)]
 pub struct ExecArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// User to run the command as
     pub user: Option<String>,
     /// Disable TTY allocation
@@ -692,6 +695,7 @@ where
         if needs_workspace_context {
             resolved_config = Some(
                 load_config(ConfigLoadArgs {
+                    strictness: args.strictness,
                     workspace_folder: args.workspace_folder.as_deref(),
                     config_path: args.config_path.as_deref(),
                     settings_merge_paths: &[],
@@ -882,7 +886,7 @@ where
         // Config `userEnvProbe` wins when present; otherwise use the CLI/global default.
         let probe_mode = resolved_config
             .as_ref()
-            .and_then(|config_ctx| config_ctx.config.user_env_probe)
+            .and_then(|config_ctx| config_ctx.config.effective_user_env_probe())
             .or(args.default_user_env_probe)
             .unwrap_or_default();
 
@@ -1116,6 +1120,7 @@ mod tests {
     fn test_exec_args_with_workdir() {
         // Test that ExecArgs correctly stores workdir field
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: Some("testuser".to_string()),
             no_tty: false,
             remote_env: vec!["KEY=value".to_string()],
@@ -1149,6 +1154,7 @@ mod tests {
     fn test_exec_args_without_workdir() {
         // Test that ExecArgs works without workdir (should fall back to config)
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: true,
             remote_env: vec![],
@@ -1183,6 +1189,7 @@ mod tests {
         use deacon_core::docker::mock::MockDocker;
 
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: true,
             remote_env: vec![],
@@ -1341,6 +1348,7 @@ mod tests {
     fn test_exec_args_with_service() {
         // Test that ExecArgs correctly stores service field for compose targeting
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1397,6 +1405,7 @@ mod tests {
         env.insert("FOO".to_string(), "bar".to_string());
 
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: Some("me".to_string()),
             no_tty: false,
             remote_env: vec![],
@@ -1440,6 +1449,7 @@ mod tests {
     #[test]
     fn test_build_exec_config_skips_terminal_hint_without_tty() {
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: true,
             remote_env: vec![],
@@ -1566,6 +1576,7 @@ services:
         // we don't have config context, so we use root directory as a safe default.
         // Users can override with --workdir if needed.
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1600,6 +1611,7 @@ services:
         // Test that exec with --id-label defaults to "/" for workdir
         // Similar to container_id: no config context means safe default
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1683,6 +1695,7 @@ services:
     #[test]
     fn test_mount_workspace_git_root_no_effect_with_container_id_alone() {
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
