@@ -65,6 +65,9 @@ async fn list(folder: Option<PathBuf>, output: OutputFormat) -> Result<()> {
                 settings.default_profile.as_deref(),
                 &redaction,
             )?;
+            if let Some(strict) = settings.strict {
+                write_line(&mut out, &format!("strict\t{strict}"), &redaction)?;
+            }
             if !settings.profiles.is_empty() {
                 let names = settings
                     .profiles

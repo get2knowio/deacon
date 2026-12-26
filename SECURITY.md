@@ -79,8 +79,16 @@ deacon-specific surface.
 
 - **The machine owner.** CLI flags, environment variables,
   `{user_data_folder}/settings.json`, owner-authored profile fragments and the
-  workspace-trust store decide the trust-gate mode, host-CA injection and the
-  browser program. None of these is read from the workspace.
+  workspace-trust store decide the trust-gate mode, host-CA injection, the
+  browser program and strict mode. None of these is read from the workspace.
+- **Strict mode is machine-owner controlled** ([#916](https://github.com/get2knowio/deacon/issues/916)).
+  `--strict`, `DEACON_STRICT` and the `strict` key in
+  `{user_data_folder}/settings.json` decide whether a mistake the reference CLI
+  tolerates is a warning (the default) or an error. A repository cannot turn
+  it on or off, so it cannot make a checked pipeline accept what the owner
+  meant to refuse. Strict mode is not a security control: security checks (for
+  example a `--control-manifest` source that cannot be fetched, read or
+  parsed) fail the run in both modes and never go through it.
 - **The workspace you run.** Running a repository's dev container means
   trusting that repository. Its `devcontainer.json` can ask for bind mounts,
   the Docker socket, `privileged`, `capAdd` and `securityOpt`, and its

@@ -141,9 +141,13 @@ JSON commands print one JSON document on stdout. Logs go to stderr. The contract
 
 `deacon exec` does not wrap the command in a JSON envelope. Its exit status is the command's status (or `128` plus the signal when the runtime reports a signal and no code).
 
+## Strict mode
+
+Deacon's default is to match the reference CLI, so a migrating job needs no flag. Where the reference quietly accepts or drops a mistake in a configuration, Deacon does the same and adds one warning line on stderr naming it ([#916](https://github.com/get2knowio/deacon/issues/916)). To make those mistakes fail the run instead, turn on strict mode: `--strict`, `DEACON_STRICT=1`, or `deacon settings set strict true` for every run on the machine (`DEACON_STRICT=false` opts one run back out). The workspace cannot set it. `deacon doctor` reports which mode applies. The per-site changes from strict-by-default to reference-by-default are landing in separate releases; until a site has moved, the difference below still applies to it.
+
 ## Intentional differences
 
-Deacon fails fast on malformed config where the reference CLI's `read-configuration` echoes what it could parse. That is deliberate. The write-up is [DIFFERENTIATORS.md](DIFFERENTIATORS.md). Rows in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) marked as intentional divergences are the case-by-case list.
+Deacon fails fast on malformed config where the reference CLI's `read-configuration` echoes what it could parse. That is deliberate, and it is moving behind `--strict` under [#916](https://github.com/get2knowio/deacon/issues/916). The write-up is [DIFFERENTIATORS.md](DIFFERENTIATORS.md). Rows in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) marked as intentional divergences are the case-by-case list.
 
 Do not treat a green `deacon` JSON `outcome` as proof the reference CLI would do the same thing. The parity nightly compares them.
 

@@ -2159,8 +2159,11 @@ pub async fn execute_read_configuration(
                     }
                 }
 
-                let (config_final, _container_report) =
+                let (config_final, container_report) =
                     config_after_before.apply_variable_substitution(&container_context);
+                // A `${containerEnv}` naming no variable fails the run once there is
+                // a container to look it up in, as the reference's does (#916).
+                container_report.ensure_variable_names_given(resolved_config_path.as_deref())?;
 
                 (
                     config_final,
@@ -2207,7 +2210,7 @@ pub async fn execute_read_configuration(
             &args,
             secrets.as_ref(),
         )
-        .await;
+        .await?;
         (config, None, None, None, None)
     };
 
@@ -2501,6 +2504,9 @@ pub async fn execute_read_configuration(
                         None
                     };
                 }
+                // The reference inspects this image, and fails the run on `scratch`
+                // (#916).
+                deacon_core::dockerfile_utils::ensure_inspectable_base_image(image_ref.as_deref())?;
                 if let Some(image_ref) = image_ref {
                     parse_image_metadata_entries(&docker, &image_ref).await
                 } else {
@@ -2616,7 +2622,9 @@ pub async fn execute_read_configuration(
 /// already has a checklist about. Serializing asks the document itself.
 fn references_container_env(config: &DevContainerConfig) -> bool {
     serde_json::to_string(config)
-        .map(|json| json.contains("${containerEnv:"))
+        // `${containerEnv}` with no name too: it has to reach the container pass to
+        // fail there, as the reference's does (#916).
+        .map(|json| json.contains("${containerEnv:") || json.contains("${containerEnv}"))
         .unwrap_or(false)
 }
 
@@ -2651,9 +2659,9 @@ async fn adopt_running_container_for_substitution(
     config_file: Option<&Path>,
     args: &ReadConfigurationArgs,
     secrets: Option<&SecretsCollection>,
-) -> DevContainerConfig {
+) -> Result<DevContainerConfig> {
     if !references_container_env(&config) {
-        return config;
+        return Ok(config);
     }
 
     let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone())
@@ -2695,7 +2703,7 @@ async fn adopt_running_container_for_substitution(
                  reporting the tokens deferred: {}",
                 error
             );
-            return config;
+            return Ok(config);
         }
     };
 
@@ -2706,7 +2714,7 @@ async fn adopt_running_container_for_substitution(
         )
         .await
     else {
-        return config;
+        return Ok(config);
     };
 
     let mut context = match SubstitutionContext::new(workspace_folder) {
@@ -2716,7 +2724,7 @@ async fn adopt_running_container_for_substitution(
                 "Could not build a substitution context for the discovered container: {}",
                 error
             );
-            return config;
+            return Ok(config);
         }
     };
     // `${devcontainerId}` stays literal here exactly as it did before this path existed
@@ -2734,10 +2742,21 @@ async fn adopt_running_container_for_substitution(
         container_id = %container_id,
         "Resolving ${{containerEnv:*}} against the container already running for this workspace"
     );
-    crate::commands::shared::container_substitution::container_substituted_with_context(
+    // Not best-effort, unlike every failure above: the container answered, and the
+    // reference fails the whole run on a `${containerEnv}` that names no variable
+    // once it has one to look it up in (#916, MEASURED at oracle 0.93.0).
+    crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
         &config,
-        &context,
-        Some(&container_env),
+        workspace_folder,
+        &container_env,
+        config_file,
+    )?;
+    Ok(
+        crate::commands::shared::container_substitution::container_substituted_with_context(
+            &config,
+            &context,
+            Some(&container_env),
+        ),
     )
 }
 

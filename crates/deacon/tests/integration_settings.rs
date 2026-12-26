@@ -14,6 +14,7 @@ fn deacon(user_data: &Path) -> Command {
     let mut cmd = Command::cargo_bin("deacon").unwrap();
     cmd.arg("--user-data-folder").arg(user_data);
     cmd.env_remove("DEACON_WORKSPACE_FOLDER");
+    cmd.env_remove("DEACON_STRICT");
     cmd
 }
 
@@ -218,4 +219,121 @@ fn parallel_settings_set_leaves_valid_json() {
     let stored: Value = serde_json::from_str(&text).expect("settings file must stay valid JSON");
     assert_eq!(stored["hostCa"], "auto");
     assert!(stored["browser"].as_str().unwrap().starts_with("browser-"));
+}
+
+/// `doctor --json`'s resolved strict mode (#916).
+fn doctor_strict_mode(cmd: &mut Command) -> String {
+    let out = cmd
+        .args(["doctor", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    doc["strict_mode"]["mode"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no strict_mode.mode in {doc}"))
+        .to_string()
+}
+
+#[test]
+fn strict_setting_round_trips_and_doctor_reports_the_resolved_mode() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let user_data = tmp.path().join("user-data");
+
+    assert_eq!(
+        doctor_strict_mode(deacon(&user_data).current_dir(&workspace)),
+        "reference"
+    );
+
+    deacon(&user_data)
+        .args(["settings", "set", "strict", "true"])
+        .assert()
+        .success();
+    let get = deacon(&user_data)
+        .args(["settings", "get", "strict", "--output", "json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let parsed: Value = serde_json::from_slice(&get).unwrap();
+    assert_eq!(parsed["value"], Value::Bool(true));
+    deacon(&user_data)
+        .args(["settings", "list"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("strict\ttrue"));
+
+    assert_eq!(
+        doctor_strict_mode(deacon(&user_data).current_dir(&workspace)),
+        "strict"
+    );
+    // An explicit DEACON_STRICT=false beats the setting for one run.
+    assert_eq!(
+        doctor_strict_mode(
+            deacon(&user_data)
+                .current_dir(&workspace)
+                .env("DEACON_STRICT", "false")
+        ),
+        "reference"
+    );
+
+    deacon(&user_data)
+        .args(["settings", "set", "strict", "maybe"])
+        .assert()
+        .failure();
+    deacon(&user_data)
+        .args(["settings", "reset", "strict"])
+        .assert()
+        .success();
+    assert_eq!(
+        doctor_strict_mode(deacon(&user_data).current_dir(&workspace)),
+        "reference"
+    );
+    assert_eq!(
+        doctor_strict_mode(
+            deacon(&user_data)
+                .current_dir(&workspace)
+                .env("DEACON_STRICT", "1")
+        ),
+        "strict"
+    );
+    assert_eq!(
+        doctor_strict_mode(deacon(&user_data).current_dir(&workspace).arg("--strict")),
+        "strict"
+    );
+}
+
+#[test]
+fn strict_mode_is_never_read_from_the_workspace() {
+    let tmp = TempDir::new().unwrap();
+    let workspace = tmp.path().join("workspace");
+    // Every workspace-resident spelling a repository could try.
+    fs::create_dir_all(workspace.join(".deacon")).unwrap();
+    fs::create_dir_all(workspace.join(".devcontainer")).unwrap();
+    fs::write(
+        workspace.join(".deacon/settings.json"),
+        r#"{"strict": true}"#,
+    )
+    .unwrap();
+    fs::write(workspace.join("settings.json"), r#"{"strict": true}"#).unwrap();
+    fs::write(
+        workspace.join(".devcontainer/devcontainer.json"),
+        r#"{"image": "alpine:3.18", "strict": true}"#,
+    )
+    .unwrap();
+    let user_data = tmp.path().join("user-data");
+    assert_eq!(
+        doctor_strict_mode(
+            deacon(&user_data)
+                .current_dir(&workspace)
+                .arg("--workspace-folder")
+                .arg(&workspace)
+        ),
+        "reference"
+    );
 }

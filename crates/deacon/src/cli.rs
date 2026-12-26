@@ -884,8 +884,8 @@ pub enum Commands {
     /// Read and write machine-owner settings (`{user_data_folder}/settings.json`).
     ///
     /// Never writes into the workspace. Valid keys: `hostCa`, `browser`,
-    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred;
-    /// `list` still shows profiles.
+    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`, `strict`. Nested
+    /// `profiles.*` editing is deferred; `list` still shows profiles.
     Settings {
         #[command(subcommand)]
         command: SettingsCommands,
@@ -1076,7 +1076,8 @@ pub enum SettingsCommands {
     },
     /// Print one settings key. Exit 1 when it is unset or unknown.
     Get {
-        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        /// Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`,
+        /// `workspaceTrust` or `strict`.
         key: String,
         /// Output format (text or json).
         #[arg(
@@ -1089,9 +1090,11 @@ pub enum SettingsCommands {
     },
     /// Validate and store one settings key.
     Set {
-        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        /// Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`,
+        /// `workspaceTrust` or `strict`.
         key: String,
-        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them.
+        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them;
+        /// `strict` accepts `true` or `false`.
         value: String,
     },
     /// Remove one key, or replace the file with `--all --yes`.
@@ -1555,6 +1558,24 @@ pub struct Cli {
     )]
     pub control_manifest: Option<String>,
 
+    /// Reject mistakes the reference CLI tolerates (#916).
+    ///
+    /// **Off by default**: deacon then matches the reference CLI — where the
+    /// reference accepts or drops a mistake in `devcontainer.json` or its
+    /// inputs, deacon does the same and prints one warning on stderr. With
+    /// `--strict` each such warning is an error and the run exits non-zero.
+    /// Below this flag and its env var comes the `strict` setting
+    /// (`deacon settings set strict true`). Machine-owner controlled: nothing
+    /// in the workspace can turn it on or off. Accepts `true`/`false`,
+    /// `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+    #[arg(
+        long,
+        global = true,
+        env = "DEACON_STRICT",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub strict: bool,
+
     /// Restrict OCI bearer authentication realms, registry credential forwarding,
     /// and token redirects: a registry's credentials go only to its own origin, a
     /// token service on another host is refused unless its mapping is trusted, and
@@ -1585,6 +1606,13 @@ pub struct Cli {
     /// reads only a typed value, because the variable never redirected it (#899).
     #[arg(skip)]
     pub workspace_folder_from_command_line: bool,
+
+    /// `Some(value)` when `--strict` was typed or `DEACON_STRICT` was set (so an
+    /// explicit `DEACON_STRICT=false` can override a `"strict": true` setting);
+    /// `None` when neither was given. Set by [`Cli::parse_with_sources`]; read
+    /// it through [`Cli::strictness`].
+    #[arg(skip)]
+    pub strict_explicit: Option<bool>,
 }
 
 /// Warn that `--skip-feature-auto-mapping` did nothing, whenever it was passed.
@@ -1707,6 +1735,25 @@ fn fail_if_json(json: bool, err: anyhow::Error) -> Result<()> {
 }
 
 impl Cli {
+    /// Resolve [`deacon_core::strict::Strictness`] for this invocation (#916).
+    ///
+    /// Precedence: `--strict` > `DEACON_STRICT` > the `strict` key in
+    /// `{user_data_folder}/settings.json` > [`Strictness::Reference`]. Every
+    /// source is machine-owner controlled; the workspace is never read. A
+    /// settings file that cannot be parsed is an error, so a typo cannot
+    /// silently leave strict mode off.
+    ///
+    /// [`Strictness::Reference`]: deacon_core::strict::Strictness::Reference
+    pub fn strictness(&self) -> Result<deacon_core::strict::Strictness> {
+        // A `Cli` built by plain `Cli::parse` has no recorded source; a set
+        // flag still counts as explicit there.
+        let explicit = self.strict_explicit.or(self.strict.then_some(true));
+        Ok(deacon_core::strict::resolve_strictness(
+            explicit,
+            self.user_data_folder.as_deref(),
+        )?)
+    }
+
     /// Parse the process arguments, recording where `--workspace-folder` came from.
     ///
     /// Same parse and the same usage errors as `Cli::parse()`; the derive alone cannot say
@@ -1730,6 +1777,11 @@ impl Cli {
         let mut cli = Self::from_arg_matches(&matches).map_err(|e| e.format(&mut command))?;
         cli.workspace_folder_from_command_line = matches.value_source("workspace_folder")
             == Some(clap::parser::ValueSource::CommandLine);
+        cli.strict_explicit = matches!(
+            matches.value_source("strict"),
+            Some(clap::parser::ValueSource::CommandLine | clap::parser::ValueSource::EnvVariable)
+        )
+        .then_some(cli.strict);
         // `templates apply` reads a typed `--workspace-folder` as its target folder, the
         // input `--output` and `-w` also name. clap's own `conflicts_with` cannot see a
         // GLOBAL argument from inside the subcommand, so the conflict is raised here — as a
@@ -2114,6 +2166,13 @@ impl Cli {
 
         // Convert to Arc<Mutex<Option<_>>> for sharing between operations
         let progress_tracker = std::sync::Arc::new(std::sync::Mutex::new(progress_tracker));
+
+        // Strict mode (#916), resolved once from machine-owner sources only.
+        // Kept as a `Result` and NOT `?`-ed here: an unreadable settings file
+        // must fail only the subcommands that consult the mode (`deacon
+        // settings reset` is how one repairs that file). A subcommand that
+        // needs the mode takes it with `let strictness = strictness?;`.
+        let strictness = self.strictness();
 
         match self.command {
             Some(Commands::Up {
@@ -2916,6 +2975,10 @@ impl Cli {
                     // doctor probes — same threading as up/exec/down (#516).
                     runtime: self.runtime.map(|r| r.into()),
                     user_data_folder: self.user_data_folder.clone(),
+                    // Resolved here (flag > env > setting) so doctor reports the
+                    // mode this invocation would run in; a bad setting is
+                    // reported, not fatal, because doctor is the diagnosis.
+                    strictness: strictness.map_err(|e| format!("{e:#}")),
                 };
 
                 // Execute doctor command with redaction config
@@ -4197,5 +4260,79 @@ mod tests {
             assert!(!cli.workspace_folder_from_command_line);
             assert_eq!(cli.workspace_folder, Some(PathBuf::from("/tmp/from-env")));
         });
+    }
+
+    fn parse_strictness(args: &[&str], env: Option<&str>, setting: Option<&str>) -> Strictness {
+        let dir = tempfile::TempDir::new().unwrap();
+        if let Some(json) = setting {
+            std::fs::write(dir.path().join("settings.json"), json).unwrap();
+        }
+        let folder = dir.path().to_str().unwrap().to_string();
+        temp_env::with_var("DEACON_STRICT", env, || {
+            let mut argv = vec!["deacon", "--user-data-folder", folder.as_str()];
+            argv.extend_from_slice(args);
+            argv.push("doctor");
+            Cli::try_parse_with_sources(argv)
+                .expect("parses")
+                .strictness()
+                .expect("resolves")
+        })
+    }
+
+    use deacon_core::strict::Strictness;
+
+    #[test]
+    fn strictness_defaults_to_reference() {
+        assert_eq!(parse_strictness(&[], None, None), Strictness::Reference);
+    }
+
+    #[test]
+    fn strict_flag_turns_strict_mode_on() {
+        assert_eq!(
+            parse_strictness(&["--strict"], None, None),
+            Strictness::Strict
+        );
+    }
+
+    #[test]
+    fn deacon_strict_env_accepts_boolish_values() {
+        for on in ["1", "true", "yes", "on"] {
+            assert_eq!(
+                parse_strictness(&[], Some(on), None),
+                Strictness::Strict,
+                "{on}"
+            );
+        }
+        for off in ["0", "false", "no", "off"] {
+            assert_eq!(
+                parse_strictness(&[], Some(off), None),
+                Strictness::Reference,
+                "{off}"
+            );
+        }
+    }
+
+    #[test]
+    fn deacon_strict_env_rejects_a_typo() {
+        temp_env::with_var("DEACON_STRICT", Some("ture"), || {
+            assert!(Cli::try_parse_with_sources(["deacon", "doctor"]).is_err());
+        });
+    }
+
+    #[test]
+    fn strict_setting_applies_below_flag_and_env() {
+        let on = Some(r#"{"strict": true}"#);
+        assert_eq!(parse_strictness(&[], None, on), Strictness::Strict);
+        // An explicit DEACON_STRICT=false overrides the setting for one run.
+        assert_eq!(
+            parse_strictness(&[], Some("false"), on),
+            Strictness::Reference
+        );
+        let off = Some(r#"{"strict": false}"#);
+        assert_eq!(
+            parse_strictness(&["--strict"], None, off),
+            Strictness::Strict
+        );
+        assert_eq!(parse_strictness(&[], Some("1"), off), Strictness::Strict);
     }
 }

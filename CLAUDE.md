@@ -56,7 +56,23 @@ If you encounter build or test failures during CI or local testing, fix them eve
 - Feature authoring (test, info, plan, package, publish) is permanently out of scope
 - The feature *installer* (fetching/installing OCI features during `up`) is consumer functionality and stays
 
-**4. No Silent Fallbacks - Fail Fast**
+**4. No Silent Fallbacks - Fail Fast** *(amended by #916, constitution 2.0.0 — pending maintainer sign-off)*
+- **Reference by default, strict on request.** The default observable behaviour — stdout, exit
+  code and files written — matches the reference CLI. Where the reference tolerates an authoring
+  mistake (drops it, recovers from it, accepts it), deacon tolerates it too and warns ONCE on
+  stderr; `--strict` / `DEACON_STRICT` / the `strict` setting turns that warning into an error.
+  Route every such site through `deacon_core::strict::Strictness::tolerate(message)?` (one
+  `tracing::warn!` in default mode, a `StrictViolation` in strict mode) — never hand-roll a
+  warn-or-bail branch. Get the mode from `Cli::strictness()` / the `strictness` local in
+  `Cli::dispatch` (`let strictness = strictness?;`) and thread it down; never read it from the
+  workspace. A warning is not silent, so "no silent fallbacks" still holds; tolerating a mistake
+  WITHOUT the warning is still a defect.
+- **The floor:** whatever the reference's own test suite asserts passes against deacon in default
+  mode (#480). Beyond it the default follows what the reference measurably does (measure against
+  the pinned oracle before changing a site).
+- **The only exceptions are security checks**, each written down as one (e.g. a control-manifest
+  source that cannot be fetched, read or parsed fails the run in both modes). Do NOT route a
+  security check through `tolerate`.
 - Production code MUST emit clear errors when capabilities are unavailable
 - Mocks/fakes are ONLY for tests, never in runtime code paths
 - Filter invalid inputs at ingress per spec (e.g., only OCI refs, only semver tags)
@@ -602,7 +618,9 @@ reference CLI resolves `${localWorkspaceFolder}` / `${localEnv:*}` /
 object fields carrying templates are substituted; unknown top-level keys are not.
 
 **Config validation philosophy (constitution IV — "strict on mistakes, faithful on the
-unmodeled"):** two-sided, applied consistently.
+unmodeled"):** two-sided, applied consistently. *Since #916 (pending sign-off), "fail fast" on a
+mistake the reference tolerates means strict mode; default mode tolerates it with one warning via
+`Strictness::tolerate`.*
 - **Modeled fields fail fast on the developer's mistakes.** Typed fields already do this
   (e.g. `forwardPorts: "3000"` → type error). Object-shaped fields stored as raw JSON MUST
   match: `features` and `customizations` use `deserialize_object_value` to reject a non-object
@@ -665,8 +683,10 @@ touching `FROM`/`USER` resolution must keep `crates/core/tests/dockerfile_utils_
 at zero divergences. **Every expectation in its fixture was MEASURED against the reference's
 own compiled source at the pinned oracle version — never hand-edit one to make a test pass**;
 regenerating it means re-measuring. `Dockerfile::base_image` is the faithful answer;
-`resolve_base_image` is that plus deacon's inspectable-image guard, and the two are asserted
-separately so the guard cannot be mistaken for reference behavior.
+`resolve_base_image` is that plus the reference CALLER's one step (an empty answer means
+"nothing to inspect"), and it reports `scratch` as the reference does (#916). A run that would
+then inspect `scratch` fails, as the reference's does on `docker pull scratch`: every caller
+about to inspect the base image goes through `ensure_inspectable_base_image` first.
 
 **Never chain a build through a daemon-local tag** (#595). A `docker-container` driver
 builder runs in an isolated BuildKit container that cannot read the daemon's image store,
@@ -782,7 +802,11 @@ rediscover-and-investigate loop:
   not container-scoped; they get cleared on `up --remove-existing-container` (per #117) —
   on BOTH the single-container path (`commands/up/container.rs`) and the compose path
   (`commands/up/compose.rs`, which now calls `clear_markers()` symmetrically).
-- **deacon `read-configuration` rejects things the reference CLI accepts** (malformed
+- **deacon `read-configuration` rejects things the reference CLI accepts** — *being reversed by
+  #916: these become default-mode warnings and strict-mode errors; a strict-mode case sets
+  `"env": {"DEACON_STRICT": "1"}` and must therefore be a `spec-expectation` (a `DEACON_`
+  variable is refused on a `live-differential`). Until the per-site PRs land, the text below
+  describes current behaviour* (malformed
   JSONC, missing/cyclic `extends`, wrong-typed `features`/`forwardPorts`). The reference's
   `read-configuration` is a **lenient parse-and-echo**; deacon validates eagerly and
   strictly by design (constitution IV: fail fast). These are characterized, intended

@@ -11,6 +11,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon's default
+  is moving to match the reference CLI on mistakes the reference tolerates,
+  with one warning line on stderr for each; strict mode turns those warnings
+  into errors. Precedence is `--strict` > `DEACON_STRICT` (`true`/`false`,
+  `1`/`0`, `yes`/`no`, `on`/`off`) > `deacon settings set strict true` > off,
+  and nothing in the workspace can change it. `deacon doctor` reports the
+  resolved mode (`strict_mode` in `--json`) and whether `DEACON_STRICT` is set.
+  This release adds the switch and the principle; the individual behaviours
+  move to reference-by-default in follow-up changes.
+
 - **`--oci-auth-hardening` and `--allow-cross-origin-auth-host`**
   ([#894](https://github.com/get2knowio/deacon/issues/894)), the reference CLI's
   global flags. With hardening on, a registry's credentials go only to its own
@@ -51,6 +62,27 @@ The 1.0 release is being assembled across a series of PRs tracked in
   does not redirect `templates apply`.
 
 ### Changed
+
+- **`${localEnv}`, `${env}` and `${containerEnv}` with no variable name now fail
+  the run, as in the reference CLI**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon used to
+  leave the token unchanged and exit 0. `read-configuration` now exits 1 with
+  nothing on stdout, and `up`, `build` and `run-user-commands` exit 1 with the
+  reference's message, `'${localEnv}' in devcontainer.json can not be resolved
+  because no environment variable name is given.`, in their result document.
+  deacon also prints that message on stderr. `${containerEnv}` fails only once
+  there is a container to look it up in. `${localEnv:}`, with an empty name,
+  still resolves to the empty string.
+
+- **A Dockerfile whose target stage is built `FROM scratch` now fails `build`,
+  `up` and `read-configuration --include-merged-configuration`, as in the
+  reference CLI** ([#916](https://github.com/get2knowio/deacon/issues/916)). The
+  reference reads the base image's `devcontainer.metadata` and `USER` and fails
+  because `scratch` can't be pulled. deacon used to skip `scratch` and build
+  the image. `up` then created a container it couldn't start. deacon now fails
+  before it builds anything, and the error says that `scratch` can't be
+  inspected. A `FROM` whose `ARG` resolves to nothing is still not inspected,
+  as in the reference.
 
 - **`read-configuration` echoes a property authored as `null`, and
   `mergedConfiguration` carries the properties the reference always computes**

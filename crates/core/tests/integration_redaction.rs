@@ -775,6 +775,7 @@ fn test_doctor_output_redaction() {
         config: None,
         runtime: None,
         user_data_folder: None,
+        strictness: Ok(deacon_core::strict::Strictness::Reference),
     };
 
     // Add some secrets to test redaction
