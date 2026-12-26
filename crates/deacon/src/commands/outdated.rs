@@ -92,6 +92,7 @@ impl std::error::Error for OutdatedExitCode {}
 ///     cli_merge_paths: Vec::new(),
 ///     output: OutputFormat::Text,
 ///     fail_on_outdated: false,
+///     strictness: deacon_core::strict::Strictness::default(),
 /// };
 ///
 /// run(args).await?;
