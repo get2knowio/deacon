@@ -17,10 +17,11 @@
 //! Funnel reconnect-path identity construction through this helper so the
 //! contract lives in one documented place and new call sites inherit it.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use deacon_core::config::DevContainerConfig;
-use deacon_core::container::ContainerIdentity;
+use deacon_core::container::{ContainerIdentity, LABEL_CONFIG_FILE, LABEL_LOCAL_FOLDER};
 
 /// Build the canonical reconnect [`ContainerIdentity`] for a workspace.
 ///
@@ -46,6 +47,55 @@ pub fn canonical_reconnect_identity(
         Some(path) => identity.with_config_file(path),
         None => identity,
     }
+}
+
+/// The id-labels `${devcontainerId}` is computed from once a command has FOUND a running
+/// container, or `None` when the token must stay literal (#938).
+///
+/// A port of the label set the reference's `findContainerAndIdLabels` (`ga` in the 0.93.0
+/// bundle) returns, with one deliberate exception:
+///
+/// - `--id-label` given → **those pairs, and only those**, whatever the container carries.
+/// - otherwise, with a workspace → `devcontainer.local_folder=<workspace>` plus
+///   `devcontainer.config_file=<config>` — the pair `up` stamps and hashes — unless the
+///   container carries no `devcontainer.config_file` label, in which case the reference
+///   drops that half and so does this (a container from a CLI that predates the label).
+///   Both values are built through [`deacon_core::label_path::for_path`], exactly as `up`
+///   builds the labels it stamps, so the two hashes cannot disagree on a spelling.
+/// - otherwise, with NO workspace (container-only `--container-id`, or `--container-id`
+///   with only `--config`) → `None`. The reference hashes the string `undefined` in place
+///   of the missing paths, which yields one constant for every container on the host;
+///   `parity/spec/c95ffeed/devcontainer-id-variable.md` requires the id to be "unique
+///   among other dev containers on the same Docker host", and a Feature that keys a
+///   volume on it (docker-in-docker's `dind-var-lib-docker-${devcontainerId}`) would hand
+///   every such container the SAME volume. deacon leaves the token literal instead, as
+///   `run-user-commands --container-id` already does (#765).
+///
+/// `config_file` is `None` only when no document was resolved; the workspace label alone
+/// is then the honest input, as it is for a container without the config-file label.
+pub fn devcontainer_id_labels_for_found_container(
+    cli_id_labels: &[(String, String)],
+    workspace_folder: Option<&Path>,
+    config_file: Option<&Path>,
+    container_labels: &HashMap<String, String>,
+) -> Option<Vec<(String, String)>> {
+    if !cli_id_labels.is_empty() {
+        return Some(cli_id_labels.to_vec());
+    }
+    let workspace_folder = workspace_folder?;
+    let mut labels = vec![(
+        LABEL_LOCAL_FOLDER.to_string(),
+        deacon_core::label_path::for_path(workspace_folder),
+    )];
+    if let Some(config_file) = config_file {
+        if container_labels.contains_key(LABEL_CONFIG_FILE) {
+            labels.push((
+                LABEL_CONFIG_FILE.to_string(),
+                deacon_core::label_path::for_path(config_file),
+            ));
+        }
+    }
+    Some(labels)
 }
 
 #[cfg(test)]
@@ -122,5 +172,139 @@ mod tests {
             serde_json::from_str(r#"{ "name": "demo", "image": "alpine:3.19" }"#).unwrap();
         let drifted_side = canonical_reconnect_identity(ws, &drifted, None, None);
         assert_ne!(up_side.config_hash, drifted_side.config_hash);
+    }
+
+    /// The labels a container `up` created carries, as `docker inspect` reports them.
+    fn labels_stamped_by_up(ws: &Path, cfg: &Path) -> HashMap<String, String> {
+        canonical_reconnect_identity(ws, &sample_config(), None, Some(cfg)).labels()
+    }
+
+    fn sorted(mut labels: Vec<(String, String)>) -> Vec<(String, String)> {
+        labels.sort();
+        labels
+    }
+
+    /// #938: with a workspace, the id is computed from exactly the pair `up` hashed, so
+    /// `read-configuration --container-id <id> --workspace-folder <ws>` reports the id the
+    /// container's own `containerEnv` carries.
+    #[test]
+    fn found_container_with_a_workspace_hashes_the_pair_up_hashed() {
+        let ws = Path::new("/tmp/demo-ws");
+        let cfg = Path::new("/tmp/demo-ws/.devcontainer/devcontainer.json");
+        let up_identity = canonical_reconnect_identity(ws, &sample_config(), None, Some(cfg));
+
+        let labels = devcontainer_id_labels_for_found_container(
+            &[],
+            Some(ws),
+            Some(cfg),
+            &labels_stamped_by_up(ws, cfg),
+        )
+        .expect("a workspace was named, so the id resolves");
+
+        assert_eq!(sorted(labels.clone()), sorted(up_identity.id_hash_labels()));
+        assert_eq!(
+            deacon_core::container::compute_dev_container_id(&labels),
+            deacon_core::container::compute_dev_container_id(&up_identity.id_hash_labels()),
+        );
+        // Never the empty set the pre-#938 code hashed (`0h0jduhl…`).
+        assert_ne!(
+            deacon_core::container::compute_dev_container_id(&labels),
+            deacon_core::container::compute_dev_container_id(&[]),
+        );
+    }
+
+    /// The labels are built from the workspace, never copied off the container: every
+    /// other label `up` stamps (`devcontainer.name`, the hashes, the metadata) is
+    /// bookkeeping and would move the id.
+    #[test]
+    fn found_container_labels_are_built_from_the_workspace_not_the_container() {
+        let ws = Path::new("/tmp/demo-ws");
+        let cfg = Path::new("/tmp/demo-ws/.devcontainer/devcontainer.json");
+        let mut container = labels_stamped_by_up(ws, cfg);
+        container.insert("devcontainer.name".to_string(), "anything".to_string());
+        container.insert("unrelated".to_string(), "label".to_string());
+
+        let labels =
+            devcontainer_id_labels_for_found_container(&[], Some(ws), Some(cfg), &container)
+                .unwrap();
+
+        assert_eq!(
+            sorted(labels),
+            sorted(vec![
+                (
+                    LABEL_LOCAL_FOLDER.to_string(),
+                    deacon_core::label_path::for_path(ws)
+                ),
+                (
+                    LABEL_CONFIG_FILE.to_string(),
+                    deacon_core::label_path::for_path(cfg)
+                ),
+            ])
+        );
+    }
+
+    /// A container without a `devcontainer.config_file` label gets the workspace label
+    /// alone, which is the reference's `idLabels` for it.
+    #[test]
+    fn found_container_without_a_config_file_label_hashes_the_workspace_alone() {
+        let ws = Path::new("/tmp/demo-ws");
+        let cfg = Path::new("/tmp/demo-ws/.devcontainer/devcontainer.json");
+        let container = HashMap::from([(
+            LABEL_LOCAL_FOLDER.to_string(),
+            deacon_core::label_path::for_path(ws),
+        )]);
+
+        let labels =
+            devcontainer_id_labels_for_found_container(&[], Some(ws), Some(cfg), &container)
+                .unwrap();
+
+        assert_eq!(
+            labels,
+            vec![(
+                LABEL_LOCAL_FOLDER.to_string(),
+                deacon_core::label_path::for_path(ws)
+            )]
+        );
+    }
+
+    /// `--id-label` replaces the default set, whatever the workspace and container say.
+    #[test]
+    fn found_container_with_id_labels_hashes_the_callers_labels_only() {
+        let ws = Path::new("/tmp/demo-ws");
+        let cfg = Path::new("/tmp/demo-ws/.devcontainer/devcontainer.json");
+        let given = vec![("probe".to_string(), "938".to_string())];
+
+        for workspace in [Some(ws), None] {
+            assert_eq!(
+                devcontainer_id_labels_for_found_container(
+                    &given,
+                    workspace,
+                    Some(cfg),
+                    &labels_stamped_by_up(ws, cfg),
+                ),
+                Some(given.clone())
+            );
+        }
+    }
+
+    /// No workspace and no `--id-label`: the token stays literal. The reference hashes the
+    /// string `undefined` here, one constant for every container on the host, which the
+    /// spec's per-host uniqueness rules out (`devcontainer-id-variable.md`).
+    #[test]
+    fn found_container_without_a_workspace_leaves_the_id_unresolved() {
+        let ws = Path::new("/tmp/demo-ws");
+        let cfg = Path::new("/tmp/demo-ws/.devcontainer/devcontainer.json");
+
+        for config_file in [Some(cfg), None] {
+            assert_eq!(
+                devcontainer_id_labels_for_found_container(
+                    &[],
+                    None,
+                    config_file,
+                    &labels_stamped_by_up(ws, cfg),
+                ),
+                None
+            );
+        }
     }
 }
