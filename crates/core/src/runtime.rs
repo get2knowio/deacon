@@ -514,7 +514,7 @@ impl DockerLifecycle for ContainerRuntimeImpl {
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         match self {
             Self::Docker(runtime) => {
                 runtime
@@ -695,7 +695,7 @@ impl DockerLifecycle for DockerRuntime {
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         self.docker
             .up(
                 identity,
@@ -868,7 +868,7 @@ impl DockerLifecycle for PodmanRuntime {
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         self.runtime
             .up(
                 identity,

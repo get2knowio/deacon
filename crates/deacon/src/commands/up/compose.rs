@@ -28,7 +28,6 @@ use deacon_core::compose::{
 };
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
-use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::push_inline_cache_build_arg;
 use deacon_core::errors::{DeaconError, DockerError};
 use deacon_core::host_ca::{CA_ENV_VARS, CorporateCaSet, HOST_CA_BUNDLE_PATH, inject_runtime};
@@ -366,7 +365,9 @@ pub(crate) async fn execute_compose_up(
                         )
                     })?;
                 // `compose ps` reports the short id; the document names the full one (#842).
-                let container_id = super::helpers::full_container_id(runtime, &short_id).await?;
+                let primary_inspect =
+                    super::helpers::inspect_full_container(runtime, &short_id).await?;
+                let container_id = primary_inspect.id.clone();
                 *container_in_hand = Some(container_id.clone());
                 debug!("Primary service container ID: {}", container_id);
 
@@ -392,21 +393,19 @@ pub(crate) async fn execute_compose_up(
                 // container carries, as the reference reads it on reattach (#842);
                 // the fold is used for the user alone, because a label deacon
                 // stamped already holds the configuration's own entry.
-                let with_metadata = super::merged_config::merge_container_metadata(
-                    runtime,
-                    &container_id,
+                // Both read the inspect that canonicalized the id: labels and
+                // `Config.User` are fixed at create time.
+                let with_metadata = super::merged_config::merge_inspected_container_metadata(
+                    &primary_inspect,
                     config.clone(),
-                )
-                .await?;
+                );
                 let remote_user = super::helpers::reported_remote_user(
-                    runtime,
-                    &container_id,
                     with_metadata
                         .remote_user
                         .as_deref()
                         .or(with_metadata.container_user.as_deref()),
-                )
-                .await;
+                    &primary_inspect,
+                );
 
                 // Spec default is `/workspaces/${localWorkspaceFolderBasename}`,
                 // not a bare `/workspaces`.
@@ -422,19 +421,14 @@ pub(crate) async fn execute_compose_up(
                     || args.include_merged_configuration
                 {
                     crate::commands::shared::container_substitution::container_substituted_config(
-                            config,
-                            workspace_folder,
-                            &deacon_core::container::compute_dev_container_id(
-                                &identity.id_hash_labels(),
-                            ),
-                            crate::commands::shared::container_substitution::container_env_for_substitution(
-                                runtime,
-                                &container_id,
-                            )
-                            .await
-                            .as_ref(),
-                            &remote_workspace_folder,
-                        )
+                        config,
+                        workspace_folder,
+                        &deacon_core::container::compute_dev_container_id(
+                            &identity.id_hash_labels(),
+                        ),
+                        Some(&primary_inspect.env),
+                        &remote_workspace_folder,
+                    )
                 } else {
                     config.clone()
                 };
@@ -451,7 +445,7 @@ pub(crate) async fn execute_compose_up(
                     // Use shared helper with injected runtime (respects --docker-path)
                     let options = inspect_for_merged_configuration(
                         runtime,
-                        &container_id,
+                        &primary_inspect,
                         reported_config.image.as_deref(),
                         Some(project.service.clone()),
                         None, // No resolved features for reconnect
@@ -558,29 +552,24 @@ pub(crate) async fn execute_compose_up(
     // container's own `devcontainer.metadata` label, as the single-container reattach
     // does (#882) — through `resolve_config_against_container`, which knows that a label
     // deacon stamped already holds the configuration's own entry. Folding it with
-    // `merge_container_metadata` instead ran every configuration hook twice.
+    // `merge_inspected_container_metadata` instead ran every configuration hook twice.
     // `merged_metadata` is `true` so the post-start fold below is skipped.
     let reattached = existing_project.is_some() && !args.remove_existing_container;
-    let (feature_build, merged_config, merged_metadata, primary_container_id) = if reattached {
+    let (feature_build, merged_config, merged_metadata, primary_inspect) = if reattached {
         info!(
             project = %project.name,
             "Found the workspace's existing Compose project; starting it without building"
         );
         compose_manager.start_existing_project(&project).await?;
-        let primary_container_id = super::helpers::full_container_id(
+        // One inspect, after the start: it canonicalizes the id and is everything read
+        // about the container from here on.
+        let info = super::helpers::inspect_full_container(
             runtime,
             &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
         )
         .await?;
+        let primary_container_id = info.id.clone();
         *container_in_hand = Some(primary_container_id.clone());
-        let info = runtime
-            .inspect_container(&primary_container_id)
-            .await?
-            .ok_or_else(|| {
-                DeaconError::Docker(DockerError::ContainerNotFound {
-                    id: primary_container_id.clone(),
-                })
-            })?;
         let substitution_context =
             deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
         let resolved =
@@ -589,7 +578,7 @@ pub(crate) async fn execute_compose_up(
                 config.clone(),
                 &substitution_context,
             );
-        (None, resolved.config, true, primary_container_id)
+        (None, resolved.config, true, info)
     } else {
         // Bead 14a + 14b: when features are declared, install them by building a
         // feature-extended image and rewriting the target service's `image:` via
@@ -934,19 +923,24 @@ pub(crate) async fn execute_compose_up(
         //    `compose ps` reports the 12-character short id. It is canonicalized to the
         //    full id here, once, so the result document names the container the way
         //    the single-container path and the reference both do (#842).
-        let primary_container_id = super::helpers::full_container_id(
+        //    The inspect that canonicalizes it is kept too, for everything read about the
+        //    container below (its labels, `Config.Env`, `Config.User`, mounts and the
+        //    `postStartCommand` marker's `State.StartedAt`): nothing below starts the
+        //    container again, so one inspect taken after `compose up` describes it.
+        let primary_inspect = super::helpers::inspect_full_container(
             runtime,
             &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
         )
         .await?;
-        *container_in_hand = Some(primary_container_id.clone());
+        *container_in_hand = Some(primary_inspect.id.clone());
         (
             feature_build,
             merged_config,
             effective_image.is_some(),
-            primary_container_id,
+            primary_inspect,
         )
     };
+    let primary_container_id = primary_inspect.id.clone();
     let config = &merged_config;
 
     // #842: a service whose image was not known before `compose up` — a `build:`
@@ -959,12 +953,10 @@ pub(crate) async fn execute_compose_up(
     // the same entries twice.
     let post_start_config;
     let config = if !merged_metadata {
-        post_start_config = super::merged_config::merge_container_metadata(
-            runtime,
-            &primary_container_id,
+        post_start_config = super::merged_config::merge_inspected_container_metadata(
+            &primary_inspect,
             config.clone(),
-        )
-        .await?;
+        );
         &post_start_config
     } else {
         config
@@ -1048,6 +1040,7 @@ pub(crate) async fn execute_compose_up(
             .map(|fb| fb.resolved_features.as_slice())
             .unwrap_or(&[]),
         reattached,
+        &primary_inspect,
     )
     .await?;
 
@@ -1099,14 +1092,12 @@ pub(crate) async fn execute_compose_up(
 
     // The same rule as the single-container path, from one helper (#842).
     let remote_user = super::helpers::reported_remote_user(
-        runtime,
-        &container_id,
         config
             .remote_user
             .as_deref()
             .or(config.container_user.as_deref()),
-    )
-    .await;
+        &primary_inspect,
+    );
 
     // Spec default is `/workspaces/${localWorkspaceFolderBasename}`, not a bare
     // `/workspaces`.
@@ -1123,12 +1114,7 @@ pub(crate) async fn execute_compose_up(
             config,
             workspace_folder,
             &deacon_core::container::compute_dev_container_id(&identity.id_hash_labels()),
-            crate::commands::shared::container_substitution::container_env_for_substitution(
-                runtime,
-                &container_id,
-            )
-            .await
-            .as_ref(),
+            Some(&primary_inspect.env),
             &remote_workspace_folder,
         )
     } else {
@@ -1146,7 +1132,7 @@ pub(crate) async fn execute_compose_up(
         // Use shared helper with injected runtime (respects --docker-path)
         let options = inspect_for_merged_configuration(
             runtime,
-            &container_id,
+            &primary_inspect,
             reported_config.image.as_deref(),
             Some(project.service.clone()),
             None, // Features not yet supported for compose flow
@@ -1259,6 +1245,8 @@ async fn execute_compose_lifecycle(
     resolved_features: &[deacon_core::features::ResolvedFeature],
     // The project was started again rather than created (#883).
     reattached: bool,
+    // The primary container's inspect, taken after the project's last start.
+    primary_inspect: &deacon_core::docker::ContainerInfo,
 ) -> Result<()> {
     debug!(
         "Executing lifecycle phases in compose container: {}",
@@ -1292,15 +1280,15 @@ async fn execute_compose_lifecycle(
     // `remoteUser` (else `containerUser`) as the exec user (#448).
     // The reference's one-time `/etc/environment` (#965) and `/etc/profile` (#844)
     // patches, before the probe and the hooks, exactly as on the single-container path.
-    // The inspect they need is the one the probe and the mount lookup below would each
-    // have taken.
-    let container_inspect =
-        crate::commands::shared::etc_environment::inspect_and_apply_etc_patches(
-            runtime,
-            container_id,
-            args.container_system_data_folder.as_deref(),
-        )
-        .await?;
+    // The inspect they need, which the probe, the mount lookup and the completion markers
+    // below share, is the one the caller took after the project's last start.
+    crate::commands::shared::etc_environment::apply_etc_patches(
+        runtime,
+        container_id,
+        args.container_system_data_folder.as_deref(),
+        &primary_inspect.env_list,
+    )
+    .await?;
 
     let env_user = crate::commands::shared::env_user::resolve_env_and_user_with_inspect(
         runtime,
@@ -1316,7 +1304,7 @@ async fn execute_compose_lifecycle(
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
-        container_inspect.as_ref(),
+        Some(primary_inspect),
     )
     .await;
 
@@ -1339,10 +1327,7 @@ async fn execute_compose_lifecycle(
     // cwd. `resolve_container_cwd` reads the container's actual mounts and falls
     // back to `/` for a compose config with no explicit `workspaceFolder`, which
     // is the reference's effective compose workspace (#294/#295).
-    let mounts = container_inspect
-        .as_ref()
-        .map(|info| info.mounts.clone())
-        .unwrap_or_default();
+    let mounts = primary_inspect.mounts.clone();
     // Always `Some` here: a compose config with no explicit `workspaceFolder` takes
     // the `/` branch. The fallback keeps that guarantee visible rather than implied.
     let container_workspace_folder = crate::commands::shared::resolve_container_cwd(
@@ -1390,7 +1375,8 @@ async fn execute_compose_lifecycle(
         runtime,
         Some(container_workspace_folder),
         env_user.probe,
-        None,
+        // Taken after the project's last start, as the `postStartCommand` marker requires.
+        Some(primary_inspect.clone()),
     )
     .await
 }

@@ -758,7 +758,10 @@ async fn execute_lifecycle_hooks(
 
     let lifecycle_config = ContainerLifecycleConfig {
         prior_probe: None,
-        prior_inspect: None,
+        // Phase 2's inspect keys the in-container completion markers: `set-up` never
+        // starts the container, so that inspect was taken after its last start, as
+        // `prior_inspect` requires, and the markers need no inspect of their own.
+        prior_inspect: Some(container.clone()),
         capture_output: false,
         container_id: container.id.clone(),
         user: merged_config

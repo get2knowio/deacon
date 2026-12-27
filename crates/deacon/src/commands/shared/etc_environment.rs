@@ -38,7 +38,7 @@
 //! `${localEnv:TOKEN}`-style secrets because it is NOT baked into the container — never
 //! reaches the file. deacon's `set-up` used to write it there (#965).
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use deacon_core::docker::{Docker, ExecConfig};
 use std::collections::HashMap;
 use std::path::Path;
@@ -240,31 +240,6 @@ pub async fn apply_etc_patches<D: Docker>(
         "ensured /etc/environment and /etc/profile carry the container's environment"
     );
     Ok(())
-}
-
-/// [`apply_etc_patches`] for a container that has to be inspected first, with the
-/// inspect's failure carried as context.
-pub async fn inspect_and_apply_etc_patches<D: Docker>(
-    docker: &D,
-    container_id: &str,
-    configured_system_data_folder: Option<&Path>,
-) -> Result<Option<deacon_core::docker::ContainerInfo>> {
-    let inspect = docker
-        .inspect_container(container_id)
-        .await
-        .with_context(|| format!("could not inspect container '{container_id}'"))?;
-    let config_env = inspect
-        .as_ref()
-        .map(|info| info.env_list.as_slice())
-        .unwrap_or_default();
-    apply_etc_patches(
-        docker,
-        container_id,
-        configured_system_data_folder,
-        config_env,
-    )
-    .await?;
-    Ok(inspect)
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //! - `extract_feature_metadata_from_config` - Extract feature metadata from config
 //! - `extract_feature_metadata_from_resolved` - Extract feature metadata from resolved features
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::FeatureInstallEnv;
@@ -83,34 +83,30 @@ pub(crate) fn build_merged_configuration_with_options(
     Ok(serde_json::to_value(enriched)?)
 }
 
-/// Inspect container and image to collect labels for merged configuration enrichment.
+/// Collect the container's and the image's labels for merged configuration enrichment.
 ///
-/// This async helper consolidates the inspect logic used across multiple enrichment sites
+/// This async helper consolidates the logic used across multiple enrichment sites
 /// (compose reconnect, fresh compose, single container) to eliminate code duplication
 /// and ensure consistent use of the injected runtime abstraction.
 ///
 /// # Arguments
 /// * `docker` - Container runtime implementing the Docker trait
-/// * `container_id` - ID of the running container to inspect
+/// * `container` - The inspect of the container the caller already holds; its labels are
+///   fixed at create time, so it is read rather than inspected again
 /// * `image_ref` - Optional image reference to inspect for labels
 /// * `service_name` - Optional compose service name for service-aware provenance
 /// * `resolved_features` - Optional resolved features from installation plan
 pub(crate) async fn inspect_for_merged_configuration(
     docker: &impl Docker,
-    container_id: &str,
+    container: &deacon_core::docker::ContainerInfo,
     image_ref: Option<&str>,
     service_name: Option<String>,
     resolved_features: Option<Vec<deacon_core::features::ResolvedFeature>>,
 ) -> MergedConfigurationOptions {
-    // Inspect container to get labels
-    let container_labels = if let Ok(Some(info)) = docker.inspect_container(container_id).await {
-        if info.labels.is_empty() {
-            None
-        } else {
-            Some(info.labels)
-        }
-    } else {
+    let container_labels = if container.labels.is_empty() {
         None
+    } else {
+        Some(container.labels.clone())
     };
 
     // Inspect image to get labels
@@ -132,7 +128,7 @@ pub(crate) async fn inspect_for_merged_configuration(
         image_labels,
         image_ref: image_ref.map(String::from),
         container_labels,
-        container_id: Some(container_id.to_string()),
+        container_id: Some(container.id.clone()),
         service_name,
         resolved_features,
     }
@@ -384,23 +380,18 @@ pub(crate) async fn merge_image_metadata_after_image_ready(
 /// container was created: a label deacon stamped already includes the
 /// configuration's own entry, and folding it again would repeat every
 /// concatenated field.
-pub(crate) async fn merge_container_metadata(
-    docker: &(impl Docker + ?Sized),
-    container_id: &str,
+///
+/// `Config.Labels` is fixed at create time, so the inspect of the container the caller
+/// already holds is read rather than a new one.
+pub(crate) fn merge_inspected_container_metadata(
+    info: &deacon_core::docker::ContainerInfo,
     user_config: DevContainerConfig,
-) -> Result<DevContainerConfig> {
-    let info = docker
-        .inspect_container(container_id)
-        .await
-        .with_context(|| format!("Failed to inspect container '{container_id}' for its metadata"))?
-        .ok_or_else(|| {
-            anyhow::anyhow!("Container '{container_id}' disappeared before its metadata was read")
-        })?;
-    Ok(apply_metadata_label(
-        &format!("Container '{}'", container_id),
+) -> DevContainerConfig {
+    apply_metadata_label(
+        &format!("Container '{}'", info.id),
         info.labels.get("devcontainer.metadata"),
         user_config,
-    ))
+    )
 }
 
 /// Resolve the four spec-mandated feature-install env vars (`_REMOTE_USER`,

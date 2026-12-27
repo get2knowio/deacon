@@ -841,6 +841,12 @@ pub trait DockerLifecycle: Docker + ContainerOps {
     /// created next to it, as the reference does: the generated name follows the id labels
     /// ([`ContainerIdentity::container_name`]), so it cannot collide with a container the
     /// lookup did not find. See `docs/MIGRATION.md`.
+    ///
+    /// Returns, beside the result, the inspect that confirmed the container running
+    /// after its start. It is the source of the image id, and the caller keeps it: it was
+    /// taken after the container's only start, so everything `up` reads from an inspect
+    /// later (`Config.Env` for `/etc/environment`, `Config.User`, the `postStartCommand`
+    /// marker's `State.StartedAt`) is already in it and needs no second engine call.
     #[allow(clippy::too_many_arguments)]
     async fn up(
         &self,
@@ -851,7 +857,7 @@ pub trait DockerLifecycle: Docker + ContainerOps {
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult>;
+    ) -> Result<(ContainerResult, ContainerInfo)>;
 }
 
 /// Bring an EXISTING container back for `up`: start it (a no-op for one already running)
@@ -865,8 +871,8 @@ where
     D: Docker + ContainerOps + ?Sized,
 {
     docker.start_container(container_id).await?;
-    ensure_container_running(docker, container_id).await?;
-    let image_id = docker.get_container_image(container_id).await?;
+    let info = ensure_container_running(docker, container_id).await?;
+    let image_id = image_id_of(docker, container_id, &info).await?;
     Ok(ContainerResult {
         container_id: container_id.to_string(),
         reused: true,
@@ -906,10 +912,7 @@ where
         require_running_after_start(&container_id, &info)?;
         info
     };
-    let image_id = match info.image_id.clone() {
-        Some(image_id) => image_id,
-        None => docker.get_container_image(&container_id).await?,
-    };
+    let image_id = image_id_of(docker, &container_id, &info).await?;
     Ok((
         ContainerResult {
             container_id,
@@ -920,17 +923,38 @@ where
     ))
 }
 
+/// Inspect a container that was just started and require it to be running, returning
+/// the inspect so the caller need not ask for it again.
 async fn ensure_container_running<D: Docker + ?Sized>(
     docker: &D,
     container_id: &str,
-) -> Result<()> {
+) -> Result<ContainerInfo> {
     let info = docker
         .inspect_container(container_id)
         .await?
         .ok_or_else(|| DockerError::ContainerNotFound {
             id: container_id.to_string(),
         })?;
-    require_running_after_start(container_id, &info)
+    require_running_after_start(container_id, &info)?;
+    Ok(info)
+}
+
+/// The id of the image `container_id` was created from, read from an inspect of it the
+/// caller already holds.
+///
+/// `ContainerInfo::image_id` is the inspect document's top-level `Image`, the field
+/// `inspect --format {{.Image}}` prints, so asking the runtime for it again would return
+/// the same value. Only when the held inspect does not carry it is the runtime asked,
+/// explicitly, rather than reporting an empty id.
+async fn image_id_of<D: ContainerOps + ?Sized>(
+    docker: &D,
+    container_id: &str,
+    info: &ContainerInfo,
+) -> Result<String> {
+    match info.image_id.clone() {
+        Some(image_id) => Ok(image_id),
+        None => docker.get_container_image(container_id).await,
+    }
 }
 
 fn require_running_after_start(container_id: &str, info: &ContainerInfo) -> Result<()> {
@@ -3135,7 +3159,7 @@ impl DockerLifecycle for CliRuntime {
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         debug!(
             "Starting up container workflow with gpu_mode: {:?}",
             gpu_mode
@@ -3178,21 +3202,24 @@ impl DockerLifecycle for CliRuntime {
         if let Some(watch) = start_watch {
             watch.wait_and_log().await;
         }
-        ensure_container_running(self, &container_id).await?;
-
-        // Get the image ID
-        let image_id = self.get_container_image(&container_id).await?;
+        // The running guard's inspect is also the source of the image id and is handed
+        // back to the caller, so neither needs another engine call.
+        let info = ensure_container_running(self, &container_id).await?;
+        let image_id = image_id_of(self, &container_id, &info).await?;
 
         debug!(
             "Successfully created and started new container: {}",
             container_id
         );
 
-        Ok(ContainerResult {
-            container_id,
-            reused: false,
-            image_id,
-        })
+        Ok((
+            ContainerResult {
+                container_id,
+                reused: false,
+                image_id,
+            },
+            info,
+        ))
     }
 }
 
@@ -4090,7 +4117,7 @@ pub mod mock {
             merged_security: &crate::features::MergedSecurityOptions,
             merged_mounts: &crate::mount::MergedMounts,
             entrypoint_chain: &crate::features::EntrypointChain,
-        ) -> Result<ContainerResult> {
+        ) -> Result<(ContainerResult, ContainerInfo)> {
             debug!("MockDocker up called with gpu_mode: {:?}", gpu_mode);
 
             // Create new container
@@ -4106,21 +4133,22 @@ pub mod mock {
                 )
                 .await?;
             self.start_container(&container_id).await?;
-            super::ensure_container_running(self, &container_id).await?;
-
-            // Get the image ID
-            let image_id = self.get_container_image(&container_id).await?;
+            let info = super::ensure_container_running(self, &container_id).await?;
+            let image_id = super::image_id_of(self, &container_id, &info).await?;
 
             debug!(
                 "MockDocker successfully created and started new container: {}",
                 container_id
             );
 
-            Ok(ContainerResult {
-                container_id,
-                reused: false,
-                image_id,
-            })
+            Ok((
+                ContainerResult {
+                    container_id,
+                    reused: false,
+                    image_id,
+                },
+                info,
+            ))
         }
     }
 }
