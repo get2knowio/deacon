@@ -11,6 +11,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **The Feature-extended image of a Compose `image:` service is named the way the
+  reference CLI names it** ([#265](https://github.com/get2knowio/deacon/issues/265)):
+  `vsc-<workspace folder name>-<sha256 of the workspace path>` replaces
+  `deacon-devcontainer-features:<hash>-compose-<service>` (and `build`'s
+  `…-build-compose-<service>`). When deacon and the reference share a Compose project
+  (an authored `name:`), the reference now reuses a stopped container deacon created
+  instead of failing with `docker pull vsc-…`. Single-container Feature images,
+  Dockerfile images and Compose `build:` services are unchanged. Upgrading: an existing
+  container on the old name is reattached as before; the reference can reuse it once it
+  has been recreated (`deacon up --remove-existing-container`). The old image is not
+  removed.
 - **A malformed or mistyped `devcontainer.json` is read the way the reference CLI
   reads it** ([#916](https://github.com/get2knowio/deacon/issues/916)). By
   default deacon now recovers a hard JSONC syntax error exactly as the reference's
