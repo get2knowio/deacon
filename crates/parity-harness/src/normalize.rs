@@ -680,30 +680,120 @@ pub fn config_document_rules(value: &Value, _side: Side, _block: DocumentBlock) 
 /// - Collapsing risk went DOWN rather than up. A 52-character run confined to the
 ///   base-32 alphabet is far harder to hit by accident than a 12-character hex one, and
 ///   the enumerated-field scope still bounds it.
+///
+/// **Distinct ids keep distinct tokens (#938).** Each DISTINCT id value in the document —
+/// the unresolved `${devcontainerId}` template counting as one value — gets its own
+/// token, numbered by first appearance in a key-SORTED walk: `<ID>` for the first,
+/// `<ID2>`, `<ID3>`, … after it. A document with one id value, which is every document
+/// the suite produced before #938, normalizes exactly as it always did. What the
+/// numbering adds is the one relation a per-side id CAN be compared on: whether two
+/// fields of the same document carry the SAME id. A single token for every id made a
+/// `read-configuration` that reported the hash of an empty label set next to the id the
+/// container's own `containerEnv` carried look identical to one that reported the same id
+/// twice — both became `<ID>` and `<ID>`. The walk is sorted so the numbering follows the
+/// document's content and never the order a CLI emitted its keys in.
 pub fn devcontainer_id_token(value: &Value) -> Value {
-    rewrite_ids(value, false)
+    // Two passes over the same traversal: number the distinct id values first, then
+    // rewrite each one to its own token.
+    let mut distinct: Vec<String> = Vec::new();
+    collect_ids(value, false, &mut distinct);
+    rewrite_ids(value, false, &distinct)
+}
+
+/// The template token as it appears unresolved.
+const DEVCONTAINER_ID_LITERAL: &str = "${devcontainerId}";
+
+/// The token for the `index`-th distinct id value of a document: `<ID>` for the first,
+/// so every document holding a single id value normalizes exactly as it always has, then
+/// `<ID2>`, `<ID3>`, ….
+fn id_token(index: usize) -> String {
+    if index == 0 {
+        "<ID>".to_string()
+    } else {
+        format!("<ID{}>", index + 1)
+    }
+}
+
+/// The id-value occurrences in `input`, left to right: the unresolved literal anywhere,
+/// and a 52-digit base-32 run only when `in_id_field`. Returns `(start, len, value)` in
+/// CHAR offsets.
+fn id_occurrences(input: &str, in_id_field: bool) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = input.chars().collect();
+    let literal: Vec<char> = DEVCONTAINER_ID_LITERAL.chars().collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i..].starts_with(&literal) {
+            found.push((i, literal.len(), DEVCONTAINER_ID_LITERAL.to_string()));
+            i += literal.len();
+        } else if in_id_field
+            && i + DEVCONTAINER_ID_DIGITS <= chars.len()
+            && chars[i..i + DEVCONTAINER_ID_DIGITS]
+                .iter()
+                .all(|c| matches!(c, '0'..='9' | 'a'..='v'))
+        {
+            found.push((
+                i,
+                DEVCONTAINER_ID_DIGITS,
+                chars[i..i + DEVCONTAINER_ID_DIGITS].iter().collect(),
+            ));
+            i += DEVCONTAINER_ID_DIGITS;
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// Object keys in SORTED order, so the numbering depends on the document's content and
+/// never on the order a CLI happened to emit its keys in.
+fn sorted_entries(map: &serde_json::Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries
+}
+
+/// Numbering pass: record each distinct id value at its first appearance.
+fn collect_ids(value: &Value, in_id_field: bool, distinct: &mut Vec<String>) {
+    match value {
+        Value::String(s) => {
+            for (_, _, id) in id_occurrences(s, in_id_field) {
+                if !distinct.contains(&id) {
+                    distinct.push(id);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_ids(item, in_id_field, distinct);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in sorted_entries(map) {
+                let inside = in_id_field || DEVCONTAINER_ID_FIELDS.contains(&k.as_str());
+                collect_ids(v, inside, distinct);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Recursive worker: `in_id_field` is true once we are inside one of
-/// [`DEVCONTAINER_ID_FIELDS`], which is where the hex rewrite applies.
-fn rewrite_ids(value: &Value, in_id_field: bool) -> Value {
+/// [`DEVCONTAINER_ID_FIELDS`], which is where the digit-run rewrite applies.
+fn rewrite_ids(value: &Value, in_id_field: bool, distinct: &[String]) -> Value {
     match value {
-        Value::String(s) => {
-            let literal = s.replace("${devcontainerId}", "<ID>");
-            Value::String(if in_id_field {
-                tokenize_devcontainer_id(&literal)
-            } else {
-                literal
-            })
-        }
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|v| rewrite_ids(v, in_id_field)).collect())
-        }
+        Value::String(s) => Value::String(tokenize_devcontainer_id(s, in_id_field, distinct)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| rewrite_ids(v, in_id_field, distinct))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(k, v)| {
                     let inside = in_id_field || DEVCONTAINER_ID_FIELDS.contains(&k.as_str());
-                    (k.clone(), rewrite_ids(v, inside))
+                    (k.clone(), rewrite_ids(v, inside, distinct))
                 })
                 .collect(),
         ),
@@ -722,7 +812,9 @@ fn parse(case: &str, raw: &str) -> Result<Value, HarnessError> {
 /// (`devcontainer-id-variable.md:44-68`).
 const DEVCONTAINER_ID_DIGITS: usize = 52;
 
-/// Rewrite each contiguous 52-digit base-32 run to `<ID>` (char-safe).
+/// Rewrite each id occurrence in `input` — the unresolved literal anywhere, a contiguous
+/// 52-digit base-32 run inside an id field — to the token its value was numbered with
+/// (char-safe).
 ///
 /// Deliberately NOT named `replace_hex12` any more: that name belonged to the retired
 /// BLANKET rule that applied this to every string in the document (023 T063). This is
@@ -732,23 +824,17 @@ const DEVCONTAINER_ID_DIGITS: usize = 52;
 ///
 /// The alphabet is `0-9a-v`, which is what JavaScript's `BigInt.toString(32)` emits and
 /// therefore what both CLIs produce (#670). It is NOT RFC 4648 base32.
-fn tokenize_devcontainer_id(input: &str) -> String {
+fn tokenize_devcontainer_id(input: &str, in_id_field: bool, distinct: &[String]) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < chars.len() {
-        if i + DEVCONTAINER_ID_DIGITS <= chars.len()
-            && chars[i..i + DEVCONTAINER_ID_DIGITS]
-                .iter()
-                .all(|c| matches!(c, '0'..='9' | 'a'..='v'))
-        {
-            out.push_str("<ID>");
-            i += DEVCONTAINER_ID_DIGITS;
-        } else {
-            out.push(chars[i]);
-            i += 1;
-        }
+    let mut cursor = 0;
+    for (start, len, id) in id_occurrences(input, in_id_field) {
+        out.extend(&chars[cursor..start]);
+        let index = distinct.iter().position(|d| *d == id).unwrap_or(0);
+        out.push_str(&id_token(index));
+        cursor = start + len;
     }
+    out.extend(&chars[cursor..]);
     out
 }
 
@@ -1376,12 +1462,12 @@ mod tests {
     #[test]
     fn normalizer_version_is_bumped_for_named_rules() {
         assert_eq!(
-            NORMALIZER_VERSION, "9",
-            "#916 deleted `drop_absent_optional`: its `mergedConfiguration` half retired \
-             once deacon emitted the computed `containerEnv` / `remoteEnv` / \
-             `portsAttributes` / `hostRequirements` the reference synthesizes, so an \
-             empty value on that block is compared rather than elided. A change to what \
-             \"equal\" means, so every recorded snapshot must go stale and be re-reviewed"
+            NORMALIZER_VERSION, "10",
+            "#938 numbered `devcontainer_id_token`: each DISTINCT id value in a document \
+             gets its own token (`<ID>`, `<ID2>`, …) instead of every id collapsing to \
+             `<ID>`, so a document reporting two different ids no longer equals one \
+             reporting the same id twice. A change to what \"equal\" means, so every \
+             recorded snapshot must go stale and be re-reviewed"
         );
     }
 
@@ -1630,6 +1716,92 @@ mod tests {
         let n = config("dyn", raw, Side::Deacon).unwrap();
         assert_eq!(n["a"], json!("id-<ID>-x"));
         assert_eq!(n["name"], json!("n-<ID>"));
+    }
+
+    /// #938: two DIFFERENT ids in one document keep different tokens, so a side that
+    /// reports a wrong id next to the right one no longer equals a side that reports the
+    /// right one twice. One id value — however often it appears — is still `<ID>`.
+    #[test]
+    fn distinct_ids_in_one_document_keep_distinct_tokens() {
+        const UP: &str = "197b0sdidita7591vsrges0lq146kcebi393cspt29g1bvjom43r";
+        const EMPTY_SET: &str = "0h0jduhlbcr7h88kdb8muvk697kkvd7s47v7fq1h1g30uoealvsa";
+
+        let agreeing = config(
+            "same",
+            &format!(r#"{{ "name": "n-{UP}", "remoteEnv": {{ "CID": "{UP}", "DID": "{UP}" }} }}"#),
+            Side::Oracle,
+        )
+        .unwrap();
+        assert_eq!(
+            agreeing,
+            json!({ "name": "n-<ID>", "remoteEnv": { "CID": "<ID>", "DID": "<ID>" } })
+        );
+
+        let disagreeing = config(
+            "different",
+            &format!(
+                r#"{{ "name": "n-{EMPTY_SET}", "remoteEnv": {{ "CID": "{UP}", "DID": "{EMPTY_SET}" }} }}"#
+            ),
+            Side::Deacon,
+        )
+        .unwrap();
+        assert_eq!(
+            disagreeing,
+            json!({ "name": "n-<ID>", "remoteEnv": { "CID": "<ID2>", "DID": "<ID>" } }),
+            "numbered in key-sorted order: `name` sorts before `remoteEnv`, so its value \
+             is the first one seen"
+        );
+        assert_ne!(agreeing, disagreeing);
+    }
+
+    /// The unresolved template counts as a value of its own, so a side that left the
+    /// token literal next to a resolved id is distinguishable from one that resolved
+    /// both — and a document holding ONLY the template is still `<ID>`, as before.
+    #[test]
+    fn the_unresolved_template_is_numbered_as_its_own_value() {
+        const UP: &str = "197b0sdidita7591vsrges0lq146kcebi393cspt29g1bvjom43r";
+        let mixed = config(
+            "mixed",
+            &format!(r#"{{ "remoteEnv": {{ "CID": "{UP}", "DID": "${{devcontainerId}}" }} }}"#),
+            Side::Deacon,
+        )
+        .unwrap();
+        assert_eq!(
+            mixed,
+            json!({ "remoteEnv": { "CID": "<ID>", "DID": "<ID2>" } })
+        );
+
+        let literal_only = config(
+            "literal",
+            r#"{ "remoteEnv": { "DID": "${devcontainerId}" }, "x": "${devcontainerId}" }"#,
+            Side::Deacon,
+        )
+        .unwrap();
+        assert_eq!(
+            literal_only,
+            json!({ "remoteEnv": { "DID": "<ID>" }, "x": "<ID>" })
+        );
+    }
+
+    /// The numbering follows content, not emission order: the same document with its
+    /// keys in a different order normalizes identically.
+    #[test]
+    fn id_numbering_does_not_depend_on_key_order() {
+        const A: &str = "197b0sdidita7591vsrges0lq146kcebi393cspt29g1bvjom43r";
+        const B: &str = "0h0jduhlbcr7h88kdb8muvk697kkvd7s47v7fq1h1g30uoealvsa";
+        let one = config(
+            "one",
+            &format!(r#"{{ "remoteEnv": {{ "X": "{A}", "Y": "{B}" }} }}"#),
+            Side::Deacon,
+        )
+        .unwrap();
+        let other = config(
+            "other",
+            &format!(r#"{{ "remoteEnv": {{ "Y": "{B}", "X": "{A}" }} }}"#),
+            Side::Oracle,
+        )
+        .unwrap();
+        assert_eq!(one, other);
     }
 
     #[test]

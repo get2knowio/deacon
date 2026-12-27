@@ -1,0 +1,7 @@
+{
+	"name": "ConformanceOutdatedUntaggedFeature",
+	"image": "alpine:3.20",
+	"features": {
+		"ghcr.io/devcontainers/features/git": {}
+	}
+}

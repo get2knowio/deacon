@@ -1148,6 +1148,320 @@
         "tempdir": true
       },
       "notes": "FR-040 unsupported class: the same closed-enum violation that `read-configuration` rejects is rejected here too. The point of repeating it under a second operation is that validation must not be a property of one command's code path. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
+    },
+    {
+      "id": "case-outdated-untagged-feature-differential",
+      "behaviors": [
+        "bhv-outdated-untagged-reference-is-latest"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-untagged-feature"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git": {
+                  "wantedMajor": "1"
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-outdated",
+          "assertion": {
+            "matches": "\\}\\n\\z"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#935: a Feature declared with NO tag is `latest`, so `wanted` and `current` are the newest published version. MEASURED 2026-12-27 at oracle 0.93.0, no lockfile: the reference reports `current`/`wanted` 1.3.8, `wantedMajor` 1, exit 0; deacon before the fix reported `current`/`wanted`/`wantedMajor` null. The stdout assertion pins the output contract's trailing newline, which `outdated --output-format json` used to omit (noted on #935); the reference prints one too. The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): an untagged reference parses with tag `latest`, and `tag === \"latest\" ? wanted = tags[0] : wanted = tags.find(satisfies)`, then `current: locked || wanted`. Compared whole with no tolerance; `wanted`/`latest` are whatever the registry publishes, so only `wantedMajor` (and a locked `current`) is ASSERTED. `needsRegistry` is declared because both sides list `ghcr.io` tags; as a live differential it runs in `parity_differential`. PERTURBED: with an untagged reference resolving to nothing again, `wantedMajor` is null and both the comparison and the assertion fail; with the report streamed without its newline again, the stdout assertion fails."
+    },
+    {
+      "id": "case-outdated-untagged-feature-lockfile-differential",
+      "behaviors": [
+        "bhv-outdated-untagged-reference-is-latest"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-untagged-feature-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git": {
+                  "current": "1.3.0",
+                  "wantedMajor": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#935 with a lockfile: the entry is keyed by the declared untagged reference, as `upgrade` writes it, and records 1.3.0 (byte-for-byte what both CLIs' `upgrade` write for `git:1.3.0`, under the untagged key). The lock supplies `current` only; `wanted` is still recomputed as `latest`. MEASURED 2026-12-27 at oracle 0.93.0: the reference reports `current` 1.3.0, `wanted` 1.3.8, exit 0; deacon before the fix reported `current` 1.3.0 and `wanted`/`wantedMajor` null. (With the lockfile exactly as `upgrade` writes it today, version 1.3.8, both sides report 1.3.8 for both; an older lock is what separates `current` from `wanted`.) The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): an untagged reference parses with tag `latest`, and `tag === \"latest\" ? wanted = tags[0] : wanted = tags.find(satisfies)`, then `current: locked || wanted`. Compared whole with no tolerance; `wanted`/`latest` are whatever the registry publishes, so only `wantedMajor` (and a locked `current`) is ASSERTED. `needsRegistry` is declared because both sides list `ghcr.io` tags; as a live differential it runs in `parity_differential`. PERTURBED: with an untagged reference resolving to nothing again, `wanted` and `wantedMajor` are null and the case fails."
+    },
+    {
+      "id": "case-outdated-latest-tag-feature-differential",
+      "behaviors": [
+        "bhv-outdated-untagged-reference-is-latest"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-latest-tag-feature"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git:latest": {
+                  "wantedMajor": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#935's explicit spelling: a Feature declared `:latest` resolves exactly as an untagged one does, to the newest published version. MEASURED 2026-12-27 at oracle 0.93.0, no lockfile: the reference reports `current`/`wanted` 1.3.8, `wantedMajor` 1, exit 0; deacon before the fix echoed the tag, `current`/`wanted` `\"latest\"`, `wantedMajor` null. The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): an untagged reference parses with tag `latest`, and `tag === \"latest\" ? wanted = tags[0] : wanted = tags.find(satisfies)`, then `current: locked || wanted`. Compared whole with no tolerance; `wanted`/`latest` are whatever the registry publishes, so only `wantedMajor` (and a locked `current`) is ASSERTED. `needsRegistry` is declared because both sides list `ghcr.io` tags; as a live differential it runs in `parity_differential`. PERTURBED: with `latest` echoed as a literal again, `wanted` is `\"latest\"` and the case fails."
+    },
+    {
+      "id": "case-outdated-digest-feature-differential",
+      "behaviors": [
+        "bhv-outdated-digest-reference-pinned-version"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-digest-feature"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git@sha256:63c96e8ac33f5630300d8883e2ec3123278de70d318589af596ea1954846014d": {
+                  "current": "1.3.2",
+                  "wanted": "1.3.2",
+                  "wantedMajor": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#936: a Feature pinned by digest with NO lockfile takes `wanted` from the pinned manifest's `dev.containers.metadata` version; the digest is `git:1.3.2`'s manifest. MEASURED 2026-12-27 at oracle 0.93.0: the reference reports `current`/`wanted` 1.3.2, `wantedMajor` 1, exit 0; deacon before the fix reported all three null, because it never read the pinned manifest. The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): `wanted = lockfile.features[declaredReference]?.version`; for a digest reference with nothing locked, `wanted` is the `version` in the pinned manifest's `dev.containers.metadata` annotation (`J9`); `current: locked || wanted`. A digest names immutable content, so every value is asserted except `latest`. `needsRegistry` is declared because both sides reach `ghcr.io`; as a live differential it runs in `parity_differential`. PERTURBED: with the manifest fetch removed, all three are null and the case fails."
+    },
+    {
+      "id": "case-outdated-digest-upgrade-lockfile-differential",
+      "behaviors": [
+        "bhv-outdated-digest-reference-pinned-version"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-digest-upgrade-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git@sha256:63c96e8ac33f5630300d8883e2ec3123278de70d318589af596ea1954846014d": {
+                  "current": "1.3.2",
+                  "wanted": "1.3.2",
+                  "wantedMajor": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#936 with the lockfile `devcontainer upgrade` writes for this configuration (re-generated and compared byte-for-byte at oracle 0.93.0): keyed by the declared digest reference, `version` 1.3.2. MEASURED 2026-12-27 at oracle 0.93.0: the reference reports `current`/`wanted` 1.3.2, `wantedMajor` 1, exit 0; deacon before the fix reported `current` 1.3.2 (the #922 lookup) and `wanted`/`wantedMajor` null. The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): `wanted = lockfile.features[declaredReference]?.version`; for a digest reference with nothing locked, `wanted` is the `version` in the pinned manifest's `dev.containers.metadata` annotation (`J9`); `current: locked || wanted`. A digest names immutable content, so every value is asserted except `latest`. `needsRegistry` is declared because both sides reach `ghcr.io`; as a live differential it runs in `parity_differential`. PERTURBED: with a digest reference's `wanted` taken from nothing again, `wanted` and `wantedMajor` are null and the case fails."
+    },
+    {
+      "id": "case-outdated-digest-edited-lockfile-differential",
+      "behaviors": [
+        "bhv-outdated-digest-reference-pinned-version"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "needsRegistry": true,
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-digest-edited-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-outdated",
+          "assertion": {
+            "jsonSubset": {
+              "features": {
+                "ghcr.io/devcontainers/features/git@sha256:63c96e8ac33f5630300d8883e2ec3123278de70d318589af596ea1954846014d": {
+                  "current": "1.3.1",
+                  "wanted": "1.3.1",
+                  "wantedMajor": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#936 with the `upgrade`-written lockfile's `version` hand-edited to 1.3.1. The locked version WINS over the manifest's 1.3.2, for `wanted` as well as `current`, and the manifest is not consulted at all. MEASURED 2026-12-27 at oracle 0.93.0: the reference reports `current`/`wanted` 1.3.1, `wantedMajor` 1, exit 0; deacon before the fix reported `current` 1.3.1 and `wanted`/`wantedMajor` null. This is the case that tells a locked `wanted` from a manifest-derived one. The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): `wanted = lockfile.features[declaredReference]?.version`; for a digest reference with nothing locked, `wanted` is the `version` in the pinned manifest's `dev.containers.metadata` annotation (`J9`); `current: locked || wanted`. A digest names immutable content, so every value is asserted except `latest`. `needsRegistry` is declared because both sides reach `ghcr.io`; as a live differential it runs in `parity_differential`. PERTURBED: with the manifest version preferred over the lock, `wanted` is 1.3.2 and the case fails."
     }
   ]
 }

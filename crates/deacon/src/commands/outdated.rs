@@ -152,11 +152,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
                 features: BTreeMap::new(),
             };
 
-            if std::io::stdout().is_terminal() {
-                serde_json::to_writer_pretty(std::io::stdout(), &empty)?;
-            } else {
-                serde_json::to_writer(std::io::stdout(), &empty)?;
-            }
+            write_json_report(&empty)?;
             return Ok(());
         } else {
             write_stdout_document(TABLE_HEADER).context("Failed to write the outdated table")?;
@@ -241,13 +237,17 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     for dr in declared_refs.iter() {
         let sem = semaphore.clone();
         let dr_clone = dr.clone();
+        // A digest reference with nothing locked takes its version from the pinned
+        // manifest (#936), under exactly the condition the reference fetches it.
+        let fetch_pinned =
+            core_outdated::needs_pinned_manifest_version(dr, locked_versions.as_ref());
         let handle = tokio::spawn(async move {
             // Acquire permit
             let _permit = match sem.acquire().await {
                 Ok(permit) => permit,
                 Err(_) => {
-                    // Semaphore closed (extremely rare); return None for this feature
-                    return None;
+                    // Semaphore closed (extremely rare); nothing is known for this feature
+                    return RegistryLookup::default();
                 }
             };
 
@@ -268,16 +268,21 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
             loop {
                 attempt += 1;
                 // Use core helper; enforce timeout per attempt
-                let attempt_result = tokio::time::timeout(
-                    timeout_dur,
-                    core_outdated::fetch_stable_tags_descending(&dr_clone),
-                )
+                let attempt_result = tokio::time::timeout(timeout_dur, async {
+                    let tags = core_outdated::fetch_stable_tags_descending(&dr_clone).await;
+                    let pinned = if fetch_pinned {
+                        core_outdated::fetch_pinned_manifest_version(&dr_clone).await
+                    } else {
+                        None
+                    };
+                    RegistryLookup { tags, pinned }
+                })
                 .await;
 
                 match attempt_result {
-                    Ok(tags_opt) => {
+                    Ok(lookup) => {
                         // Either Some or None returned by fetcher; treat as final
-                        break tags_opt;
+                        break lookup;
                     }
                     Err(_) => {
                         // Timeout during fetch
@@ -286,7 +291,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
 
                         if attempt >= max_retries {
                             // Give up after max retries
-                            break None;
+                            break RegistryLookup::default();
                         }
 
                         // Exponential backoff (seconds) capped to 8s
@@ -301,13 +306,13 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
 
     // Await handles in order to preserve deterministic output ordering
-    let mut tag_lists: Vec<Option<Vec<String>>> = Vec::with_capacity(handles.len());
+    let mut lookups: Vec<RegistryLookup> = Vec::with_capacity(handles.len());
     for h in handles {
         match h.await {
-            Ok(tags_opt) => tag_lists.push(tags_opt),
+            Ok(lookup) => lookups.push(lookup),
             Err(e) => {
                 debug!(error = ?e, "Task join error when fetching published tags");
-                tag_lists.push(None);
+                lookups.push(RegistryLookup::default());
             }
         }
     }
@@ -316,11 +321,18 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     for (i, declared_ref) in declared_refs.iter().enumerate() {
         let declared_ref = declared_ref.as_str();
         // `wanted` is the newest published version satisfying the declared pin, not the
-        // pin's literal text (#407 divergence 2). Both fields come from one tag list.
-        let tags: &[String] = tag_lists.get(i).and_then(|o| o.as_deref()).unwrap_or(&[]);
-        let wanted = core_outdated::resolve_wanted_version(declared_ref, tags);
-        let current =
-            core_outdated::derive_current_version(declared_ref, locked_versions.as_ref(), tags);
+        // pin's literal text (#407 divergence 2); an untagged pin is `latest` (#935), and
+        // a digest pin is the locked version, else the pinned manifest's (#936).
+        // `current` is the locked version, else `wanted`.
+        let lookup = lookups.get(i);
+        let tags: &[String] = lookup.and_then(|l| l.tags.as_deref()).unwrap_or(&[]);
+        let pinned = lookup.and_then(|l| l.pinned.as_deref());
+        let (current, wanted) = core_outdated::resolve_report_versions(
+            declared_ref,
+            locked_versions.as_ref(),
+            tags,
+            pinned,
+        );
         let latest = tags.first().cloned();
 
         let wanted_major = core_outdated::wanted_major(&wanted);
@@ -379,11 +391,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         }
         let jr = JsonResultMap { features: map };
 
-        if std::io::stdout().is_terminal() {
-            serde_json::to_writer_pretty(std::io::stdout(), &jr)?;
-        } else {
-            serde_json::to_writer(std::io::stdout(), &jr)?;
-        }
+        write_json_report(&jr)?;
 
         // Evaluate outdated condition if fail_on_outdated
         if args.fail_on_outdated {
@@ -441,6 +449,28 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// What the registry told `outdated` about one declared reference.
+#[derive(Debug, Default)]
+struct RegistryLookup {
+    /// Published stable tags, highest first.
+    tags: Option<Vec<String>>,
+    /// The Feature version a digest-pinned reference's manifest declares, fetched only
+    /// when nothing is locked for it.
+    pinned: Option<String>,
+}
+
+/// Write the JSON report as ONE newline-terminated document on stdout (the output
+/// contract every JSON mode keeps): pretty on a terminal, compact otherwise. It used to
+/// be streamed with `serde_json::to_writer`, which writes no trailing newline (#935).
+fn write_json_report(report: &impl serde::Serialize) -> Result<()> {
+    let document = if std::io::stdout().is_terminal() {
+        serde_json::to_string_pretty(report)?
+    } else {
+        serde_json::to_string(report)?
+    };
+    write_stdout_document(&document).context("Failed to write the outdated report")
 }
 
 /// Header row of the text table.
