@@ -413,6 +413,32 @@ pub(crate) async fn execute_container_up(
                     args.buildkit.as_ref(),
                 )
                 .await;
+                // The classic builder cannot export a cache. The reference drops
+                // `--cache-to` there and exits 0, so by default deacon does too and
+                // warns once (#916); under `--strict` the option is kept, and
+                // `classic_feature_build_option_args` refuses it before anything is
+                // downloaded, as it always did.
+                let without_cache_to;
+                let build_options = match (feature_builder, &build_options.cache_to) {
+                    (super::features_build::FeatureBuilder::Classic { why }, Some(_))
+                        if args
+                            .strictness
+                            .tolerate(format!(
+                                "dropping --cache-to: this Feature build runs on the classic \
+                                 builder ({why}), which cannot honour it; nothing will be \
+                                 cached, and the reference drops it the same way. Build with \
+                                 BuildKit to use --cache-to, or pass --strict to refuse it"
+                            ))
+                            .is_ok() =>
+                    {
+                        without_cache_to = BuildOptions {
+                            cache_to: None,
+                            ..build_options.clone()
+                        };
+                        &without_cache_to
+                    }
+                    _ => build_options,
+                };
                 let feature_build = {
                     let _pause = crate::commands::shared::progress::SpinnerPause::new(
                         &args.progress_tracker,

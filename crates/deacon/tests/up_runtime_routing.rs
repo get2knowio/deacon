@@ -144,6 +144,7 @@ impl Host {
             .env("PATH", format!("{}:/nonexistent", self.path_dir.display()))
             .env_remove("DEACON_CONTAINER_RUNTIME")
             .env_remove("DOCKER_BUILDKIT")
+            .env_remove("DEACON_STRICT")
             .env("SHIM_LOG", &self.log)
             .output()
             .unwrap();
@@ -234,16 +235,45 @@ fn up_buildkit_never_builds_features_with_the_classic_builder() {
     }
 }
 
-/// The reference drops `--cache-to` on its non-BuildKit path; deacon refuses it,
-/// as `deacon build --buildkit never --cache-to` does, rather than report success
-/// for a cache export that never happened. Refused before any build runs.
+/// The reference drops `--cache-to` on its non-BuildKit path and exits 0; by
+/// default deacon drops it too, says so once, and builds the Feature on the
+/// classic builder with no `--cache-to` on any invocation (#916).
 #[test]
-fn up_refuses_cache_to_on_the_classic_feature_builder() {
+fn up_drops_cache_to_on_the_classic_feature_builder_by_default() {
+    let host = Host::new(Shape::Image);
+    write_shim(&host.path_dir.join("docker"), "docker", 0, DOCKER_VERSION);
+
+    let (_, stderr, recorded) = host.up(
+        &[],
+        &[
+            "--buildkit",
+            "never",
+            "--cache-to",
+            "type=local,dest=/tmp/x",
+        ],
+    );
+
+    assert_eq!(
+        stderr.matches("dropping --cache-to").count(),
+        1,
+        "expected exactly one warning naming the dropped flag:\n{stderr}"
+    );
+    assert_classic_feature_build(Shape::Image, &stderr, &recorded, "docker");
+    assert!(
+        !recorded.contains("--cache-to"),
+        "--cache-to reached an invocation:\n{recorded}"
+    );
+}
+
+/// Under `--strict` the flag is refused, as it always was before #916, before any
+/// build runs.
+#[test]
+fn up_strict_refuses_cache_to_on_the_classic_feature_builder() {
     let host = Host::new(Shape::Image);
     write_shim(&host.path_dir.join("docker"), "docker", 0, DOCKER_VERSION);
 
     let (success, stderr, recorded) = host.up(
-        &[],
+        &["--strict"],
         &[
             "--buildkit",
             "never",
