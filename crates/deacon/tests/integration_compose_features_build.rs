@@ -1230,8 +1230,13 @@ fn compose_image_service_features_image_takes_the_reference_name() {
         let config_image = String::from_utf8_lossy(&config_image.stdout)
             .trim()
             .to_string();
+        // Podman reports the fully qualified reference
+        // (`localhost/<name>:latest`); Docker reports the name as given.
+        let bare_image = config_image
+            .strip_suffix(":latest")
+            .unwrap_or(&config_image);
         assert!(
-            config_image == expected || config_image.ends_with(&format!("/{expected}")),
+            bare_image == expected || bare_image.ends_with(&format!("/{expected}")),
             "the container should run `{expected}`, runs `{config_image}`"
         );
 
