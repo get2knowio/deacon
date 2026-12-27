@@ -12,7 +12,7 @@ async fn test_debug_logging_from_config_loader() {
     // Initialize logging with debug level
     let _ = logging::init(Some("debug"));
 
-    // Create a configuration with unknown keys to trigger debug logs
+    // Create a configuration with unknown keys to trigger their warnings (#921)
     let config_content = r#"{
         "name": "Test Container",
         "image": "ubuntu:20.04",
@@ -29,9 +29,11 @@ async fn test_debug_logging_from_config_loader() {
     let config_path = temp_dir.path().join("devcontainer.json");
     std::fs::write(&config_path, config_content).expect("Should write config content");
 
-    // Load the configuration - this should trigger debug logs about unknown keys
+    // Load the configuration in default mode - unknown keys are kept, with one
+    // warning each (strict mode would reject them, #921)
     let result =
-        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await;
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Reference)
+            .await;
     assert!(result.is_ok());
 
     // We can't easily capture the debug output in unit tests, but we can

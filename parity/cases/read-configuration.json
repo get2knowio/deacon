@@ -346,6 +346,92 @@
       "notes": "Both CLIs accept an unknown top-level field and preserve it verbatim (a both-accept agreement; the migrated waiver wvr-unknown-field-preserved was retired 2026-08-01 as tolerating no difference). See the D3 note on case-errors-decl-duplicate-keys for the structured-output channel."
     },
     {
+      "id": "case-readconfig-unknown-property-substituted",
+      "behaviors": [
+        "bhv-readconfig-unknown-property-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-unknown-property-substituted"
+          ],
+          "env": {
+            "PARITY_UNKNOWN_PROPERTY_VALUE": "from-the-host"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Added by #921. Default mode: an UNKNOWN top-level property (one the pinned schema `parity/spec/c95ffeed/devContainer.base.schema.json` does not declare) is kept and has its string leaves substituted exactly as the reference substitutes them, in `configuration` and in `mergedConfiguration`. Measured against oracle 0.93.0: `${localEnv:*}` (set, unset, and with a default), `${localWorkspaceFolder}`, `${localWorkspaceFolderBasename}`, `${containerWorkspaceFolder}` and `${containerWorkspaceFolderBasename}` resolve; `${containerEnv:*}` and `${devcontainerId}` stay literal because there is no container; strings nested in objects and arrays resolve, object KEYS stay as written, non-strings are untouched; the schema's own unmodelled `$schema` resolves too. Both blocks carry every unknown key. deacon warns once per unknown property on stderr (not compared; `forwardsPorts` is the typo the warning exists for). Perturbed: with the `extra` substitution removed from either pass the case diverges at every `x*` path."
+    },
+    {
+      "id": "case-readconfig-unknown-property-strict-rejected",
+      "behaviors": [
+        "bhv-readconfig-unknown-property-substituted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-unknown-property-substituted"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "unknown property `forwardsPorts`; the dev container schema does not allow it (rejected because strict mode is on"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Added by #921. Strict mode rejects an unknown top-level property, which the reference accepts: the pinned schema closes its top level with `\"unevaluatedProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json`), and the combined `devContainer.schema.json` adds no top-level key a 2019-09 validator accepts. The first unknown property in document order is the one named. STRICT MODE: runs with `DEACON_STRICT=1`; the default-mode agreement is asserted by the live-differential sibling `case-readconfig-unknown-property-substituted`."
+    },
+    {
       "id": "case-errors-decl-wrong-type-features",
       "behaviors": [
         "bhv-readconfig-wrong-type-features-rejected"
