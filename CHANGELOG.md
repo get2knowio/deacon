@@ -172,6 +172,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`build` resolves a relative `--workspace-folder` against the directory it was
+  run in**, as the reference does
+  ([#920](https://github.com/get2knowio/deacon/issues/920)). `deacon build
+  --workspace-folder s` failed with `unable to prepare context: path
+  "s/.devcontainer/." not found` because the engine runs from the workspace
+  folder and was handed paths relative to deacon's own working directory. The
+  same happened with `./s` (it only seemed to work when an earlier build had
+  already populated the build-result cache), on Compose configurations, and with
+  Features. `up` was not affected.
 - **`templates apply` reads a boolean template option whose `default` is a
   string** (`"default": "true"`), the form the spec gives every Template option
   and the published `ghcr.io/devcontainers/templates/*` use
