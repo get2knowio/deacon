@@ -1,0 +1,701 @@
+# Classification of every test in the reference CLI suite (@devcontainers/cli, pinned in parity/oracle.json).
+# Columns (tab-separated): class, disposition, file, mocha fullTitle.
+#   A  in-scope                     binary-level and inside deacon's consumer scope: MUST pass against deacon.
+#   B  skip:out-of-scope-authoring  binary-level, but drives a feature-authoring or `templates metadata`/`features info`
+#                                   command deacon leaves out by design (consumer-only scope, CLAUDE.md). Not run.
+#   C  n/a:ts-internals             imports the reference's TypeScript internals; not reachable through a binary. Not run.
+# A title that appears twice in one file (the suite repeats a few) is listed twice.
+# `run.sh --check` fails if this file and the suite's own `mocha --dry-run` disagree.
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should build successfully with valid image metadata --label property
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail to build with correct error message for local feature
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should correctly configure the image name to push from --image-name with --push true
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid image config  [non-BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid docker-compose (image) config [non-BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid image config and extra cacheFrom [non-BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid docker-compose (image) config and extra cacheFrom [non-BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid image config  [BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid docker-compose (image) config [BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid image config and extra cacheFrom [BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully with valid docker-compose (image) config and extra cacheFrom [BuildKit]
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should not use docker cache for features when `--no-cache` flag is passed
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail with "not found" error when config is not found
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should succeed (dockerfile) with supported --platform
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should succeed (image) with supported --platform
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail --platform without dockerfile
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail with unsupported --platform
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail with BuildKit never and --platform
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail with docker-compose and --platform not supported
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should succeed with multiple --image-name parameters when DockerFile is present
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should succeed with multiple --image-name parameters when dockerComposeFile is present
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should succeed with multiple --image-name parameters when image is present
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail with --push true and --output
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build file ${os.tmpdir()}/output.tar should exist when using --output type=oci,dest=${os.tmpdir()/output.tar
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully and export buildx cache with container builder
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully and export buildx cache with container builder and image
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail with docker-compose and --cache-to not supported
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should execute successfully docker-compose without features with container builder
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should follow the correct merge logic for containerEnv
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should build with config in subfolder
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should apply build options
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should use current directory for build when no workspace-folder provided
+A	in-scope	src/test/cli.build.test.ts	Dev Containers CLI Command build should fail gracefully when no workspace-folder and no config in current directory
+A	in-scope	src/test/cli.docker-arg.test.ts	Dev Containers CLI --docker-arg cannot reach Docker without --docker-arg
+A	in-scope	src/test/cli.docker-arg.test.ts	Dev Containers CLI --docker-arg uses the Docker arguments for up, exec, set-up, run-user-commands and read-configuration
+A	in-scope	src/test/cli.docker-arg.test.ts	Dev Containers CLI --docker-arg uses the Docker arguments for build
+A	in-scope	src/test/cli.docker-arg.test.ts	Dev Containers CLI --docker-arg uses the Docker arguments for the Docker Compose plugin
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should execute successfully
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should pass along numeric arguments verbatim
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should not run in a terminal
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should return exit code without terminal
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] stream binary data
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should run in a terminal
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should return exit code without terminal
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should connect stdin
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should pass along --remote-env
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [BuildKit] should exec with default workspace folder (current directory)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config containing features [BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config containing features [BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config containing features [BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config containing features [BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config and parallel initializeCommand [BuildKit] should create testMarker files
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config with target [BuildKit] should have build marker content
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config with target [BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with image) config containing v1 features [BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with image) config containing v1 features [BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile) config containing features [BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.buildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile) config containing features [BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec should fail with "not found" error when config is not found
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec should exec with config in subfolder
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile and target) config containing features [BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile and target) config containing features [BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile and target) config containing features [BuildKit] should have marker content
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec Dockerfile with post*Commands specified [BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec Dockerfile with post*Commands specified [BuildKit] should not run postAttachCommand when --skip-post-attach is given
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec Dockerfile with parallel post*Commands specified [BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec docker-compose with post*Commands specified [BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec docker-compose with post*Commands specified (stop individual container) [BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec docker-compose with post*Commands specified (stop individual container) [BuildKit] docker-compose alpine with post*Commands [BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config containing #syntax (BuildKit) should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config containing #syntax (BuildKit) should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec Command exec with default workspace should fail gracefully when no config in current directory and no container-id
+A	in-scope	src/test/cli.exec.buildKit.2.test.ts	Dev Containers CLI Command exec Command exec with default workspace with valid config in current directory should execute command successfully when using current directory
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should execute successfully
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should pass along numeric arguments verbatim
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should not run in a terminal
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should return exit code without terminal
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] stream binary data
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should run in a terminal
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should return exit code without terminal
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should connect stdin
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should pass along --remote-env
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config [non-BuildKit] should exec with default workspace folder (current directory)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config containing features [non-BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config containing features [non-BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config containing features [non-BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config containing features [non-BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (image) config and parallel initializeCommand [non-BuildKit] should create testMarker files
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config with target [non-BuildKit] should have build marker content
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (Dockerfile) config with target [non-BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with image) config containing v1 features [non-BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with image) config containing v1 features [non-BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile) config containing features [non-BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.nonBuildKit.1.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile) config containing features [non-BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec should exec with config in subfolder
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile and target) config containing features [non-BuildKit] should have access to installed features (docker)
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile and target) config containing features [non-BuildKit] should have access to installed features (hello)
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec with valid (docker-compose with Dockerfile and target) config containing features [non-BuildKit] should have marker content
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec Dockerfile with post*Commands specified [non-BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec Dockerfile with post*Commands specified [non-BuildKit] should not run postAttachCommand when --skip-post-attach is given
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec Dockerfile with parallel post*Commands specified [non-BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec docker-compose with post*Commands specified [non-BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec docker-compose with post*Commands specified (stop individual container) [non-BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec docker-compose with post*Commands specified (stop individual container) [non-BuildKit] docker-compose alpine with post*Commands [non-BuildKit] should have all command markers at appropriate times
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec Command exec with default workspace should fail gracefully when no config in current directory and no container-id
+A	in-scope	src/test/cli.exec.nonBuildKit.2.test.ts	Dev Containers CLI Command exec Command exec with default workspace with valid config in current directory should execute command successfully when using current directory
+A	in-scope	src/test/cli.podman.test.ts	Dev Containers CLI using Podman Command up using Podman should execute successfully with valid config with features
+A	in-scope	src/test/cli.podman.test.ts	Dev Containers CLI using Podman Command up using Podman should execute successfully with valid config with features
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command set-up should succeed and run postAttachCommand from config
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command set-up should succeed and run postCreateCommand from metadata
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command run-user-commands should succeed and run postAttachCommand from config
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command run-user-commands should succeed and run postCreateCommand from metadata
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command read-configuration should succeed and return postAttachCommand from config
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command read-configuration should succeed and return postCreateCommand from metadata
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command exec should succeed with config
+A	in-scope	src/test/cli.set-up.test.ts	Dev Containers CLI Command exec should succeed with metadata
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Global --help
+B	skip:out-of-scope-authoring	src/test/cli.test.ts	Dev Containers CLI Global options consume exactly one argument
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command run-user-commands should fail with "not found" error when config is not found
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command run-user-commands should run with config in subfolder
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command run-user-commands run-user-commands should run with default workspace folder (current directory)
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command run-user-commands run-user-commands should fail gracefully when no config in current directory and no container-id
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command run-user-commands with valid config should execute successfully
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command read-configuration should replace environment variables
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command read-configuration should replace environment variables with merged config
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command read-configuration should read config in subfolder
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command read-configuration should use current directory for read-configuration when no workspace-folder provided
+A	in-scope	src/test/cli.test.ts	Dev Containers CLI Command read-configuration should fail gracefully when no workspace-folder and no config in current directory
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should execute successfully with valid config
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should execute successfully with valid config with a Feature
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should execute successfully with valid config with features
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should fail with "not found" error when config is not found
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should follow the correct merge logic for containerEnv
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should follow the correct merge logic for containerEnv using docker compose
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up should run with config in subfolder
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with image without features should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with Dockerfile without features should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for minimal docker-compose with custom project name should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for minimal docker-compose with custom project name using environment variable should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for minimal docker-compose with custom project name "devcontainer" using environment variable should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for minimal docker-compose with custom project name and custom yaml should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for minimal docker-compose without custom project name should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with Dockerfile with features with existing container and persisted override files should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with Dockerfile with features with existing container and persisted override files should re-used stopped container
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with Dockerfile with features with existing container and persisted override files should re-used the persisted override file
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with Dockerfile with features with existing container and without persisted override files should succeed
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up for docker-compose with Dockerfile with features with existing container and without persisted override files should re-use stopped container
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up with default workspace should create and start container using current directory config
+A	in-scope	src/test/cli.up.test.ts	Dev Containers CLI Command up with default workspace should fail gracefully when no config in current directory
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	registry scheme uses 'http' for 'localhost/owner/features/test'
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	registry scheme uses 'http' for 'localhost:5000/owner/features/test'
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	registry scheme uses 'http' for 'LOCALHOST:5000/owner/features/test'
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	registry scheme uses 'https' for '127.0.0.1:5000/owner/features/test'
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	registry scheme uses 'https' for 'registry.example:5000/owner/features/test'
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getCollectionRef() valid getCollectionRef()
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getCollectionRef() valid getCollectionRef() that was originally uppercase
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getCollectionRef() valid getCollectionRef() with port in registry
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getCollectionRef() invalid getCollectionRef() with an invalid character in path
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getCollectionRef() invalid getCollectionRef() with too many slashes in path
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a tag
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a digest
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a tag and digest
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a registry port, tag, and digest
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() without a version tag
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() automatically downcases
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a registry that contains a port and a version tag.
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a registry that contains a port and latest tag.
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a registry that contains a port and no tag.
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() with a registry that contains a port and a digest.
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() valid getRef() really short path and no version
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with duplicate version tags
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with invalid character in namespace
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with invalid character in feature name
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with missing path with version tag
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with missing path without version tag
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() multiple slashes in sequence
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with unsupported digest hashing algorithm
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	getRef() invalid getRef() with mis-shaped digest
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	Test OCI Pull Parse OCI identifier
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	Test OCI Pull Get a manifest by tag
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCI.test.ts	Test OCI Pull Download a feature
+B	skip:out-of-scope-authoring	src/test/container-features/containerFeaturesOCIPush.test.ts	Test OCI Push against reference registry Publish Features to registry
+B	skip:out-of-scope-authoring	src/test/container-features/containerFeaturesOCIPush.test.ts	Test OCI Push against reference registry Publish Features to registry with legacyIds
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCIPush.test.ts	Test OCI Push Helper Functions Generates the correct tgz manifest layer
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCIPush.test.ts	Test OCI Push Helper Functions Can fetch an artifact from a digest reference
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOCIPush.test.ts	Test OCI Push Helper Functions Can check whether a blob exists
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies installsAfter valid installsAfter with file-path Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies installsAfter invalid circular dependency
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies dependsOn valid dependsOn with file-path Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies dependsOn valid dependsOn with round sorting based on options
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies dependsOn valid dependsOn with published oci Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies dependsOn valid dependsOn with published tgz and oci Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies dependsOn invalid circular dependency
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies dependsOnAndInstallsAfter valid dependsOn/installsAfter with file-path Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies overrideFeatureInstallOrder valid 1 override with file-path Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies overrideFeatureInstallOrder valid 2 overrides with file-path Features
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies overrideFeatureInstallOrder valid 3 overrides with file-path Feature where round priority beats independent feature
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies overrideFeatureInstallOrder valid 2 overrides with mixed Feature types
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies overrideFeatureInstallOrder valid 3 overrides with mixed v2 Feature types
+C	n/a:ts-internals	src/test/container-features/containerFeaturesOrder.test.ts	Feature Dependencies overrideFeatureInstallOrder valid 3 overrides with mixed v1 Feature types
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (remote) Configs with invalid features should fail should fail when a non-existent v1 feature is in the config
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (remote) Configs with invalid features should fail should fail when a non-existent v2 feature is in the config
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (remote) v2 - Dockerfile feature Configs dockerfile-with-v2-oci-features should detect docker installed (--privileged flag implicitly passed)
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (remote) v2 - Dockerfile feature Configs dockerfile-with-v2-oci-features should read configuration with features
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (remote) v2 - Image property feature Configs image-with-v2-tarball should detect docker installed (--privileged flag implicitly passed)
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E - local cache/short-hand notation image-with-v1-features-node-python-local-cache with --skipFeatureAutoMapping should exec a PATH without the string 'ENV'
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-inside-dev-container-folder  should exec the color command
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-inside-dev-container-folder  should read configuration with features
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-outside-dev-container-folder  should exec the color command
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-outside-dev-container-folder  should exec the helloworld command
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-outside-dev-container-folder  should read configuration with features
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-inside-dev-container-folder  should exec the color commmand
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-inside-dev-container-folder  should exec the helloworld commmand
+A	in-scope	src/test/container-features/e2e.test.ts	Dev Container Features E2E (local-path) dockerfile-with-v2-local-features-config-inside-dev-container-folder  should read configuration with features with customizations
+C	n/a:ts-internals	src/test/container-features/featureAdvisories.test.ts	Feature Advisories match feature in version range
+C	n/a:ts-internals	src/test/container-features/featureAdvisories.test.ts	Feature Advisories match feature at version range
+C	n/a:ts-internals	src/test/container-features/featureAdvisories.test.ts	Feature Advisories miss feature outside version range
+C	n/a:ts-internals	src/test/container-features/featureAdvisories.test.ts	Feature Advisories miss feature at version range
+C	n/a:ts-internals	src/test/container-features/featureAdvisories.test.ts	Feature Advisories miss other feature
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	getIdSafe should return safe environment variable name should replace a "-" with "_"
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	getIdSafe should return safe environment variable name should replace all "-" with "_"
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	getIdSafe should return safe environment variable name should only be capitalized if no special characters
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	getIdSafe should return safe environment variable name should delete a leading numbers and add a _
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	getIdSafe should return safe environment variable name should delete all leading numbers and add a _
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process v1 local-cache
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process github-repo (without version)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process github-repo (with version)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process direct-tarball (v2 with direct tar download)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples local-path should parse when provided a relative path with Config file in $WORKSPACE_ROOT/.devcontainer
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples local-path should parse when provided relative path with config file in $WORKSPACE_ROOT
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process oci registry (without tag)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process oci registry (with a digest)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier VALID processFeatureIdentifier examples should process oci registry (with a tag)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples local-path should fail to parse when provided  absolute path and defaultConfigPath with a .devcontainer
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples local-path should fail to parse when provided an absolute path and defaultConfigPath without a .devcontainer
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples local-path should fail to parse when provided an a relative path breaking out of the .devcontainer folder
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a generic tar with no feature and trailing slash
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should not parse gitHub without triple slash
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a generic tar with no feature and no trailing slash
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a generic tar with a hash but no feature
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a marketplace shorthand with only two segments and a hash with no feature
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a marketplace shorthand with only two segments (no feature)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a marketplace shorthand with an invalid feature name (1)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a marketplace shorthand with an invalid feature name (2)
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate processFeatureIdentifier INVALID processFeatureIdentifier examples should fail parsing a marketplace shorthand with only two segments, no hash, and with a version
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getBackwardCompatibleFeatureId should map the migrated (old shorthand syntax) features to ghcr.io/devcontainers/features/*
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getBackwardCompatibleFeatureId should map the renamed (old shorthand syntax) features to ghcr.io/devcontainers/features/*
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getBackwardCompatibleFeatureId should keep the deprecated (old shorthand syntax) features id intact
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getBackwardCompatibleFeatureId should keep all other features id intact
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function updateDeprecatedFeaturesIntoOptions should add feature with option
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function updateDeprecatedFeaturesIntoOptions should update feature with option
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function updateDeprecatedFeaturesIntoOptions should update legacy feature with option
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getFeatureInstallWrapperScript returns a valid script when optional feature values do not exist
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getFeatureInstallWrapperScript returns a valid script when expected feature values do exist
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getFeatureInstallWrapperScript returns a valid script with warnings for deprecated Features
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	validate function getFeatureInstallWrapperScript returns a valid script with warnings for renamed Features
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	findContainerUsers returns last metadata containerUser as containerUser and remoteUser
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	findContainerUsers returns compose service user as containerUser and remoteUser
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	findContainerUsers returns image user as containerUser and remoteUser
+C	n/a:ts-internals	src/test/container-features/featureHelpers.test.ts	findContainerUsers returns last metadata remoteUser
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds when using --project-folder
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds when setting --remote-user
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds when invoking another script from the same test folder
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds when passing --filter some_scenario
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds with defaults
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds --skip-autogenerated and subset of features and --skip-duplicated
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds testing remoteUser
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds with --global-scenarios-only
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test successfully reports a failing test
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter B -> A
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter A -> B
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test lifecycle-hooks
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter fruit -> hello
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter hello -> new-color (back compat check for legacyIds)
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter flower -> color (forward compat check for legacyIds)
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds testing a scenario with a Dockerfile
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features resolve-dependencies should resolve dependencies when workspace-folder defaults to current directory
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features package features package subcommand by collection
+B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features package features package subcommand by single feature
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for first publishing
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for publishing new patch version
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for publishing new minor version
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for publishing new major version
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for publishing hotfix patch version
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for publishing hotfix minor version
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should return undefined for already published version
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test functions getVersionsStrictSorted and getPublishedTags should list published versions
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test functions getVersionsStrictSorted and getPublishedTags should list published versions in an advanced case
+C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	tests generateFeaturesDocumentation() tests generate-docs
+C	n/a:ts-internals	src/test/container-features/generateFeaturesConfig.test.ts	validate generateFeaturesConfig() should correctly return a featuresConfig with v2 local features
+C	n/a:ts-internals	src/test/container-features/generateFeaturesConfig.test.ts	validate generateFeaturesConfig() should correctly return featuresConfig with customizations
+C	n/a:ts-internals	src/test/container-features/generateFeaturesConfig.test.ts	validate generated Dockerfiles avoid InvalidDefaultArgInFrom feature base Dockerfile declares _DEV_CONTAINERS_BASE_IMAGE with a default before FROM
+C	n/a:ts-internals	src/test/container-features/generateFeaturesConfig.test.ts	validate generated Dockerfiles avoid InvalidDefaultArgInFrom validate that updateUID.Dockerfile declares BASE_IMAGE with a default before FROM
+C	n/a:ts-internals	src/test/container-features/generateLockfile.test.ts	generateLockfile includes all features when no additionalFeatures are provided
+C	n/a:ts-internals	src/test/container-features/generateLockfile.test.ts	generateLockfile excludes features supplied only via additionalFeatures
+C	n/a:ts-internals	src/test/container-features/generateLockfile.test.ts	generateLockfile keeps features that appear in both config.features and additionalFeatures
+C	n/a:ts-internals	src/test/container-features/generateLockfile.test.ts	generateLockfile excludes additional-only direct-tarball features
+C	n/a:ts-internals	src/test/container-features/generateLockfile.test.ts	generateLockfile excludes all features when config.features is empty and additionalFeatures provides them all
+A	in-scope	src/test/container-features/lifecycleHooks.test.ts	Feature lifecycle hooks lifecycle-hooks-inline-commands devcontainer up marker files should exist, be executed in stable order, and hooks should postStart/attach should trigger on a resume
+A	in-scope	src/test/container-features/lifecycleHooks.test.ts	Feature lifecycle hooks lifecycle-hooks-inline-commands with secrets devcontainer up with secrets secrets should be availale to the lifecycle hooks during up command
+A	in-scope	src/test/container-features/lifecycleHooks.test.ts	Feature lifecycle hooks lifecycle-hooks-inline-commands with secrets devcontainer run-user-commands with secrets secrets should be availale to the lifecycle hooks during run-user-commands command
+A	in-scope	src/test/container-features/lifecycleHooks.test.ts	Feature lifecycle hooks lifecycle-hooks-alternative-order marker files should exist and executed in stable order
+A	in-scope	src/test/container-features/lifecycleHooks.test.ts	Feature lifecycle hooks lifecycle-hooks-resume-existing-container the appropriate lifecycle hooks are executed when resuming an existing container
+A	in-scope	src/test/container-features/lifecycleHooks.test.ts	Feature lifecycle hooks lifecycle-hooks-advanced devcontainer up executes lifecycle hooks in advanced cases
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile write lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile lockfile with dependencies
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile frozen lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile outdated lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile outdated command with json output
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile outdated command with text output
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile upgrade command
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile upgrade command in --dry-run mode
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile upgrade command with --feature
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile OCI feature integrity
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile tarball URI feature integrity
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile empty lockfile should init
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile empty lockfile should not init when frozen
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile outdated command should work with default workspace folder
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile lockfile ends with trailing newline
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile frozen lockfile matches despite formatting differences
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile upgrade command should work with default workspace folder
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile frozen lockfile fails when lockfile does not exist
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile corrupt lockfile causes build error
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile auto-generates lockfile by default without any flags
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --no-lockfile prevents lockfile creation
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --no-lockfile ignores existing lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --frozen-lockfile succeeds with matching lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --frozen-lockfile fails when lockfile missing
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --no-lockfile and --frozen-lockfile are mutually exclusive
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --no-lockfile and --experimental-frozen-lockfile are mutually exclusive
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile --no-lockfile and --experimental-lockfile are mutually exclusive
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile deprecation warning for --experimental-lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile deprecation warning for --experimental-frozen-lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile devcontainer up auto-generates lockfile by default
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile devcontainer up --frozen-lockfile succeeds with matching lockfile
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile devcontainer up --frozen-lockfile fails when lockfile missing
+A	in-scope	src/test/container-features/lockfile.test.ts	Lockfile read-only commands do not create a lockfile
+A	in-scope	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Anonymous access of Azure Container Registry devcontainer up should exec the color command
+B	skip:out-of-scope-authoring	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Anonymous access of Azure Container Registry devcontainer features info manifest fetches manifest
+A	in-scope	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Anonymous access of GHCR devcontainer up should exec the color command
+B	skip:out-of-scope-authoring	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Anonymous access of GHCR devcontainer features info manifest fetches manifest
+A	in-scope	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Authenticated access of Azure Container Registry with registry scoped token devcontainer up should exec the rabbit command
+B	skip:out-of-scope-authoring	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Authenticated access of Azure Container Registry with registry scoped token devcontainer features info manifest fetches manifest
+A	in-scope	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Private access of GHCR via an environment GITHUB_TOKEN devcontainer up should exec the color command
+B	skip:out-of-scope-authoring	src/test/container-features/registryCompatibilityOCI.test.ts	Registry Compatibility Private access of GHCR via an environment GITHUB_TOKEN devcontainer features info manifest fetches manifest
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate template apply docker-from-docker without features and with user options
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate template apply docker-from-docker without features and without user options (default only)
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate template apply docker-from-docker with features and with user options
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate template apply docker-from-docker with features and with user options
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate omit-path Omit nothing
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate omit-path Omit nested folder
+C	n/a:ts-internals	src/test/container-templates/containerTemplatesOCI.test.ts	fetchTemplate omit-path Omit single file, root folder, and nested folder
+C	n/a:ts-internals	src/test/container-templates/templatesCLICommands.test.ts	tests packaging for templates collection
+C	n/a:ts-internals	src/test/container-templates/templatesCLICommands.test.ts	tests packaging for single template
+A	in-scope	src/test/container-templates/templatesCLICommands.test.ts	tests apply command templates apply subcommand
+A	in-scope	src/test/container-templates/templatesCLICommands.test.ts	tests apply command templates apply subcommand with default workspace folder
+C	n/a:ts-internals	src/test/container-templates/templatesCLICommands.test.ts	tests generateTemplateDocumentation() tests generate-docs
+B	skip:out-of-scope-authoring	src/test/container-templates/templatesCLICommands.test.ts	template metadata successfully fetches metdata off a published Template
+C	n/a:ts-internals	src/test/disallowedFeatures.test.ts	Disallowed features check passes with allowed features
+C	n/a:ts-internals	src/test/disallowedFeatures.test.ts	Disallowed features check fails with disallowed features
+C	n/a:ts-internals	src/test/disallowedFeatures.test.ts	Disallowed features check matches equal feature id and prefix
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot dockerUtils queries
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot dockerUtils with --docker-arg prefix
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot exec
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot run Docker
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot run Docker with GPU detection and image command
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot run Podman
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot run Podman with ID mapping
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot run WSLc
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot run WSLc with read-only mounts
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot warns when a WSLc read-only mount without a source becomes writable
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot rejects invalid WSLc mounts
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot assumes no GPU when GPU detection fails
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile without cache
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with TTY
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with BuildKit
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with BuildKit push
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with BuildKit output
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with Feature
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with Feature and BuildKit
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile with Feature and BuildKit on Podman
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot build Dockerfile on WSLc
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot tag image
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot tag image with TTY
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot extend image
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot extend image with BuildKit
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot extend image with BuildKit push
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot extend image with BuildKit output
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot extend image with Feature
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot extend image with Feature and BuildKit
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot rejects --push with Podman
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot update UID
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot update UID on Podman with TTY
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot pull image
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot start existing container
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot stop container with disallowed Feature
+C	n/a:ts-internals	src/test/dockerArgv.test.ts	Docker argv snapshot sends each conditional command, option and value in some scenario
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types name the options a consumer does not handle
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types list fixed option values
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types reject options not listed, also when built in variables
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types support mapped types over option names
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types list the options passed as name=value
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types list when the CLI sends a command, option or value
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI types accept readonly output of a producer
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI conditions where the CLI assembles arguments require optionWhen and commandWhen for options, values and commands with conditions
+C	n/a:ts-internals	src/test/dockerCLITypes.test.ts	Docker CLI conditions where the CLI assembles arguments check the environment against DockerConditions
+C	n/a:ts-internals	src/test/dockerComposeUtils.test.ts	docker-compose - getBuildInfoForService Parses fully specified info
+C	n/a:ts-internals	src/test/dockerComposeUtils.test.ts	docker-compose - getBuildInfoForService Parses image-only info
+C	n/a:ts-internals	src/test/dockerComposeUtils.test.ts	docker-compose - getBuildInfoForService Parses string build info
+C	n/a:ts-internals	src/test/dockerComposeUtils.test.ts	docker-compose - getBuildInfoForService Supplies default dockerFilePath when not set
+C	n/a:ts-internals	src/test/dockerComposeUtils.test.ts	docker-compose - getBuildInfoForService Supplies default context when not set
+C	n/a:ts-internals	src/test/dockerComposeUtils.test.ts	docker-compose - getProjectName Reads the project name from a merge key
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker utils inspect image in docker.io
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker utils inspect image in mcr.microsoft.com
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker utils inspect image in ghcr.io
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker utils qualifies docker.io shorthands
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker utils protects against concurrent removal
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Container inspect preserves Docker nested port flattening
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Container inspect reads WSLC top-level port mappings
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Container inspect defaults a missing image config with a warning
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes converts CLI and resolver parameters without changing partial arguments
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes prefixes inspect, events, plain and PTY commands once without mutating arguments
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes prefixes container exec including native PTY and plain fallback
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes shortens the container exec log line including the prefix
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes prefixes all Docker version probes
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes prefixes the Docker Compose plugin but not a standalone Docker Compose executable
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument prefixes propagates ProvisionOptions through createDockerParams and its probes
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for up
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for up
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for set-up
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for set-up
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for build
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for build
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for run-user-commands
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for run-user-commands
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for read-configuration
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for read-configuration
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for exec
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for exec
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves repeated exact strings for upgrade
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing normalizes a single empty argument and leaves an omitted option undefined for upgrade
+C	n/a:ts-internals	src/test/dockerUtils.test.ts	Docker argument parsing preserves literal docker-arg arguments after the public exec child command
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName with named last stage it should return the stage name and no modifications for a simple FROM line
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName for a FROM line indented and followed by a comment should return the stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName for a FROM line with platform and named last stage indented and followed by a comment should return the stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without a named last stage for a simple FROM line should return the placeholder as the last stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without a named last stage for a simple FROM line should return modified Dockerfile with stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without a named last stage for a simple, trailing FROM line should return the placeholder as the last stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without a named last stage for a simple, trailing FROM line should return modified Dockerfile with stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without a named last stage for a FROM line with platform and followed by a comment should return the placeholder as the last stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without a named last stage for a FROM line with platform and followed by a comment should return modified Dockerfile with stage name
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	ensureDockerfileHasFinalStageName without any from stage (invalid Dockerfile) should throw a descriptive error
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	getImageBuildInfo for a simple FROM line
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	getImageBuildInfo for a USER
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	getImageBuildInfo for a USER in a multiarch image
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage simple FROM
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage arg FROM
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage arg FROM overwritten
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Multistage
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Quoted
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Positive variable expression with value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Positive variable expression with no value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Negative variable expression with value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Negative variable expression with no value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Quoted Positive variable expression with value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Quoted Positive variable expression with no value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Quoted Negative variable expression with value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findBaseImage Variable substitution Quoted Negative variable expression with no value specified
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement simple USER
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement arg USER
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement arg USER overwritten
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement Multistage
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement ARG after ENV
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement ARG after ENV in preceding stage
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement ARG in preamble
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement unbound ARG after ENV
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement unbound
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement ENV after ARG
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement ENV set from ARG
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement multiple variables
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	findUserStatement ENV in base image
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts no syntax directive
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts matching syntax directive
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts matching syntax directive with docker.io
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts unknown syntax directive
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 0
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.2
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.2.3
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.4
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.4.5
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.5
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.5.0
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 2
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: latest
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 0-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.2-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.2.3-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.4-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.4.5-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.5-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 1.5.0-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: 2-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: -labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	supportsBuildContexts syntax directive: latest-labs
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	extractDockerfile handles ENV with equals
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	extractDockerfile handles ENV with equals and spaces
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	extractDockerfile handles ENV without equals
+C	n/a:ts-internals	src/test/dockerfileUtils.test.ts	extractDockerfile lowercase instructions
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles with custom install path as filename
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles with custom install path as relative path
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles with custom install path as absolute path
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles with non executable install script
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles with non executable absolute path install script
+A	in-scope	src/test/dotfiles.test.ts	Dotfiles should execute successfully with valid config and dotfiles with secrets
+C	n/a:ts-internals	src/test/getEntPasswd.test.ts	getEntPasswdShellCommand should work with busybox without getent command
+C	n/a:ts-internals	src/test/getEntPasswd.test.ts	getEntPasswdShellCommand should work with debian with getent command
+C	n/a:ts-internals	src/test/getEntPasswd.test.ts	getEntPasswdShellCommand should work with alpine with getent command
+C	n/a:ts-internals	src/test/getHomeFolder.test.ts	getHomeFolder should ignore non-writeable HOME
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication does not forward registry credentials to a cross-origin upload URL
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication does not answer a cross-origin Basic challenge with registry credentials
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication does not request a rejected bearer token realm
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication records the kinds and reasons of blocked authentication lookups
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication surfaces shadow diagnostics when hardening is disabled
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication does not cache a token from a redirected authentication challenge under the original registry
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication ignores cross-origin redirects that do not produce an auth challenge
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication forwards a refresh token to an explicitly configured auth host
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication does not follow redirects from a bearer token realm
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication encodes bearer token service and scope query values
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://registry.example/token' for 'https://registry.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://REGISTRY.EXAMPLE/token' for 'https://registry.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://registry.example/token' for 'https://registry.example:443/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://registry.example:8443/token' for 'https://registry.example:8443/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://registry.example:8443/token' for 'https://registry.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'http://registry.example/token' for 'https://registry.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'http://localhost:5000/token' for 'https://localhost:5000/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'http://localhost:5001/token' for 'https://localhost:5000/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'not-a-url' for 'https://registry.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects '/token' for 'https://registry.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://auth.docker.io/token' for 'https://registry-1.docker.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://auth.docker.io/token' for 'https://docker.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://auth.docker.io/token' for 'https://attacker.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'http://auth.docker.io/token' for 'https://registry-1.docker.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://gitlab.com/jwt/auth' for 'https://registry.gitlab.com/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://gitlab.com/jwt/auth' for 'https://attacker.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://ghcr.io/token' for 'https://ghcr.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://ghcr.io/token' for 'https://containers.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows 'https://registry.azurecr.io/oauth2/token' for 'https://registry.azurecr.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://registry.azurecr.io/oauth2/token' for 'https://containers.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://auth.docker.io.attacker.example/token' for 'https://registry-1.docker.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'https://auth.docker.io:8443/token' for 'https://registry-1.docker.io/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'http://127.0.0.1/token' for 'https://attacker.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm rejects 'http://169.254.169.254/token' for 'https://attacker.example/v2/'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isAllowedTokenServiceRealm allows an explicitly configured registry-to-auth-host mapping
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'http://registry.example/token' for 'https://registry.example/v2/' as 'httpRealm'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'http://auth.example/token' for 'https://registry.example/v2/' as 'httpRealm'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'https://registry.example:8443/token' for 'https://registry.example/v2/' as 'differentPort'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'https://gitlab.example/jwt/auth' for 'https://gitlab.example:5050/v2/' as 'differentPort'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'https://gitlab.example/jwt/auth' for 'https://registry.gitlab.example/v2/' as 'parentDomain'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'https://gitlab.example/jwt/auth' for 'https://notgitlab.example/v2/' as 'differentHost'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'https://docker-auth.example/auth' for 'https://docker.example/v2/' as 'differentHost'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication getAuthLookupBlockedReason classifies 'https://registry.example.attacker.example/token' for 'https://registry.example/v2/' as 'differentHost'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts normalizes authorities and preserves ports
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts rejects malformed mapping 'auth.example'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts rejects malformed mapping '=auth.example'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts rejects malformed mapping 'registry.example='
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts rejects malformed mapping 'https://registry.example=auth.example'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts rejects malformed mapping 'registry.example=https://auth.example'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication parseCrossOriginAuthHosts rejects malformed mapping 'registry.example/path=auth.example'
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isOCIRegistryOrigin accepts the reference registry origin
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isOCIRegistryOrigin rejects a different origin
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isOCIRegistryOrigin rejects a protocol downgrade on the reference authority
+C	n/a:ts-internals	src/test/httpOCIRegistry.test.ts	OCI registry authentication isOCIRegistryOrigin accepts both origins of a Docker Hub distribution alias redirect
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata should merge gpu requirements from devcontainer.json and features
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI should collect metadata on image label  [non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI should collect metadata on image label  [BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI should omit appending Feature customizations with --skip-persisting-customizations-from-features [non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI should omit appending Feature customizations with --skip-persisting-customizations-from-features [non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI build should collect metadata on image label [image, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid new image when possible [image, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI build should collect metadata on image label [compose-image-without-features-minimal, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid new image when possible [compose-image-without-features-minimal, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [image-with-features, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [image, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-image-with-features, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-image-without-features-minimal, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-Dockerfile-with-features, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-Dockerfile-without-features, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [dockerfile-with-features, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [dockerfile-without-features, non-BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI docker volume should not be named undefined if the src argument is omitted in mount command
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI docker volume should not be named undefined if the src argument is omitted in mount command
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI should omit appending Feature customizations with --skip-persisting-customizations-from-features [BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI should omit appending Feature customizations with --skip-persisting-customizations-from-features [BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI build should collect metadata on image label [image, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid new image when possible [image, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI build should collect metadata on image label [compose-image-without-features-minimal, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid new image when possible [compose-image-without-features-minimal, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [image-with-features, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [image, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-image-with-features, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-image-without-features-minimal, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-Dockerfile-with-features, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [compose-Dockerfile-without-features, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [dockerfile-with-features, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI up should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata [dockerfile-without-features, BuildKit]
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI docker volume should not be named undefined if the src argument is omitted in mount command
+A	in-scope	src/test/imageMetadata.test.ts	Image Metadata CLI docker volume should not be named undefined if the src argument is omitted in mount command
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should collect metadata from devcontainer.json and features
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should omit specified props from devcontainer.json
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should read metadata from existing container
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should add config for existing container without id labels
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should update config for existing container
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should fall back to config for existing container without metadata label
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should create label for Dockerfile
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should create array label for single metadata entry (docker-compose with Dockerfile, no features)
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should merge metadata from devcontainer.json and features
+C	n/a:ts-internals	src/test/imageMetadata.test.ts	Image Metadata Utils should deduplicate mounts
+C	n/a:ts-internals	src/test/labelPathNormalization.test.ts	normalizeDevContainerLabelPath lowercases Windows drive letters
+C	n/a:ts-internals	src/test/labelPathNormalization.test.ts	normalizeDevContainerLabelPath normalizes Windows path separators
+C	n/a:ts-internals	src/test/labelPathNormalization.test.ts	normalizeDevContainerLabelPath leaves non-Windows paths unchanged
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update only UID when GID exists
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID when the platform is linux/amd64
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID when --platform is linux/amd64
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID when the platform is linux/arm64
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID when --platform is linux/arm64
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID when the platform is linux/arm64/v8
+A	in-scope	src/test/updateUID.test.ts	Dev Containers CLI updateUID should update UID and GID when --platform is linux/arm64/v8
+C	n/a:ts-internals	src/test/utils.test.ts	Utils isBuildxCacheToInline returns false for undefined or empty
+C	n/a:ts-internals	src/test/utils.test.ts	Utils isBuildxCacheToInline returns true for inline cache type
+C	n/a:ts-internals	src/test/utils.test.ts	Utils isBuildxCacheToInline returns false for non-inline cache type
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution environment variables
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution localWorkspaceFolder
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution containerWorkspaceFolder
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution localWorkspaceFolderBasename and containerWorkspaceFolder
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution environment variables with default value if they do not exist
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution environment variables without default value if they do not exist
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution environment variables with default value if they do exist
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution environment variables with default value if they do not exist
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution container environment variables with default value if they do not exist
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution replaces devcontainerId
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution replaces devcontainerId and additional id labels matter
+C	n/a:ts-internals	src/test/variableSubstitution.test.ts	Variable substitution replaces devcontainerId and label order does not matter
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux basic workspace mounting should mount workspace at /workspaces/<basename>
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should not add additional mount when .git is not a file
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should not add additional mount when gitdir is an absolute path
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should not add additional mount when mountGitWorktreeCommonDir is false
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should not add additional mount when mountGitWorktreeCommonDir is false with workspace in subfolder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should add additional mount when gitdir is a relative path
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should handle gitdir with single level up
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should handle worktree two levels deep from common parent with main repo
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git worktree handling should handle worktree two levels deep with workspace in subfolder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git root in parent folder should mount from git root when .git/config is in parent folder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git root in parent folder should mount workspace folder when mountWorkspaceGitRoot is false even with .git in parent
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git root in parent folder should handle deeply nested workspace in git repo
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux git root in parent folder should handle worktree with git root in parent folder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux config overrides should use workspaceFolder from config when provided
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: linux config overrides should use workspaceMount from config when provided
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin basic workspace mounting should mount workspace at /workspaces/<basename>
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should not add additional mount when .git is not a file
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should not add additional mount when gitdir is an absolute path
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should not add additional mount when mountGitWorktreeCommonDir is false
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should not add additional mount when mountGitWorktreeCommonDir is false with workspace in subfolder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should add additional mount when gitdir is a relative path
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should handle gitdir with single level up
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should handle worktree two levels deep from common parent with main repo
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git worktree handling should handle worktree two levels deep with workspace in subfolder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git root in parent folder should mount from git root when .git/config is in parent folder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git root in parent folder should mount workspace folder when mountWorkspaceGitRoot is false even with .git in parent
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git root in parent folder should handle deeply nested workspace in git repo
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin git root in parent folder should handle worktree with git root in parent folder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin config overrides should use workspaceFolder from config when provided
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: darwin config overrides should use workspaceMount from config when provided
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 basic workspace mounting should mount workspace at /workspaces/<basename>
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should not add additional mount when .git is not a file
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should not add additional mount when gitdir is an absolute path
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should not add additional mount when mountGitWorktreeCommonDir is false
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should not add additional mount when mountGitWorktreeCommonDir is false with workspace in subfolder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should add additional mount when gitdir is a relative path
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should handle gitdir with single level up
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should handle worktree two levels deep from common parent with main repo
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git worktree handling should handle worktree two levels deep with workspace in subfolder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git root in parent folder should mount from git root when .git/config is in parent folder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git root in parent folder should mount workspace folder when mountWorkspaceGitRoot is false even with .git in parent
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git root in parent folder should handle deeply nested workspace in git repo
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 git root in parent folder should handle worktree with git root in parent folder
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 config overrides should use workspaceFolder from config when provided
+C	n/a:ts-internals	src/test/workspaceConfiguration.test.ts	getWorkspaceConfiguration platform: win32 config overrides should use workspaceMount from config when provided

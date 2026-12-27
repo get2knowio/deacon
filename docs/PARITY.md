@@ -392,6 +392,66 @@ Docker-backed cases run in isolated temp workspaces behind an RAII cleanup guard
 cancelled run leaves orphans that trip the next run's resource guard. The reclamation recipe
 is in [`CLAUDE.md`](../CLAUDE.md) § Differential Parity Suite.
 
+## Running the reference CLI's own test suite
+
+The parity cases are deacon's own scenarios. A second, independent instrument runs the
+**reference's own mocha suite** against deacon, unedited: `scripts/parity/reference-suite/run.sh`.
+The goal is the maintainer's: every reference test that does not exercise the reference's
+TypeScript internals must pass against deacon.
+
+How it redirects the suite without editing a test: the e2e files `npm install
+devcontainers-cli-<version>.tgz` from the repository root and run `npx devcontainer`, so the
+harness puts a **shim tarball** there — a stand-in `@devcontainers/cli` whose `devcontainer` bin
+(`scripts/parity/reference-suite/shim/devcontainer.js`) runs deacon with the same argv, stdio and
+exit code. `cli.docker-arg.test.ts` runs the repo-root `devcontainer.js` with `node` instead, so
+that file is swapped for the same shim.
+
+Every one of the 693 tests at the pin is classified in
+`scripts/parity/reference-suite/classification.tsv`, which makes the denominator reviewable:
+
+| Class | Tests | Meaning | Run? |
+|---|---:|---|---|
+| A | 256 | binary-level, inside deacon's consumer scope | yes, against both CLIs; MUST pass on deacon |
+| B | 27 | binary-level, but drives a feature-authoring or `templates metadata`/`features info` command | no: out of scope by decision (consumer-only) |
+| C | 410 | imports the reference's TypeScript internals | no: not reachable through a binary |
+
+`run.sh` checks that the classification and the suite's own `mocha --dry-run` agree before it
+runs anything, so a pin bump that adds or renames a test fails loudly until it is classified.
+
+```bash
+cargo build --release -p deacon
+scripts/parity/reference-suite/run.sh --deacon target/release/deacon --jobs 3
+# a subset, for iteration:
+scripts/parity/reference-suite/run.sh --deacon target/release/deacon --file cli.up --grep 'project name'
+# reuse an existing checkout of the reference at the pin (with node_modules):
+scripts/parity/reference-suite/run.sh --deacon target/release/deacon --ref-dir ~/src/devcontainers-cli
+```
+
+It clones `@devcontainers/cli` at `parity/oracle.json`'s version, runs `yarn install` and `yarn
+package` (the real tarball), packs the shim, then runs each selected file once per CLI in a
+fresh `git clone --shared` of the reference (both sides of one file share a lane, because the
+suite tags images with fixed names). Each run gets its own `DOCKER_CONFIG`, because
+`cli.build.test.ts` runs `docker buildx create --use`, and its own `TMPDIR`, because the suite
+and both CLIs write fixed names under the temp folder (`output.tar`, `vsch-template-temp`) that
+otherwise leak between runs and between users. After each run the harness removes, by
+literal ID, the containers whose `devcontainer.local_folder` or Compose labels name that run's
+checkout, their Compose networks and volumes, unlabelled containers the run started from
+images the suite names, and at the end the images the run built or tagged.
+
+Results land in `target/reference-suite/results/`: raw mocha JSON and logs per file and side,
+`verdicts.json`, and `report.md`. The per-test verdicts:
+
+- **deacon-fails** — the reference passes and deacon fails: an inconsistency, to be filed.
+- **both-fail** — environmental (no arm64 emulation, no credentials, no network inside
+  containers); reported, not counted.
+- **deacon-only-pass** — reported too: usually the reference tripping over the environment.
+- **both-pass**.
+
+The verdict is a difference between two runs on the same machine, so environmental failures
+cancel out; a run on a substrate the reference CI does not resemble measures less, not
+something else. It gates nothing. `.github/workflows/reference-suite.yml` runs it on demand
+(`workflow_dispatch`) on a runner with QEMU binfmt installed, as the reference CI does.
+
 ## Further reading
 
 - [`CLAUDE.md`](../CLAUDE.md) § Differential Parity Suite — how the lanes run, how to verify
