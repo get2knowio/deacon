@@ -711,6 +711,180 @@ fn test_build_relative_config_from_outside_the_workspace() {
     );
 }
 
+/// Run `deacon build` from `root` with a RELATIVE `--workspace-folder`, with its own
+/// user-data folder so the build-result cache cannot answer for the engine (#920),
+/// and return the image id `tag` names. Panics with stderr unless the build succeeds.
+fn build_from_parent(root: &std::path::Path, workspace_arg: &str, tag: &str) -> String {
+    let user_data = TempDir::new().unwrap();
+    let assert = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(root)
+        .arg("--user-data-folder")
+        .arg(user_data.path())
+        .args(["build", "--workspace-folder", workspace_arg])
+        .args(["--image-name", tag, "--output-format", "json"])
+        .assert();
+    let output = assert.get_output();
+    assert!(
+        output.status.success(),
+        "`build --workspace-folder {workspace_arg}` run from the workspace's parent must \
+         build like its absolute form (#920)\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    image_id(tag)
+}
+
+/// A RELATIVE `--workspace-folder` builds exactly like its absolute spelling (#920),
+/// with and without a leading `./`.
+///
+/// Run from the workspace's parent, `--workspace-folder s` failed with `unable to
+/// prepare context: path "s/.devcontainer/." not found`: the context and Dockerfile
+/// derived from the workspace stayed relative to deacon's own cwd, and `docker buildx
+/// build` runs with its working directory set to the workspace. `./s` failed the
+/// same way and only looked fixed when the build-result cache answered for it, which
+/// is why each spelling gets its own user-data folder here. Asserted on the image's
+/// CONTENTS, not the JSON outcome, so a build of any other context cannot pass.
+#[test]
+fn test_build_relative_workspace_folder_from_its_parent() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+
+    let nonce = std::process::id();
+    let root = TempDir::new().unwrap();
+    let dot_devcontainer = root.path().join("s/.devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nRUN echo relws-{} > /marker\n", nonce),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+    )
+    .unwrap();
+
+    for (spelling, workspace_arg) in [("bare", "s"), ("dot", "./s")] {
+        let tag = format!("deacon-920-relative-ws-{}-{}:v1", spelling, nonce);
+        let _cleanup = ImageTags(vec![tag.clone()]);
+        // Removing by ID also drops the `deacon-build:<hash>` tag the build adds.
+        let _by_id = ImageTags(vec![build_from_parent(root.path(), workspace_arg, &tag)]);
+        assert_eq!(
+            run_and_capture(&tag, &["cat", "/marker"]).trim(),
+            format!("relws-{}", nonce),
+            "--workspace-folder {workspace_arg}"
+        );
+    }
+}
+
+/// The Feature-extended build with a relative `--workspace-folder` (#920): the
+/// merged Dockerfile is a temp file, but the context beside the configuration was
+/// still relative. Asserts both the base layer and the Feature's own marker.
+#[test]
+fn test_build_relative_workspace_folder_with_features() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+
+    let nonce = std::process::id();
+    let tag = format!("deacon-920-relative-ws-features-{}:v1", nonce);
+    let _cleanup = ImageTags(vec![tag.clone()]);
+
+    let root = TempDir::new().unwrap();
+    let dot_devcontainer = root.path().join("s/.devcontainer");
+    let feature = dot_devcontainer.join("marker");
+    fs::create_dir_all(&feature).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!(
+            "FROM debian:bookworm-slim\nRUN echo base-{} > /base-marker\n",
+            nonce
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "build": { "dockerfile": "Dockerfile" }, "features": { "./marker": {} } }"#,
+    )
+    .unwrap();
+    fs::write(
+        feature.join("devcontainer-feature.json"),
+        r#"{ "id": "marker", "version": "1.0.0", "name": "marker" }"#,
+    )
+    .unwrap();
+    fs::write(
+        feature.join("install.sh"),
+        format!("#!/bin/sh\necho feature-{} > /feature-marker\n", nonce),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            feature.join("install.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+
+    let _by_id = ImageTags(vec![build_from_parent(root.path(), "s", &tag)]);
+    assert_eq!(
+        run_and_capture(&tag, &["cat", "/base-marker"]).trim(),
+        format!("base-{}", nonce)
+    );
+    assert_eq!(
+        run_and_capture(&tag, &["cat", "/feature-marker"]).trim(),
+        format!("feature-{}", nonce)
+    );
+}
+
+/// The Compose build with a relative `--workspace-folder` (#920): `docker compose`
+/// runs with its working directory set to the project's base path, so a relative
+/// `-f` named a file inside the workspace's own copy of itself.
+#[test]
+fn test_build_relative_workspace_folder_compose() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+
+    let nonce = std::process::id();
+    let tag = format!("deacon-920-relative-ws-compose-{}:v1", nonce);
+    let _cleanup = ImageTags(vec![tag.clone()]);
+
+    let root = TempDir::new().unwrap();
+    let dot_devcontainer = root.path().join("s/.devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nRUN echo compose-{} > /marker\n", nonce),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("docker-compose.yml"),
+        "services:\n  app:\n    build:\n      context: .\n      dockerfile: Dockerfile\n    command: sleep infinity\n",
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+
+    let id = build_from_parent(root.path(), "s", &tag);
+    // The Compose-built service image keeps its own Compose-derived tag as well;
+    // removing by id drops every tag that names it.
+    let _by_id = ImageTags(vec![id]);
+    assert_eq!(
+        run_and_capture(&tag, &["cat", "/marker"]).trim(),
+        format!("compose-{}", nonce)
+    );
+}
+
 /// Removes the tags it names on drop so a failed assertion still leaves the daemon
 /// clean; `docker image rm` on an absent tag is a no-op here.
 struct ImageTags(Vec<String>);
