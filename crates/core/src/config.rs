@@ -118,6 +118,75 @@ fn combine_if_authored<T, U>(
     (base.is_some() || overlay.is_some()).then(combine)
 }
 
+/// Every top-level property the pinned dev container schema allows (#921).
+///
+/// The union of the top-level `properties` reachable from the root of
+/// `parity/spec/c95ffeed/devContainer.base.schema.json` (spec commit
+/// `c95ffeed`) through its `oneOf`/`allOf`/`$ref` branches: `devContainerCommon`,
+/// `nonComposeBase`, `imageContainer`, `dockerfileContainer` and
+/// `composeContainer`. That schema closes the top level with
+/// `"unevaluatedProperties": false`. The combined `devContainer.schema.json`
+/// adds the VS Code and Codespaces schemas through `allOf`, but an
+/// `unevaluatedProperties` inside the referenced base schema only sees what the
+/// base itself evaluates, so their top-level `codespaces`, `settings`,
+/// `extensions` and `devPort` are NOT allowed by the combined schema either
+/// (measured with a 2019-09 validator; the latter three are migrated into
+/// `customizations.vscode` before this check anyway, #486).
+///
+/// `additionalProperties` is listed because the schema itself declares a
+/// PROPERTY by that name in `devContainerCommon` (an object), not because it is
+/// the JSON-Schema keyword. Kept in sync with the pinned file by
+/// `schema_top_level_properties_match_the_pinned_schema`.
+pub const SCHEMA_TOP_LEVEL_PROPERTIES: &[&str] = &[
+    "$schema",
+    "additionalProperties",
+    "appPort",
+    "build",
+    "capAdd",
+    "containerEnv",
+    "containerUser",
+    "context",
+    "customizations",
+    "dockerComposeFile",
+    "dockerFile",
+    "features",
+    "forwardPorts",
+    "hostRequirements",
+    "image",
+    "init",
+    "initializeCommand",
+    "mounts",
+    "name",
+    "onCreateCommand",
+    "otherPortsAttributes",
+    "overrideCommand",
+    "overrideFeatureInstallOrder",
+    "portsAttributes",
+    "postAttachCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "privileged",
+    "remoteEnv",
+    "remoteUser",
+    "runArgs",
+    "runServices",
+    "secrets",
+    "securityOpt",
+    "service",
+    "shutdownAction",
+    "updateContentCommand",
+    "updateRemoteUserUID",
+    "userEnvProbe",
+    "waitFor",
+    "workspaceFolder",
+    "workspaceMount",
+];
+
+/// Top-level properties deacon understands that the pinned schema does not
+/// declare: `extends` (the configuration-inheritance extension; see
+/// `ext-extends-resolution`). Never warned about or rejected as unknown.
+pub const DEACON_TOP_LEVEL_EXTENSIONS: &[&str] = &["extends"];
+
 /// [`Strictness::tolerate`], but warning at most once per process for a message.
 ///
 /// A subcommand can read the same document more than once (`read-configuration`
@@ -1126,15 +1195,19 @@ pub struct DevContainerConfig {
     #[serde(skip)]
     pub authored_nulls: Vec<Vec<String>>,
 
-    /// Unknown / unmodeled fields, preserved verbatim for forward-compatibility.
+    /// Unknown / unmodeled top-level properties, preserved for forward-compatibility.
     ///
-    /// The spec's extensibility model assumes tools tolerate fields they don't
-    /// understand (new spec properties, editor-specific keys). Silently dropping
-    /// them on `read-configuration` is a fidelity loss versus the reference CLI,
-    /// which echoes them. We neither reject (that would break configs valid in
-    /// VS Code / the reference) nor drop (that loses data) — we preserve and pass
-    /// them through unchanged. They are intentionally *not* substituted: deacon
-    /// does not know their semantics, so it leaves them exactly as authored.
+    /// The reference CLI never drops a property it does not understand (new spec
+    /// properties, editor-specific keys, typos): it echoes it on
+    /// `read-configuration`, with variables substituted inside it like any other
+    /// string in the document (#921). deacon does the same — it never drops them,
+    /// and both substitution passes resolve their string leaves (object keys stay
+    /// as written). A property the pinned schema does not allow
+    /// ([`SCHEMA_TOP_LEVEL_PROPERTIES`]) is warned about once in default mode and
+    /// rejected under `--strict` / `DEACON_STRICT` (see
+    /// `ConfigLoader::check_unknown_properties`). Schema properties deacon does
+    /// not model (`$schema`, the legacy `context`, `additionalProperties`) and
+    /// wrong-typed properties set aside by #916 also live here, without warning.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -1419,7 +1492,7 @@ impl DevContainerConfig {
         // Substitute customizations: template strings inside customizations (e.g.
         // `terminal.integrated.cwd = "${localWorkspaceFolder}/src"`) are resolved by
         // the reference CLI; deacon emitted them literally (#312). Recursively
-        // substitute string leaves. (Unmodeled `extra` passthrough stays verbatim.)
+        // substitute string leaves.
         if let Some(ref customizations) = config.customizations {
             config.customizations = Some(VariableSubstitution::substitute_json_value(
                 customizations,
@@ -1427,6 +1500,23 @@ impl DevContainerConfig {
                 &mut report,
             ));
         }
+
+        // Substitute the unmodelled passthrough (#921). The reference CLI
+        // substitutes its whole configuration document generically, so a
+        // top-level property deacon does not model (an unknown key, `$schema`,
+        // the legacy `context`, or a wrong-typed property set aside by #916) has
+        // its string leaves resolved like any modelled object field. Object KEYS
+        // stay as written, as the reference leaves them.
+        config.extra = config
+            .extra
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    VariableSubstitution::substitute_json_value(value, context, &mut report),
+                )
+            })
+            .collect();
 
         // …and the per-layer copies the deep merge above cannot represent (#532).
         // The reference substitutes every metadata entry with the very same
@@ -1689,6 +1779,18 @@ impl DevContainerConfig {
                 report,
             )?);
         }
+
+        // Substitute the unmodelled passthrough — see apply_variable_substitution (#921).
+        let mut substituted_extra = serde_json::Map::with_capacity(config.extra.len());
+        for (key, value) in &config.extra {
+            substituted_extra.insert(
+                key.clone(),
+                VariableSubstitution::substitute_json_value_with_options(
+                    value, context, options, report,
+                )?,
+            );
+        }
+        config.extra = substituted_extra;
 
         // …and the per-layer copies (#532) — see apply_variable_substitution.
         let mut substituted_layers =
@@ -2999,7 +3101,12 @@ impl ConfigLoader {
         // Parse JSONC (JSON with comments and trailing commas). A document that is
         // not valid JSONC is recovered the way the reference CLI recovers it
         // (#916) unless strict mode is on, in which case the parse error stands.
-        let mut raw_value = Self::parse_document(&content, path, strictness)?;
+        // Warnings name the file by its absolute path: a subcommand can read one
+        // document through two spellings of its path (`read-configuration` re-reads
+        // the entry file as given on the command line), and the one-warning-per-
+        // mistake contract (#916) dedupes on the message.
+        let shown_path = crate::workspace::absolutize(path);
+        let mut raw_value = Self::parse_document(&content, &shown_path, strictness)?;
 
         // Ensure root is a JSON object per spec
         if !raw_value.is_object() {
@@ -3022,23 +3129,26 @@ impl ConfigLoader {
         // reads `devPort` only on a configuration.
         crate::features::migrate_legacy_vscode_properties(&mut raw_value, true);
 
+        // Warn about (strict: reject) each top-level property the pinned schema
+        // does not allow (#921). Checked after the legacy migration above, which
+        // moves `settings`/`extensions`/`devPort` out of the top level, and before
+        // authored nulls are set aside, so `"typo": null` is still named.
+        if let serde_json::Value::Object(obj) = &raw_value {
+            Self::check_unknown_properties(obj, &shown_path, strictness)?;
+        }
+
         // Set aside every top-level property authored as `null` before typing (#916),
         // so it loads exactly as an omission and is echoed back by
         // `read-configuration` as the reference does. See `authored_nulls`.
         let authored_nulls = take_authored_nulls(&mut raw_value);
 
-        // Log unknown top-level keys at DEBUG level
-        if let serde_json::Value::Object(obj) = &raw_value {
-            Self::log_unknown_keys(obj);
-        }
-
         // Deserialize into strongly typed structure
-        let mut config = Self::type_document(raw_value, path, strictness)?;
+        let mut config = Self::type_document(raw_value, &shown_path, strictness)?;
 
         config.authored_nulls = authored_nulls;
 
         // Basic validation
-        Self::validate_config(&config, path, strictness)?;
+        Self::validate_config(&config, &shown_path, strictness)?;
 
         debug!(
             "Successfully loaded configuration with name: {:?}",
@@ -3728,53 +3838,46 @@ impl ConfigLoader {
         Ok((substituted_config, report))
     }
 
-    /// Log unknown top-level keys at DEBUG level.
+    /// Warn about — or, in strict mode, reject — each top-level property the
+    /// pinned dev container schema does not allow (#921).
     ///
-    /// This helps with forward compatibility by informing users of configuration
-    /// keys that are not yet supported without failing the configuration load.
-    fn log_unknown_keys(obj: &serde_json::Map<String, serde_json::Value>) {
-        let known_keys = [
-            "extends",
-            "name",
-            "image",
-            "dockerFile",
-            "build",
-            "dockerComposeFile",
-            "service",
-            "runServices",
-            "features",
-            "customizations",
-            "workspaceFolder",
-            "mounts",
-            "containerEnv",
-            "remoteEnv",
-            "containerUser",
-            "remoteUser",
-            "updateRemoteUserUID",
-            "forwardPorts",
-            "appPort",
-            "portsAttributes",
-            "otherPortsAttributes",
-            "runArgs",
-            "shutdownAction",
-            "overrideCommand",
-            "onCreateCommand",
-            "postStartCommand",
-            "postCreateCommand",
-            "postAttachCommand",
-            "initializeCommand",
-            "updateContentCommand",
-            "hostRequirements",
-            "privileged",
-            "capAdd",
-            "securityOpt",
-        ];
-
+    /// The reference CLI accepts such a property silently and echoes it, with
+    /// variables substituted, so by default deacon keeps it too and prints ONE
+    /// stderr warning naming it (a typo of a known property, such as
+    /// `forwardsPorts`, is the usual cause). Under `--strict` / `DEACON_STRICT`
+    /// it is an error, as the schema's top-level `"unevaluatedProperties": false`
+    /// requires. Nested values (`customizations.*` and the inside of any
+    /// property) are never checked here: they stay free-form in both modes.
+    ///
+    /// A wrong-typed MODELLED property is not "unknown" — it is named in the
+    /// schema, and the typing step warns about it once instead (#916) — so no
+    /// property is warned about twice.
+    fn check_unknown_properties(
+        obj: &serde_json::Map<String, serde_json::Value>,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
         for key in obj.keys() {
-            if !known_keys.contains(&key.as_str()) {
-                debug!("Unknown configuration key '{}' - will be ignored", key);
+            if SCHEMA_TOP_LEVEL_PROPERTIES.contains(&key.as_str())
+                || DEACON_TOP_LEVEL_EXTENSIONS.contains(&key.as_str())
+            {
+                continue;
             }
+            let problem = format!(
+                "{}: unknown property `{key}`; the dev container schema does not allow it",
+                path.display()
+            );
+            tolerate_once(
+                strictness,
+                format!("{problem} (kept as written, as the reference CLI does)"),
+            )
+            .map_err(|_| {
+                DeaconError::Config(ConfigError::Validation {
+                    message: crate::strict::StrictViolation { message: problem }.to_string(),
+                })
+            })?;
         }
+        Ok(())
     }
 
     /// Perform basic validation on the loaded configuration.
@@ -4152,25 +4255,45 @@ mod tests {
         assert_eq!(out["x-tool-specific"], serde_json::json!("hello"));
     }
 
-    /// Unknown fields are preserved verbatim — NOT variable-substituted. deacon
-    /// does not know their semantics, so it leaves `${...}` exactly as authored.
+    /// Unknown fields are variable-substituted, as the reference substitutes them
+    /// (#921) — string leaves only, in both passes; object keys stay as written.
     #[test]
-    fn test_unknown_fields_not_substituted() {
+    fn test_unknown_fields_are_substituted_in_both_passes() {
         let raw = serde_json::json!({
             "image": "alpine:3.18",
-            "x-custom": "${localWorkspaceFolder}/keep-literal"
+            "x-custom": "${localWorkspaceFolderBasename}/sub",
+            "x-nested": {
+                "${localWorkspaceFolderBasename}": ["${localWorkspaceFolderBasename}", 1, null]
+            }
         });
         let config: DevContainerConfig = serde_json::from_value(raw).expect("parse");
         let workspace = TempDir::new().expect("tempdir");
+        let base = workspace
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("basename")
+            .to_string();
         let ctx = SubstitutionContext::new(workspace.path()).expect("ctx");
+        let expected_custom = serde_json::Value::String(format!("{base}/sub"));
+        let expected_nested = serde_json::json!({
+            "${localWorkspaceFolderBasename}": [base, 1, null]
+        });
+
         let (substituted, _report) = config.apply_variable_substitution(&ctx);
-        assert_eq!(
-            substituted.extra.get("x-custom"),
-            Some(&serde_json::Value::String(
-                "${localWorkspaceFolder}/keep-literal".to_string()
-            )),
-            "unmodeled fields must be preserved verbatim, not substituted"
-        );
+        assert_eq!(substituted.extra.get("x-custom"), Some(&expected_custom));
+        assert_eq!(substituted.extra.get("x-nested"), Some(&expected_nested));
+
+        let mut report = SubstitutionReport::new();
+        let advanced = config
+            .apply_variable_substitution_advanced(
+                &ctx,
+                &crate::variable::SubstitutionOptions::default(),
+                &mut report,
+            )
+            .expect("advanced pass");
+        assert_eq!(advanced.extra.get("x-custom"), Some(&expected_custom));
+        assert_eq!(advanced.extra.get("x-nested"), Some(&expected_nested));
     }
 
     /// `features` is spec-shaped as `map<string, …>`. A non-object value is a
@@ -4615,10 +4738,23 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        // This should succeed despite unknown keys
-        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
+        // Default mode keeps unknown keys (with one warning each, #921)...
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Reference).await?;
         assert_eq!(config.name, Some("Test".to_string()));
         assert_eq!(config.image, Some("ubuntu:20.04".to_string()));
+        assert_eq!(
+            config.extra.get("anotherUnknown"),
+            Some(&serde_json::json!(42))
+        );
+
+        // ...and strict mode rejects the first one.
+        let err = ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("unknown property `unknownField`"),
+            "{err}"
+        );
 
         Ok(())
     }
@@ -4682,7 +4818,9 @@ mod tests {
         }"#;
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
+        // The unmigrated top-level `devPort` left behind is a property the schema
+        // does not allow, so this loads in default mode (one warning, #921).
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Reference).await?;
         let customizations = config.customizations.clone().expect("customizations");
         assert_eq!(
             customizations.pointer("/vscode/extensions"),
@@ -7917,6 +8055,153 @@ mod reference_leniency {
         );
         let err = load(text, Strictness::Strict).await.unwrap_err();
         assert!(err.to_string().contains("unknown variant"), "{err}");
+    }
+
+    /// Run `load` under a tracing subscriber and return the WARN lines it logged.
+    fn load_capturing_warnings(
+        text: &str,
+        strictness: Strictness,
+    ) -> (Result<DevContainerConfig>, Vec<String>) {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(load(text, strictness))
+        });
+        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let warnings = out
+            .lines()
+            .filter(|l| l.contains("WARN"))
+            .map(str::to_string)
+            .collect();
+        (result, warnings)
+    }
+
+    #[test]
+    fn an_unknown_property_is_kept_and_warned_about_once_by_default() {
+        let text = r#"{"image": "alpine:3.20", "forwardsPorts": [3000],
+            "fooNull": null, "$schema": "x", "extends": [],
+            "customizations": {"anything": {"goes": 1}}}"#;
+        let (config, warnings) = load_capturing_warnings(text, Strictness::Reference);
+        let config = config.expect("tolerated");
+        assert_eq!(
+            config.extra.get("forwardsPorts"),
+            Some(&serde_json::json!([3000]))
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("unknown property `forwardsPorts`"),
+            "{warnings:#?}"
+        );
+        // An unknown property authored as `null` is still named.
+        assert!(
+            warnings[1].contains("unknown property `fooNull`"),
+            "{warnings:#?}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_typed_modelled_property_is_not_also_warned_about_as_unknown() {
+        let text = r#"{"image": "alpine:3.20", "forwardPorts": "3000"}"#;
+        let (config, warnings) = load_capturing_warnings(text, Strictness::Reference);
+        config.expect("tolerated");
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(!warnings[0].contains("unknown property"), "{warnings:#?}");
+    }
+
+    #[tokio::test]
+    async fn strict_mode_rejects_an_unknown_top_level_property() {
+        let text = r#"{"image": "alpine:3.20", "forwardsPorts": [3000]}"#;
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("unknown property `forwardsPorts`"),
+            "{message}"
+        );
+        assert!(message.contains("strict mode is on"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn strict_mode_accepts_every_schema_property_and_free_form_customizations() {
+        let text = r#"{"$schema": "https://example.invalid/s.json", "image": "alpine:3.20",
+            "extends": [], "secrets": {}, "init": true, "waitFor": "postCreateCommand",
+            "settings": {}, "extensions": [], "devPort": 1,
+            "customizations": {"anything": {"unknownNested": true}}}"#;
+        load(text, Strictness::Strict).await.expect("accepted");
+    }
+
+    /// The list deacon checks against must be exactly the pinned schema's
+    /// top-level properties (#921), so neither side drifts silently.
+    #[test]
+    fn schema_top_level_properties_match_the_pinned_schema() {
+        fn collect(
+            node: &serde_json::Value,
+            root: &serde_json::Value,
+            out: &mut std::collections::BTreeSet<String>,
+        ) {
+            let Some(obj) = node.as_object() else {
+                return;
+            };
+            if let Some(props) = obj.get("properties").and_then(|p| p.as_object()) {
+                out.extend(props.keys().cloned());
+            }
+            for combinator in ["allOf", "oneOf", "anyOf"] {
+                for branch in obj
+                    .get(combinator)
+                    .and_then(|b| b.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    collect(branch, root, out);
+                }
+            }
+            if let Some(reference) = obj.get("$ref").and_then(|r| r.as_str()) {
+                let pointer = reference
+                    .strip_prefix('#')
+                    .expect("the base schema only refers within itself");
+                collect(root.pointer(pointer).expect("resolvable $ref"), root, out);
+            }
+        }
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../parity/spec/c95ffeed/devContainer.base.schema.json");
+        let text = std::fs::read_to_string(&path).expect("the pinned schema");
+        let schema = crate::jsonc::parse(&text).expect("parse the pinned schema");
+        assert_eq!(
+            schema["unevaluatedProperties"],
+            serde_json::json!(false),
+            "the pinned schema closes its top level"
+        );
+        let mut from_schema = std::collections::BTreeSet::new();
+        collect(&schema, &schema, &mut from_schema);
+        let ours: std::collections::BTreeSet<String> = SCHEMA_TOP_LEVEL_PROPERTIES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(ours, from_schema);
     }
 
     #[test]
