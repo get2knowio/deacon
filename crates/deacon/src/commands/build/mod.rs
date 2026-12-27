@@ -2335,8 +2335,9 @@ async fn execute_compose_build_with_features(
         ));
     }
 
-    // Namespace the produced image by workspace (+ `-build`) so it does not
-    // collide with `up`'s compose feature image on the same host.
+    // Namespace the staging state by workspace (+ `-build`) so it does not collide
+    // with `up`'s. The produced image of an `image:` service is NOT namespaced: it
+    // takes the reference's `vsc-<folder>-<sha256>`, which `up` shares (#265).
     let identity = ContainerIdentity::new(workspace_folder, config);
     let workspace_hash = format!("{}-build", identity.workspace_hash);
 

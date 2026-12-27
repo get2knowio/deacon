@@ -59,6 +59,7 @@ pub mod port_forward;
 pub mod ports;
 pub mod progress;
 pub mod redaction;
+pub mod reference_image_name;
 pub mod reference_merge;
 pub mod registry_parser;
 pub mod retry;

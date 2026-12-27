@@ -493,6 +493,9 @@ pub(crate) async fn execute_container_up(
                             lockfile_policy,
                             None,
                             args.control_manifest.as_ref(),
+                            // `deacon-devcontainer-features:<hash>`; the reference's
+                            // single-container name is a different one (`…-features`).
+                            None,
                         )
                         .await
                         .with_context(|| "Failed to build feature-extended image")?,
