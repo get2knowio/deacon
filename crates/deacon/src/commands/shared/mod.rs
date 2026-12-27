@@ -48,6 +48,7 @@ pub(crate) mod lockfile;
 pub mod profile;
 pub mod progress;
 pub mod remote_env;
+pub mod secrets;
 pub(crate) mod stdout_document;
 pub mod terminal;
 pub mod workspace;
