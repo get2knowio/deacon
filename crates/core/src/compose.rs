@@ -13,7 +13,12 @@ use std::path::{Path, PathBuf};
 use tracing::{debug, instrument, warn};
 
 /// Docker Compose project information
-#[derive(Debug, Clone)]
+///
+/// `Debug` is implemented by hand and prints `additional_env` as variable NAMES
+/// only: it is the merged `containerEnv`, whose values can be substituted host
+/// credentials, and a project is recorded as a span field by most
+/// [`ComposeManager`] methods (#999).
+#[derive(Clone)]
 pub struct ComposeProject {
     /// Project name (derived from directory name or compose project name)
     pub name: String,
@@ -55,6 +60,29 @@ pub struct ComposeProject {
     /// Per #100. Populated by the up flow from
     /// `ContainerIdentity::labels()`.
     pub deacon_labels: IndexMap<String, String>,
+}
+
+impl std::fmt::Debug for ComposeProject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComposeProject")
+            .field("name", &self.name)
+            .field("base_path", &self.base_path)
+            .field("compose_files", &self.compose_files)
+            .field("service", &self.service)
+            .field("run_services", &self.run_services)
+            .field("env_files", &self.env_files)
+            .field("additional_mounts", &self.additional_mounts)
+            .field("profiles", &self.profiles)
+            .field(
+                "additional_env",
+                &crate::redaction::env_var_names(self.additional_env.keys()),
+            )
+            .field("external_volumes", &self.external_volumes)
+            .field("override_command", &self.override_command)
+            .field("service_image_override", &self.service_image_override)
+            .field("deacon_labels", &self.deacon_labels)
+            .finish()
+    }
 }
 
 /// Mount specification for Docker Compose volumes
@@ -1271,7 +1299,7 @@ impl ComposeManager {
     /// This is `async` because resolving an authored project name asks Compose to
     /// interpolate it (see [`derive_project_name`]). Configurations that author no
     /// `name:` never spawn a subprocess.
-    #[instrument(skip(self))]
+    #[instrument(skip(self, config))]
     pub async fn create_project(
         &self,
         config: &DevContainerConfig,
@@ -2854,6 +2882,34 @@ mod tests {
     use super::*;
     use std::path::Path;
     use tempfile::TempDir;
+
+    /// #999: a project's `{:?}` names its `additional_env` variables, never their
+    /// values (it is the merged `containerEnv`).
+    #[test]
+    fn compose_project_debug_names_env_but_never_prints_values() {
+        const VALUE: &str = "s3cr3t-sentinel";
+        let mut additional_env = IndexMap::new();
+        additional_env.insert("DEACON_TEST_SECRET".to_string(), VALUE.to_string());
+        let project = ComposeProject {
+            name: "proj".to_string(),
+            base_path: PathBuf::from("/ws"),
+            compose_files: Vec::new(),
+            service: "app".to_string(),
+            run_services: Vec::new(),
+            env_files: Vec::new(),
+            additional_mounts: Vec::new(),
+            profiles: Vec::new(),
+            additional_env,
+            external_volumes: Vec::new(),
+            override_command: None,
+            service_image_override: None,
+            deacon_labels: IndexMap::new(),
+        };
+        let rendered = format!("{project:?}");
+        assert!(!rendered.contains(VALUE), "a value leaked: {rendered}");
+        assert!(rendered.contains("DEACON_TEST_SECRET"), "{rendered}");
+        assert!(rendered.contains("proj"), "{rendered}");
+    }
 
     /// `DOCKER_BUILDKIT` as the spawned command will see it, if set on it.
     fn buildkit_env(command: &tokio::process::Command) -> Option<String> {

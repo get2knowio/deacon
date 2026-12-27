@@ -352,7 +352,7 @@ struct StagedFeatures {
 /// in the generated build command. This enables cache-from/cache-to/no-cache/builder
 /// options to propagate to feature builds per spec (data-model.md).
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, identity, build_options, cli))]
+#[instrument(skip(config, identity, build_options, cli, metadata_raw_config))]
 pub(crate) async fn build_image_with_features(
     config: &DevContainerConfig,
     identity: &ContainerIdentity,
@@ -691,7 +691,13 @@ pub(crate) struct DockerfileFeatureBuild {
 /// `FROM base-${TARGETARCH}` needs to name a stage at all (#812).
 #[allow(clippy::too_many_arguments)]
 #[instrument(
-    skip(config, identity, base_dockerfile_content, declared_build_args),
+    skip(
+        config,
+        identity,
+        base_dockerfile_content,
+        declared_build_args,
+        metadata_raw_config
+    ),
     fields(base_stage = %base_dockerfile_final_stage, target = ?target)
 )]
 /// `content_image_builder` is passed through to [`prepare_feature_layer`], and the
@@ -876,7 +882,14 @@ pub(crate) async fn prepare_dockerfile_feature_build(
 ///   rather than by an earlier one, anything the base needs has to arrive here.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
-    skip(config, identity, base_dockerfile_content, build_options, extra_build_args),
+    skip(
+        config,
+        identity,
+        base_dockerfile_content,
+        build_options,
+        extra_build_args,
+        metadata_raw_config
+    ),
     fields(
         base_stage = %base_dockerfile_final_stage,
         base_context = %base_context_dir.display(),
