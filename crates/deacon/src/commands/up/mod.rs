@@ -279,6 +279,10 @@ pub(crate) async fn execute_up_with_runtime(
     if let Some(view) = config.features_as_reference_iterates() {
         config.features = Some(view);
     }
+    // #932: a `capAdd` / `securityOpt` / `runArgs` / `appPort` that did not type was
+    // set aside, and `up` used to create the container without it. Use it as the
+    // reference's `docker run` does, which for most such values means failing.
+    config.adopt_set_aside_container_properties()?;
 
     if args.additional_features.is_some() || args.feature_install_order.is_some() {
         // Say plainly that the overlay was dropped, so a caller passing both flags is

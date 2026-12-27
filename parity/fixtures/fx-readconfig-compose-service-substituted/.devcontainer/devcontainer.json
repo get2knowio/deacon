@@ -1,0 +1,14 @@
+{
+  "name": "ConformanceComposeServiceSubstituted",
+  "dockerComposeFile": "compose.yml",
+  "service": "${localEnv:CONFORMANCE_SVC}",
+  "runServices": [
+    "${localEnv:CONFORMANCE_SVC}"
+  ],
+  "capAdd": [
+    "${localEnv:CONFORMANCE_CAP}"
+  ],
+  "securityOpt": [
+    "${localEnv:CONFORMANCE_SO}"
+  ]
+}

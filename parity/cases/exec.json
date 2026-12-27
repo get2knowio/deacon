@@ -1298,6 +1298,291 @@
         "tempdir": true
       },
       "notes": "A name set both by the configuration's `remoteEnv` and by `--remote-env` takes the CONFIGURATION's value in the reference: its `exec`, `up` and `run-user-commands` all merge `{...shellEnv, ...cliRemoteEnv, ...config.remoteEnv}` (the `Zc` helper in the compiled 0.92.0 source). MEASURED before the fix on the same configuration: the reference printed `config|cli|config`, deacon `cli|cli|config`. Names only one side sets reach the command either way, which the second and third fields pin so a fix cannot drop either layer."
+    },
+    {
+      "id": "case-exec-variable-name-missing-differential",
+      "behaviors": [
+        "bhv-container-subcommands-variable-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-container-env-name-missing-subcommands"
+          ]
+        },
+        {
+          "id": "op-exec-bare",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/bare.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        },
+        {
+          "id": "op-exec-local",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/local.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/env.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        },
+        {
+          "id": "op-exec-empty",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/empty.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-bare",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-bare"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-local",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-local"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-empty",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-empty",
+          "assertion": {
+            "equals": "X=[ab]\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`exec` over a configuration holding `${containerEnv}`, `${localEnv}` or `${env}` with NO variable name fails before the command runs, as the reference's does: exit 1 and nothing on stdout. stderr is not compared (the reference prints a stack trace after the sentence); `case-exec-variable-name-missing` pins deacon's sentence there. `${containerEnv:}` (a colon, an EMPTY name) is the control arm: it resolves to the empty string on both, so `X=[ab]`. MEASURED at oracle 0.93.0 ([#930](https://github.com/get2knowio/deacon/issues/930)): deacon exited 0 and printed `X=[a${containerEnv}b]`, because the bare-`${containerEnv}` check of #918 ran only in `up` and `read-configuration`. The container is created from a plain configuration and each probe names a different document with `--container-id` + `--config`, because a case materializes one workspace for all its operations and an `up` over the failing document would fail itself. Perturbed: with `exec`'s check removed, `op-exec-bare` exits 0 on deacon and the case fails."
+    },
+    {
+      "id": "case-exec-variable-name-missing",
+      "behaviors": [
+        "bhv-container-subcommands-variable-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-container-env-name-missing-subcommands"
+          ]
+        },
+        {
+          "id": "op-exec-bare",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/bare.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        },
+        {
+          "id": "op-exec-local",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/local.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/env.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        },
+        {
+          "id": "op-exec-empty",
+          "subcommand": "exec",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/empty.json",
+            "sh",
+            "-c",
+            "echo \"X=[$X]\""
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-bare",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-local",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-empty",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-empty",
+          "assertion": {
+            "equals": "X=[ab]\n"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-exec-bare",
+          "assertion": {
+            "contains": "'${containerEnv}' in bare.json can not be resolved because no environment variable name is given."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-exec-local",
+          "assertion": {
+            "contains": "'${localEnv}' in local.json can not be resolved because no environment variable name is given."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-exec-env",
+          "assertion": {
+            "contains": "'${env}' in env.json can not be resolved because no environment variable name is given."
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `spec-expectation` twin of `case-exec-variable-name-missing-differential`, which gates every pull request: the three bare tokens exit 1 with the reference's own sentence on stderr (`'${containerEnv}' in bare.json can not be resolved because no environment variable name is given.`, MEASURED at oracle 0.93.0), and `${containerEnv:}` resolves to the empty string ([#930](https://github.com/get2knowio/deacon/issues/930))."
     }
   ]
 }

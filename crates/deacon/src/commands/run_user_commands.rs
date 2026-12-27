@@ -106,8 +106,8 @@ pub fn parse_cli_remote_env(values: &[String]) -> Result<IndexMap<String, String
 /// with `remoteEnv: {"BOTH": "config"}` and `--remote-env BOTH=cli`: the hook saw
 /// `BOTH=config`, while a name only the CLI set (`CLIONLY=x`) and an empty value
 /// (`EMPTY=`) both reached it. `containerEnv` is part of the container's own
-/// environment there, beneath both. A `None` `remoteEnv` value is the empty string
-/// per the spec's null handling.
+/// environment there, beneath both. A `remoteEnv` value authored as `null` is the
+/// string `"null"`, as the reference's interpolation makes it (#932).
 fn lifecycle_environment(
     config: &DevContainerConfig,
     cli_remote_env: &IndexMap<String, String>,
@@ -117,7 +117,10 @@ fn lifecycle_environment(
         env.insert(name.clone(), value.clone());
     }
     for (name, value) in config.remote_env() {
-        env.insert(name.clone(), value.clone().unwrap_or_default());
+        env.insert(
+            name.clone(),
+            deacon_core::config::remote_env_value(value.as_deref()),
+        );
     }
     env
 }
@@ -235,9 +238,23 @@ struct RunUserCommandsSuccess {
     result: &'static str,
 }
 
-/// The result document written to stdout on failure (#635).
+/// The reference's own sentence, when `err` is a variable lookup that names no
+/// variable (#916, #930).
+fn variable_name_missing(err: &anyhow::Error) -> Option<String> {
+    err.chain().find_map(|cause| {
+        match cause.downcast_ref::<deacon_core::errors::DeaconError>()? {
+            deacon_core::errors::DeaconError::Config(
+                e @ deacon_core::errors::ConfigError::VariableNameMissing { .. },
+            ) => Some(e.to_string()),
+            _ => None,
+        }
+    })
+}
+
+/// The result document written to stdout on failure (#635). `set-up` prints the same
+/// shape (#930).
 #[derive(Debug, serde::Serialize)]
-struct RunUserCommandsErrorDocument {
+pub(crate) struct RunUserCommandsErrorDocument {
     outcome: &'static str,
     message: String,
     description: String,
@@ -250,7 +267,18 @@ struct RunUserCommandsErrorDocument {
 /// the chain beneath it, where the actionable detail lives. The reference fills both
 /// with the same sentence; deacon's chain carries more, so it goes in the field meant
 /// for it rather than being thrown away.
-fn error_document(err: &anyhow::Error) -> RunUserCommandsErrorDocument {
+///
+/// A `${localEnv}` / `${env}` / `${containerEnv}` naming no variable is the exception:
+/// the reference's sentence is the whole report there, as `up`'s result document
+/// already prints it (#930), so it is both fields, unprefixed.
+pub(crate) fn error_document(err: &anyhow::Error) -> RunUserCommandsErrorDocument {
+    if let Some(sentence) = variable_name_missing(err) {
+        return RunUserCommandsErrorDocument {
+            outcome: "error",
+            message: sentence.clone(),
+            description: sentence,
+        };
+    }
     let causes: Vec<String> = err.chain().skip(1).map(|c| c.to_string()).collect();
     let message = err.to_string();
     let description = if causes.is_empty() {
@@ -349,12 +377,12 @@ async fn execute_run_user_commands_inner(
     // `devcontainer.config_file`, and so what finds its container again after the
     // document is edited (#798) or replaced by `--override-config` (#882). None in
     // container-only mode, which loads no document.
-    let (mut config, workspace_folder, loaded_config_path) = if container_only_mode {
+    let (mut config, workspace_folder, loaded_config_path, document_path) = if container_only_mode {
         debug!("Container-only mode: taking the configuration from the container's metadata label");
         let cwd = std::env::current_dir().context(
             "Failed to resolve the current directory for container-only run-user-commands",
         )?;
-        (DevContainerConfig::default(), cwd, None)
+        (DevContainerConfig::default(), cwd, None, None)
     } else {
         // `${devcontainerId}` is resolved during this load and computed from the
         // caller's id-labels when given (#670).
@@ -364,6 +392,7 @@ async fn execute_run_user_commands_inner(
             config,
             workspace_folder,
             identity_config_path,
+            config_path,
             ..
         } = load_config(ConfigLoadArgs {
             strictness: args.strictness,
@@ -382,7 +411,12 @@ async fn execute_run_user_commands_inner(
         // `devcontainer.config_file` label, and looking it up by the override's path
         // found nothing — `run-user-commands --override-config` failed with "No
         // running container found" (the same rule `up` and `exec` follow, #882).
-        (config, workspace_folder, Some(identity_config_path))
+        (
+            config,
+            workspace_folder,
+            Some(identity_config_path),
+            Some(config_path),
+        )
     };
 
     debug!("Loaded configuration with overrides and secrets support");
@@ -515,7 +549,10 @@ async fn execute_run_user_commands_inner(
         &substitution_context,
         &args,
         &cli,
-        &config_hash,
+        LoadedDocument {
+            config_hash: &config_hash,
+            path: document_path.as_deref(),
+        },
     )
     .await?;
 
@@ -552,9 +589,19 @@ fn container_only_substitution_context(
     Ok(context)
 }
 
+/// What `execute_lifecycle_commands` needs to know about the document it runs.
+#[derive(Debug)]
+struct LoadedDocument<'a> {
+    /// The hash of the configuration **as loaded**.
+    config_hash: &'a str,
+    /// The document's path, named in a failed substitution's message; `None` in
+    /// container-only mode.
+    path: Option<&'a Path>,
+}
+
 /// Execute lifecycle commands in the container
 ///
-/// `config_hash` is the hash of the configuration **as loaded** (see the call
+/// `document.config_hash` is the hash of the configuration **as loaded** (see the call
 /// site): it is stamped on every lifecycle marker this run writes so `up`'s
 /// config-drift detection survives a `run-user-commands` invocation (#372).
 #[instrument(skip(config, workspace_folder, args))]
@@ -565,9 +612,13 @@ async fn execute_lifecycle_commands(
     substitution_context: &SubstitutionContext,
     args: &RunUserCommandsArgs,
     cli: &CliRuntime,
-    config_hash: &str,
+    document: LoadedDocument<'_>,
 ) -> Result<RunOutcome> {
     info!("Executing lifecycle commands in container");
+    let LoadedDocument {
+        config_hash,
+        path: config_file,
+    } = document;
 
     // Determine the container workspace folder = the lifecycle cwd. Prefer the
     // RUNNING container's ACTUAL workspace bind-mount over host-side re-derivation
@@ -615,6 +666,20 @@ async fn execute_lifecycle_commands(
         ),
     };
     let config = &merged_config;
+
+    // The reference's `containerSubstitute` pass runs here, over the merged
+    // configuration, and fails on a `${containerEnv}` that names no variable before any
+    // hook runs (#930, MEASURED at oracle 0.93.0: exit 1, the sentence as the result
+    // document's `message` and `description`). Nothing to look up in without an
+    // inspect.
+    if let Some(info) = container_info.as_ref().filter(|info| !info.env.is_empty()) {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            config,
+            workspace_folder,
+            &info.env,
+            config_file,
+        )?;
+    }
 
     // `None` means the target has no workspace at all — a container this deacon did
     // not create, named with `--container-id`. The reference's rule there is
@@ -977,6 +1042,24 @@ mod tests {
         }
     }
 
+    /// #930: a lookup that names no variable is reported as the reference reports it,
+    /// with its sentence as both fields and no `Configuration error: ` prefix.
+    #[test]
+    fn a_variable_name_missing_is_the_whole_error_document() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::VariableNameMissing {
+                token: "${containerEnv}".to_string(),
+                file: Some(".devcontainer.json".to_string()),
+            },
+        ))
+        .context("while running user commands");
+        let sentence = "'${containerEnv}' in .devcontainer.json can not be resolved because \
+                        no environment variable name is given.";
+        let document = error_document(&err);
+        assert_eq!(document.message, sentence);
+        assert_eq!(document.description, sentence);
+    }
+
     /// The success document is the reference's, field for field (#635).
     #[test]
     fn success_document_matches_the_reference_shape() {
@@ -1087,7 +1170,8 @@ mod tests {
         assert_eq!(env.get("CLIONLY").map(String::as_str), Some("x"));
         assert_eq!(env.get("SHADOWED").map(String::as_str), Some("cli"));
         assert_eq!(env.get("CE").map(String::as_str), Some("container"));
-        assert_eq!(env.get("NULLED").map(String::as_str), Some(""));
+        // The reference interpolates an authored `null` into the string `null` (#932).
+        assert_eq!(env.get("NULLED").map(String::as_str), Some("null"));
     }
 
     /// #894: dotfiles are installed only on a run that gets past postCreate.
