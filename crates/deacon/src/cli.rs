@@ -740,10 +740,22 @@ pub enum Commands {
         feature: Option<String>,
         /// HIDDEN: target version for `--feature`. Must match
         /// `^\d+(\.\d+(\.\d+)?)?$`.
-        // No `-v` short: `-v` is the global `--verbose` flag. Dependabot uses
-        // the long `--target-version` form.
-        #[arg(long, hide = true)]
+        // `-v` is this flag's short HERE, as in the reference
+        // (`upgradeCommand.ts`: `'target-version': { alias: 'v' }`; #986), so
+        // `deacon upgrade --feature X -v 2` pins X to 2. Everywhere else `-v` is the
+        // global verbosity counter. See `verbose` below for how the two coexist.
+        #[arg(long, short = 'v', hide = true)]
         target_version: Option<String>,
+        /// Increase log verbosity, repeatable: `--verbose`=info, twice=debug, three
+        /// times=trace. On `upgrade` only the long form raises verbosity, because `-v`
+        /// is `--target-version` here, as in the reference CLI.
+        // This arg shares the global `--verbose`'s id, which stops clap propagating the
+        // global (and its `-v` short) into `upgrade`, so `-v` is free for
+        // `--target-version`. Because the id is the global's, clap still carries the
+        // count up to `Cli::verbose`, and the dispatcher needs no special case. A `-v`
+        // given BEFORE `upgrade` is still the global counter (#986).
+        #[arg(long = "verbose", id = "verbose", action = clap::ArgAction::Count)]
+        verbose: u8,
         #[command(flatten)]
         docker_arg_opts: DockerArgOpts,
     },
@@ -1339,7 +1351,11 @@ pub struct Cli {
     /// Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
     ///
     /// Convenience shortcut that raises `--log-level` one step per `-v`. An
-    /// explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+    /// explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On
+    /// `upgrade`, `-v` is `--target-version` (as in the reference CLI); use
+    /// `--verbose` there, or put `-v` before the subcommand.
+    // `upgrade` re-declares `--verbose` under this id so that this global's `-v`
+    // is not propagated into it (#986); see `Commands::Upgrade::verbose`.
     #[arg(short = 'v', long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
@@ -2783,6 +2799,8 @@ impl Cli {
                 docker_compose_path,
                 feature,
                 target_version,
+                // Already folded into `self.verbose` by clap (shared id), see the field.
+                verbose: _,
             }) => {
                 use crate::commands::upgrade::{UpgradeArgs, execute_upgrade};
 
@@ -3242,6 +3260,101 @@ mod tests {
         let cli = Cli::parse_from(["deacon", "doctor", "-v", "-q"]);
         assert_eq!(cli.verbose, 1);
         assert_eq!(cli.quiet, 1);
+    }
+
+    /// `upgrade -v` is `--target-version`, as in the reference (#986).
+    #[test]
+    fn upgrade_short_v_is_target_version() {
+        let cli = Cli::try_parse_from(["deacon", "upgrade", "--feature", "X", "-v", "2"])
+            .expect("`upgrade -f X -v 2` parses");
+        let Some(Commands::Upgrade {
+            feature,
+            target_version,
+            ..
+        }) = &cli.command
+        else {
+            panic!("expected upgrade, got {:?}", cli.command);
+        };
+        assert_eq!(feature.as_deref(), Some("X"));
+        assert_eq!(target_version.as_deref(), Some("2"));
+        assert_eq!(cli.verbose, 0, "-v on upgrade must not raise verbosity");
+
+        // The combined short form works too, as it does in yargs.
+        let cli = Cli::try_parse_from(["deacon", "upgrade", "-f", "X", "-v2"]).expect("-v2");
+        let Some(Commands::Upgrade { target_version, .. }) = &cli.command else {
+            panic!("expected upgrade");
+        };
+        assert_eq!(target_version.as_deref(), Some("2"));
+    }
+
+    /// `--verbose` (long) still raises verbosity on `upgrade`, and lands in the same
+    /// `Cli::verbose` the logger reads, whether given before or after the subcommand.
+    #[test]
+    fn upgrade_long_verbose_still_raises_verbosity() {
+        let cli = Cli::try_parse_from(["deacon", "upgrade", "--feature", "X", "--verbose"])
+            .expect("parses");
+        assert_eq!(cli.verbose, 1);
+
+        let cli =
+            Cli::try_parse_from(["deacon", "upgrade", "--verbose", "--verbose"]).expect("parses");
+        assert_eq!(cli.verbose, 2);
+
+        // A `-v` BEFORE the subcommand is still the global counter.
+        let cli = Cli::try_parse_from(["deacon", "-vv", "upgrade", "-f", "X", "-v", "3"])
+            .expect("parses");
+        assert_eq!(cli.verbose, 2);
+        let Some(Commands::Upgrade { target_version, .. }) = &cli.command else {
+            panic!("expected upgrade");
+        };
+        assert_eq!(target_version.as_deref(), Some("3"));
+    }
+
+    /// `upgrade -v` with no value is a usage error naming the flag.
+    #[test]
+    fn upgrade_short_v_without_value_is_a_usage_error() {
+        let err = Cli::try_parse_from(["deacon", "upgrade", "-v"]).expect_err("needs a value");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("--target-version"),
+            "error names the flag: {rendered}"
+        );
+    }
+
+    /// Every other subcommand keeps `-v`/`-vv` as the verbosity counter (#986 changes
+    /// `upgrade` only).
+    #[test]
+    fn short_v_is_verbosity_on_every_other_subcommand() {
+        let cmd = <Cli as clap::CommandFactory>::command();
+        let mut checked = 0;
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            if name == "upgrade" {
+                continue;
+            }
+            for argv in [vec!["deacon", name, "-v"], vec!["deacon", name, "-vv"]] {
+                let expected = argv[2].len() as u8 - 1;
+                match Cli::try_parse_from(&argv) {
+                    Ok(cli) => assert_eq!(cli.verbose, expected, "{argv:?}"),
+                    // A command that needs a required arg or a subcommand still must
+                    // not reject `-v` itself.
+                    Err(e) => assert!(
+                        !matches!(
+                            e.kind(),
+                            clap::error::ErrorKind::UnknownArgument
+                                | clap::error::ErrorKind::InvalidValue
+                        ),
+                        "{argv:?}: {e}"
+                    ),
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked > 10, "only {checked} subcommands checked");
+
+        // A nested subcommand inherits the global too.
+        let cli = Cli::try_parse_from(["deacon", "trust", "list", "-vv"]).expect("parses");
+        assert_eq!(cli.verbose, 2);
     }
 
     /// BEAD-11-T03: --log-format json must auto-force PTY allocation so the
