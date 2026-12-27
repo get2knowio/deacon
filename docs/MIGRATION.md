@@ -60,7 +60,8 @@ Checked against the commands `@devcontainers/cli@0.93.0` registers and the cases
 | `devcontainer outdated` | `deacon outdated` |
 | `devcontainer upgrade` | `deacon upgrade` |
 | `devcontainer templates apply` | `deacon templates apply` |
-| `devcontainer features test` / `package` / `publish` / `info` / `resolve-dependencies` / `generate-docs` | not implemented (feature authoring is out of scope) |
+| `devcontainer features resolve-dependencies` | `deacon features resolve-dependencies` |
+| `devcontainer features test` / `package` / `publish` / `info` / `generate-docs` | not implemented (feature authoring is out of scope) |
 | `devcontainer templates publish` / `metadata` / `generate-docs` | not implemented |
 | — | `deacon templates pull` |
 | — | `deacon config substitute` |

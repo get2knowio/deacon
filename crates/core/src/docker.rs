@@ -276,8 +276,12 @@ pub fn validate_image_tag(image_tag: &str) -> Result<()> {
 }
 
 /// Container information returned by Docker operations
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented by hand and prints `env`/`env_list` as variable NAMES
+/// only: a container's `Config.Env` carries `containerEnv`, whose values are often
+/// `${localEnv:…}`-substituted host credentials, and an inspect recorded as a span
+/// field would otherwise copy them into every log line under it (#999).
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ContainerInfo {
     /// Container ID
     pub id: String,
@@ -329,6 +333,33 @@ pub struct ContainerInfo {
     /// it (`docker ps` output, test doubles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_id: Option<String>,
+}
+
+impl std::fmt::Debug for ContainerInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_list_names: Vec<&str> = self
+            .env_list
+            .iter()
+            .map(|entry| entry.split_once('=').map_or(entry.as_str(), |(k, _)| k))
+            .collect();
+        f.debug_struct("ContainerInfo")
+            .field("id", &self.id)
+            .field("names", &self.names)
+            .field("image", &self.image)
+            .field("status", &self.status)
+            .field("state", &self.state)
+            .field("exposed_ports", &self.exposed_ports)
+            .field("port_mappings", &self.port_mappings)
+            .field("env", &crate::redaction::env_var_names(self.env.keys()))
+            .field("env_list", &env_list_names)
+            .field("labels", &self.labels)
+            .field("mounts", &self.mounts)
+            .field("user", &self.user)
+            .field("created", &self.created)
+            .field("started_at", &self.started_at)
+            .field("image_id", &self.image_id)
+            .finish()
+    }
 }
 
 /// Image information returned by Docker operations
@@ -4156,6 +4187,34 @@ pub mod mock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #999: an inspect's `{:?}` names its environment variables, never their values.
+    #[test]
+    fn container_info_debug_names_env_but_never_prints_values() {
+        const VALUE: &str = "s3cr3t-sentinel";
+        let info = ContainerInfo {
+            id: "abc123".to_string(),
+            names: vec!["box".to_string()],
+            image: "alpine:3.18".to_string(),
+            status: "Up".to_string(),
+            state: "running".to_string(),
+            exposed_ports: Vec::new(),
+            port_mappings: Vec::new(),
+            env: HashMap::from([("DEACON_TEST_SECRET".to_string(), VALUE.to_string())]),
+            env_list: vec![format!("DEACON_TEST_SECRET={VALUE}"), "BARE".to_string()],
+            labels: HashMap::new(),
+            mounts: Vec::new(),
+            user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
+        };
+        let rendered = format!("{info:?}");
+        assert!(!rendered.contains(VALUE), "a value leaked: {rendered}");
+        assert!(rendered.contains("DEACON_TEST_SECRET"), "{rendered}");
+        assert!(rendered.contains("BARE"), "{rendered}");
+        assert!(rendered.contains("abc123"), "{rendered}");
+    }
 
     #[test]
     fn sanitize_runtime_args_hides_env_and_secret_values() {

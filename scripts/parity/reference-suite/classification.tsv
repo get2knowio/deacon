@@ -282,7 +282,7 @@ B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.te
 B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter hello -> new-color (back compat check for legacyIds)
 B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test installsAfter flower -> color (forward compat check for legacyIds)
 B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features test succeeds testing a scenario with a Dockerfile
-B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features resolve-dependencies should resolve dependencies when workspace-folder defaults to current directory
+A	in-scope	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features resolve-dependencies should resolve dependencies when workspace-folder defaults to current directory
 B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features package features package subcommand by collection
 B	skip:out-of-scope-authoring	src/test/container-features/featuresCLICommands.test.ts	CLI features subcommands features package features package subcommand by single feature
 C	n/a:ts-internals	src/test/container-features/featuresCLICommands.test.ts	test function getSermanticVersions should generate correct semantic versions for first publishing

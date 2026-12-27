@@ -40,6 +40,7 @@ These flags apply to every command. clap `env=` precedence is flag, then the var
 | `exec` | Execute a command inside a running container |
 | `read-configuration` | Read and display configuration |
 | `config` | Configuration management commands [deacon] |
+| `features` | Features commands (consumer-side inspection only) |
 | `templates` | Template management commands |
 | `upgrade` | Regenerate (or refresh) the devcontainer lockfile from the currently resolved Feature set. Use `--dry-run` to print the lockfile JSON to stdout instead of writing to disk |
 | `set-up` | Convert an already-running container into a DevContainer by applying configuration + image metadata, executing lifecycle hooks, and emitting a JSON snapshot of the resulting configuration |
@@ -66,6 +67,7 @@ Commands:
   exec                Execute a command inside a running container
   read-configuration  Read and display configuration
   config              Configuration management commands [deacon]
+  features            Features commands (consumer-side inspection only)
   templates           Template management commands
   upgrade             Regenerate (or refresh) the devcontainer lockfile from the currently resolved Feature set. Use `--dry-run` to print the lockfile JSON to stdout instead of writing to disk
   set-up              Convert an already-running container into a DevContainer by applying configuration + image metadata, executing lifecycle hooks, and emitting a JSON snapshot of the resulting configuration
@@ -1842,6 +1844,484 @@ Options:
           - json: JSON structured format
           
           [default: json]
+
+      --workspace-folder <PATH>
+          Workspace folder path.
+          
+          Defaults to the current directory when omitted (#610, #615). On `read-configuration` the default applies only when no other selector is given: `--config` alone anchors the workspace at the config file's directory, and `--container-id` / `--id-label` alone read the container's own metadata.
+          
+          Also settable via the `DEACON_WORKSPACE_FOLDER` environment variable.
+          
+          [env: DEACON_WORKSPACE_FOLDER=]
+
+      --config <PATH>
+          Configuration file path. Also settable via the `DEACON_CONFIG` environment variable
+          
+          [env: DEACON_CONFIG=]
+
+      --override-config <PATH>
+          Replace the discovered/base configuration with this file.
+          
+          The file is resolved through its own `extends` chain and becomes the base config instead of the discovered `devcontainer.json` (reference parity, #285). Any `mergeConfig` layers and `--merge-config` fragments still overlay on top. To ADD a fragment onto the base instead of replacing it, use `--merge-config`.
+          
+          Also settable via the `DEACON_OVERRIDE_CONFIG` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_OVERRIDE_CONFIG=]
+
+      --merge-config <PATH>
+          Deep-overlay this configuration fragment onto the base config.
+          
+          Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
+          
+          [env: DEACON_MERGE_CONFIG=]
+
+      --profile <NAME>
+          Select a named profile from `settings.json` for this run.
+          
+          Honored by `up`, `read-configuration`, `build`, and `outdated` (the commands that resolve configuration). The selected profile's `mergeConfig` fragment(s) deep-overlay onto the resolved configuration and its scalar overrides (`browser`/`hostCa`) apply for the run. Selection precedence: `--profile` > `DEACON_PROFILE` > `defaultProfile` > none.
+          
+          Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_PROFILE=]
+
+      --secrets-file <PATH>
+          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+          
+          [env: DEACON_SECRETS_FILE=]
+
+      --no-redact
+          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
+          
+          [env: DEACON_NO_REDACT=]
+
+      --progress <PROGRESS>
+          Progress format (json|none|auto). Auto is silent unless --progress-file is set
+
+          Possible values:
+          - none: No progress output
+          - json: JSON structured progress events
+          - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
+          
+          [default: auto]
+
+      --progress-file <PATH>
+          Progress file path (for JSON output when using --progress auto or json)
+
+      --plugin <NAME>
+          Enable specific plugins
+
+      --runtime <RUNTIME>
+          Container runtime to use (docker or podman; can be set via DEACON_CONTAINER_RUNTIME env var)
+
+          Possible values:
+          - docker: Docker runtime
+          - podman: Podman runtime (rootless-aware: SELinux `label=disable` + `--userns=keep-id`)
+          
+          [env: DEACON_CONTAINER_RUNTIME=]
+
+      --docker-path <DOCKER_PATH>
+          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          
+          [env: DEACON_DOCKER_PATH=]
+          [default: docker]
+
+      --docker-compose-path <DOCKER_COMPOSE_PATH>
+          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          
+          [env: DEACON_DOCKER_COMPOSE_PATH=]
+          [default: docker-compose]
+
+      --container-data-folder <CONTAINER_DATA_FOLDER>
+          Container-side data folder for user state inside the container
+
+      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
+          Container-side system data folder inside the container
+
+      --user-data-folder <USER_DATA_FOLDER>
+          Host-side user data folder for persistent user state
+
+      --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
+          Container-side session data folder for temporary session state
+
+      --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
+          Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
+          
+          This flag only takes effect when --log-format json is active. It allows interactive commands in lifecycle hooks (onCreate, postCreate, etc.) to behave correctly while maintaining structured JSON logs on stderr and machine-readable output on stdout.
+          
+          Precedence: CLI flag > DEACON_FORCE_TTY_IF_JSON environment variable > default (no PTY).
+          
+          Environment variable: DEACON_FORCE_TTY_IF_JSON - Truthy values (case-insensitive): true, 1, yes - Falsey values or unset: false, 0, no, or absent
+          
+          When disabled (default), lifecycle commands run without PTY allocation. This is suitable for non-interactive scripts and automated environments.
+          
+          Parsing: the documented case-insensitive truthy/falsey vocabulary (`true`/`yes`/`on`/`1` vs `false`/`no`/`off`/`0`) is honored for BOTH the env var and an explicit `--force-tty-if-json=<value>` via clap's `BoolishValueParser` — clap's default `bool` parser accepts only exact lowercase `true`/`false`, which contradicted this flag's documented contract (e.g. `DEACON_FORCE_TTY_IF_JSON=False` was rejected). A bare `--force-tty-if-json` (no value) means `true` (`default_missing_value`); `require_equals` keeps the bare switch from greedily consuming a following subcommand.
+          
+          [env: DEACON_FORCE_TTY_IF_JSON=]
+          [default: false]
+          [possible values: true, false]
+
+      --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
+          Default user env probe mode (none|loginInteractiveShell|interactiveShell|loginShell). Also settable via the `DEACON_DEFAULT_USER_ENV_PROBE` environment variable
+          
+          [env: DEACON_DEFAULT_USER_ENV_PROBE=]
+          [default: loginInteractiveShell]
+          [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
+
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
+      --trust-workspace
+          Trust the current workspace for this invocation only.
+          
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace-persist.
+
+      --trust-workspace-persist
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace.
+
+      --control-manifest <URL|PATH>
+          Control manifest listing Features to refuse (`disallowedFeatures`) and warn about (`featureAdvisories`). Either an `http(s)://` URL or a local file path. Consulted by `up` and `build`.
+          
+          **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
+          
+          [env: DEACON_CONTROL_MANIFEST=]
+
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+Environment-backed flags on this command (clap `env=`, flag > env > default):
+
+| Flag | Environment |
+|---|---|
+| `--log-format` | `DEACON_LOG_FORMAT` |
+| `--log-level` | `DEACON_LOG_LEVEL` |
+| `--workspace-folder` | `DEACON_WORKSPACE_FOLDER` |
+| `--config` | `DEACON_CONFIG` |
+| `--override-config` | `DEACON_OVERRIDE_CONFIG` |
+| `--merge-config` | `DEACON_MERGE_CONFIG` |
+| `--profile` | `DEACON_PROFILE` |
+| `--secrets-file` | `DEACON_SECRETS_FILE` |
+| `--no-redact` | `DEACON_NO_REDACT` |
+| `--runtime` | `DEACON_CONTAINER_RUNTIME` |
+| `--docker-path` | `DEACON_DOCKER_PATH` |
+| `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
+| `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
+| `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
+| `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
+
+## `features`
+
+```text
+Features commands (consumer-side inspection only)
+
+Holds `resolve-dependencies`, which reads a configuration and prints its Feature dependency graph and install order. Feature authoring (`features test`, `info`, `package`, `publish`, `generate-docs`) is out of scope and not shipped.
+
+Usage: deacon features [OPTIONS] <COMMAND>
+
+Commands:
+  resolve-dependencies  Read and resolve dependency graph from a configuration
+  help                  Print this message or the help of the given subcommand(s)
+
+Options:
+      --log-format <LOG_FORMAT>
+          Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
+
+          Possible values:
+          - text: Human-readable text format
+          - json: JSON structured format
+          
+          [env: DEACON_LOG_FORMAT=]
+
+      --log-level <LOG_LEVEL>
+          Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
+
+          Possible values:
+          - error: Error messages only
+          - warn:  Warning and error messages
+          - info:  Informational messages and above
+          - debug: Debug messages and above
+          - trace: All messages including trace
+          
+          [env: DEACON_LOG_LEVEL=]
+          [default: warn]
+
+  -v, --verbose...
+          Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
+          
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+
+  -q, --quiet...
+          Decrease log verbosity, repeatable: `-q`=error (silences warnings).
+          
+          Convenience shortcut that lowers `--log-level` one step per `-q`.
+
+      --workspace-folder <PATH>
+          Workspace folder path.
+          
+          Defaults to the current directory when omitted (#610, #615). On `read-configuration` the default applies only when no other selector is given: `--config` alone anchors the workspace at the config file's directory, and `--container-id` / `--id-label` alone read the container's own metadata.
+          
+          Also settable via the `DEACON_WORKSPACE_FOLDER` environment variable.
+          
+          [env: DEACON_WORKSPACE_FOLDER=]
+
+      --config <PATH>
+          Configuration file path. Also settable via the `DEACON_CONFIG` environment variable
+          
+          [env: DEACON_CONFIG=]
+
+      --override-config <PATH>
+          Replace the discovered/base configuration with this file.
+          
+          The file is resolved through its own `extends` chain and becomes the base config instead of the discovered `devcontainer.json` (reference parity, #285). Any `mergeConfig` layers and `--merge-config` fragments still overlay on top. To ADD a fragment onto the base instead of replacing it, use `--merge-config`.
+          
+          Also settable via the `DEACON_OVERRIDE_CONFIG` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_OVERRIDE_CONFIG=]
+
+      --merge-config <PATH>
+          Deep-overlay this configuration fragment onto the base config.
+          
+          Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
+          
+          [env: DEACON_MERGE_CONFIG=]
+
+      --profile <NAME>
+          Select a named profile from `settings.json` for this run.
+          
+          Honored by `up`, `read-configuration`, `build`, and `outdated` (the commands that resolve configuration). The selected profile's `mergeConfig` fragment(s) deep-overlay onto the resolved configuration and its scalar overrides (`browser`/`hostCa`) apply for the run. Selection precedence: `--profile` > `DEACON_PROFILE` > `defaultProfile` > none.
+          
+          Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_PROFILE=]
+
+      --secrets-file <PATH>
+          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+          
+          [env: DEACON_SECRETS_FILE=]
+
+      --no-redact
+          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
+          
+          [env: DEACON_NO_REDACT=]
+
+      --progress <PROGRESS>
+          Progress format (json|none|auto). Auto is silent unless --progress-file is set
+
+          Possible values:
+          - none: No progress output
+          - json: JSON structured progress events
+          - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
+          
+          [default: auto]
+
+      --progress-file <PATH>
+          Progress file path (for JSON output when using --progress auto or json)
+
+      --plugin <NAME>
+          Enable specific plugins
+
+      --runtime <RUNTIME>
+          Container runtime to use (docker or podman; can be set via DEACON_CONTAINER_RUNTIME env var)
+
+          Possible values:
+          - docker: Docker runtime
+          - podman: Podman runtime (rootless-aware: SELinux `label=disable` + `--userns=keep-id`)
+          
+          [env: DEACON_CONTAINER_RUNTIME=]
+
+      --docker-path <DOCKER_PATH>
+          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          
+          [env: DEACON_DOCKER_PATH=]
+          [default: docker]
+
+      --docker-compose-path <DOCKER_COMPOSE_PATH>
+          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          
+          [env: DEACON_DOCKER_COMPOSE_PATH=]
+          [default: docker-compose]
+
+      --container-data-folder <CONTAINER_DATA_FOLDER>
+          Container-side data folder for user state inside the container
+
+      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
+          Container-side system data folder inside the container
+
+      --user-data-folder <USER_DATA_FOLDER>
+          Host-side user data folder for persistent user state
+
+      --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
+          Container-side session data folder for temporary session state
+
+      --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
+          Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
+          
+          This flag only takes effect when --log-format json is active. It allows interactive commands in lifecycle hooks (onCreate, postCreate, etc.) to behave correctly while maintaining structured JSON logs on stderr and machine-readable output on stdout.
+          
+          Precedence: CLI flag > DEACON_FORCE_TTY_IF_JSON environment variable > default (no PTY).
+          
+          Environment variable: DEACON_FORCE_TTY_IF_JSON - Truthy values (case-insensitive): true, 1, yes - Falsey values or unset: false, 0, no, or absent
+          
+          When disabled (default), lifecycle commands run without PTY allocation. This is suitable for non-interactive scripts and automated environments.
+          
+          Parsing: the documented case-insensitive truthy/falsey vocabulary (`true`/`yes`/`on`/`1` vs `false`/`no`/`off`/`0`) is honored for BOTH the env var and an explicit `--force-tty-if-json=<value>` via clap's `BoolishValueParser` — clap's default `bool` parser accepts only exact lowercase `true`/`false`, which contradicted this flag's documented contract (e.g. `DEACON_FORCE_TTY_IF_JSON=False` was rejected). A bare `--force-tty-if-json` (no value) means `true` (`default_missing_value`); `require_equals` keeps the bare switch from greedily consuming a following subcommand.
+          
+          [env: DEACON_FORCE_TTY_IF_JSON=]
+          [default: false]
+          [possible values: true, false]
+
+      --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
+          Default user env probe mode (none|loginInteractiveShell|interactiveShell|loginShell). Also settable via the `DEACON_DEFAULT_USER_ENV_PROBE` environment variable
+          
+          [env: DEACON_DEFAULT_USER_ENV_PROBE=]
+          [default: loginInteractiveShell]
+          [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
+
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
+      --trust-workspace
+          Trust the current workspace for this invocation only.
+          
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace-persist.
+
+      --trust-workspace-persist
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace.
+
+      --control-manifest <URL|PATH>
+          Control manifest listing Features to refuse (`disallowedFeatures`) and warn about (`featureAdvisories`). Either an `http(s)://` URL or a local file path. Consulted by `up` and `build`.
+          
+          **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
+          
+          [env: DEACON_CONTROL_MANIFEST=]
+
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+Environment-backed flags on this command (clap `env=`, flag > env > default):
+
+| Flag | Environment |
+|---|---|
+| `--log-format` | `DEACON_LOG_FORMAT` |
+| `--log-level` | `DEACON_LOG_LEVEL` |
+| `--workspace-folder` | `DEACON_WORKSPACE_FOLDER` |
+| `--config` | `DEACON_CONFIG` |
+| `--override-config` | `DEACON_OVERRIDE_CONFIG` |
+| `--merge-config` | `DEACON_MERGE_CONFIG` |
+| `--profile` | `DEACON_PROFILE` |
+| `--secrets-file` | `DEACON_SECRETS_FILE` |
+| `--no-redact` | `DEACON_NO_REDACT` |
+| `--runtime` | `DEACON_CONTAINER_RUNTIME` |
+| `--docker-path` | `DEACON_DOCKER_PATH` |
+| `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
+| `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
+| `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
+| `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
+
+## `features resolve-dependencies`
+
+```text
+Read and resolve dependency graph from a configuration
+
+Prints a Mermaid flowchart of the Feature dependency graph, then a JSON document `{"installOrder": [{"id", "options"}, ...]}` on stdout. Reads the lockfile to pin OCI Features, as installation does, and never writes one. Exits 1 when the configuration is missing, declares no Features, or has no viable install order.
+
+Usage: deacon features resolve-dependencies [OPTIONS]
+
+Options:
+      --log-format <LOG_FORMAT>
+          Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
+
+          Possible values:
+          - text: Human-readable text format
+          - json: JSON structured format
+          
+          [env: DEACON_LOG_FORMAT=]
+
+      --log-level <LOG_LEVEL>
+          Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
+
+          Possible values:
+          - error: Error messages only
+          - warn:  Warning and error messages
+          - info:  Informational messages and above
+          - debug: Debug messages and above
+          - trace: All messages including trace
+          
+          [env: DEACON_LOG_LEVEL=]
+          [default: warn]
+
+  -v, --verbose...
+          Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
+          
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+
+  -q, --quiet...
+          Decrease log verbosity, repeatable: `-q`=error (silences warnings).
+          
+          Convenience shortcut that lowers `--log-level` one step per `-q`.
 
       --workspace-folder <PATH>
           Workspace folder path.
@@ -6841,9 +7321,9 @@ This section does not re-derive the merge algorithm. See [docs/MIGRATION.md](MIG
 
 Deacon implements the consumer surface of the Development Containers CLI.
 
-In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`, `templates pull`, `config substitute`, `doctor`, `trust`, `settings`, `clean`.
+In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`, `templates pull`, `config substitute`, `features resolve-dependencies`, `doctor`, `trust`, `settings`, `clean`.
 
-Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
+Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`, `generate-docs`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
 
 Commands the reference CLI does not have (marked `[deacon]` in `--help`): `config`, `templates pull`, `down`, `trust`, `settings`, `clean`, `doctor`. The children of a deacon-only group (`config substitute`, `trust list`, …) are deacon-only too.
 
