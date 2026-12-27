@@ -1837,8 +1837,9 @@ impl Cli {
     /// let cli = deacon::cli::Cli::parse_from(&["deacon"]);
     /// assert!(cli.validate().is_ok());
     /// ```
-    /// Absolutize every configuration-FILE path the invocation named, against the
-    /// current directory, before any subcommand sees it (#847).
+    /// Absolutize every configuration-FILE path the invocation named, and every
+    /// `--env-file` (#934), against the current directory, before any subcommand
+    /// sees it (#847).
     ///
     /// A relative `--config` is written relative to where the user ran deacon, and
     /// the reference CLI resolves it there (`path.resolve(process.cwd(), …)`). Kept
@@ -1872,8 +1873,23 @@ impl Cli {
         for path in &mut self.merge_config {
             *path = absolutize(path);
         }
-        if let Some(Commands::SetUp { config, .. }) = self.command.as_mut() {
-            absolutize_opt(config);
+        match self.command.as_mut() {
+            Some(Commands::SetUp { config, .. }) => absolutize_opt(config),
+            // `--env-file` is handed to `docker compose`, which runs from the
+            // workspace folder: a relative path left as typed named a file there
+            // instead of the one beside the user (#934). The flag is deacon's own
+            // (the reference has none), and every other relative path on the
+            // command line is resolved against the current directory.
+            Some(
+                Commands::Up { env_file, .. }
+                | Commands::Build { env_file, .. }
+                | Commands::Exec { env_file, .. },
+            ) => {
+                for path in env_file {
+                    *path = absolutize(path);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -4344,5 +4360,32 @@ mod tests {
             Strictness::Strict
         );
         assert_eq!(parse_strictness(&[], Some("1"), off), Strictness::Strict);
+    }
+
+    /// #934: a relative `--env-file` is resolved against the directory deacon was
+    /// run from, on every subcommand that takes it, because `docker compose` runs
+    /// from the workspace folder and would otherwise resolve it there.
+    #[test]
+    fn env_file_is_absolutized_against_the_cwd_on_every_subcommand() {
+        let cwd = std::env::current_dir().unwrap();
+        for subcommand in ["up", "build", "exec"] {
+            let mut argv = vec!["deacon", subcommand, "--env-file", "rel/x.env"];
+            if subcommand == "exec" {
+                argv.push("true");
+            }
+            let mut cli = Cli::parse_from(argv);
+            cli.absolutize_config_paths();
+            let env_file = match cli.command {
+                Some(Commands::Up { env_file, .. })
+                | Some(Commands::Build { env_file, .. })
+                | Some(Commands::Exec { env_file, .. }) => env_file,
+                _ => unreachable!("parsed {subcommand}"),
+            };
+            assert_eq!(
+                env_file,
+                vec![cwd.join("rel").join("x.env")],
+                "{subcommand} --env-file"
+            );
+        }
     }
 }

@@ -885,6 +885,124 @@ fn test_build_relative_workspace_folder_compose() {
     );
 }
 
+/// Run `deacon build --image-name tag` in `workspace` against `user_data` (shared
+/// across calls, so the second build can find the first one's cached result), with
+/// `extra` flags; panics with stderr unless it succeeds.
+fn build_with_user_data(
+    workspace: &std::path::Path,
+    user_data: &std::path::Path,
+    tag: &str,
+    extra: &[&str],
+) {
+    let output = Command::cargo_bin("deacon")
+        .unwrap()
+        .arg("--user-data-folder")
+        .arg(user_data)
+        .arg("build")
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .args(["--image-name", tag, "--output-format", "json"])
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "`build {extra:?}` failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Build `workspace` twice into `tag`, the second time with `--no-cache`, and
+/// assert the second build really ran (#933): a new image, and a `/stamp` the
+/// `RUN date` layer wrote again.
+fn assert_no_cache_rebuilds(workspace: &std::path::Path, tag: &str) {
+    let user_data = TempDir::new().unwrap();
+    build_with_user_data(workspace, user_data.path(), tag, &[]);
+    let first_id = image_id(tag);
+    let _first = ImageTags(vec![first_id.clone()]);
+    let first_stamp = run_and_capture(tag, &["cat", "/stamp"]);
+
+    build_with_user_data(workspace, user_data.path(), tag, &["--no-cache"]);
+    let second_id = image_id(tag);
+    let _second = ImageTags(vec![second_id.clone()]);
+    let second_stamp = run_and_capture(tag, &["cat", "/stamp"]);
+
+    assert_ne!(
+        first_id, second_id,
+        "`build --no-cache` must rebuild, not return deacon's cached result (#933)"
+    );
+    assert_ne!(
+        first_stamp.trim(),
+        second_stamp.trim(),
+        "`build --no-cache` must reach the builder without its layer cache (#933)"
+    );
+}
+
+/// `build --no-cache` rebuilds a Dockerfile configuration without any cache (#933).
+///
+/// It used to return deacon's own cached build result for the unchanged
+/// configuration without calling Docker at all, so the image and its `/stamp` were
+/// the first build's; only `--force` skipped that cache. The reference rebuilds and
+/// hands `--no-cache` to BuildKit.
+#[test]
+fn test_build_no_cache_rebuilds_a_dockerfile_configuration() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let nonce = std::process::id();
+    let workspace = TempDir::new().unwrap();
+    let dot_devcontainer = workspace.path().join(".devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nLABEL nonce={nonce}\nRUN date +%s%N > /stamp\n"),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+    )
+    .unwrap();
+    let tag = format!("deacon-933-no-cache-dockerfile-{nonce}:v1");
+    let _cleanup = ImageTags(vec![tag.clone()]);
+    assert_no_cache_rebuilds(workspace.path(), &tag);
+}
+
+/// `build --no-cache` on a Compose configuration reaches `docker compose build`
+/// (#933): the result cache was skipped for neither, and the Compose build never
+/// received `--no-cache` at all.
+#[test]
+fn test_build_no_cache_rebuilds_a_compose_configuration() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let nonce = std::process::id();
+    let workspace = TempDir::new().unwrap();
+    let dot_devcontainer = workspace.path().join(".devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nLABEL nonce={nonce}\nRUN date +%s%N > /stamp\n"),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("docker-compose.yml"),
+        "services:\n  app:\n    build:\n      context: .\n      dockerfile: Dockerfile\n    command: sleep infinity\n",
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+    let tag = format!("deacon-933-no-cache-compose-{nonce}:v1");
+    let _cleanup = ImageTags(vec![tag.clone()]);
+    assert_no_cache_rebuilds(workspace.path(), &tag);
+}
+
 /// Removes the tags it names on drop so a failed assertion still leaves the daemon
 /// clean; `docker image rm` on an absent tag is a no-op here.
 struct ImageTags(Vec<String>);
