@@ -1542,9 +1542,27 @@ services:
             ..Default::default()
         };
 
+        // Resolving the project name asks `docker compose config` (#997), so the
+        // test brings its own `docker`: hosts in the fast lane may have none
+        // (the macOS runner). The shim answers only the `config` query.
+        #[cfg(unix)]
+        let docker_path = {
+            use std::os::unix::fs::PermissionsExt;
+            let shim = workspace.join("docker-shim");
+            fs::write(
+                &shim,
+                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = config ] && { echo '{\"name\":\"from-env-file\",\"services\":{\"app\":{\"image\":\"alpine:3.18\"}}}'; exit 0; }; done\nexit 1\n",
+            )
+            .unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+            shim.to_string_lossy().into_owned()
+        };
+        #[cfg(not(unix))]
+        let docker_path = "docker".to_string();
+
         let env_files = vec![env_file.clone()];
         let (compose_manager, project) = create_compose_project_for_exec(
-            ComposeManager::with_docker_path("docker".to_string()),
+            ComposeManager::with_docker_path(docker_path),
             workspace,
             &config,
             workspace,
