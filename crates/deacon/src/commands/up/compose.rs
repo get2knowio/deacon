@@ -1482,8 +1482,9 @@ pub(crate) async fn resolve_compose_feature_image(
             )
         })?;
 
-    // Compose-flavored identity: produced image tag is namespaced by
-    // workspace+service so it does not collide with the single-container path.
+    // Compose-flavored identity, namespaced by workspace+service so the staging
+    // paths and content images it names do not collide with the single-container
+    // path. The `image:` arm's produced image is named after the reference instead.
     let mut identity = ContainerIdentity::new(workspace_folder, config);
     identity.workspace_hash = format!("{}-compose-{}", workspace_hash, project.service);
 
@@ -1510,6 +1511,15 @@ pub(crate) async fn resolve_compose_feature_image(
             let mut synth_config = config.clone();
             synth_config.image = Some(base_image.clone());
 
+            // The reference's name for this image, `vsc-<folder>-<sha256>` (#265): its
+            // override for an `image:` service with Features writes exactly this, and
+            // on reusing a stopped container it re-derives the name and inspects it. A
+            // container deacon created under any other name is one the reference finds
+            // and then fails on (`docker pull vsc-…`). Keyed on the workspace folder
+            // alone, as there, so `up` and `build` produce the same name.
+            let image_name =
+                deacon_core::reference_image_name::workspace_image_name(workspace_folder);
+
             // The single-container choice (#783): BuildKit, or the classic builder
             // when BuildKit is switched off or the runtime has no buildx. This arm
             // builds with `<runtime> build` directly, not through Compose, so a
@@ -1530,6 +1540,7 @@ pub(crate) async fn resolve_compose_feature_image(
                 lockfile_policy,
                 metadata_raw_config,
                 control_manifest,
+                Some(&image_name),
             )
             .await
             .with_context(|| {
