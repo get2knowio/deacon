@@ -880,7 +880,6 @@ pub(crate) async fn execute_container_up(
                     create_identity,
                     config_for_create,
                     &workspace_mount_source,
-                    args.remove_existing_container,
                     args.gpu_mode,
                     &merged_security,
                     &merged_mounts,
@@ -947,53 +946,47 @@ pub(crate) async fn execute_container_up(
         container_result.image_id
     );
 
-    // #371: whatever container this `up` settled on is now the workspace's live
-    // generation, so every OTHER container of this document that is still running was
-    // provisioned before it. Since #882 an edited document reattaches rather than
-    // creating a generation, so this mostly sweeps up generations an older deacon
-    // created; it still matters after `--remove-existing-container` and for a
-    // container created without the id labels.
+    // #371: whatever container this `up` REATTACHED to is the workspace's live generation,
+    // so every OTHER container of this document that is still running was provisioned
+    // before it. Since #882 an edited document reattaches rather than creating a
+    // generation, so this sweeps up generations an older deacon created (they carry the
+    // same id labels, which is how the lookup listed them).
     //
-    // Deliberately NOT gated on `!container_result.reused`. Editing a document
-    // and editing it back reuses the first generation rather than creating a
-    // third, and gating on create leaves that round trip with two containers
-    // running — the same accumulation, reached by a route the create-only check
-    // cannot see. The invariant worth holding is total: after any successful
-    // `up`, exactly one container for this workspace is live.
+    // Deliberately run on every reattach, not only after a configuration change. Editing a
+    // document and editing it back reuses the first generation rather than creating a
+    // third, and that round trip would otherwise leave two containers running.
     //
-    // Stopped, not removed (maintainer ruling 2026-08-07): ports and memory are
-    // released, container-local state and volumes survive so a generation can be
-    // recovered with `docker start` — which is precisely what makes the round
-    // trip above reattach instead of rebuild. `--remove-existing-container`
-    // remains the explicit removal path. Lifecycle markers are untouched: they
-    // are workspace-scoped, and only #117's explicit replace clears them.
+    // Stopped, not removed (maintainer ruling 2026-08-07): ports and memory are released,
+    // container-local state and volumes survive so a generation can be recovered with
+    // `docker start`. `--remove-existing-container` remains the explicit removal path.
+    // Lifecycle markers are untouched: they are workspace-scoped, and only #117's explicit
+    // replace clears them. Reattach created nothing, so the workspace listing that found
+    // the container is still the whole candidate set and is swept instead of listing the
+    // workspace again (#963).
     //
-    // A reattach created nothing, so the workspace listing that found the container is
-    // still the whole candidate set and is swept instead of listing the workspace again.
-    let current = deacon_core::container::CurrentContainer {
-        container_id: Some(&container_result.container_id),
-        compose_project: None,
-    };
-    match reattach_lookup.as_ref() {
-        Some(lookup) => {
-            deacon_core::container::stop_superseded_containers_in_listing(
-                docker,
-                identity,
-                current,
-                args.supersede_scope(),
-                lookup,
-            )
-            .await;
-        }
-        None => {
-            deacon_core::container::stop_superseded_containers(
-                docker,
-                identity,
-                current,
-                args.supersede_scope(),
-            )
-            .await;
-        }
+    // Not run on the CREATE path, as the reference runs no sweep at all. There the
+    // id-label lookup has already listed this workspace and found no container of this
+    // document (or `--remove-existing-container` removed every one it found, stopping
+    // the rest of a removed Compose primary's project), and the sweep selects candidates
+    // by those same labels, so under the default document scope it had nothing left to
+    // stop. Under `--override-config` (workspace scope) it stopped the containers of OTHER
+    // documents in the workspace: a sibling `--config` document, which the reference
+    // leaves running, or an `--override-config` container from a deacon before #884
+    // (released in v0.6.0-rc.3), which carries the override file as its `devcontainer.config_file`.
+    // Both are now left running; `deacon down --all` stops every container of the
+    // workspace.
+    if let Some(lookup) = reattach_lookup.as_ref() {
+        deacon_core::container::stop_superseded_containers_in_listing(
+            docker,
+            identity,
+            deacon_core::container::CurrentContainer {
+                container_id: Some(&container_result.container_id),
+                compose_project: None,
+            },
+            args.supersede_scope(),
+            lookup,
+        )
+        .await;
     }
 
     // Host-CA runtime injection (016, T026): stream the corporate bundle into
@@ -1375,9 +1368,8 @@ async fn find_existing_container(
 
 /// `--remove-existing-container`: remove every container the id labels name, whatever
 /// configuration created it, so the one this `up` creates replaces it (#882). The
-/// reference removes the container its id-label lookup found; deacon's own
-/// `configHash`-pinned removal in [`DockerLifecycle::up`] still runs after this and
-/// catches a container created without the id labels.
+/// reference removes the container its id-label lookup found. This is the only removal:
+/// the create that follows looks nothing up (see [`DockerLifecycle::up`]).
 async fn remove_existing_containers(
     docker: &ContainerRuntimeImpl,
     identity: &ContainerIdentity,

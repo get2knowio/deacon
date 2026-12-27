@@ -114,9 +114,6 @@ pub struct ContainerResult {
 /// Container operations for lifecycle management
 #[allow(async_fn_in_trait)]
 pub trait ContainerOps {
-    /// Find existing containers with matching workspace and config hashes
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>>;
-
     /// Create a new container with the specified identity and configuration
     #[allow(clippy::too_many_arguments)]
     async fn create_container(

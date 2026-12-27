@@ -167,6 +167,16 @@ The same run also found defects that were not intentional. All of them are fixed
 - A failing `postStartCommand` or `postAttachCommand` now fails `run-user-commands` (exit 1, `outcome: error`) and stops the run, as in the reference CLI; it used to be logged and the run reported success. `up` is unchanged.
 - When the configuration's `remoteEnv` and `--remote-env` set the same name, `exec` and `up`'s hooks now use the configuration's value, as the reference does (#902). deacon used to let `--remote-env` win; a script that relied on that must remove the name from `remoteEnv` instead.
 
+## Upgrading from an earlier deacon
+
+`up` finds a workspace's container by its id labels, `devcontainer.local_folder` and `devcontainer.config_file`, as the reference CLI does. Every deacon release has written both labels. Until this release, `up` also did two things the reference does not: before creating a container it listed containers by deacon's own `devcontainer.configHash` label and reused (or, with `--remove-existing-container`, removed) one it found, and after creating one it stopped other containers in the workspace. Both are gone. Nothing below removes a container or its data.
+
+- **A container that `up --override-config` created with deacon before v0.6.0-rc.3.** Those releases recorded the override file as `devcontainer.config_file`. Since v0.6.0-rc.3 the label names the workspace's own document, as in the reference, so the id-label lookup does not find the old container. deacon used to reuse it anyway, through the `configHash` listing, when the override's content had not changed. Now `up --override-config` fails with `Conflict. The container name "/deacon-…" is already in use`, because the new container would get the old one's name. No second container is created. Remove the old container first: `deacon down --remove` in the workspace (before or after upgrading), or `docker rm <name>` with the name from the error.
+- **Two documents with identical content in one workspace.** `up --config b.json`, where `b.json` has the same content as a document that already has a container, used to report that other document's container. Now it fails with the same name conflict, because deacon derives the container name from the workspace and the content. Give the documents different `name` values, or pass `--container-name`.
+- **`up --override-config` no longer stops other containers in the workspace when it creates one.** That covers a second document's container (brought up with `--config`) and an `--override-config` container from before v0.6.0-rc.3. They keep running, as they do with the reference CLI. `deacon down --all` stops every container in the workspace.
+
+Containers that deacon v0.4.0 or earlier created through a symlinked workspace path carry the resolved path in their labels and in their workspace hash, so neither the lookup nor the old `configHash` listing found them. That has not changed: `up` creates a new container next to the old one, as it did from v0.5.0 on.
+
 ## Switching back
 
 Configs Deacon did not rewrite still work with the reference CLI. Point your scripts at `devcontainer` again:

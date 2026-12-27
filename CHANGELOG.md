@@ -11,6 +11,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **A cold `up` lists containers once, as the reference CLI does**: 21 → 19
+  container-engine calls for an `image` configuration, about 50–80 ms less. The
+  create path no longer lists containers by deacon's `devcontainer.configHash` label
+  before `docker create`, or lists the workspace again afterwards to stop other
+  containers. Both were guards for containers that the id-label lookup
+  (`devcontainer.local_folder` + `devcontainer.config_file`) cannot see. Compose is
+  unchanged. Upgrading (see [`docs/MIGRATION.md`](docs/MIGRATION.md)): a container
+  that `up --override-config` created with deacon before v0.6.0-rc.3 used to be
+  reused; `up --override-config` now fails with a container-name conflict until it is
+  removed (`deacon down --remove`). Two documents with identical content in one
+  workspace now give the same conflict instead of sharing a container. `up
+  --override-config` no longer stops the workspace's other containers when it creates
+  one.
 - **`up` against a container that already exists makes fewer container-engine calls**:
   17 → 8 when it is running (the reference CLI makes 10), 18 → 11 when it is stopped.
   It no longer starts a running container again, inspects the container once instead
