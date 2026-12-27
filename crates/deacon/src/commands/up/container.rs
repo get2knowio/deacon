@@ -1032,16 +1032,36 @@ pub(crate) async fn execute_container_up(
         .await?;
     }
 
-    // Patch `/etc/profile` once per container so the probe's login shell keeps the
-    // container's PATH instead of the distribution's default (#844) — the reference's
-    // `patchEtcProfile`, at the same point: after the container is up, before the probe
-    // and before any lifecycle hook. Marker-guarded, so a reattach is a no-op.
-    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+    // The reference's two one-time root patches, at the same point it applies them: after
+    // the container is up, before the probe and before any lifecycle hook. First
+    // `/etc/environment` gets the container's own `Config.Env` (#965) — never `remoteEnv`
+    // — then `/etc/profile` is patched so the probe's login shell keeps the container's
+    // PATH instead of the distribution's default (#844). Marker-guarded, so a reattach is
+    // a no-op. Both need the inspect: a reattach already holds one taken after any start;
+    // the create path takes it here and hands it to the probe, which would otherwise take
+    // its own, so neither path makes an extra engine call.
+    let patch_inspect = match reattach_inspect.clone() {
+        Some(inspect) => Some(inspect),
+        None => runtime
+            .inspect_container(&container_result.container_id)
+            .await
+            .with_context(|| {
+                format!(
+                    "could not inspect container '{}'",
+                    container_result.container_id
+                )
+            })?,
+    };
+    crate::commands::shared::etc_environment::apply_etc_patches(
         runtime,
         &container_result.container_id,
         args.container_system_data_folder.as_deref(),
+        patch_inspect
+            .as_ref()
+            .map(|info| info.env_list.as_slice())
+            .unwrap_or_default(),
     )
-    .await;
+    .await?;
 
     let config_user = config
         .remote_user
@@ -1058,7 +1078,7 @@ pub(crate) async fn execute_container_up(
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
-        reattach_inspect.as_ref(),
+        patch_inspect.as_ref(),
     )
     .await;
 

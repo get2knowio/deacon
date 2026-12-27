@@ -119,6 +119,11 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "\"/bin/sh\"",
         "unit tests run the /etc/profile patch script under the host's /bin/sh",
     ),
+    (
+        "crates/deacon/src/commands/shared/etc_environment.rs",
+        "\"/bin/sh\"",
+        "unit tests run the /etc/environment + /etc/profile patch script under the host's /bin/sh",
+    ),
 ];
 
 fn workspace_root() -> PathBuf {

@@ -2384,6 +2384,7 @@ mod supersede_tests {
     /// `devcontainer.config_file` is the whole point.
     fn info_raw(id: &str, state: &str, labels: &[(&str, &str)]) -> ContainerInfo {
         ContainerInfo {
+            env_list: Vec::new(),
             id: id.to_string(),
             names: vec![id.to_string()],
             image: "alpine:3.19".to_string(),
