@@ -28,11 +28,11 @@ alone. Where a row has no scenario yet, it says so.
 
 Of **284 recorded behaviors**:
 
-- **2** — open nonconformance
+- **1** — open nonconformance
 - **8** — deacon follows the spec where the CLI does not
 - **13** — documented choice
 - **34** — deacon extension
-- **227** — conformant and matching
+- **228** — conformant and matching
 
 **Batch 10 mined `src/test/cli.build.test.ts` — twenty-nine `it`s, the densest remaining e2e file — and found one defect that no result document could ever have shown.** [#641](https://github.com/get2knowio/deacon/issues/641): the image `deacon build` produces did not carry the configuration's own `containerEnv`, and where a Feature declared the same variable the FEATURE's value survived into the image. Both CLIs exited 0, both printed `{"outcome":"success"}`, and both wrote an identical `devcontainer.metadata` label — the configuration was resolved and merged correctly the whole time; it simply never reached the artifact. `up` was never affected, because it applies `containerEnv` as `--env` at create time and the two CLIs already agreed inside a running container. What was wrong was the thing `build` exists to hand over: an image that goes to CI, to a registry, or to any tool that has never heard of deacon, carrying only what is baked into it.
 
