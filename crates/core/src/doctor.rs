@@ -1976,7 +1976,8 @@ async fn create_support_bundle(
 }
 
 /// Sanitize secrets from configuration content
-/// Replaces values of keys matching regex (PASS|TOKEN|SECRET) with ****
+/// Replaces values of keys matching regex (PASS|TOKEN|SECRET) with the shared
+/// redaction placeholder (`********`)
 pub fn sanitize_secrets(content: &str) -> Result<String> {
     debug!("Sanitizing secrets from content");
 
@@ -1999,15 +2000,16 @@ pub fn sanitize_secrets(content: &str) -> Result<String> {
     })?;
 
     let mut sanitized = content.to_string();
+    let replacement = format!(r#"$1"{}""#, crate::redaction::REDACTION_PLACEHOLDER);
 
     // Replace quoted keys
     sanitized = secret_key_regex
-        .replace_all(&sanitized, r#"$1"****""#)
+        .replace_all(&sanitized, replacement.as_str())
         .to_string();
 
     // Replace unquoted keys
     sanitized = secret_key_regex_unquoted
-        .replace_all(&sanitized, r#"$1"****""#)
+        .replace_all(&sanitized, replacement.as_str())
         .to_string();
 
     Ok(sanitized)
@@ -2355,9 +2357,9 @@ mod tests {
 
         let sanitized = sanitize_secrets(content).unwrap();
 
-        assert!(sanitized.contains(r#""password": "****""#));
-        assert!(sanitized.contains(r#""api_token": "****""#));
-        assert!(sanitized.contains(r#""database_secret": "****""#));
+        assert!(sanitized.contains(r#""password": "********""#));
+        assert!(sanitized.contains(r#""api_token": "********""#));
+        assert!(sanitized.contains(r#""database_secret": "********""#));
         assert!(sanitized.contains(r#""regular_field": "not_secret""#));
     }
 
@@ -2373,9 +2375,9 @@ mod tests {
 
         let sanitized = sanitize_secrets(content).unwrap();
 
-        assert!(sanitized.contains(r#""PASSWORD": "****""#));
-        assert!(sanitized.contains(r#""Token": "****""#));
-        assert!(sanitized.contains(r#""MY_SECRET": "****""#));
+        assert!(sanitized.contains(r#""PASSWORD": "********""#));
+        assert!(sanitized.contains(r#""Token": "********""#));
+        assert!(sanitized.contains(r#""MY_SECRET": "********""#));
     }
 
     #[test]
@@ -2407,10 +2409,10 @@ mod tests {
 
         let sanitized = sanitize_secrets(content).unwrap();
 
-        assert!(sanitized.contains(r#""user_password_hash": "****""#));
-        assert!(sanitized.contains(r#""token_expiry": "****""#));
-        assert!(sanitized.contains(r#""secret_key": "****""#));
-        assert!(sanitized.contains(r#""password_reset_url": "****""#));
+        assert!(sanitized.contains(r#""user_password_hash": "********""#));
+        assert!(sanitized.contains(r#""token_expiry": "********""#));
+        assert!(sanitized.contains(r#""secret_key": "********""#));
+        assert!(sanitized.contains(r#""password_reset_url": "********""#));
     }
 
     #[test]

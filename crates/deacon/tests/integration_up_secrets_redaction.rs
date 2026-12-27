@@ -24,6 +24,10 @@ fn is_docker_available() -> bool {
 
 const SECRET: &str = "topsecret_marker_9f3a2b";
 
+/// A secret shorter than the 8-character floor deacon used to apply (#1009). The
+/// reference masks it like any other; its own fixture's secret is `cycle`.
+const SHORT_SECRET: &str = "Zq7Xw";
+
 /// Run `up` with a `.env` secrets file whose `MY_SECRET` is echoed by
 /// `postCreateCommand` and written to a file inside the container.
 /// Returns (stdout, stderr, container_id). Caller removes the id.
@@ -32,7 +36,7 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String, String) {
     fs::create_dir_all(&dc).unwrap();
     fs::write(
         temp.path().join("secrets.env"),
-        format!("MY_SECRET={SECRET}\n"),
+        format!("MY_SECRET={SECRET}\nMY_SHORT={SHORT_SECRET}\n"),
     )
     .unwrap();
     fs::write(
@@ -40,7 +44,7 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String, String) {
         serde_json::to_string_pretty(&serde_json::json!({
             "name": "secrets-redaction",
             "image": "debian:bookworm-slim",
-            "postCreateCommand": "sh -c 'echo the-secret-is=$MY_SECRET; printf %s \"$MY_SECRET\" > /tmp/deacon-secret-marker'"
+            "postCreateCommand": "sh -c 'echo the-secret-is=$MY_SECRET; echo the-short-is=$MY_SHORT; printf %s \"$MY_SECRET\" > /tmp/deacon-secret-marker'"
         }))
         .unwrap(),
     )
@@ -113,7 +117,16 @@ fn secret_value_is_redacted_in_lifecycle_output() {
         stderr.contains("the-secret-is="),
         "postCreate output should be streamed to stderr:\n{stderr}"
     );
-    // ...but the secret VALUE must not appear on host disclosure surfaces.
+    // ...masked with the reference's placeholder, at any length (#1009)...
+    assert!(
+        stderr.contains("the-secret-is=********") && stderr.contains("the-short-is=********"),
+        "both secrets should be masked as ********:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains(SHORT_SECRET) && !stdout.contains(SHORT_SECRET),
+        "short secret value leaked (should be redacted):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    // ...and the secret VALUE must not appear on host disclosure surfaces.
     assert!(
         !stderr.contains(SECRET),
         "secret value leaked in lifecycle stderr (should be redacted):\n{stderr}"
@@ -141,7 +154,7 @@ fn no_redact_surfaces_secret_value() {
 
     // The debugging escape hatch leaves the value un-redacted.
     assert!(
-        stderr.contains(SECRET),
+        stderr.contains(SECRET) && stderr.contains(&format!("the-short-is={SHORT_SECRET}")),
         "--no-redact should surface the raw secret value:\n{stderr}"
     );
 }

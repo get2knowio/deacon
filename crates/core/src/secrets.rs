@@ -423,7 +423,7 @@ KEY3=value3
         // Redaction registry should have the secret value
         let registry = collection.redaction_registry();
         let redacted = registry.redact_text("Found very-secret-value in logs");
-        assert!(redacted.contains("****"));
+        assert!(redacted.contains("********"));
         assert!(!redacted.contains("very-secret-value"));
         Ok(())
     }
@@ -441,7 +441,7 @@ KEY3=value3
         assert!(target.redact_text(token).contains(token));
         collection.register_into(&target);
         let redacted = target.redact_text(&format!("leak={token}"));
-        assert!(redacted.contains("****"));
+        assert!(redacted.contains("********"));
         assert!(!redacted.contains(token));
         Ok(())
     }

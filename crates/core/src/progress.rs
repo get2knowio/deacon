@@ -1669,7 +1669,7 @@ mod tests {
         // Read the file and verify redaction occurred
         let content = std::fs::read_to_string(&file_path)?;
         assert!(
-            content.contains("****"),
+            content.contains("********"),
             "Secret should be redacted in file output"
         );
         assert!(
@@ -1710,7 +1710,7 @@ mod tests {
             "Secret should not be redacted when disabled"
         );
         assert!(
-            !content.contains("****"),
+            !content.contains("********"),
             "Redaction placeholder should not appear"
         );
 

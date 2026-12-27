@@ -124,7 +124,7 @@ UNUSED_SECRET=ignored-value
     // Verify redaction works
     let registry = secrets.redaction_registry();
     let redacted_log = registry.redact_text("Connecting with password super-secret-password");
-    assert!(redacted_log.contains("****"));
+    assert!(redacted_log.contains("********"));
     assert!(!redacted_log.contains("super-secret-password"));
 
     Ok(())

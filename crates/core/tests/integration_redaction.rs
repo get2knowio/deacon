@@ -36,7 +36,7 @@ fn test_redaction_in_lifecycle_execution() {
     let result = run_phase(LifecyclePhase::PostCreate, &commands, &ctx).unwrap();
 
     // Check that the secret was redacted in the result
-    assert!(result.stdout.contains("****"));
+    assert!(result.stdout.contains("********"));
     assert!(!result.stdout.contains("my-secret-password"));
     assert!(result.stdout.contains("No secrets here"));
 }
@@ -60,7 +60,7 @@ fn test_redaction_disabled_shows_secrets() {
 
     // Check that the secret was NOT redacted
     assert!(result.stdout.contains("test-secret-123"));
-    assert!(!result.stdout.contains("****"));
+    assert!(!result.stdout.contains("********"));
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn test_multiple_secrets_redaction() {
     assert!(!result.stdout.contains("password123"));
     assert!(!result.stdout.contains("api-key-xyz"));
     assert!(!result.stdout.contains("token-abc-def"));
-    assert_eq!(result.stdout.matches("****").count(), 3);
+    assert_eq!(result.stdout.matches("********").count(), 3);
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn test_partial_secret_matches_not_redacted() {
     // Check that partial matches were NOT redacted
     assert!(result.stdout.contains("super"));
     assert!(result.stdout.contains("secret"));
-    assert!(!result.stdout.contains("****"));
+    assert!(!result.stdout.contains("********"));
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn test_secrets_in_stderr() {
     let result = run_phase(LifecyclePhase::PostCreate, &commands, &ctx).unwrap();
 
     // Check that the secret was redacted in stderr
-    assert!(result.stderr.contains("****"));
+    assert!(result.stderr.contains("********"));
     assert!(!result.stderr.contains("error-secret"));
 }
 
@@ -150,7 +150,7 @@ fn test_custom_redaction_placeholder() {
     let result = redact_if_enabled(text, &config);
     assert_eq!(result, "This contains [HIDDEN]");
     assert!(!result.contains("my-custom-secret"));
-    assert!(!result.contains("****"));
+    assert!(!result.contains("********"));
 }
 
 /// How many times the measured cost may exceed the calibration loop.
@@ -235,7 +235,7 @@ fn time_reference_scan(iterations: usize, lines: &[&str], secrets: &[String]) ->
             let mut owned = line.to_string();
             for secret in secrets {
                 if owned.contains(secret.as_str()) {
-                    owned = owned.replace(secret.as_str(), "****");
+                    owned = owned.replace(secret.as_str(), "********");
                 }
             }
             std::hint::black_box(&owned);
@@ -330,32 +330,29 @@ fn test_redaction_performance_with_secrets() {
 }
 
 #[test]
-fn test_secret_length_threshold() {
+fn test_secrets_of_every_non_empty_length_are_redacted() {
     // Create a custom registry for this test
     let registry = SecretRegistry::new();
 
-    // Try to add secrets that are too short (should be ignored)
-    registry.add_secret("short"); // 5 chars - should be ignored
-    registry.add_secret("tiny"); // 4 chars - should be ignored
+    // Short secrets are redacted like long ones (#1009); empty is ignored.
+    registry.add_secret("short"); // 5 chars
+    registry.add_secret("tiny"); // 4 chars
+    registry.add_secret(""); // ignored
+    registry.add_secret("long-enough"); // 11 chars
 
-    // Add a secret that meets the length requirement
-    registry.add_secret("long-enough"); // 11 chars - should be added
-
-    // Verify only the long secret was added
-    assert_eq!(registry.secret_count(), 1);
+    assert_eq!(registry.secret_count(), 3);
 
     let config = RedactionConfig::with_custom_registry(registry);
 
-    // Test that short secrets are not redacted
     let result1 = redact_if_enabled("This contains short", &config);
-    assert_eq!(result1, "This contains short");
+    assert_eq!(result1, "This contains ********");
 
     let result2 = redact_if_enabled("This contains tiny", &config);
-    assert_eq!(result2, "This contains tiny");
+    assert_eq!(result2, "This contains ********");
 
     // Test that long secret is redacted
     let result3 = redact_if_enabled("This contains long-enough", &config);
-    assert_eq!(result3, "This contains ****");
+    assert_eq!(result3, "This contains ********");
 }
 
 #[test]
@@ -394,7 +391,7 @@ fn test_thread_safety() {
     let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
 
     // All results should show redaction occurred since we synchronized
-    let redacted_count = results.iter().filter(|r| r.contains("****")).count();
+    let redacted_count = results.iter().filter(|r| r.contains("********")).count();
     assert_eq!(
         redacted_count, 10,
         "All threads should have had their secrets redacted"
@@ -415,29 +412,29 @@ fn test_overlapping_secrets() {
     // Add overlapping secrets where one is a substring of another
     registry.add_secret("secret123");
     registry.add_secret("mysecret123data");
-    registry.add_secret("123dataXXX"); // Make this longer to meet minimum length
+    registry.add_secret("123dataXXX");
 
     let config = RedactionConfig::with_custom_registry(registry);
 
     // Test with the longer secret that contains the shorter ones
     let result1 = redact_if_enabled("Found mysecret123data here", &config);
-    assert!(result1.contains("****"));
+    assert!(result1.contains("********"));
     assert!(!result1.contains("mysecret123data"));
 
     // Test with the shorter secret alone
     let result2 = redact_if_enabled("Found secret123 here", &config);
-    assert!(result2.contains("****"));
+    assert!(result2.contains("********"));
     assert!(!result2.contains("secret123"));
 
-    // Test with the other secret (now long enough)
+    // Test with the other secret
     let result3 = redact_if_enabled("Found 123dataXXX here", &config);
-    assert!(result3.contains("****"));
+    assert!(result3.contains("********"));
     assert!(!result3.contains("123dataXXX"));
 
     // Test with text containing multiple overlapping secrets
     let result4 = redact_if_enabled("secret123 and mysecret123data", &config);
     // Both should be redacted
-    assert_eq!(result4.matches("****").count(), 2);
+    assert_eq!(result4.matches("********").count(), 2);
     assert!(!result4.contains("secret123"));
     assert!(!result4.contains("mysecret123data"));
 }
@@ -462,9 +459,9 @@ fn test_multiline_output_redaction() {
 
     // Verify secrets are redacted but structure is preserved
     assert!(result.contains("Line 1: This is normal text"));
-    assert!(result.contains("Line 2: Contains **** here"));
+    assert!(result.contains("Line 2: Contains ******** here"));
     assert!(result.contains("Line 3: Normal text again"));
-    assert!(result.contains("Line 4: Has **** in it"));
+    assert!(result.contains("Line 4: Has ******** in it"));
     assert!(result.contains("Line 5: Final line"));
     assert!(!result.contains("multiline-secret"));
     assert!(!result.contains("another-secret"));
@@ -480,15 +477,15 @@ fn test_secret_at_string_boundaries() {
 
     // Test secret at start of string
     let result1 = redact_if_enabled("boundary-secret is at start", &config);
-    assert_eq!(result1, "**** is at start");
+    assert_eq!(result1, "******** is at start");
 
     // Test secret at end of string
     let result2 = redact_if_enabled("This ends with boundary-secret", &config);
-    assert_eq!(result2, "This ends with ****");
+    assert_eq!(result2, "This ends with ********");
 
     // Test secret as entire string
     let result3 = redact_if_enabled("boundary-secret", &config);
-    assert_eq!(result3, "****");
+    assert_eq!(result3, "********");
 }
 
 #[test]
@@ -506,9 +503,9 @@ fn test_repeated_secrets_in_same_line() {
     );
 
     // All occurrences should be redacted
-    assert_eq!(result, "**** and **** and ****");
+    assert_eq!(result, "******** and ******** and ********");
     assert!(!result.contains("repeated-secret"));
-    assert_eq!(result.matches("****").count(), 3);
+    assert_eq!(result.matches("********").count(), 3);
 }
 
 #[test]
@@ -524,16 +521,16 @@ fn test_secrets_with_special_characters() {
 
     // Test secrets with various special characters
     let result1 = redact_if_enabled("Found secret@#$%^&*() here", &config);
-    assert_eq!(result1, "Found **** here");
+    assert_eq!(result1, "Found ******** here");
 
     let result2 = redact_if_enabled("Found secret-with-dashes here", &config);
-    assert_eq!(result2, "Found **** here");
+    assert_eq!(result2, "Found ******** here");
 
     let result3 = redact_if_enabled("Found secret_with_underscores here", &config);
-    assert_eq!(result3, "Found **** here");
+    assert_eq!(result3, "Found ******** here");
 
     let result4 = redact_if_enabled("Found secret.with.dots here", &config);
-    assert_eq!(result4, "Found **** here");
+    assert_eq!(result4, "Found ******** here");
 }
 
 #[test]
@@ -548,13 +545,13 @@ fn test_secrets_with_unicode() {
 
     // Test Unicode secrets
     let result1 = redact_if_enabled("Found 秘密パスワード123 in log", &config);
-    assert_eq!(result1, "Found **** in log");
+    assert_eq!(result1, "Found ******** in log");
 
     let result2 = redact_if_enabled("Found пароль456 in log", &config);
-    assert_eq!(result2, "Found **** in log");
+    assert_eq!(result2, "Found ******** in log");
 
     let result3 = redact_if_enabled("Found 🔐secret789 in log", &config);
-    assert_eq!(result3, "Found **** in log");
+    assert_eq!(result3, "Found ******** in log");
 }
 
 #[test]
@@ -578,7 +575,7 @@ fn test_port_event_redaction() {
 
     // Check that secrets in PORT_EVENT are redacted
     assert!(result.stdout.contains("PORT_EVENT"));
-    assert!(result.stdout.contains("****"));
+    assert!(result.stdout.contains("********"));
     assert!(!result.stdout.contains("port-secret-token"));
 }
 
@@ -600,7 +597,7 @@ fn test_very_long_lines_with_secrets() {
     let result = redact_if_enabled(&long_line, &config);
 
     // Secret should be redacted even in very long lines
-    assert!(result.contains("****"));
+    assert!(result.contains("********"));
     assert!(!result.contains("long-line-secret"));
     assert!(result.contains("START"));
     assert!(result.contains("END"));
@@ -627,7 +624,7 @@ fn test_empty_and_whitespace_handling() {
 
     // Test secret with surrounding whitespace
     let result4 = redact_if_enabled("  whitespace-secret  ", &config);
-    assert_eq!(result4, "  ****  ");
+    assert_eq!(result4, "  ********  ");
 }
 
 #[test]
@@ -654,13 +651,13 @@ fn test_structured_secret_basic() {
 
     // Should redact when appearing in key-value context
     let result2 = redact_if_enabled("password=commonword", &config);
-    assert_eq!(result2, "password=****");
+    assert_eq!(result2, "password=********");
 
     let result3 = redact_if_enabled("password: commonword", &config);
-    assert_eq!(result3, "password: ****");
+    assert_eq!(result3, "password: ********");
 
     let result4 = redact_if_enabled("\"password\":\"commonword\"", &config);
-    assert_eq!(result4, "\"password\":\"****\"");
+    assert_eq!(result4, "\"password\":\"********\"");
 }
 
 #[test]
@@ -687,7 +684,7 @@ fn test_structured_secret_with_context_pattern() {
 
     // Should redact when context pattern is present
     let result2 = redact_if_enabled("login attempt with testvalue123", &config);
-    assert_eq!(result2, "login attempt with ****");
+    assert_eq!(result2, "login attempt with ********");
 }
 
 #[test]
@@ -712,15 +709,15 @@ fn test_add_secret_with_key_context() {
 
     // Should redact in password context
     let result2 = redact_if_enabled("password=secretvalue", &config);
-    assert_eq!(result2, "password=****");
+    assert_eq!(result2, "password=********");
 
     // Should redact in token context
     let result3 = redact_if_enabled("token: secretvalue", &config);
-    assert_eq!(result3, "token: ****");
+    assert_eq!(result3, "token: ********");
 
     // Should redact in api_key context
     let result4 = redact_if_enabled("\"api_key\":\"secretvalue\"", &config);
-    assert_eq!(result4, "\"api_key\":\"****\"");
+    assert_eq!(result4, "\"api_key\":\"********\"");
 }
 
 #[test]
@@ -746,18 +743,18 @@ fn test_mixed_redaction_types() {
 
     // Regular secret should always be redacted
     let result1 = redact_if_enabled("Found alwayssecret here", &config);
-    assert_eq!(result1, "Found **** here");
+    assert_eq!(result1, "Found ******** here");
 
     // Structured secret should only be redacted in context
     let result2 = redact_if_enabled("Found contextsecret here", &config);
     assert_eq!(result2, "Found contextsecret here");
 
     let result3 = redact_if_enabled("password=contextsecret", &config);
-    assert_eq!(result3, "password=****");
+    assert_eq!(result3, "password=********");
 
     // Both in same text with different behaviors
     let result4 = redact_if_enabled("alwayssecret and password=contextsecret", &config);
-    assert_eq!(result4, "**** and password=****");
+    assert_eq!(result4, "******** and password=********");
 }
 
 #[test]
@@ -813,7 +810,7 @@ Configuration Discovery:
     let redacted_output = redact_if_enabled(sample_doctor_output, &config);
 
     // Verify that secrets are redacted
-    assert!(redacted_output.contains("****"));
+    assert!(redacted_output.contains("********"));
     assert!(!redacted_output.contains("secret-api-key-123"));
     assert!(!redacted_output.contains("docker-secret-token"));
 
@@ -856,7 +853,7 @@ fn test_audit_log_redaction() {
     let log_content = std::fs::read_to_string(temp_dir.path().join("audit.jsonl")).unwrap();
 
     // Verify that the secret was redacted in the audit log
-    assert!(log_content.contains("****"));
+    assert!(log_content.contains("********"));
     assert!(!log_content.contains("audit-secret-123"));
 
     // Verify that other content is preserved
@@ -890,7 +887,7 @@ fn test_redacting_writer_port_events() {
     let result = String::from_utf8(output).unwrap();
 
     // Verify that secrets are redacted
-    assert!(result.contains("****"));
+    assert!(result.contains("********"));
     assert!(!result.contains("port-secret-token"));
 
     // Verify that other content is preserved
@@ -954,7 +951,7 @@ fn test_hash_redaction_in_lifecycle() {
     let result = run_phase(LifecyclePhase::PostCreate, &commands, &ctx).unwrap();
 
     // Check that both the secret and its hash were redacted
-    assert!(result.stdout.contains("****"));
+    assert!(result.stdout.contains("********"));
     assert!(!result.stdout.contains(secret));
     assert!(!result.stdout.contains(&hash));
 }
@@ -970,7 +967,7 @@ fn test_redaction_consistency_across_outputs() {
     let text1 = "This contains consistent-secret-123";
     let redacted1 = redact_if_enabled(text1, &config);
     assert!(!redacted1.contains("consistent-secret-123"));
-    assert!(redacted1.contains("****"));
+    assert!(redacted1.contains("********"));
 
     // Test 2: Writer-based redaction
     let mut output2 = Vec::new();
@@ -980,13 +977,13 @@ fn test_redaction_consistency_across_outputs() {
     }
     let redacted2 = String::from_utf8(output2).unwrap();
     assert!(!redacted2.contains("consistent-secret-123"));
-    assert!(redacted2.contains("****"));
+    assert!(redacted2.contains("********"));
 
     // Test 3: Redaction in JSON
     let json_text = r#"{"secret": "consistent-secret-123"}"#;
     let redacted3 = redact_if_enabled(json_text, &config);
     assert!(!redacted3.contains("consistent-secret-123"));
-    assert!(redacted3.contains("****"));
+    assert!(redacted3.contains("********"));
 }
 
 #[test]
@@ -1005,7 +1002,7 @@ fn test_no_redact_flag_honored() {
     let config_enabled = RedactionConfig::with_custom_registry(registry);
     let result = redact_if_enabled(text, &config_enabled);
     assert!(!result.contains("flag-test-secret"));
-    assert!(result.contains("****"));
+    assert!(result.contains("********"));
 }
 
 #[test]
@@ -1028,7 +1025,7 @@ fn test_hash_and_exact_redaction_coexist() {
     let redacted = redact_if_enabled(&text, &config);
 
     // Both should be redacted
-    assert_eq!(redacted.matches("****").count(), 2);
+    assert_eq!(redacted.matches("********").count(), 2);
     assert!(!redacted.contains(secret));
     assert!(!redacted.contains(&hash));
 }
@@ -1065,12 +1062,12 @@ fn test_structured_secret_redaction_with_hashes() {
     // Test structured secret in context
     let text1 = format!("password={}", secret_value);
     let redacted1 = redact_if_enabled(&text1, &config);
-    assert!(redacted1.contains("password=****"));
+    assert!(redacted1.contains("password=********"));
 
     // Test regular secret and hash
     let text2 = format!("Secret: {} Hash: {}", regular_secret, hash);
     let redacted2 = redact_if_enabled(&text2, &config);
-    assert_eq!(redacted2.matches("****").count(), 2);
+    assert_eq!(redacted2.matches("********").count(), 2);
 }
 
 #[test]
@@ -1096,8 +1093,8 @@ fn test_redaction_with_multiple_output_sinks() {
     assert!(!vec_result.contains("multi-sink-secret"));
 
     // Both outputs should be redacted identically
-    assert!(redacted_string.contains("****"));
-    assert!(vec_result.contains("****"));
+    assert!(redacted_string.contains("********"));
+    assert!(vec_result.contains("********"));
 }
 
 #[test]

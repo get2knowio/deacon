@@ -343,7 +343,7 @@ mod tests {
         let result = mock_writer.get_output();
 
         // Secret should be redacted
-        assert!(result.contains("****"));
+        assert!(result.contains("********"));
         assert!(!result.contains("secret123"));
         assert!(result.contains("testuser")); // Non-secret should remain
     }
@@ -367,7 +367,7 @@ mod tests {
         let result = mock_writer.get_output();
 
         // Secret should be redacted
-        assert!(result.contains("****"));
+        assert!(result.contains("********"));
         assert!(!result.contains("secret123"));
         assert!(result.contains("Database password:"));
     }
