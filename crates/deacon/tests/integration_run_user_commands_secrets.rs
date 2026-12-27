@@ -192,7 +192,7 @@ fn the_hooks_receive_the_secrets_and_the_output_masks_them() {
     // The hook's echo of the value is in the output, masked — and no value appears
     // anywhere in the debug log.
     assert!(
-        stderr.contains("the-secret-is=****"),
+        stderr.contains("the-secret-is=********"),
         "the hook's echo is missing or unmasked:\n{stderr}"
     );
     for value in [SECRET1, SHADOW, CLI_SHADOW] {
