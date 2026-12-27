@@ -617,9 +617,10 @@ The checklist above is worded for `String`/`Option<String>` fields, but a
 `VariableSubstitution::substitute_json_value{,_with_options}` in BOTH passes — the
 reference CLI resolves `${localWorkspaceFolder}` / `${localEnv:*}` /
 `${containerWorkspaceFolder}` inside them (e.g. `customizations.vscode.settings`).
-`customizations` was missed this way (#312). This is distinct from the
-`#[serde(flatten)] extra` UNMODELED passthrough, which stays **verbatim** — modeled
-object fields carrying templates are substituted; unknown top-level keys are not.
+`customizations` was missed this way (#312). The `#[serde(flatten)] extra` UNMODELED
+passthrough is substituted the same way, in both passes (#921): the reference substitutes
+its whole document generically, so an unknown top-level key's string leaves resolve like a
+modeled field's (object KEYS stay as written).
 
 **Config validation philosophy (constitution IV — "strict on mistakes, faithful on the
 unmodeled"):** two-sided, applied consistently. *Since #916 (pending sign-off), "fail fast" on a
@@ -634,7 +635,12 @@ mistake the reference tolerates means strict mode; default mode tolerates it wit
   `#[serde(flatten)] pub extra: serde_json::Map<…>` so unknown / future / editor-specific
   top-level keys round-trip through `read-configuration` instead of being silently dropped
   (a fidelity loss vs the reference). It is merged (deep, overlay-wins) in `merge_two_configs`
-  and preserved **verbatim** — NOT variable-substituted. Adding any field to
+  and variable-substituted in both passes, as the reference substitutes it (#921). A key in it
+  that the pinned schema does not allow (`SCHEMA_TOP_LEVEL_PROPERTIES`, kept equal to
+  `parity/spec/c95ffeed/devContainer.base.schema.json` by a unit test; `extends` is exempt)
+  gets ONE warning naming it in default mode and is rejected under `--strict`. The same map
+  also holds schema keys deacon does not model (`$schema`, legacy `context`) and wrong-typed
+  properties set aside by #916 — neither is "unknown", so neither warns twice. Adding any field to
   `DevContainerConfig` forces updates to the `Default` impl and `merge_two_configs` (both
   exhaustive); the compiler flags the few non-`..Default` test literals (e.g. `plugins.rs`).
   Nested-struct unknown-field preservation (HostRequirements/PortAttributes/SecretMetadata)
