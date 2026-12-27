@@ -11,6 +11,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **The Feature-extended image of a Compose `image:` service is named the way the
+  reference CLI names it** ([#265](https://github.com/get2knowio/deacon/issues/265)):
+  `vsc-<workspace folder name>-<sha256 of the workspace path>` replaces
+  `deacon-devcontainer-features:<hash>-compose-<service>` (and `build`'s
+  `…-build-compose-<service>`). When deacon and the reference share a Compose project
+  (an authored `name:`), the reference now reuses a stopped container deacon created
+  instead of failing with `docker pull vsc-…`. Single-container Feature images,
+  Dockerfile images and Compose `build:` services are unchanged. Upgrading: an existing
+  container on the old name is reattached as before; the reference can reuse it once it
+  has been recreated (`deacon up --remove-existing-container`). The old image is not
+  removed.
 - **A malformed or mistyped `devcontainer.json` is read the way the reference CLI
   reads it** ([#916](https://github.com/get2knowio/deacon/issues/916)). By
   default deacon now recovers a hard JSONC syntax error exactly as the reference's
@@ -22,6 +33,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
   lifecycle command, an unknown `userEnvProbe` probes with a plain `shell -c`. Each
   mistake prints one warning on stderr. `--strict` / `DEACON_STRICT` keeps the
   previous errors.
+
+- **Unknown top-level properties in `devcontainer.json` have their variables
+  substituted, as the reference CLI substitutes them**
+  ([#921](https://github.com/get2knowio/deacon/issues/921)). A property the dev
+  container schema does not declare (often a typo such as `forwardsPorts`) is still
+  kept and reported by `read-configuration`, in `configuration` and
+  `mergedConfiguration`, but `${localEnv:…}`, `${localWorkspaceFolder}`,
+  `${containerWorkspaceFolder}` and the rest now resolve inside it (nested values
+  included) instead of being echoed as written. deacon prints one warning per such
+  property, naming it. `--strict` / `DEACON_STRICT` rejects it, per the schema's
+  top-level `"unevaluatedProperties": false` (spec `c95ffeed`, now vendored under
+  `parity/spec/c95ffeed/`). `customizations` and every nested value stay free-form.
 
 ### Added
 
@@ -198,6 +221,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
   instead (`git:1` locked at 1.3.0 was reported `current` 1.3.8). A lockfile
   keyed by the untagged id is no longer read for a tagged declaration, as in the
   reference.
+- **`build` resolves a relative `--workspace-folder` against the directory it was
+  run in**, as the reference does
+  ([#920](https://github.com/get2knowio/deacon/issues/920)). `deacon build
+  --workspace-folder s` failed with `unable to prepare context: path
+  "s/.devcontainer/." not found` because the engine runs from the workspace
+  folder and was handed paths relative to deacon's own working directory. The
+  same happened with `./s` (it only seemed to work when an earlier build had
+  already populated the build-result cache), on Compose configurations, and with
+  Features. `up` was not affected.
 - **`templates apply` reads a boolean template option whose `default` is a
   string** (`"default": "true"`), the form the spec gives every Template option
   and the published `ghcr.io/devcontainers/templates/*` use

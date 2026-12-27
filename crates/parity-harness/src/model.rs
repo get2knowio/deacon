@@ -1490,7 +1490,8 @@ pub struct SpecDocument {
     /// Document key used in clause IDs, classification files, and diff sort order.
     /// Lowercase `[a-z0-9-]+`, unique within the manifest.
     pub key: String,
-    /// Filename of the vendored Markdown document, a sibling of the manifest.
+    /// Filename of the vendored document (spec Markdown, or one of the pinned JSON
+    /// schemas, #921), a sibling of the manifest.
     pub file: String,
     /// Upstream URL at the pinned commit — provenance only, never fetched.
     pub upstream_url: String,
@@ -2203,6 +2204,47 @@ mod tests {
         assert_eq!(value["document"], json!("features"));
         let back: ClauseClassification = serde_json::from_value(value).unwrap();
         assert_eq!(back, doc_scope);
+    }
+
+    /// Every document `parity/spec/<pin>/manifest.json` records — the prose and,
+    /// since #921, the two JSON schemas strict mode cites — is present and has the
+    /// recorded `sha256`, so a pinned copy cannot be edited in place unnoticed.
+    #[test]
+    fn spec_manifest_fingerprints_match_the_vendored_files() {
+        use sha2::{Digest, Sha256};
+
+        let spec_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/spec");
+        let pins: Vec<_> = std::fs::read_dir(&spec_root)
+            .expect("parity/spec")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.is_dir())
+            .collect();
+        assert_eq!(pins.len(), 1, "exactly one pinned spec commit: {pins:?}");
+        let dir = &pins[0];
+        let manifest: SpecManifest = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json"),
+        )
+        .expect("a valid spec manifest");
+        let pin = dir.file_name().and_then(|n| n.to_str()).expect("pin name");
+        for document in &manifest.documents {
+            let bytes = std::fs::read(dir.join(&document.file)).expect(&document.file);
+            let actual: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(actual, document.sha256, "{}", document.file);
+            assert!(
+                document.upstream_url.contains(&format!("/{pin}/")),
+                "{} names the pinned commit",
+                document.upstream_url
+            );
+        }
+        for key in ["schema-base", "schema"] {
+            assert!(
+                manifest.documents.iter().any(|d| d.key == key),
+                "the pinned schema `{key}` is recorded"
+            );
+        }
     }
 
     #[test]

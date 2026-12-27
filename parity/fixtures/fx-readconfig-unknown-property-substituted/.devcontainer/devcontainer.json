@@ -1,0 +1,21 @@
+{
+	"$schema": "${localEnv:PARITY_UNKNOWN_PROPERTY_VALUE}",
+	"name": "unknown-property-substituted",
+	"image": "alpine:3.20",
+	"containerEnv": { "CE": "ce-value" },
+	"forwardsPorts": [3000],
+	"xBasename": "${localWorkspaceFolderBasename}",
+	"xFolder": "${localWorkspaceFolder}/sub",
+	"xLocalEnv": "${localEnv:PARITY_UNKNOWN_PROPERTY_VALUE}",
+	"xLocalEnvUnset": "${localEnv:PARITY_UNKNOWN_PROPERTY_UNSET}",
+	"xLocalEnvDefault": "${localEnv:PARITY_UNKNOWN_PROPERTY_UNSET:fallback}",
+	"xContainerFolder": "${containerWorkspaceFolder}",
+	"xContainerFolderBasename": "${containerWorkspaceFolderBasename}",
+	"xContainerEnv": "${containerEnv:CE}",
+	"xDevcontainerId": "${devcontainerId}",
+	"xNested": {
+		"list": ["${localWorkspaceFolderBasename}", 1, true, null, { "deep": "${localEnv:PARITY_UNKNOWN_PROPERTY_VALUE}" }],
+		"${localWorkspaceFolderBasename}": "object keys stay as written"
+	},
+	"xNumber": 5
+}
