@@ -273,6 +273,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`upgrade -v` is `--target-version`, as in the reference CLI**
+  ([#986](https://github.com/get2knowio/deacon/issues/986)). `deacon upgrade --feature X -v 2`
+  now pins `X` to version 2, as `devcontainer upgrade` does; it used to raise the log level and
+  reject `2` as an unexpected argument. **User-visible:** on `upgrade` only, `-v` no longer
+  means verbose; use `--verbose` there (or put `-v` before the subcommand: `deacon -v upgrade`).
+  Every other subcommand keeps `-v`/`-vv` as the verbosity counter. `upgrade -v` with no value
+  is a usage error naming `--target-version`.
 - **`build` and `up` fail when the base image cannot be inspected or pulled**, as the
   reference does (#929). A `FROM` that only a named build context supplies (a
   `build.options` `--build-context`, or a Compose service's `additional_contexts`)
