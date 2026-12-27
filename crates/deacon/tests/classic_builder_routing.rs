@@ -191,6 +191,7 @@ impl Host {
             .env("PATH", format!("{}:/nonexistent", self.path_dir.display()))
             .env_remove("DEACON_CONTAINER_RUNTIME")
             .env_remove("DOCKER_BUILDKIT")
+            .env_remove("DEACON_STRICT")
             .env("SHIM_LOG", &self.log)
             .env("SHIM_COMPOSE_JSON", &self.compose_json);
         if sub == "up" {
@@ -319,33 +320,74 @@ fn build_with_buildx_keeps_the_buildx_invocation() {
     );
 }
 
-/// The flags the classic builder cannot honour are refused before anything is
-/// built, and the refusal names the missing buildx rather than advising the user
-/// to "enable BuildKit". `--platform` and `--push` are the reference's own
-/// refusal set; `--output` and `--cache-to` are refused where the reference
-/// drops them silently (`bhv-build-classic-builder-export-flags-refused`).
+/// `--platform` and `--push`, the reference's own refusal set, are refused before
+/// anything is built, in both modes, and the refusal names the missing buildx
+/// rather than advising the user to "enable BuildKit". Under `--strict`,
+/// `--output` and `--cache-to` are refused the same way
+/// (`bhv-build-classic-builder-export-flags-dropped`).
 #[test]
 fn build_without_buildx_refuses_buildkit_only_flags_naming_the_cause() {
-    for flag in [
-        &["--platform", "linux/amd64"][..],
-        &["--push", "--image-name", "localhost:5999/x:1"][..],
-        &["--output", "type=tar,dest=/tmp/x.tar"][..],
-        &["--cache-to", "type=inline"][..],
-    ] {
+    let cases: [(&[&str], &[&str]); 6] = [
+        (&[], &["--platform", "linux/amd64"]),
+        (&[], &["--push", "--image-name", "localhost:5999/x:1"]),
+        (&["--strict"], &["--platform", "linux/amd64"]),
+        (
+            &["--strict"],
+            &["--push", "--image-name", "localhost:5999/x:1"],
+        ),
+        (&["--strict"], &["--output", "type=tar,dest=/tmp/x.tar"]),
+        (&["--strict"], &["--cache-to", "type=inline"]),
+    ];
+    for (mode, flag) in cases {
         let host = Host::new(Shape::Image, false, 1);
-        let (success, said, recorded, _) = host.run("build", flag);
-        assert!(!success, "{flag:?}: must refuse; recorded:\n{recorded}");
+        let flags = [mode, flag].concat();
+        let (success, said, recorded, _) = host.run("build", &flags);
+        assert!(!success, "{flags:?}: must refuse; recorded:\n{recorded}");
         assert!(
             said.contains(&format!("BuildKit is required for {}", flag[0]))
                 && said.contains("buildx version` failed"),
-            "{flag:?}: expected a refusal naming the missing buildx:\n{said}"
+            "{flags:?}: expected a refusal naming the missing buildx:\n{said}"
         );
         assert!(
             argv_lines(&recorded, "build ").is_empty()
                 && argv_lines(&recorded, "buildx build").is_empty(),
-            "{flag:?}: a build ran despite the refusal:\n{recorded}"
+            "{flags:?}: a build ran despite the refusal:\n{recorded}"
         );
     }
+}
+
+/// By default `--output` and `--cache-to` are dropped on the classic builder, as
+/// the reference drops them (MEASURED at 0.93.0: exit 0, neither on any argv): the
+/// build runs, neither flag reaches an invocation, and each is named once on
+/// stderr (#916).
+#[test]
+fn build_without_buildx_drops_export_flags_by_default() {
+    let host = Host::new(Shape::Image, true, 1);
+    let (_, said, recorded, _) = host.run(
+        "build",
+        &[
+            "--output",
+            "type=tar,dest=/tmp/x.tar",
+            "--cache-to",
+            "type=inline",
+        ],
+    );
+    for flag in ["--output", "--cache-to"] {
+        assert_eq!(
+            said.matches(&format!("dropping {flag}")).count(),
+            1,
+            "expected exactly one warning for {flag}:\n{said}"
+        );
+    }
+    assert!(
+        !said.contains("BuildKit is required for"),
+        "refused instead of dropped:\n{said}"
+    );
+    assert_classic_primary_build_feature_stage("build image:", &recorded);
+    assert!(
+        !recorded.contains("--output") && !recorded.contains("--cache-to"),
+        "a dropped flag reached an invocation:\n{recorded}"
+    );
 }
 
 /// A Compose `image:` service with Features on a docker without buildx is built

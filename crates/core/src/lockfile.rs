@@ -377,6 +377,127 @@ pub async fn read_lockfile(path: &Path) -> Result<Option<Lockfile>> {
     Ok(Some(lockfile))
 }
 
+/// The `version` each Feature entry of a lockfile records, keyed as the file keys it.
+///
+/// This is the one field `outdated` reads from a lockfile, and the only one the
+/// reference reads there either (`lx` in its compiled `devContainersSpecCLI.js`,
+/// 0.93.0: `current: lockfile?.features[id]?.version || wanted`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LockedVersions {
+    versions: HashMap<String, String>,
+}
+
+impl LockedVersions {
+    /// The version recorded for `feature_id`, if the lockfile has an entry for it
+    /// that records one as a string.
+    pub fn get(&self, feature_id: &str) -> Option<&str> {
+        self.versions.get(feature_id).map(String::as_str)
+    }
+}
+
+impl From<&Lockfile> for LockedVersions {
+    fn from(lockfile: &Lockfile) -> Self {
+        LockedVersions {
+            versions: lockfile
+                .features
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.version.clone()))
+                .collect(),
+        }
+    }
+}
+
+/// A lockfile read the way the reference reads one for `outdated`: for the
+/// versions it records, without requiring the rest of each entry to be valid.
+#[derive(Debug)]
+pub struct LenientLockfile {
+    /// The `version` of every entry that records one as a string.
+    pub versions: LockedVersions,
+    /// Why the document fails [`read_lockfile`]'s schema check, if it does. The
+    /// reference never makes that check, so a caller decides what this costs.
+    pub invalid: Option<LockfileError>,
+}
+
+/// Read the Feature versions a lockfile records, tolerating what the reference
+/// tolerates.
+///
+/// MEASURED against the reference 0.93.0, which reads the file with `JSON.parse`
+/// and then looks up `lockfile.features[id].version`:
+///
+/// - absent, or empty / whitespace-only → `Ok(None)`. The reference reads an empty
+///   lockfile as "initialize one" (`{ initLockfile: true }`), not as a mistake.
+/// - unreadable (a directory, a permission error) → `Err`, as the reference exits 1.
+/// - not JSON → `Err`, as the reference exits 1.
+/// - JSON with no `features` (a missing or `null` member, or a top-level value
+///   that is not an object) → `Err`, as the reference exits 1 on the lookup. A
+///   top-level `null` is the exception: the reference's lookup tolerates it, and
+///   so does this, as an empty and invalid document.
+/// - anything else is read, entry by entry, for a string `version`, and
+///   [`LenientLockfile::invalid`] carries whatever [`read_lockfile`] would have
+///   rejected it for (a `resolved` that is not a digest reference, a missing
+///   `integrity`, …). The reference reports from such a file with exit 0.
+pub async fn read_lockfile_versions(path: &Path) -> Result<Option<LenientLockfile>> {
+    let contents = match fs::read_to_string(path).await {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(LockfileError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if contents.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let document: serde_json::Value =
+        serde_json::from_str(&contents).map_err(|source| LockfileError::Json {
+            path: path.to_path_buf(),
+            source,
+        })?;
+
+    let entries = match &document {
+        serde_json::Value::Null => None,
+        serde_json::Value::Object(map) => match map.get("features") {
+            None | Some(serde_json::Value::Null) => {
+                return Err(LockfileError::Validation {
+                    message: format!("'{}' has no `features` member", path.display()),
+                });
+            }
+            Some(features) => features.as_object(),
+        },
+        _ => {
+            return Err(LockfileError::Validation {
+                message: format!("'{}' is not a JSON object", path.display()),
+            });
+        }
+    };
+
+    let versions = LockedVersions {
+        versions: entries
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, entry)| {
+                let version = entry.get("version")?.as_str()?;
+                Some((id.clone(), version.to_string()))
+            })
+            .collect(),
+    };
+
+    // The strict reading of the same document, kept as a value rather than
+    // returned as an error: whether it fails the run is the caller's decision.
+    let invalid = match serde_json::from_value::<Lockfile>(document) {
+        Ok(lockfile) => validate_lockfile(&lockfile).err(),
+        Err(source) => Some(LockfileError::Json {
+            path: path.to_path_buf(),
+            source,
+        }),
+    };
+
+    Ok(Some(LenientLockfile { versions, invalid }))
+}
+
 /// Write lockfile to disk
 ///
 /// Writes a lockfile to the specified path with atomic operation (write to temp,
@@ -1039,6 +1160,85 @@ pub fn validate_lockfile_against_config(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// `read_lockfile_versions` on `contents`, as the reference reads it (#916).
+    async fn lenient(contents: &str) -> Result<Option<LenientLockfile>> {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer-lock.json");
+        std::fs::write(&path, contents).unwrap();
+        read_lockfile_versions(&path).await
+    }
+
+    #[tokio::test]
+    async fn lenient_read_takes_versions_from_an_invalid_lockfile() {
+        let read = lenient(
+            r#"{"features":{"a/b/c:1":{"version":"1.2.3","resolved":"x"},"a/b/d":{"version":5}}}"#,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(read.versions.get("a/b/c:1"), Some("1.2.3"));
+        // A non-string version is no version, as the reference's `||` makes it.
+        assert_eq!(read.versions.get("a/b/d"), None);
+        assert!(
+            read.invalid.is_some(),
+            "the strict reading must still object"
+        );
+    }
+
+    #[tokio::test]
+    async fn lenient_read_of_a_valid_lockfile_reports_nothing_invalid() {
+        let digest = "a".repeat(64);
+        let json = format!(
+            r#"{{"features":{{"ghcr.io/x/y/z:1":{{"version":"1.0.0","resolved":"ghcr.io/x/y/z@sha256:{digest}","integrity":"sha256:{digest}"}}}}}}"#
+        );
+        let read = lenient(&json).await.unwrap().unwrap();
+        assert_eq!(read.versions.get("ghcr.io/x/y/z:1"), Some("1.0.0"));
+        assert!(read.invalid.is_none(), "{:?}", read.invalid);
+    }
+
+    #[tokio::test]
+    async fn lenient_read_treats_absent_and_empty_as_no_lockfile() {
+        assert!(lenient("").await.unwrap().is_none());
+        assert!(lenient(" \n\t").await.unwrap().is_none());
+        let dir = TempDir::new().unwrap();
+        let missing = read_lockfile_versions(&dir.path().join("nope.json")).await;
+        assert!(missing.unwrap().is_none());
+    }
+
+    /// What the reference itself fails on (measured at 0.93.0, exit 1) stays an error.
+    #[tokio::test]
+    async fn lenient_read_rejects_what_the_reference_rejects() {
+        for contents in [
+            "{ not json",
+            "{}",
+            r#"{"features":null}"#,
+            "[1]",
+            "\"s\"",
+            "5",
+        ] {
+            assert!(
+                lenient(contents).await.is_err(),
+                "{contents:?} must be an error"
+            );
+        }
+        let dir = TempDir::new().unwrap();
+        assert!(
+            read_lockfile_versions(dir.path()).await.is_err(),
+            "a directory"
+        );
+    }
+
+    /// A top-level `null` and a non-object `features` are tolerated by the
+    /// reference's lookup, so they are read as empty — and invalid.
+    #[tokio::test]
+    async fn lenient_read_tolerates_what_the_reference_lookup_tolerates() {
+        for contents in ["null", r#"{"features":[]}"#, r#"{"features":"s"}"#] {
+            let read = lenient(contents).await.unwrap().unwrap();
+            assert_eq!(read.versions, LockedVersions::default(), "{contents:?}");
+            assert!(read.invalid.is_some(), "{contents:?}");
+        }
+    }
 
     /// Build a lockfile from `(id, version, digest_hex)` triples.
     fn lockfile_of(entries: &[(&str, &str, &str)]) -> Lockfile {
