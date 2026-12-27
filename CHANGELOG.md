@@ -246,6 +246,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
   ([#939](https://github.com/get2knowio/deacon/issues/939)). This reverses #124's
   ruling that these fields stay unsubstituted.
 
+- **`outdated` reports the locked version as `current` for a lockfile `upgrade`
+  wrote** ([#922](https://github.com/get2knowio/deacon/issues/922)). Both CLIs'
+  `upgrade` key each lockfile entry by the Feature reference the configuration
+  declared (`ghcr.io/devcontainers/features/git:1`), and the reference CLI's
+  `outdated` looks it up the same way; deacon looked it up by the untagged id
+  (`…/git`), missed it, and reported the newest version satisfying the pin
+  instead (`git:1` locked at 1.3.0 was reported `current` 1.3.8). A lockfile
+  keyed by the untagged id is no longer read for a tagged declaration, as in the
+  reference.
 - **`build` resolves a relative `--workspace-folder` against the directory it was
   run in**, as the reference does
   ([#920](https://github.com/get2knowio/deacon/issues/920)). `deacon build

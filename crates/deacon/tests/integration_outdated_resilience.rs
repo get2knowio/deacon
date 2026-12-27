@@ -357,7 +357,7 @@ fn outdated_with_lockfile(
 /// fails deacon's schema check.
 const INVALID_RESOLVED: &str = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/git": {
+    "ghcr.io/devcontainers/features/git:1.3.0": {
       "version": "1.2.9",
       "resolved": "x",
       "integrity": "sha256:aaaa"

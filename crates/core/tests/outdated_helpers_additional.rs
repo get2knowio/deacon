@@ -46,7 +46,7 @@ fn test_derive_current_version_lockfile_behavior() {
         features: HashMap::new(),
     };
     lf.features.insert(
-        "ghcr.io/devcontainers/features/sample".to_string(),
+        "ghcr.io/devcontainers/features/sample:9.9.9".to_string(),
         LockfileFeature {
             version: "0.1.2".to_string(),
             resolved: "ghcr.io/devcontainers/features/sample@sha256:ccc".to_string(),
