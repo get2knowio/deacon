@@ -290,6 +290,7 @@ deacon templates apply ../template-with-options \
 - Template options are validated against the schema in `devcontainer-template.json`
 - Variable substitution happens at application time, not at template creation time
 - Use `--dry-run` frequently to understand what will happen before committing to changes
+- A local template directory (as here) keeps the invoking user's file ownership. A **registry** template applied as root gets the uid/gid recorded in its archive, as with the reference CLI, and deacon warns about it; pass `--strict` to keep the files yours (see `SECURITY.md`, "Template file ownership")
 
 ## Spec References
 
