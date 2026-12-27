@@ -599,6 +599,54 @@ pub(crate) async fn execute_compose_up(
         // Pause the interactive spinner around the feature build so the build's
         // streaming renderer owns stderr (otherwise the steady-tick spinner clobbers
         // the build progress).
+        // A `build:` service with no Features is built by `compose up` itself, but the
+        // reference inspects its base image first, as for every build, and fails the
+        // run when that base cannot be inspected or pulled (#929) — before it creates
+        // anything. With Features, `prepare_dockerfile_feature_build` does the same. An
+        // `image:` service is obtained by `merge_image_metadata_after_image_ready` below.
+        if !config
+            .features()
+            .as_object()
+            .is_some_and(|features| !features.is_empty())
+        {
+            let plan = compose_manager
+                .get_command(&project)
+                .extract_service_build_plan(&project.service)
+                .await?;
+            if let Some(plan) = plan.filter(|plan| plan.build.is_some()) {
+                let base = crate::commands::build::resolve_compose_base_image(
+                    &runtime.cli_docker(),
+                    &plan,
+                    &project,
+                    config_path,
+                    None,
+                )
+                .await?;
+                super::merged_config::require_base_image(&runtime.cli_docker(), base.as_deref())
+                    .await?;
+                // `compose up` builds a missing image itself, but reuses one that
+                // exists, so `--build-no-cache` would never reach the builder. The
+                // reference runs `docker compose build --no-cache` first (#933).
+                if args.build_no_cache {
+                    compose_manager
+                        .build_service_with_override(
+                            &project,
+                            &project.service,
+                            None,
+                            &["--no-cache".to_string()],
+                            None,
+                        )
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "Failed to rebuild Compose service '{}' without cache",
+                                project.service
+                            )
+                        })?;
+                }
+            }
+        }
+
         let feature_build = {
             let _pause =
                 crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);

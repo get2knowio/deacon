@@ -285,6 +285,52 @@ pub(crate) async fn inspect_or_pull_image(
         })
 }
 
+/// Obtain the image a build derives from, before the build, failing the run when
+/// it cannot be inspected (#929).
+///
+/// `image` is the base a Dockerfile's target stage resolves to
+/// ([`deacon_core::dockerfile_utils::resolve_base_image`]), a Compose service's
+/// `image:`, or an image-reference configuration's `image`. The reference reads
+/// its `devcontainer.metadata` and `USER` with `inspectDockerImage(…, true)`
+/// before it builds anything (`getImageBuildInfoFromDockerfile` /
+/// `getImageBuildInfoFromImage`) and fails the run when the inspect, the registry
+/// lookup and `docker pull` all fail — even where BuildKit could still build,
+/// e.g. a `FROM mybase` that a `--build-context mybase=docker-image://…` (or a
+/// Compose `additional_contexts:` entry) supplies. MEASURED at oracle 0.93.0:
+/// `build` and `up` exit 1 with `Command failed: docker pull mybase`, on
+/// Dockerfile and Compose configurations alike. deacon used to log the pull
+/// failure and build an image missing every entry the base would have
+/// contributed.
+///
+/// `scratch` fails first, without asking the engine
+/// ([`deacon_core::dockerfile_utils::ensure_inspectable_base_image`], #916), and
+/// `None` — an `ARG` that resolved to nothing — inspects nothing, as the
+/// reference's `baseImage && await inspectDockerImage(baseImage)` does. The
+/// reference's message is `Command failed: docker pull <image>`; deacon's names the
+/// image as the build's base and carries the runtime's diagnostic.
+pub(crate) async fn require_base_image(
+    docker: &impl Docker,
+    image: Option<&str>,
+) -> Result<Option<deacon_core::docker::ImageInfo>> {
+    deacon_core::dockerfile_utils::ensure_inspectable_base_image(image)?;
+    let Some(image) = image else {
+        return Ok(None);
+    };
+    // One sentence naming the image, with the runtime's own diagnostic, rather than
+    // the engine error it wraps: `up` reports a bare `DockerError` as "Docker CLI
+    // operation failed", which does not say that it was the BASE that is missing.
+    inspect_or_pull_image(docker, image)
+        .await
+        .map(Some)
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "The base image '{image}' the build derives from could not be inspected or \
+                 pulled: {}",
+                e.root_cause()
+            )
+        })
+}
+
 /// Merge the image's `devcontainer.metadata` LABEL into the user config.
 ///
 /// Per the upstream spec (`docs/specs/devcontainer-reference.md` § Image
@@ -1797,5 +1843,51 @@ mod cold_store_tests {
             store.calls(),
             ["inspect img:1", "pull img:1", "inspect img:1"]
         );
+    }
+
+    /// #929: a base image that is neither local nor pullable fails the build, even
+    /// though BuildKit might still have built it from a named build context.
+    #[tokio::test]
+    async fn unpullable_base_image_fails_the_build_naming_it() {
+        let store = ImageStore {
+            pull_error: Some("pull access denied for mybase"),
+            ..ImageStore::new(false)
+        };
+        let err = super::require_base_image(&store, Some("mybase"))
+            .await
+            .expect_err("an uninspectable base must fail the run (#929)");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("The base image 'mybase' the build derives from"),
+            "{msg}"
+        );
+        assert!(msg.contains("pull access denied for mybase"), "{msg}");
+        assert_eq!(store.calls(), ["inspect mybase", "pull mybase"]);
+    }
+
+    /// A local base is only inspected; `scratch` fails without asking the engine
+    /// (#916); no base (an `ARG` that resolved to nothing) inspects nothing.
+    #[tokio::test]
+    async fn base_image_requirement_inspects_only_what_the_reference_inspects() {
+        let local = ImageStore::new(true);
+        let info = super::require_base_image(&local, Some("alpine:3.19"))
+            .await
+            .unwrap();
+        assert!(info.is_some());
+        assert_eq!(local.calls(), ["inspect alpine:3.19"]);
+
+        let store = ImageStore::new(false);
+        assert!(
+            super::require_base_image(&store, Some("scratch"))
+                .await
+                .is_err()
+        );
+        assert!(
+            super::require_base_image(&store, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.calls().is_empty(), "{:?}", store.calls());
     }
 }

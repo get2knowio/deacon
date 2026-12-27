@@ -29,6 +29,10 @@ printf '%s\t%s\n' "$(pwd)" "$*" >> "$SHIM_LOG"
 case "$*" in
   "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
     echo 'linux/amd64'; exit 0 ;;
+  # The Dockerfile's base: present, so the pre-build inspect deacon makes, as the
+  # reference does, finds it (#929). Any other image is absent.
+  "image inspect "*alpine:*)
+    echo '[{"Id":"sha256:base","Config":{"Env":[]}}]'; exit 0 ;;
 esac
 case "$1 $2" in
   "image inspect"*) echo '[]' ;;

@@ -1215,7 +1215,11 @@ async fn execute_build_inner(
     // that digest is the authored features JSON — a local feature's
     // `install.sh` or a replaced OCI blob would still hit. Re-running is the
     // correct answer until the digest covers those bytes.
-    if !args.force && !args.push && args.output.is_none() && !features_present {
+    //
+    // `--no-cache` skips it too (#933): the reference rebuilds every time and hands
+    // `--no-cache` to the builder, so returning deacon's own earlier result would
+    // honour the flag on neither layer.
+    if !args.force && !args.no_cache && !args.push && args.output.is_none() && !features_present {
         if let Some(cached) = check_build_cache(
             &cli,
             &config_hash,
@@ -2114,6 +2118,9 @@ async fn execute_compose_build(
     let base_image =
         resolve_compose_base_image(cli, &plan, &project, config_path, args.platform.as_deref())
             .await?;
+    // The reference inspects the service's base before it builds, and fails the run
+    // when it cannot be inspected or pulled (#929).
+    crate::commands::up::merged_config::require_base_image(cli, base_image.as_deref()).await?;
     let metadata_label = compose_metadata_label(docker, base_image.as_deref(), raw_config).await;
 
     // A service with no `build:` builds nothing, so there is nothing for the label
@@ -2178,8 +2185,20 @@ async fn execute_compose_build(
     let sink = renderer
         .as_ref()
         .map(|r| r as &dyn deacon_core::docker_retry::BuildLineSink);
+    // `--no-cache` rides the invocation: Compose has no document key for it (#933).
+    let extra_args: Vec<String> = if args.no_cache {
+        vec!["--no-cache".to_string()]
+    } else {
+        Vec::new()
+    };
     let build_result = compose_manager
-        .build_service_with_override(&project, service, override_yaml.as_deref(), &[], sink)
+        .build_service_with_override(
+            &project,
+            service,
+            override_yaml.as_deref(),
+            &extra_args,
+            sink,
+        )
         .await;
     if let Some(r) = &renderer {
         r.finish(build_result.is_ok());
@@ -2248,8 +2267,10 @@ async fn execute_compose_build(
 ///
 /// The one error is an engine that cannot report its platform: a `FROM
 /// base-${TARGETARCH}` cannot be resolved without it (#812), and resolving it
-/// anyway would name a stage that does not exist.
-async fn resolve_compose_base_image(
+/// anyway would name a stage that does not exist. Inspecting the answer is the
+/// caller's step (`merged_config::require_base_image`), shared by `build` and
+/// `up` (#929).
+pub(crate) async fn resolve_compose_base_image(
     cli: &deacon_core::docker::CliRuntime,
     plan: &deacon_core::compose::ServiceBuildPlan,
     project: &deacon_core::compose::ComposeProject,
@@ -2297,9 +2318,9 @@ async fn resolve_compose_base_image(
                 build.target.as_deref(),
                 &global_buildx_args,
             );
-            // The caller inspects it, as the reference does, and the reference fails
-            // the run on `scratch` (#916).
-            deacon_core::dockerfile_utils::ensure_inspectable_base_image(base.as_deref())?;
+            // The caller inspects it with `require_base_image`, as the reference
+            // does, which fails the run on `scratch` (#916) and on a base that
+            // cannot be pulled (#929).
             Ok(base)
         }
         Err(e) => {
@@ -2416,6 +2437,8 @@ async fn execute_compose_build_with_features(
     let build_options = deacon_core::build::BuildOptions {
         output_mode: args.build_output_mode,
         omit_syntax_directive: args.omit_syntax_directive,
+        // `docker compose build --no-cache` (#933).
+        no_cache: args.no_cache,
         ..Default::default()
     };
     let feature_build = resolve_compose_feature_image(
@@ -2590,7 +2613,6 @@ async fn execute_single_container_build(
         prepare_feature_layer,
     };
     use deacon_core::container::ContainerIdentity;
-    use deacon_core::docker::Docker;
     use deacon_core::dockerfile_utils::{find_user_statement, resolve_base_image};
 
     // The base Dockerfile this build starts from, plus the hash that names its
@@ -2680,9 +2702,12 @@ async fn execute_single_container_build(
             &global_buildx_args,
         ),
     };
-    // Everything below inspects this image, as the reference does, and the reference
-    // fails the run on `scratch` (#916).
-    deacon_core::dockerfile_utils::ensure_inspectable_base_image(base_image_ref.as_deref())?;
+    // Everything below inspects this image, as the reference does BEFORE it builds:
+    // the reference fails the run on `scratch` (#916) and on a base it cannot
+    // inspect or pull, even one BuildKit could still build from (#929).
+    let base_image_info =
+        crate::commands::up::merged_config::require_base_image(cli, base_image_ref.as_deref())
+            .await?;
 
     let mut overlay = BuildOverlay::default();
     let mut resolved_features: Vec<ResolvedFeature> = Vec::new();
@@ -2712,20 +2737,14 @@ async fn execute_single_container_build(
                 },
             )?;
 
-        // Make the base image available once, up front: its environment
-        // participates in resolving a `USER ${NAME}` the Dockerfile never sets
-        // itself (#686), and `resolve_feature_install_env` below reads the same
-        // image for its metadata and baked-in user.
-        let base_image_env = match &base_image_ref {
-            Some(image) => cli
-                .ensure_image_available(image)
-                .await
-                .ok()
-                .flatten()
-                .map(|info| info.env)
-                .unwrap_or_default(),
-            None => std::collections::HashMap::new(),
-        };
+        // The base image is already local (`require_base_image` above): its
+        // environment participates in resolving a `USER ${NAME}` the Dockerfile
+        // never sets itself (#686), and `resolve_feature_install_env` below reads
+        // the same image for its metadata and baked-in user.
+        let base_image_env = base_image_info
+            .as_ref()
+            .map(|info| info.env.clone())
+            .unwrap_or_default();
 
         // Spec parity (#89): the four env vars every `install.sh` is guaranteed.
         // `remoteUser` is commonly declared by the base image's metadata rather
@@ -2827,18 +2846,8 @@ async fn execute_single_container_build(
     // plus the config pick, and written by the build itself. Reading it off the
     // base rather than off the finished image is what makes the single-invocation
     // shape possible, and is what the reference does.
-    if let Some(image) = &base_image_ref {
-        // Best-effort: the entries are additive, so an image that cannot be
-        // pulled contributes none rather than failing the build.
-        if let Err(e) = cli.ensure_image_available(image).await {
-            debug!(
-                image = %image,
-                error = %e,
-                "Could not make the base image available for metadata inspection; \
-                 proceeding with no inherited devcontainer.metadata entries"
-            );
-        }
-    }
+    // The base image was made available above (`require_base_image`), or the run
+    // has already failed (#929).
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         &cli,
         base_image_ref.as_deref(),
