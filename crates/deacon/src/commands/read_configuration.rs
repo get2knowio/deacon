@@ -3942,6 +3942,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "container-id".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),
@@ -3997,6 +3998,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),
@@ -4059,6 +4061,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),
@@ -4178,6 +4181,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),
@@ -4262,6 +4266,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),
@@ -4337,6 +4342,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "alpine:3.17".to_string(),
@@ -4576,6 +4582,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),
@@ -4650,6 +4657,7 @@ API_KEY=another-secret
         );
 
         let container_info = deacon_core::docker::ContainerInfo {
+            env_list: Vec::new(),
             id: "cid".to_string(),
             names: vec![],
             image: "ubuntu:24.04".to_string(),

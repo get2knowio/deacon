@@ -59,6 +59,7 @@ fn test_port_event_generation_with_attributes() {
 
     // Create mock container info with exposed ports and port mappings
     let container_info = ContainerInfo {
+        env_list: Vec::new(),
         id: "test-container-123".to_string(),
         names: vec!["test-container".to_string()],
         image: "node:18".to_string(),
@@ -214,6 +215,7 @@ fn test_port_attribute_fallback_behavior() {
     });
 
     let container_info = ContainerInfo {
+        env_list: Vec::new(),
         id: "test-container-123".to_string(),
         names: vec!["test-container".to_string()],
         image: "node:18".to_string(),
@@ -262,6 +264,7 @@ fn test_exposed_ports_without_mappings() {
     config.forward_ports = Some(vec![PortSpec::Number(3000)]);
 
     let container_info = ContainerInfo {
+        env_list: Vec::new(),
         id: "test-container-123".to_string(),
         names: vec!["test-container".to_string()],
         image: "node:18".to_string(),
@@ -319,6 +322,7 @@ fn test_port_event_redaction() {
 
     // Create minimal container and config for testing
     let container_info = ContainerInfo {
+        env_list: Vec::new(),
         id: "test-id".to_string(),
         names: vec!["test-container".to_string()],
         image: "test-image:latest".to_string(),

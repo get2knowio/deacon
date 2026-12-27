@@ -31,12 +31,12 @@
 //! `exec` and `run-user-commands` do NOT patch, in the reference or here: they run against
 //! a container `up` (or `set-up`) already patched, and they report the probe's `PATH` as
 //! the login shell produced it.
+//!
+//! This module builds the script; `shared::etc_environment::apply_etc_patches` runs it, in
+//! the same root shell as the reference's `/etc/environment` patch, which the reference
+//! applies first (#965).
 
-use anyhow::{Context, Result};
-use deacon_core::docker::{Docker, ExecConfig};
-use std::collections::HashMap;
 use std::path::Path;
-use tracing::{debug, warn};
 
 /// Default location for root-owned marker files inside the container. The reference's
 /// default for `--container-system-data-folder`.
@@ -100,80 +100,6 @@ pub fn build_etc_profile_patch_script(system_data_folder: &str) -> String {
     format!(
         "if test ! -f {marker} && set -o noclobber && mkdir -p {folder} && {{ > {marker} ; }} 2> /dev/null; then {ETC_PROFILE_SED}; fi"
     )
-}
-
-/// Patch the container's `/etc/profile` the way the reference does, at most once per
-/// container (see the module docs).
-///
-/// Returns `Err` only when the root shell could not be run or failed outright. The
-/// callers treat that as best-effort — the reference ignores a failed marker creation and
-/// a failed edit alike — and warn rather than abort; [`patch_etc_profile_best_effort`] is
-/// that wrapper.
-pub async fn patch_etc_profile<D: Docker>(
-    docker: &D,
-    container_id: &str,
-    configured_system_data_folder: Option<&Path>,
-) -> Result<()> {
-    let folder = system_data_folder(configured_system_data_folder);
-    let script = build_etc_profile_patch_script(&folder);
-    let exec_config = ExecConfig {
-        user: Some("root".to_string()),
-        working_dir: None,
-        env: HashMap::new(),
-        tty: false,
-        interactive: false,
-        detach: false,
-        // Internal plumbing: nothing it prints belongs on deacon's stdout or stderr.
-        silent: true,
-        stdout_to_stderr: true,
-        terminal_size: None,
-    };
-    let result = docker
-        .exec(
-            container_id,
-            &["/bin/sh".to_string(), "-c".to_string(), script],
-            exec_config,
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "could not run a root shell in container '{container_id}' to patch /etc/profile"
-            )
-        })?;
-    if !result.success {
-        anyhow::bail!(
-            "the /etc/profile patch exited {} in container '{}' (stderr: {})",
-            result.exit_code,
-            container_id,
-            result.stderr.trim()
-        );
-    }
-    debug!(
-        container_id,
-        marker = %marker_path(&folder),
-        "ensured /etc/profile keeps the container's PATH in login shells"
-    );
-    Ok(())
-}
-
-/// [`patch_etc_profile`], with a failure reported as a warning instead of an error.
-///
-/// The patch is a fidelity measure, not a precondition: a container whose `/etc` is
-/// read-only, or that has no `/bin/sh`, is still usable, only with the login shell's
-/// `PATH` — which is exactly what the reference leaves behind in that case.
-pub async fn patch_etc_profile_best_effort<D: Docker>(
-    docker: &D,
-    container_id: &str,
-    configured_system_data_folder: Option<&Path>,
-) {
-    if let Err(error) = patch_etc_profile(docker, container_id, configured_system_data_folder).await
-    {
-        warn!(
-            container_id,
-            error = %format!("{error:#}"),
-            "could not patch /etc/profile; login shells in this container may replace the container's PATH"
-        );
-    }
 }
 
 #[cfg(test)]
