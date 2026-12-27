@@ -106,7 +106,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -340,7 +340,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --prebuild
           Stop after updateContentCommand (prebuild mode)
@@ -710,7 +710,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --force
           Force rebuild even if cache is valid
@@ -1048,7 +1048,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -1317,7 +1317,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --id-label <ID_LABEL>
           Identify container by labels (KEY=VALUE format, can be specified multiple times). Used to locate the container if --container-id is not provided. If neither --container-id nor --id-label is set, one is inferred from --workspace-folder
@@ -1577,7 +1577,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -1823,7 +1823,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --nested <NESTED>
           Enable multi-pass nested variable resolution
@@ -2079,7 +2079,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -2316,7 +2316,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -2556,7 +2556,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -2810,7 +2810,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -f, --features <JSON>
           Features to add to the applied `devcontainer.json`, as a JSON array, e.g. '[{"id": "ghcr.io/devcontainers/features/git:1", "options": {"version": "latest"}}]'
@@ -3077,7 +3077,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -3324,11 +3324,6 @@ Options:
           
           [default: docker-compose]
 
-  -v, --verbose...
-          Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
-          
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
-
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
           
@@ -3347,6 +3342,9 @@ Options:
           Configuration file path. Also settable via the `DEACON_CONFIG` environment variable
           
           [env: DEACON_CONFIG=]
+
+      --verbose...
+          Increase log verbosity, repeatable: `--verbose`=info, twice=debug, three times=trace. On `upgrade` only the long form raises verbosity, because `-v` is `--target-version` here, as in the reference CLI
 
       --docker-arg <VALUE>
           Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
@@ -3562,7 +3560,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -3824,7 +3822,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --prebuild
           Stop after updateContentCommand (prebuild mode)
@@ -4100,7 +4098,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --volumes
           Remove associated anonymous volumes
@@ -4365,7 +4363,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -4610,7 +4608,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -4861,7 +4859,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5112,7 +5110,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5356,7 +5354,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5601,7 +5599,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5850,7 +5848,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -6092,7 +6090,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -6337,7 +6335,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -6585,7 +6583,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --lifecycle-markers
           Delete lifecycle markers for `--workspace-folder`
@@ -6844,7 +6842,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -7101,7 +7099,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
