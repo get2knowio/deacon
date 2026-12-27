@@ -1290,16 +1290,19 @@ async fn execute_compose_lifecycle(
     // single-container `up`, `exec` and `run-user-commands` use (CLAUDE.md
     // principle 6): probe → config `remoteEnv` → CLI `--remote-env`, with
     // `remoteUser` (else `containerUser`) as the exec user (#448).
-    // The reference's one-time `/etc/profile` patch (#844), before the probe and the
-    // hooks, exactly as on the single-container path.
-    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
-        runtime,
-        container_id,
-        args.container_system_data_folder.as_deref(),
-    )
-    .await;
+    // The reference's one-time `/etc/environment` (#965) and `/etc/profile` (#844)
+    // patches, before the probe and the hooks, exactly as on the single-container path.
+    // The inspect they need is the one the probe and the mount lookup below would each
+    // have taken.
+    let container_inspect =
+        crate::commands::shared::etc_environment::inspect_and_apply_etc_patches(
+            runtime,
+            container_id,
+            args.container_system_data_folder.as_deref(),
+        )
+        .await?;
 
-    let env_user = crate::commands::shared::resolve_env_and_user(
+    let env_user = crate::commands::shared::env_user::resolve_env_and_user_with_inspect(
         runtime,
         container_id,
         None,
@@ -1313,6 +1316,7 @@ async fn execute_compose_lifecycle(
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
+        container_inspect.as_ref(),
     )
     .await;
 
@@ -1335,14 +1339,10 @@ async fn execute_compose_lifecycle(
     // cwd. `resolve_container_cwd` reads the container's actual mounts and falls
     // back to `/` for a compose config with no explicit `workspaceFolder`, which
     // is the reference's effective compose workspace (#294/#295).
-    let mounts = match runtime.inspect_container(container_id).await {
-        Ok(Some(info)) => info.mounts,
-        Ok(None) => Vec::new(),
-        Err(e) => {
-            debug!("Could not inspect compose container for its mounts: {}", e);
-            Vec::new()
-        }
-    };
+    let mounts = container_inspect
+        .as_ref()
+        .map(|info| info.mounts.clone())
+        .unwrap_or_default();
     // Always `Some` here: a compose config with no explicit `workspaceFolder` takes
     // the `/` branch. The fallback keeps that guarantee visible rather than implied.
     let container_workspace_folder = crate::commands::shared::resolve_container_cwd(

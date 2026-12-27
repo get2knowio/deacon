@@ -291,6 +291,7 @@ mod tests {
         let mut labels = HashMap::new();
         labels.insert("devcontainer.metadata".to_string(), label.to_string());
         ContainerInfo {
+            env_list: Vec::new(),
             id: "c0ffee".to_string(),
             names: vec![],
             image: "alpine:3.18".to_string(),

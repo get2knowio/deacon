@@ -638,6 +638,97 @@
         "tempdir": true
       },
       "notes": "`set-up` over a `--config` document holding `${containerEnv}`, `${localEnv}` or `${env}` with NO variable name fails before any hook runs, with the reference's sentence as both `message` and `description` of its result document; `${containerEnv:}` (an EMPTY name) is the control arm and succeeds. MEASURED at oracle 0.93.0 ([#930](https://github.com/get2knowio/deacon/issues/930)): `set-up` printed nothing on stdout and exited 0 for `${containerEnv}`, and for `${localEnv}` / `${env}` too, because it substitutes the `--config` document itself rather than through the shared loader that carries the pass-1 check; it also printed no result document on ANY failure, where the reference prints `{\"outcome\":\"error\",…}`. The result document carries no container id, so it is compared whole. Perturbed: with the `${containerEnv}` check removed, `op-set-up-bare` exits 0 on deacon and the case fails."
+    },
+    {
+      "id": "case-set-up-etc-environment-container-env",
+      "behaviors": [
+        "bhv-etc-environment-container-env-only"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--remote-env",
+            "PARITY_CLI_TOKEN=cli-remote-env-secret-must-not-persist"
+          ],
+          "fixtures": [
+            "fx-set-up-etc-environment"
+          ]
+        },
+        {
+          "id": "op-exec-after-up",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "cat",
+            "/etc/environment"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-overlay.json",
+            "--container-system-data-folder",
+            "/tmp/parity-etc-environment-sysdata",
+            "--remote-env",
+            "PARITY_CLI_TOKEN=cli-remote-env-secret-must-not-persist"
+          ]
+        },
+        {
+          "id": "op-exec-after-set-up",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "cat",
+            "/etc/environment"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-after-up",
+          "assertion": {
+            "equals": "\nPARITY_CONTAINER_ENV=\"from-container-env\"\nPATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-after-set-up",
+          "assertion": {
+            "equals": "\nPARITY_CONTAINER_ENV=\"from-container-env\"\nPATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\nPARITY_CONTAINER_ENV=\"from-container-env\"\nPATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Closes #965. The reference appends the container's OWN environment (the inspected `Config.Env`) to `/etc/environment` once per container, as root, behind `<containerSystemDataFolder>/.patchEtcEnvironmentMarker`, on `up` and on `set-up`: a blank line, then `KEY=\"VALUE\"` per variable, values unescaped. It never writes `remoteEnv` or `--remote-env` there. MEASURED at oracle 0.93.0. Before the fix deacon's `up` never wrote the file (`cat` exits 1, `No such file or directory`) and its `set-up` wrote a `# >>> deacon set-up >>>` block of `containerEnv` + `remoteEnv` + `--remote-env` — persisting `remoteEnv` secrets in a world-readable file. `op-set-up` passes a fresh `--container-system-data-folder` because `op-up` already created the marker in the default folder and a marked container is never written again; with a fresh folder `set-up` appends a second copy of the same `Config.Env` block, which is what the second `equals` pins and what proves `set-up` writes `Config.Env` rather than the overlay's `remoteEnv` or the CLI's `--remote-env`. All three remote values end in `must-not-persist`; the `equals` assertions are what fail if any of them reaches the file. The fixture authors exactly ONE `containerEnv` entry so the expectation does not depend on the order the engine reports `Config.Env` in (Docker preserves the `--env` order; the image's `ENV PATH` follows). Image pinned to alpine:3.19. Same in strict mode: the spec says nothing about `/etc/environment`."
     }
   ]
 }

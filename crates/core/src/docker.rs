@@ -295,6 +295,12 @@ pub struct ContainerInfo {
     pub port_mappings: Vec<PortMapping>,
     /// Container environment variables (from Config.Env)
     pub env: HashMap<String, String>,
+    /// `Config.Env` verbatim: the `KEY=VALUE` strings in the order the runtime reports
+    /// them, which [`env`](Self::env) cannot keep. The reference CLI writes the
+    /// container's `/etc/environment` from exactly this list, in this order (#965).
+    /// Empty when the source does not carry it (`docker ps` output, test doubles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_list: Vec<String>,
     /// Container labels (from Config.Labels)
     pub labels: HashMap<String, String>,
     /// Container mounts (from Mounts array)
@@ -1575,6 +1581,7 @@ impl CliRuntime {
         let mut result = Vec::new();
         for container in containers {
             let container_info = ContainerInfo {
+                env_list: Vec::new(),
                 // Accept both docker (`ID`) and podman (`Id`) key casing.
                 id: container
                     .get("ID")
@@ -1672,6 +1679,22 @@ impl CliRuntime {
             non_empty(container.get("Created")),
             non_empty(container.get("State").and_then(|s| s.get("StartedAt"))),
         )
+    }
+
+    /// `Config.Env` of an inspect document as the runtime reports it, entries that are
+    /// not strings dropped. See [`ContainerInfo::env_list`].
+    fn parse_config_env_list(container: &serde_json::Value) -> Vec<String> {
+        container
+            .get("Config")
+            .and_then(|config| config.get("Env"))
+            .and_then(|env| env.as_array())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Parse environment variables from KEY=VALUE format
@@ -1812,6 +1835,7 @@ impl CliRuntime {
             exposed_ports,
             port_mappings,
             env,
+            env_list: Self::parse_config_env_list(container),
             labels,
             mounts,
             user: Self::parse_config_user(container),
@@ -2064,6 +2088,7 @@ impl Docker for CliRuntime {
             // discovery (start/exec/down) resolves a real ID under podman instead
             // of falling back to "unknown".
             let container_info = ContainerInfo {
+                env_list: Vec::new(),
                 id: container
                     .get("ID")
                     .or_else(|| container.get("Id"))
@@ -2259,6 +2284,7 @@ impl Docker for CliRuntime {
                 exposed_ports,
                 port_mappings,
                 env,
+                env_list: Self::parse_config_env_list(container),
                 labels,
                 mounts,
                 user: Self::parse_config_user(container),
@@ -3624,6 +3650,7 @@ pub mod mock {
         /// Convert MockContainer to ContainerInfo for trait compatibility
         fn container_to_info(&self, container: &MockContainer) -> ContainerInfo {
             ContainerInfo {
+                env_list: Vec::new(),
                 id: container.id.clone(),
                 names: container.names.clone(),
                 image: container.image.clone(),
@@ -4536,6 +4563,7 @@ mod tests {
     #[test]
     fn test_container_info_serialization() {
         let container = ContainerInfo {
+            env_list: Vec::new(),
             id: "abc123".to_string(),
             names: vec!["test".to_string()],
             image: "ubuntu:20.04".to_string(),
@@ -5782,6 +5810,7 @@ mod reattach_tests {
 
     fn container(state: &str, started_at: &str, image_id: Option<&str>) -> ContainerInfo {
         ContainerInfo {
+            env_list: Vec::new(),
             id: "c1".to_string(),
             names: vec![],
             image: "alpine:3.20".to_string(),

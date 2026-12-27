@@ -196,7 +196,8 @@ fn cold_up_lists_containers_once_and_never_after_the_create() {
             "create",  // no `ps --filter configHash` before it any more
             "start", "inspect", // running after the start
             "inspect", // the image id
-            "exec",    // /etc/profile patch: no supersede `ps` before it any more
+            "inspect", // the container's Config.Env, for /etc/environment (#965)
+            "exec",    // /etc patches: no supersede `ps` before it any more
         ],
         "cold `up` engine calls changed: {calls:#?}"
     );

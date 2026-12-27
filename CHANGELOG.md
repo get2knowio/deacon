@@ -376,6 +376,24 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **`set-up` no longer writes `remoteEnv` into the container's world-readable
+  `/etc/environment`** ([#965](https://github.com/get2knowio/deacon/issues/965)).
+  `remoteEnv` is where `${localEnv:TOKEN}`-style secrets go, precisely because it is
+  not baked into the container, yet `set-up` persisted it — together with
+  `containerEnv` and `--remote-env` — in a file any user in the container can read.
+  `up` and `set-up` now write `/etc/environment` exactly as the reference CLI does:
+  once per container (marker `<container system data folder>/.patchEtcEnvironmentMarker`),
+  as root, they append the container's own `Config.Env` — what `docker inspect` and
+  `/proc/1/environ` already expose — as `KEY="VALUE"` lines after a blank line, and
+  nothing else. **What changes for users:** after `set-up`, `remoteEnv` and
+  `--remote-env` values are gone from `/etc/environment`; after `up` (which used to
+  write nothing) the container's environment, `PATH` included, is there, so an SSH or
+  `su -` session sees it. `set-up --skip-post-create` now applies this patch and the
+  `/etc/profile` one, as the reference does. A failed write after the marker was
+  created (a read-only `/etc` beside a writable system data folder) now fails the run,
+  as it does in the reference. `remoteEnv` still reaches lifecycle hooks and `exec`
+  as before. Containers already patched by an older deacon keep their file: the marker
+  is never rewritten.
 - **The installers require attestations by default**
   ([#871](https://github.com/get2knowio/deacon/issues/871)). `install.sh` and
   `install.ps1` used to install after a checksum-only check when the GitHub CLI
