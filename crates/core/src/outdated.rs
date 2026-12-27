@@ -22,8 +22,8 @@ pub struct FeatureVersionInfo {
     /// entirely — with a zero exit and no warning. It also matches the reference
     /// CLI, which echoes the declared reference.
     ///
-    /// The lockfile lookup still keys on the canonical id (see
-    /// [`derive_current_version`]); only what is REPORTED changed.
+    /// The lockfile is looked up by the same declared reference (see
+    /// [`derive_current_version`], #922), the key `upgrade` writes.
     pub id: String,
 
     /// Current version (lockfile or wanted fallback)
@@ -195,8 +195,14 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 ///
 /// # Logic
 ///
-/// 1. If lockfile contains an entry for the canonical feature ID, return its `version` field
-/// 2. Otherwise, fall back to `compute_wanted_version(reference)`
+/// 1. If the lockfile has an entry under the DECLARED reference, exactly as the
+///    configuration wrote it (tag or digest included), return its `version` field.
+///    That is the key both CLIs' `upgrade` write an entry under, and the only key
+///    the reference's `outdated` reads one by (`lx` in its compiled
+///    `devContainersSpecCLI.js`, 0.93.0: `lockfile?.features[userFeatureId]?.version`,
+///    with no fallback to any other spelling). Looking it up by the canonical
+///    untagged id missed every lockfile `upgrade` writes for a tagged reference (#922).
+/// 2. Otherwise, fall back to the newest published version satisfying the reference.
 ///
 /// # Examples
 ///
@@ -209,10 +215,10 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 /// let reference = "ghcr.io/devcontainers/features/node:18";
 /// assert_eq!(derive_current_version(reference, None, &[]), Some("18".to_string()));
 ///
-/// // With lockfile entry
+/// // With a lockfile entry under the declared reference, as `upgrade` writes it
 /// let mut features = HashMap::new();
 /// features.insert(
-///     "ghcr.io/devcontainers/features/node".to_string(),
+///     "ghcr.io/devcontainers/features/node:18".to_string(),
 ///     LockfileFeature {
 ///         version: "16.0.0".to_string(),
 ///         resolved: "ghcr.io/devcontainers/features/node@sha256:abc".to_string(),
@@ -223,14 +229,27 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 /// let lockfile = Lockfile { features };
 /// let locked = LockedVersions::from(&lockfile);
 /// assert_eq!(derive_current_version(reference, Some(&locked), &[]), Some("16.0.0".to_string()));
+///
+/// // An entry under any other spelling of the same Feature is not this one's
+/// let mut features = HashMap::new();
+/// features.insert(
+///     "ghcr.io/devcontainers/features/node".to_string(),
+///     LockfileFeature {
+///         version: "16.0.0".to_string(),
+///         resolved: "ghcr.io/devcontainers/features/node@sha256:abc".to_string(),
+///         integrity: "sha256:abc".to_string(),
+///         depends_on: None,
+///     }
+/// );
+/// let locked = LockedVersions::from(&Lockfile { features });
+/// assert_eq!(derive_current_version(reference, Some(&locked), &[]), Some("18".to_string()));
 /// ```
 pub fn derive_current_version(
     reference: &str,
     locked: Option<&lockfile::LockedVersions>,
     stable_tags: &[String],
 ) -> Option<String> {
-    let canonical = canonical_feature_id(reference);
-    if let Some(version) = locked.and_then(|l| l.get(&canonical)) {
+    if let Some(version) = locked.and_then(|l| l.get(reference)) {
         return Some(version.to_string());
     }
 
@@ -649,7 +668,7 @@ mod tests {
         let reference = "ghcr.io/devcontainers/features/node:20";
         let mut features = HashMap::new();
         features.insert(
-            "ghcr.io/devcontainers/features/node".to_string(),
+            "ghcr.io/devcontainers/features/node:20".to_string(),
             lockfile::LockfileFeature {
                 version: "18.5.0".to_string(),
                 resolved: "ghcr.io/devcontainers/features/node@sha256:abc123".to_string(),
@@ -693,6 +712,69 @@ mod tests {
                 &[]
             ),
             Some("3.11".to_string())
+        );
+    }
+
+    fn locked(entries: &[(&str, &str)]) -> lockfile::LockedVersions {
+        let features = entries
+            .iter()
+            .map(|(id, version)| {
+                (
+                    id.to_string(),
+                    lockfile::LockfileFeature {
+                        version: version.to_string(),
+                        resolved: "ghcr.io/devcontainers/features/git@sha256:abc".to_string(),
+                        integrity: "sha256:abc".to_string(),
+                        depends_on: None,
+                    },
+                )
+            })
+            .collect();
+        lockfile::LockedVersions::from(&lockfile::Lockfile { features })
+    }
+
+    /// #922: the entry is looked up by the reference exactly as declared, which is
+    /// how both CLIs' `upgrade` key it. MEASURED at oracle 0.93.0 with `git:1`
+    /// locked at 1.3.0: the reference reports `current` 1.3.0.
+    #[test]
+    fn current_comes_from_the_entry_under_the_declared_reference() {
+        let tags = tags(&["1.3.8", "1.3.0"]);
+        let lock = locked(&[("ghcr.io/devcontainers/features/git:1", "1.3.0")]);
+        assert_eq!(
+            derive_current_version("ghcr.io/devcontainers/features/git:1", Some(&lock), &tags),
+            Some("1.3.0".to_string())
+        );
+    }
+
+    /// The reference reads `features[declared]` and nothing else: an entry under the
+    /// untagged id (what deacon used to look up) is not the entry of a tagged
+    /// declaration, and one under another tag belongs to that other declaration.
+    #[test]
+    fn current_ignores_entries_under_other_spellings_of_the_feature() {
+        let tags = tags(&["1.3.8", "1.2.1"]);
+        let lock = locked(&[
+            ("ghcr.io/devcontainers/features/git", "1.1.0"),
+            ("ghcr.io/devcontainers/features/git:1.2", "1.2.0"),
+        ]);
+        assert_eq!(
+            derive_current_version("ghcr.io/devcontainers/features/git:1", Some(&lock), &tags),
+            Some("1.3.8".to_string())
+        );
+        assert_eq!(
+            derive_current_version("ghcr.io/devcontainers/features/git:1.2", Some(&lock), &tags),
+            Some("1.2.0".to_string())
+        );
+        // An untagged declaration IS keyed by the untagged id, and so is a digest one
+        // by its digest reference.
+        assert_eq!(
+            derive_current_version("ghcr.io/devcontainers/features/git", Some(&lock), &tags),
+            Some("1.1.0".to_string())
+        );
+        let digest = "ghcr.io/devcontainers/features/git@sha256:aa0f";
+        let lock = locked(&[(digest, "1.3.0")]);
+        assert_eq!(
+            derive_current_version(digest, Some(&lock), &tags),
+            Some("1.3.0".to_string())
         );
     }
 
