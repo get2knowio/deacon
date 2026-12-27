@@ -215,17 +215,6 @@ fn parse_df_output(
     .into())
 }
 
-fn json_type_name(value: &serde_json::Value) -> &'static str {
-    match value {
-        serde_json::Value::Null => "null",
-        serde_json::Value::Bool(_) => "boolean",
-        serde_json::Value::Number(_) => "number",
-        serde_json::Value::String(_) => "string",
-        serde_json::Value::Array(_) => "array",
-        serde_json::Value::Object(_) => "object",
-    }
-}
-
 /// Host system information collected for requirements evaluation.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HostInfo {
@@ -478,57 +467,39 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
         } else {
             0.0
         };
-        match requirement {
-            serde_json::Value::Bool(false) => Ok(Some(RequirementEvaluation {
+        let availability = if available >= 1.0 {
+            "available"
+        } else {
+            "not available"
+        };
+        // Classified as the reference does, by truthiness. The value's SHAPE is checked (and,
+        // under `--strict`, rejected) by the caller through `GpuRequirement::from_config`,
+        // which knows the run's strictness.
+        let evaluation = match crate::gpu::GpuRequirement::classify(Some(requirement)) {
+            crate::gpu::GpuRequirement::NotRequested => RequirementEvaluation {
                 required: 0.0,
                 available,
                 met: true,
                 description: "GPU: not required".to_string(),
-            })),
-            serde_json::Value::Bool(true) => Ok(Some(RequirementEvaluation {
+            },
+            crate::gpu::GpuRequirement::Optional => RequirementEvaluation {
+                required: 0.0,
+                available,
+                met: true,
+                description: format!("GPU: optional, {}", availability),
+            },
+            crate::gpu::GpuRequirement::Required => RequirementEvaluation {
                 required: 1.0,
                 available,
                 met: available >= 1.0,
-                description: format!(
-                    "GPU: required, {}",
-                    if available >= 1.0 { "available" } else { "not available" }
-                ),
-            })),
-            serde_json::Value::String(value) if value == "optional" => Ok(Some(
-                RequirementEvaluation {
-                    required: 0.0,
-                    available,
-                    met: true,
-                    description: format!(
-                        "GPU: optional, {}",
-                        if available >= 1.0 { "available" } else { "not available" }
-                    ),
+                description: if requirement.is_object() {
+                    format!("GPU: resources required, {}", availability)
+                } else {
+                    format!("GPU: required, {}", availability)
                 },
-            )),
-            serde_json::Value::String(value) => Err(ConfigError::Validation {
-                message: format!(
-                    "Invalid hostRequirements.gpu string '{}'. Expected 'optional'.",
-                    value
-                ),
-            }
-            .into()),
-            serde_json::Value::Object(_) => Ok(Some(RequirementEvaluation {
-                required: 1.0,
-                available,
-                met: available >= 1.0,
-                description: format!(
-                    "GPU: resources required, {}",
-                    if available >= 1.0 { "available" } else { "not available" }
-                ),
-            })),
-            other => Err(ConfigError::Validation {
-                message: format!(
-                    "Invalid hostRequirements.gpu value: expected boolean, 'optional', or object, got {}.",
-                    json_type_name(other)
-                ),
-            }
-            .into()),
-        }
+            },
+        };
+        Ok(Some(evaluation))
     }
 
     /// Evaluate host requirements, warning (never failing) when they are not met.
@@ -866,7 +837,10 @@ mod tests {
     }
 
     #[test]
-    fn test_gpu_requirement_invalid_string_fails_fast() {
+    fn test_gpu_requirement_undefined_string_is_evaluated_as_required() {
+        // The reference treats any truthy value other than "optional" as a required GPU;
+        // the shape check (and its strict-mode rejection) lives in
+        // `GpuRequirement::from_config`, which the callers run first.
         let mut mock_provider = MockFilesystemProvider::new();
         mock_provider.set_available_space(".", 2_000_000_000);
         let mut evaluator =
@@ -881,16 +855,13 @@ mod tests {
             gpu: Some(serde_json::Value::String("maybe".to_string())),
         };
 
-        let result =
-            evaluator.evaluate_requirements_with_gpu_availability(&requirements, None, Some(true));
+        let evaluation = evaluator
+            .evaluate_requirements_with_gpu_availability(&requirements, None, Some(false))
+            .unwrap();
 
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Expected 'optional'")
-        );
+        let gpu = evaluation.gpu_evaluation.unwrap();
+        assert!(!gpu.met);
+        assert_eq!(gpu.description, "GPU: required, not available");
     }
 
     #[test]

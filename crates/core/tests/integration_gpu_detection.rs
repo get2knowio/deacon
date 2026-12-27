@@ -86,7 +86,7 @@ fn test_gpu_capability_serialization() {
 /// Test GPU detection via CliRuntime convenience method.
 #[tokio::test]
 async fn test_cli_runtime_detect_gpu_capability() {
-    use deacon_core::docker::CliRuntime;
+    use deacon_core::docker::{CliRuntime, Docker};
 
     // Test with Docker runtime
     let docker = CliRuntime::docker();

@@ -7321,6 +7321,179 @@
         "tempdir": true
       },
       "notes": "`capAdd: \"SYS_PTRACE\"` (a string, not a list) adds the capability on both CLIs: the reference's merge is `[].concat`, so a string is one entry. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932) family): deacon set it aside and the container ran without `SYS_PTRACE`. Observed as the effective capability mask a process in the container gets, which is the same mask on both sides only when the capability arrived. Perturbed: with `adopt_set_aside_container_properties` not called, the masks differ."
+    },
+    {
+      "id": "case-up-gpu-required-but-unavailable-warns-and-proceeds",
+      "behaviors": [
+        "bhv-up-gpu-probe-only-when-asked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--gpu-availability",
+            "none"
+          ],
+          "fixtures": [
+            "fx-up-gpu-required"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "No GPU support found yet a GPU was required - consider marking it as \"optional\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`hostRequirements.gpu: true` with no GPU available creates the container without one, warns with the reference's own sentence, and succeeds: `hostRequirements` are advisory. MEASURED from the reference's compiled source at oracle 0.93.0 (`dist/spec-node/devContainersSpecCLI.js`): `GU` (single container) and `IU` (Compose) gate the whole GPU decision on the truthiness of `hostRequirements.gpu`, ask `Mf` for availability (`--gpu-availability all` is available, `none` unavailable, both without a probe; `detect` runs `docker info -f {{.Runtimes.nvidia}}`), and when it is unavailable and the value is not `\"optional\"` write `No GPU support found yet a GPU was required - consider marking it as \"optional\"` at warning level and carry on.\n\nA `spec-expectation`, not a `live-differential`, because the subject is a stderr sentence and the two CLIs' stderr streams are not comparable as wholes; the sentence asserted is the reference's own. `--gpu-availability none` makes the case independent of the host: the default `detect` would find a GPU on a host with the NVIDIA runtime and print nothing, so the case would pin the CI runners' lack of a GPU rather than the behavior. Under `none` the reference also answers \"unavailable\" without probing and warns the same way. It could not pass before the change: deacon then folded the GPU into the pre-lookup `hostRequirements` check and said `Host requirements not met: GPU: required, not available` instead.\n\nWhat no channel can observe — that a configuration WITHOUT `hostRequirements.gpu` is never probed, on create or on reattach — is pinned by the mock-runtime unit tests in `crates/core/src/gpu.rs` and by the engine-call count in `crates/deacon/tests/up_warm_engine_calls.rs`."
+    },
+    {
+      "id": "case-up-gpu-undefined-value-treated-as-required",
+      "behaviors": [
+        "bhv-up-gpu-probe-only-when-asked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--gpu-availability",
+            "none"
+          ],
+          "fixtures": [
+            "fx-up-gpu-undefined-value"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Invalid hostRequirements.gpu string 'maybe'. Expected 'optional'. Treating it as requiring a GPU, as the reference CLI does; use --strict (or DEACON_STRICT=1) to reject it."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "No GPU support found yet a GPU was required - consider marking it as \"optional\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`hostRequirements.gpu: \"maybe\"`, a value the spec does not define, is treated as a REQUIRED GPU, as the reference treats any truthy value other than `\"optional\"`. MEASURED live at oracle 0.93.0: `devcontainer up --gpu-availability none` on this fixture exits 0 and writes `No GPU support found yet a GPU was required - consider marking it as \"optional\"`; the compiled source (`GU`, `IU` in `dist/spec-node/devContainersSpecCLI.js`) tests only the value's truthiness and its equality with `\"optional\"`. deacon adds ONE warning naming the value and recommending strict mode, so the tolerance is never silent. `--gpu-availability none` makes the case independent of the host, as in `case-up-gpu-required-but-unavailable-warns-and-proceeds`. Perturbed: before this change deacon rejected the value with exit 1. The strict-mode rejection is `case-up-gpu-undefined-value-strict-rejected`."
+    },
+    {
+      "id": "case-up-gpu-undefined-value-strict-rejected",
+      "behaviors": [
+        "bhv-up-gpu-probe-only-when-asked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--gpu-availability",
+            "none"
+          ],
+          "fixtures": [
+            "fx-up-gpu-undefined-value"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Invalid hostRequirements.gpu string 'maybe'. Expected 'optional'."
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a `hostRequirements.gpu` value the spec does not define (a boolean, `\"optional\"` or an object) before any container is looked up or created, with the validation error deacon has always given. Default mode treats it as the reference does (`case-up-gpu-undefined-value-treated-as-required`)."
     }
   ]
 }

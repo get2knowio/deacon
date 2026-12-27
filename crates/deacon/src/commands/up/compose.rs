@@ -833,12 +833,22 @@ pub(crate) async fn execute_compose_up(
         // First, warn about security options that cannot be applied dynamically
         ComposeCommand::warn_security_options_for_compose(config);
 
-        // Log GPU mode application for compose
-        if args.gpu_mode == deacon_core::gpu::GpuMode::All {
-            info!("Applying GPU mode: all - requesting GPU access for compose services");
-        } else if args.gpu_mode != deacon_core::gpu::GpuMode::None {
-            debug!("GPU mode for compose: {:?}", args.gpu_mode);
-        }
+        // GPU access for the primary service about to be created: probed only when the
+        // configuration's `hostRequirements.gpu` asks, as the reference's `IU` does when it
+        // renders the creating override, and requested through that override's
+        // `deploy.resources.reservations.devices` (`compose up` has no `--gpus` flag).
+        let gpu_mode = deacon_core::gpu::resolve_gpu_request(
+            runtime,
+            args.gpu_mode,
+            deacon_core::gpu::GpuRequirement::classify(
+                config
+                    .host_requirements
+                    .as_ref()
+                    .and_then(|hr| hr.gpu.as_ref()),
+            ),
+            args.ignore_host_requirements,
+        )
+        .await;
 
         // Subscribe to the runtime's `start` events BEFORE `compose up`, and block on the
         // primary service's own start after it — the reference's shape at
@@ -872,9 +882,7 @@ pub(crate) async fn execute_compose_up(
         )
         .await;
 
-        compose_manager
-            .start_project(&project, args.gpu_mode)
-            .await?;
+        compose_manager.start_project(&project, gpu_mode).await?;
 
         if let Some(watch) = start_watch {
             watch.wait_and_log().await;
