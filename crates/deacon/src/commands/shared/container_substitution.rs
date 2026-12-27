@@ -22,7 +22,6 @@
 //!   context it already built and this adds only the container environment.
 
 use deacon_core::config::DevContainerConfig;
-use deacon_core::docker::Docker;
 use deacon_core::variable::SubstitutionContext;
 use std::collections::HashMap;
 use std::path::Path;
@@ -143,32 +142,4 @@ fn apply_container_pass(
         report.replacements.len()
     );
     substituted
-}
-
-/// Read the raw container environment for the container substitution pass.
-///
-/// Best-effort by design: an inspect failure yields `None`, which leaves the
-/// reported configuration exactly as it was rather than resolving every
-/// `${containerEnv:*}` to an empty string.
-pub(crate) async fn container_env_for_substitution<D: Docker>(
-    runtime: &D,
-    container_id: &str,
-) -> Option<HashMap<String, String>> {
-    match runtime.inspect_container(container_id).await {
-        Ok(Some(info)) => Some(info.env),
-        Ok(None) => {
-            warn!(
-                "Container '{}' not found while resolving the reported configuration",
-                container_id
-            );
-            None
-        }
-        Err(error) => {
-            warn!(
-                "Container inspect failed while resolving the reported configuration: {}",
-                error
-            );
-            None
-        }
-    }
 }

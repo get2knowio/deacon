@@ -48,54 +48,19 @@ pub(crate) fn default_remote_workspace_folder(
 /// `--user`/remote user, else the configuration's `remoteUser`, else its
 /// `containerUser` (which is also the container's `Config.User` whenever it is
 /// set, since that is what the container is started as). Only when none of those
-/// exists is the running container asked, so a configuration and its image that
-/// both stay silent report the user the container really runs as rather than a
-/// guessed `root`.
+/// exists does the container's own `Config.User` decide, so a configuration and its
+/// image that both stay silent report the user the container really runs as rather
+/// than a guessed `root`. `Config.User` is fixed at create time, so it is read from the
+/// inspect of the container the caller already holds, never from a new one.
 ///
 /// Shared by the single-container and Compose paths so the two cannot drift: the
 /// Compose path once took the configuration's own values and fell back to `root`
 /// while its lifecycle hooks ran as the user the service image's metadata named.
-pub(crate) async fn reported_remote_user<R: deacon_core::docker::Docker + Send + Sync + ?Sized>(
-    runtime: &R,
-    container_id: &str,
+pub(crate) fn reported_remote_user(
     configured: Option<&str>,
+    inspected: &deacon_core::docker::ContainerInfo,
 ) -> String {
-    reported_remote_user_with_inspect(runtime, container_id, configured, None).await
-}
-
-/// [`reported_remote_user`], reading `Config.User` from an inspect of the container the
-/// caller already holds instead of a new one when `inspected` is `Some`. `Config.User`
-/// is fixed at create time, so any inspect of this container will do.
-pub(crate) async fn reported_remote_user_with_inspect<
-    R: deacon_core::docker::Docker + Send + Sync + ?Sized,
->(
-    runtime: &R,
-    container_id: &str,
-    configured: Option<&str>,
-    inspected: Option<&deacon_core::docker::ContainerInfo>,
-) -> String {
-    let container_user = match configured.filter(|u| !u.is_empty()) {
-        Some(_) => None,
-        None => {
-            let inspect = match inspected {
-                Some(info) => Ok(Some(info.clone())),
-                None => runtime.inspect_container(container_id).await,
-            };
-            match inspect {
-                Ok(Some(info)) => info.user,
-                Ok(None) => None,
-                Err(e) => {
-                    warn!(
-                        "Could not inspect container {} for its user; reporting the configured \
-                         user or root: {}",
-                        container_id, e
-                    );
-                    None
-                }
-            }
-        }
-    };
-    reported_user_from(configured, container_user.as_deref())
+    reported_user_from(configured, inspected.user.as_deref())
 }
 
 /// Pure half of [`reported_remote_user`]: the reference's
@@ -120,12 +85,18 @@ pub(crate) fn reported_user_from(configured: Option<&str>, container_user: Optio
 /// result document names the container by its full id — the single-container
 /// path always did, and so does the reference on both paths — so the Compose
 /// path canonicalizes through an inspect, which works the same under Podman.
-pub(crate) async fn full_container_id<R: deacon_core::docker::Docker + Send + Sync + ?Sized>(
+///
+/// The whole inspect is returned, its `id` the full id, so a caller that goes on to
+/// read anything else about the container (its labels, `Config.Env`, `Config.User`,
+/// mounts, `State.StartedAt`) reads it from here instead of inspecting again.
+pub(crate) async fn inspect_full_container<
+    R: deacon_core::docker::Docker + Send + Sync + ?Sized,
+>(
     runtime: &R,
     container_id: &str,
-) -> Result<String> {
+) -> Result<deacon_core::docker::ContainerInfo> {
     match runtime.inspect_container(container_id).await? {
-        Some(info) if !info.id.is_empty() && info.id != "unknown" => Ok(info.id),
+        Some(info) if !info.id.is_empty() && info.id != "unknown" => Ok(info),
         Some(_) => Err(anyhow::anyhow!(
             "Inspecting container {} returned no id",
             container_id

@@ -45,6 +45,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
   reused; `up --override-config` now creates a new container next to it, as the
   reference does. `up --override-config` no longer stops the workspace's other
   containers when it creates one.
+- **A cold `up` inspects the new container once**: 14 → 11 container-engine calls for
+  an `image: alpine:3.20` configuration, about 60 ms less (median of 10 interleaved
+  release-build runs, 654 → 590 ms). The inspect that confirms the container is running
+  after `docker start` is now kept and reused for the image id (it used to ask again with
+  `inspect --format {{.Image}}`), for `Config.Env` when writing `/etc/environment`
+  (#965), for `Config.User` in the result document's `remoteUser`, and for the
+  `Created` / `State.StartedAt` that key the lifecycle completion markers, and
+  `--include-merged-configuration` reads the container's labels from it. Nothing starts
+  the container again in between, so every value is the one a fresh inspect returned.
+  Compose `up` does the same with the inspect that canonicalizes the primary container's
+  id, instead of inspecting it again for each of those readers (and, on a reattach,
+  twice in a row), and `set-up` keys its completion markers on the inspect it already
+  took. Warm and stopped single-container `up` make the same calls as before.
 - **Two documents with identical content in one workspace get a container each**, as
   in the reference CLI. `up --config b.json` used to report the container of another
   document with the same content. deacon now names a container it creates after the

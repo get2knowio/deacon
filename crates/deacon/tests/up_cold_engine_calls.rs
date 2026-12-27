@@ -194,12 +194,36 @@ fn cold_up_lists_containers_once_and_never_after_the_create() {
             "image",   // the image's metadata, for the devcontainer.metadata label
             "image",   // the image's user and platform
             "create",  // no `ps --filter configHash` before it any more
-            "start", "inspect", // running after the start
-            "inspect", // the image id
-            "inspect", // the container's Config.Env, for /etc/environment (#965)
+            "start",
+            "inspect", // running after the start, and everything read from an inspect
             "exec",    // /etc patches: no supersede `ps` before it any more
         ],
         "cold `up` engine calls changed: {calls:#?}"
+    );
+}
+
+/// The running check's inspect is the only one a cold `up` takes. The image id
+/// (`inspect --format {{.Image}}`), `Config.Env` for `/etc/environment` (#965) and
+/// `Config.User` for the result document's `remoteUser` are all read from it: the
+/// container is not started again in between, so a second inspect could only repeat it.
+#[test]
+fn cold_up_inspects_the_container_once() {
+    let host = Host::new();
+    let calls = host.up(&[]);
+    let inspects: Vec<&String> = calls
+        .iter()
+        .filter(|(verb, _)| verb == "inspect")
+        .map(|(_, argv)| argv)
+        .collect();
+    assert_eq!(
+        inspects.len(),
+        1,
+        "a cold `up` inspects the container once, after the start: {calls:#?}"
+    );
+    assert!(
+        !inspects[0].contains("--format"),
+        "the one inspect is the full document, not a `--format` query: {}",
+        inspects[0]
     );
 }
 

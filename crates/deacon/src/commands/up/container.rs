@@ -293,19 +293,21 @@ pub(crate) async fn execute_container_up(
         find_existing_container(docker, identity).await?
     };
 
-    // On a reattach, the lookup that found the container and the inspect that describes
-    // it after any start are carried forward, so nothing below asks the runtime again for
-    // what it already said (warm `up` used to inspect the container six times and list
-    // the workspace twice). `None` on the create path: each consumer inspects for itself.
+    // On a reattach, the lookup that found the container is carried forward; on both
+    // paths, so is the inspect that describes the container after its last start (the
+    // reattach's, or the create's running check). Nothing below asks the runtime again
+    // for what it already said: warm `up` used to inspect the container six times and
+    // list the workspace twice, and cold `up` inspected it three more times after the
+    // running check (for the image id, `Config.Env` and `Config.User`).
     let mut reattach_lookup: Option<deacon_core::container::IdLabelLookup> = None;
-    let mut reattach_inspect: Option<deacon_core::docker::ContainerInfo> = None;
+    let post_start_inspect: deacon_core::docker::ContainerInfo;
     let (container_result, config, resolved_features, auto_forward_declared) = match existing {
         Some(found) => {
             *container_in_hand = Some(found.existing.id.clone());
             let (container_result, config, inspect) =
                 reattach_existing_container(docker, &found, config, identity, workspace_folder)
                     .await?;
-            reattach_inspect = Some(inspect);
+            post_start_inspect = inspect;
             reattach_lookup = Some(found.lookup);
             let auto_forward_declared: Vec<String> = if args.auto_forward {
                 crate::commands::up::forward::declared_port_specs(&config, &[])
@@ -902,7 +904,7 @@ pub(crate) async fn execute_container_up(
             let container_id = container_result
                 .as_ref()
                 .ok()
-                .map(|r| r.container_id.clone());
+                .map(|(r, _)| r.container_id.clone());
 
             // Emit container create end event
             emit_progress_event(deacon_core::progress::ProgressEvent::ContainerCreateEnd {
@@ -924,7 +926,8 @@ pub(crate) async fn execute_container_up(
                 }
             }
 
-            let container_result = container_result?;
+            let (container_result, inspect) = container_result?;
+            post_start_inspect = inspect;
             *container_in_hand = Some(container_result.container_id.clone());
             (
                 container_result,
@@ -1040,29 +1043,14 @@ pub(crate) async fn execute_container_up(
     // `/etc/environment` gets the container's own `Config.Env` (#965) — never `remoteEnv`
     // — then `/etc/profile` is patched so the probe's login shell keeps the container's
     // PATH instead of the distribution's default (#844). Marker-guarded, so a reattach is
-    // a no-op. Both need the inspect: a reattach already holds one taken after any start;
-    // the create path takes it here and hands it to the probe, which would otherwise take
-    // its own, so neither path makes an extra engine call.
-    let patch_inspect = match reattach_inspect.clone() {
-        Some(inspect) => Some(inspect),
-        None => runtime
-            .inspect_container(&container_result.container_id)
-            .await
-            .with_context(|| {
-                format!(
-                    "could not inspect container '{}'",
-                    container_result.container_id
-                )
-            })?,
-    };
+    // a no-op. `Config.Env` comes from the inspect taken after the container's last start
+    // (the reattach's, or the create's running check), as does the probe's: neither path
+    // makes an engine call for it.
     crate::commands::shared::etc_environment::apply_etc_patches(
         runtime,
         &container_result.container_id,
         args.container_system_data_folder.as_deref(),
-        patch_inspect
-            .as_ref()
-            .map(|info| info.env_list.as_slice())
-            .unwrap_or_default(),
+        &post_start_inspect.env_list,
     )
     .await?;
 
@@ -1081,7 +1069,7 @@ pub(crate) async fn execute_container_up(
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
-        patch_inspect.as_ref(),
+        Some(&post_start_inspect),
     )
     .await;
 
@@ -1172,9 +1160,9 @@ pub(crate) async fn execute_container_up(
         // injected its workspace mount, so the derived path is the mounted one.
         None,
         env_user_resolution.probe.clone(),
-        // Taken after any start (see `reattach_existing_container`), as the
-        // `postStartCommand` marker requires.
-        reattach_inspect.clone(),
+        // Taken after the container's last start (see `reattach_existing_container`
+        // and `DockerLifecycle::up`), as the `postStartCommand` marker requires.
+        Some(post_start_inspect.clone()),
     )
     .await?;
 
@@ -1221,16 +1209,13 @@ pub(crate) async fn execute_container_up(
 
     // Collect container information for JSON output. The same rule as the
     // Compose path, from one helper (#842).
-    let remote_user = super::helpers::reported_remote_user_with_inspect(
-        runtime,
-        &container_result.container_id,
+    let remote_user = super::helpers::reported_remote_user(
         env_user_resolution
             .effective_user
             .as_deref()
             .or(config_user.as_deref()),
-        reattach_inspect.as_ref(),
-    )
-    .await;
+        &post_start_inspect,
+    );
 
     // Spec default for the container workspace folder is
     // `/workspaces/${localWorkspaceFolderBasename}` (not a bare `/workspaces`).
@@ -1277,7 +1262,7 @@ pub(crate) async fn execute_container_up(
         // Use shared helper with injected runtime
         let options = inspect_for_merged_configuration(
             docker,
-            &container_result.container_id,
+            &post_start_inspect,
             reported_config.image.as_deref(),
             None, // Single container, no service context
             resolved_features,

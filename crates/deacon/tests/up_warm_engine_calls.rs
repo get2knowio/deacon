@@ -155,6 +155,17 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
         "the one listing is the lookup before the create: {:?}",
         cold.calls
     );
+    // The create path inspects the container once, in the running check after the
+    // `start`. The image id, `Config.Env` for `/etc/environment`, `Config.User` for
+    // `remoteUser` and the completion markers' `Created` / `State.StartedAt` all come
+    // from it; the container is not started again before any of them is read, so the
+    // marker it keys is the real post-start one.
+    assert_eq!(count(&cold.calls, "inspect"), 1, "{:?}", cold.calls);
+    assert_eq!(
+        in_container(&id, "cat /root/.devcontainer/.postStartCommandMarker"),
+        started_at(&id),
+        "the create path's postStartCommand marker must record the container's StartedAt"
+    );
 
     // Warm: the container is running. Measured on the reference CLI 0.93.0: 10 calls.
     let warm = up(&workspace, &shim, &log);
