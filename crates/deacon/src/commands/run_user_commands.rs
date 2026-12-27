@@ -64,6 +64,12 @@ pub struct RunUserCommandsArgs {
     /// CLI `--merge-config` fragments deep-overlaid on the base (highest layer)
     pub cli_merge_paths: Vec<std::path::PathBuf>,
     pub secrets_files: Vec<std::path::PathBuf>,
+    /// Whether `--secrets-file` values are published for redaction (`--no-redact`
+    /// turns it off), as on `up`.
+    pub redaction_config: deacon_core::redaction::RedactionConfig,
+    /// The process redaction registry the logging writer and the lifecycle stream
+    /// scan.
+    pub secret_registry: deacon_core::redaction::SecretRegistry,
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
     pub docker_path: String,
     /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
@@ -108,9 +114,15 @@ pub fn parse_cli_remote_env(values: &[String]) -> Result<IndexMap<String, String
 /// (`EMPTY=`) both reached it. `containerEnv` is part of the container's own
 /// environment there, beneath both. A `remoteEnv` value authored as `null` is the
 /// string `"null"`, as the reference's interpolation makes it (#932).
+///
+/// `--secrets-file` values go on top of all of it: the reference hands a hook
+/// `{ ...remoteEnv, ...secrets }`, so a secret replaces a `remoteEnv`, `--remote-env`
+/// or `containerEnv` value of the same name (measured at oracle 0.93.0, #1003; see
+/// [`crate::commands::shared::secrets`]).
 fn lifecycle_environment(
     config: &DevContainerConfig,
     cli_remote_env: &IndexMap<String, String>,
+    secrets: &IndexMap<String, String>,
 ) -> IndexMap<String, String> {
     let mut env = config.container_env().clone();
     for (name, value) in cli_remote_env {
@@ -122,6 +134,7 @@ fn lifecycle_environment(
             deacon_core::config::remote_env_value(value.as_deref()),
         );
     }
+    crate::commands::shared::secrets::overlay_secrets(&mut env, secrets);
     env
 }
 
@@ -377,47 +390,69 @@ async fn execute_run_user_commands_inner(
     // `devcontainer.config_file`, and so what finds its container again after the
     // document is edited (#798) or replaced by `--override-config` (#882). None in
     // container-only mode, which loads no document.
-    let (mut config, workspace_folder, loaded_config_path, document_path) = if container_only_mode {
-        debug!("Container-only mode: taking the configuration from the container's metadata label");
-        let cwd = std::env::current_dir().context(
-            "Failed to resolve the current directory for container-only run-user-commands",
-        )?;
-        (DevContainerConfig::default(), cwd, None, None)
-    } else {
-        // `${devcontainerId}` is resolved during this load and computed from the
-        // caller's id-labels when given (#670).
-        let ruc_id_labels =
-            deacon_core::container::ContainerSelector::parse_labels(&args.id_label)?;
-        let ConfigLoadResult {
-            config,
-            workspace_folder,
-            identity_config_path,
-            config_path,
-            ..
-        } = load_config(ConfigLoadArgs {
-            strictness: args.strictness,
-            workspace_folder: args.workspace_folder.as_deref(),
-            config_path: args.config_path.as_deref(),
-            settings_merge_paths: &[],
-            cli_merge_paths: &args.cli_merge_paths,
-            override_config_path: args.override_config_path.as_deref(),
-            secrets_files: &args.secrets_files,
-            resolve_devcontainer_id: true,
-            id_labels: &ruc_id_labels,
-        })
-        .await?;
-        // The IDENTITY document, not the loaded one: under `--override-config` the
-        // container `up` created carries the discovered config's path in its
-        // `devcontainer.config_file` label, and looking it up by the override's path
-        // found nothing — `run-user-commands --override-config` failed with "No
-        // running container found" (the same rule `up` and `exec` follow, #882).
-        (
-            config,
-            workspace_folder,
-            Some(identity_config_path),
-            Some(config_path),
-        )
-    };
+    let (mut config, workspace_folder, loaded_config_path, document_path, secrets) =
+        if container_only_mode {
+            debug!(
+                "Container-only mode: taking the configuration from the container's metadata label"
+            );
+            let cwd = std::env::current_dir().context(
+                "Failed to resolve the current directory for container-only run-user-commands",
+            )?;
+            // No document to substitute, but the hooks still receive the secrets: the
+            // reference reads `--secrets-file` whatever names the container.
+            let secrets = if args.secrets_files.is_empty() {
+                None
+            } else {
+                Some(deacon_core::secrets::SecretsCollection::load_from_files(
+                    &args.secrets_files,
+                )?)
+            };
+            (DevContainerConfig::default(), cwd, None, None, secrets)
+        } else {
+            // `${devcontainerId}` is resolved during this load and computed from the
+            // caller's id-labels when given (#670).
+            let ruc_id_labels =
+                deacon_core::container::ContainerSelector::parse_labels(&args.id_label)?;
+            let ConfigLoadResult {
+                config,
+                workspace_folder,
+                identity_config_path,
+                config_path,
+                secrets,
+                ..
+            } = load_config(ConfigLoadArgs {
+                strictness: args.strictness,
+                workspace_folder: args.workspace_folder.as_deref(),
+                config_path: args.config_path.as_deref(),
+                settings_merge_paths: &[],
+                cli_merge_paths: &args.cli_merge_paths,
+                override_config_path: args.override_config_path.as_deref(),
+                secrets_files: &args.secrets_files,
+                resolve_devcontainer_id: true,
+                id_labels: &ruc_id_labels,
+            })
+            .await?;
+            // The IDENTITY document, not the loaded one: under `--override-config` the
+            // container `up` created carries the discovered config's path in its
+            // `devcontainer.config_file` label, and looking it up by the override's path
+            // found nothing — `run-user-commands --override-config` failed with "No
+            // running container found" (the same rule `up` and `exec` follow, #882).
+            (
+                config,
+                workspace_folder,
+                Some(identity_config_path),
+                Some(config_path),
+                secrets,
+            )
+        };
+
+    // Published before any hook runs, so the streamed hook output and every log line
+    // after this point mask the values (#1003).
+    let lifecycle_secrets = crate::commands::shared::secrets::lifecycle_secrets(
+        secrets.as_ref(),
+        &args.redaction_config,
+        &args.secret_registry,
+    );
 
     debug!("Loaded configuration with overrides and secrets support");
 
@@ -552,6 +587,7 @@ async fn execute_run_user_commands_inner(
         LoadedDocument {
             config_hash: &config_hash,
             path: document_path.as_deref(),
+            secrets: &lifecycle_secrets,
         },
     )
     .await?;
@@ -590,13 +626,27 @@ fn container_only_substitution_context(
 }
 
 /// What `execute_lifecycle_commands` needs to know about the document it runs.
-#[derive(Debug)]
 struct LoadedDocument<'a> {
     /// The hash of the configuration **as loaded**.
     config_hash: &'a str,
     /// The document's path, named in a failed substitution's message; `None` in
     /// container-only mode.
     path: Option<&'a Path>,
+    /// `--secrets-file` values, laid over the hooks' environment last.
+    secrets: &'a IndexMap<String, String>,
+}
+
+/// Names the secrets but never prints their values: this struct is a field of the
+/// `execute_lifecycle_commands` span, and `--no-redact` would otherwise put every
+/// value in the debug log.
+impl std::fmt::Debug for LoadedDocument<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadedDocument")
+            .field("config_hash", &self.config_hash)
+            .field("path", &self.path)
+            .field("secrets", &self.secrets.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// Execute lifecycle commands in the container
@@ -618,6 +668,7 @@ async fn execute_lifecycle_commands(
     let LoadedDocument {
         config_hash,
         path: config_file,
+        secrets,
     } = document;
 
     // Determine the container workspace folder = the lifecycle cwd. Prefer the
@@ -715,8 +766,8 @@ async fn execute_lifecycle_commands(
         }
     };
 
-    // containerEnv < --remote-env < config remoteEnv, the reference's layering.
-    let lifecycle_env = lifecycle_environment(config, &args.remote_env);
+    // containerEnv < --remote-env < config remoteEnv < secrets, the reference's layering.
+    let lifecycle_env = lifecycle_environment(config, &args.remote_env, secrets);
     let wait_for = wait_for_phase_with(config.wait_for.as_deref(), args.strictness)?;
 
     // Create container lifecycle configuration
@@ -1116,6 +1167,8 @@ mod tests {
             override_config_path: None,
             cli_merge_paths: vec![],
             secrets_files: vec![],
+            redaction_config: deacon_core::redaction::RedactionConfig::default(),
+            secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker: std::sync::Arc::new(std::sync::Mutex::new(progress_tracker)),
             docker_path: "docker".to_string(),
             docker_args: Vec::new(),
@@ -1166,13 +1219,44 @@ mod tests {
         cli.insert("CLIONLY".to_string(), "x".to_string());
         cli.insert("SHADOWED".to_string(), "cli".to_string());
 
-        let env = lifecycle_environment(&config, &cli);
+        let env = lifecycle_environment(&config, &cli, &IndexMap::new());
         assert_eq!(env.get("BOTH").map(String::as_str), Some("config"));
         assert_eq!(env.get("CLIONLY").map(String::as_str), Some("x"));
         assert_eq!(env.get("SHADOWED").map(String::as_str), Some("cli"));
         assert_eq!(env.get("CE").map(String::as_str), Some("container"));
         // The reference interpolates an authored `null` into the string `null` (#932).
         assert_eq!(env.get("NULLED").map(String::as_str), Some("null"));
+    }
+
+    /// #1003: `--secrets-file` values sit ABOVE every other layer — `remoteEnv`,
+    /// `--remote-env` and `containerEnv` — as the reference's
+    /// `{ ...remoteEnv, ...secrets }` puts them (measured at oracle 0.93.0).
+    #[test]
+    fn secrets_win_over_remote_env_cli_remote_env_and_container_env() {
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "containerEnv": {"CE": "container", "KEEP": "container"},
+            "remoteEnv": {"BOTH": "config"}
+        }))
+        .unwrap();
+        let mut cli = IndexMap::new();
+        cli.insert("CLIONLY".to_string(), "cli".to_string());
+        let mut secrets = IndexMap::new();
+        for name in ["BOTH", "CLIONLY", "CE", "SECRET1"] {
+            secrets.insert(name.to_string(), format!("secret-{name}"));
+        }
+
+        let env = lifecycle_environment(&config, &cli, &secrets);
+        assert_eq!(env.get("BOTH").map(String::as_str), Some("secret-BOTH"));
+        assert_eq!(
+            env.get("CLIONLY").map(String::as_str),
+            Some("secret-CLIONLY")
+        );
+        assert_eq!(env.get("CE").map(String::as_str), Some("secret-CE"));
+        assert_eq!(
+            env.get("SECRET1").map(String::as_str),
+            Some("secret-SECRET1")
+        );
+        assert_eq!(env.get("KEEP").map(String::as_str), Some("container"));
     }
 
     /// #894: dotfiles are installed only on a run that gets past postCreate.
@@ -1240,6 +1324,8 @@ mod tests {
             override_config_path: None,
             cli_merge_paths: vec![],
             secrets_files: vec![],
+            redaction_config: deacon_core::redaction::RedactionConfig::default(),
+            secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker,
             docker_path: "docker".to_string(),
             docker_args: Vec::new(),
@@ -1279,6 +1365,8 @@ mod tests {
             override_config_path: None,
             cli_merge_paths: vec![],
             secrets_files: vec![],
+            redaction_config: deacon_core::redaction::RedactionConfig::default(),
+            secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker,
             docker_path: "docker".to_string(),
             docker_args: Vec::new(),
