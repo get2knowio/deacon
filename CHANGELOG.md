@@ -283,6 +283,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`run-user-commands --secrets-file` passes the secrets to the lifecycle hooks**
+  ([#1003](https://github.com/get2knowio/deacon/issues/1003)), as the reference CLI
+  does. The file used to be read only to substitute variables in the configuration;
+  the hooks' environment never got the values. A secret now also WINS over
+  `remoteEnv`, `--remote-env`, `containerEnv` and the probed shell environment for a
+  name they share, on `run-user-commands` and on `up`: the reference hands a hook
+  `{ ...remoteEnv, ...secrets }` (measured at 0.93.0). `up` used to let an explicit
+  `remoteEnv` or `--remote-env` value win. `set-up` passes no secrets to the hooks, as
+  in the reference, whose `set-up` has no `--secrets-file` option. A hook that echoes
+  a secret prints `****`, as the reference masks it (`--no-redact` prints it raw):
+  `--secrets-file` values were already registered for redaction before the
+  subcommand runs, so only the values themselves were missing.
 - **An OCI Feature reference is case-insensitive, as in the reference CLI.** The
   reference downcases a Feature id before parsing it, so a `features` key or a
   `dependsOn` entry such as `ghcr.io/codspace/dependson/C` names the repository
@@ -420,7 +432,6 @@ The 1.0 release is being assembled across a series of PRs tracked in
   and the `Resolved variable '…'` and `Variable substitutions applied` debug lines,
   which printed resolved `${localEnv:…}` values. Values deacon was told are secret
   (`--secrets-file`) were already redacted; arbitrary host variables were not.
-
 - **`set-up` no longer writes `remoteEnv` into the container's world-readable
   `/etc/environment`** ([#965](https://github.com/get2knowio/deacon/issues/965)).
   `remoteEnv` is where `${localEnv:TOKEN}`-style secrets go, precisely because it is
