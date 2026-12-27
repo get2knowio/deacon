@@ -202,7 +202,7 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 ///
 /// ```
 /// use deacon_core::outdated::derive_current_version;
-/// use deacon_core::lockfile::{Lockfile, LockfileFeature};
+/// use deacon_core::lockfile::{LockedVersions, Lockfile, LockfileFeature};
 /// use std::collections::HashMap;
 ///
 /// // Without lockfile, falls back to wanted version
@@ -221,18 +221,17 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 ///     }
 /// );
 /// let lockfile = Lockfile { features };
-/// assert_eq!(derive_current_version(reference, Some(&lockfile), &[]), Some("16.0.0".to_string()));
+/// let locked = LockedVersions::from(&lockfile);
+/// assert_eq!(derive_current_version(reference, Some(&locked), &[]), Some("16.0.0".to_string()));
 /// ```
 pub fn derive_current_version(
     reference: &str,
-    lockfile_opt: Option<&lockfile::Lockfile>,
+    locked: Option<&lockfile::LockedVersions>,
     stable_tags: &[String],
 ) -> Option<String> {
     let canonical = canonical_feature_id(reference);
-    if let Some(ld) = lockfile_opt {
-        if let Some(entry) = ld.features.get(&canonical) {
-            return Some(entry.version.clone());
-        }
+    if let Some(version) = locked.and_then(|l| l.get(&canonical)) {
+        return Some(version.to_string());
     }
 
     // No lockfile entry: what is installed is whatever the declared reference resolves
@@ -662,7 +661,11 @@ mod tests {
 
         // Should return lockfile version, not wanted version
         assert_eq!(
-            derive_current_version(reference, Some(&lockfile), &[]),
+            derive_current_version(
+                reference,
+                Some(&lockfile::LockedVersions::from(&lockfile)),
+                &[]
+            ),
             Some("18.5.0".to_string())
         );
     }
@@ -684,7 +687,11 @@ mod tests {
 
         // No match in lockfile, should fall back to wanted
         assert_eq!(
-            derive_current_version(reference, Some(&lockfile), &[]),
+            derive_current_version(
+                reference,
+                Some(&lockfile::LockedVersions::from(&lockfile)),
+                &[]
+            ),
             Some("3.11".to_string())
         );
     }

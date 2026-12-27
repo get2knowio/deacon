@@ -3229,9 +3229,9 @@
       "notes": "`--buildkit never` on a Compose configuration is HONOURED: deacon runs Compose with `DOCKER_BUILDKIT=0`, the switch Compose reads, and stages the Feature content as an image because the classic builder has no named build contexts. It used to be parsed and then ignored on this path. `com.docker.compose.image.builder: classic` is the label Compose itself writes for a classic build, so it is the one observable only the honoured flag produces. PERTURBED at the input: with `--buildkit never` dropped, Compose builds on BuildKit and the label assertion fails.\n\n`spec-expectation` because the reference's answer depends on the host's buildx: it runs Compose on BuildKit regardless, with the content as an image and no named context, and on buildx >= 0.37 that build fails on the `fs.read` entitlement (the reference's own #743-class defect). A differential would measure the runner's buildx, not deacon. See `bhv-compose-buildkit-never-classic-builder`."
     },
     {
-      "id": "case-build-no-buildx-cache-to-refused-spec",
+      "id": "case-build-no-buildx-cache-to-strict-refused-spec",
       "behaviors": [
-        "bhv-build-classic-builder-export-flags-refused"
+        "bhv-build-classic-builder-export-flags-dropped"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -3252,7 +3252,10 @@
           ],
           "fixtures": [
             "fx-no-buildx-dockerfile-feature"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -3288,12 +3291,12 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Pins deacon's side of a documented choice. On a docker without buildx the build runs on the classic builder, which cannot export a cache, and deacon refuses `--cache-to` before building, naming the failed `buildx version` probe. The reference drops the flag on that path and exits 0 (see the differential twin). The stderr assertion names the probe sentence only this refusal produces. PERTURBED at the input: with `--cache-to` dropped, deacon builds and exits 0, and all three assertions fail."
+      "notes": "The strict half of `bhv-build-classic-builder-export-flags-dropped` (#916). On a docker without buildx the build runs on the classic builder, which cannot export a cache; under `DEACON_STRICT=1` deacon refuses `--cache-to` before building, naming the failed `buildx version` probe, as it did unconditionally before #916. `spec-expectation` necessarily: a `DEACON_` variable is refused on a live differential. PERTURBED at the input: with `DEACON_STRICT` removed, deacon drops the flag, builds and exits 0, and all three assertions fail."
     },
     {
-      "id": "case-build-no-buildx-cache-to-refused-differential",
+      "id": "case-build-no-buildx-export-flags-dropped-differential",
       "behaviors": [
-        "bhv-build-classic-builder-export-flags-refused"
+        "bhv-build-classic-builder-export-flags-dropped"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -3308,7 +3311,9 @@
             "--docker-path",
             "${WORKSPACE}/no-buildx-docker",
             "--cache-to",
-            "type=inline"
+            "type=local,dest=${WORKSPACE}/cache-export",
+            "--output",
+            "type=local,dest=${WORKSPACE}/image-export"
           ],
           "fixtures": [
             "fx-no-buildx-dockerfile-feature"
@@ -3320,17 +3325,22 @@
           "channel": "chan-exit-code",
           "operation": "op-build",
           "assertion": {
-            "equals": 1
+            "equals": 0
           }
-        }
-      ],
-      "allowedDifferences": [
+        },
         {
-          "behavior": "bhv-build-classic-builder-export-flags-refused",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "Without buildx the reference 0.89.0 builds with plain `docker build` and appends `--cache-to` only on its `buildx build` branch, so the flag is dropped and `build` exits 0. deacon refuses it and exits 1 rather than report success for a cache export that never happened.",
-          "divergenceId": "bhv-build-classic-builder-export-flags-refused"
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": "image-export"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": "cache-export"
+          }
         }
       ],
       "cleanup": {
@@ -3340,7 +3350,82 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Consumes `bhv-build-classic-builder-export-flags-refused` on the exit code, the one path where the difference is both real and addressable. Goes stale if either side changes: the reference starting to refuse, or deacon starting to drop the flag."
+      "notes": "Default mode, no tolerance (#916). Without buildx the reference builds with plain `docker build` and appends `--output` and `--cache-to` only on its `buildx build` branch, so both are dropped and `build` exits 0. MEASURED at oracle 0.93.0 on this fixture with a recording shim: exit 0, the image built, neither `--output` nor `--cache-to` on any recorded argv, and neither destination created. deacon now does the same and warns once per dropped flag on stderr. `chan-filesystem` shows neither side wrote either destination, which is the drop itself. PERTURBED: with the default refusing again, deacon exits 1 and the exit-code channel diverges.",
+      "fsAllowlist": [
+        "image-export",
+        "cache-export"
+      ]
+    },
+    {
+      "id": "case-build-no-buildx-export-flags-dropped-warns-spec",
+      "behaviors": [
+        "bhv-build-classic-builder-export-flags-dropped"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-path",
+            "${WORKSPACE}/no-buildx-docker",
+            "--cache-to",
+            "type=local,dest=${WORKSPACE}/cache-export",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-no-buildx-dockerfile-feature"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "dropping --cache-to"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": "cache-export"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "cache-export"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Default mode, gating every pull request from `parity_docker` (#916). On a docker without buildx, deacon drops `--cache-to` as the reference does, builds, and exits 0, and says so once on stderr. The stderr sentence is asserted because only the drop produces it. PERTURBED: with the default refusing again, deacon exits 1 and every assertion fails."
     },
     {
       "id": "case-build-dockerfile-targetarch-stage-differential",
