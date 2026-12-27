@@ -12,6 +12,8 @@
 //! The calls are counted with a `--docker-path` shim that logs each invocation's first
 //! argument and then runs the real `docker`.
 //!
+//! The create path is checked too: one listing of the workspace, before the `create`.
+//!
 //! Requires Docker; self-skips when unavailable.
 #![cfg(unix)]
 
@@ -139,6 +141,20 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
         .to_string();
     let _guard = ContainerGuard(id.clone());
     assert_eq!(in_container(&id, "wc -l < /tmp/post-start.log"), "1");
+    // The create path lists containers once, by id label, and never after the `create`:
+    // no `configHash` listing before it, no superseded-container sweep after it.
+    // `up_cold_engine_calls` pins the full sequence without a daemon.
+    assert_eq!(count(&cold.calls, "ps"), 1, "{:?}", cold.calls);
+    let create = cold
+        .calls
+        .iter()
+        .position(|c| c == "create")
+        .expect("a cold `up` creates");
+    assert!(
+        cold.calls[..create].contains(&"ps".to_string()),
+        "the one listing is the lookup before the create: {:?}",
+        cold.calls
+    );
 
     // Warm: the container is running. Measured on the reference CLI 0.93.0: 10 calls.
     let warm = up(&workspace, &shim, &log);

@@ -827,14 +827,26 @@ pub trait Docker {
 /// Docker client abstraction trait extended with container lifecycle operations
 #[allow(async_fn_in_trait)]
 pub trait DockerLifecycle: Docker + ContainerOps {
-    /// Execute the complete `up` workflow: find existing containers, reuse or create new
+    /// Create and start the container for `up`'s create path.
+    ///
+    /// Only reached once `up` has established that the workspace has no container to
+    /// reattach to: its id-label lookup (`devcontainer.local_folder` +
+    /// `devcontainer.config_file`) found none, or `--remove-existing-container` removed
+    /// what it found. So nothing is looked up here, as in the reference, which creates
+    /// straight after its own id-label lookup (`singleContainer.ts`). This used to list
+    /// containers by `configHash` first and reuse or remove what it found: a guard for
+    /// containers the id-label lookup cannot see, in practice an `--override-config`
+    /// container from a release before v0.6.0-rc.3, which recorded the override file as
+    /// `devcontainer.config_file`. Such a container is now left alone and a new one is
+    /// created next to it, as the reference does: the generated name follows the id labels
+    /// ([`ContainerIdentity::container_name`]), so it cannot collide with a container the
+    /// lookup did not find. See `docs/MIGRATION.md`.
     #[allow(clippy::too_many_arguments)]
     async fn up(
         &self,
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
@@ -846,8 +858,8 @@ pub trait DockerLifecycle: Docker + ContainerOps {
 /// and confirm it is running, without creating anything (#882).
 ///
 /// The reference's `startExistingContainer` (`singleContainer.ts:303`): `docker start`, then
-/// re-find. Not gated on the runtime's `start` event, for the reason the reuse branch of
-/// [`DockerLifecycle::up`] gives — a container that is already running emits none.
+/// re-find. Not gated on the runtime's `start` event: a container that is already running
+/// emits none, so the wait could only ever expire.
 pub async fn start_existing_container<D>(docker: &D, container_id: &str) -> Result<ContainerResult>
 where
     D: Docker + ContainerOps + ?Sized,
@@ -2767,19 +2779,6 @@ impl Docker for CliRuntime {
 }
 
 impl ContainerOps for CliRuntime {
-    #[instrument(skip(self))]
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        debug!("Finding containers with identity: {:?}", identity);
-
-        let label_selector = identity.label_selector();
-        let containers = self.list_containers(Some(&label_selector)).await?;
-
-        let container_ids: Vec<String> = containers.into_iter().map(|c| c.id).collect();
-        debug!("Found {} matching containers", container_ids.len());
-
-        Ok(container_ids)
-    }
-
     #[instrument(skip(self, config, merged_security, merged_mounts, entrypoint_chain))]
     async fn create_container(
         &self,
@@ -3132,7 +3131,6 @@ impl DockerLifecycle for CliRuntime {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
@@ -3142,45 +3140,6 @@ impl DockerLifecycle for CliRuntime {
             "Starting up container workflow with gpu_mode: {:?}",
             gpu_mode
         );
-
-        // Find existing containers
-        let existing_containers = self.find_matching_containers(identity).await?;
-
-        if !existing_containers.is_empty() && !remove_existing {
-            // Reuse existing container
-            let container_id = existing_containers[0].clone();
-            debug!("Reusing existing container: {}", container_id);
-
-            // Start the container if it's not running.
-            //
-            // Deliberately NOT gated on the runtime's `start` event, and that follows the
-            // reference rather than merely omitting the gate: `startExistingContainer`
-            // (`singleContainer.ts:303`) calls `docker start` and re-finds the container,
-            // and is the one path in the reference that does not go through
-            // `startEventSeen`. Gating it would also be unsound here in a way it is not on
-            // the create path — deacon reaches this line for a container that may ALREADY
-            // be running, and `start` on a running container emits no event at all, so the
-            // wait could only ever expire.
-            self.start_container(&container_id).await?;
-            ensure_container_running(self, &container_id).await?;
-
-            // Get the image ID
-            let image_id = self.get_container_image(&container_id).await?;
-
-            return Ok(ContainerResult {
-                container_id,
-                reused: true,
-                image_id,
-            });
-        }
-
-        // Remove existing containers if requested
-        if remove_existing {
-            for container_id in existing_containers {
-                debug!("Removing existing container: {}", container_id);
-                self.remove_container(&container_id).await?;
-            }
-        }
 
         // Create new container
         let container_id = self
@@ -3946,24 +3905,6 @@ pub mod mock {
 
     #[allow(async_fn_in_trait)]
     impl ContainerOps for MockDocker {
-        #[instrument(skip(self))]
-        async fn find_matching_containers(
-            &self,
-            identity: &ContainerIdentity,
-        ) -> Result<Vec<String>> {
-            debug!("MockDocker find_matching_containers called");
-
-            let label_selector = identity.label_selector();
-            let containers = self.list_containers(Some(&label_selector)).await?;
-            let container_ids: Vec<String> = containers.into_iter().map(|c| c.id).collect();
-
-            debug!(
-                "MockDocker found {} matching containers",
-                container_ids.len()
-            );
-            Ok(container_ids)
-        }
-
         #[instrument(skip(
             self,
             config,
@@ -4145,43 +4086,12 @@ pub mod mock {
             identity: &ContainerIdentity,
             config: &DevContainerConfig,
             workspace_path: &Path,
-            remove_existing: bool,
             gpu_mode: crate::gpu::GpuMode,
             merged_security: &crate::features::MergedSecurityOptions,
             merged_mounts: &crate::mount::MergedMounts,
             entrypoint_chain: &crate::features::EntrypointChain,
         ) -> Result<ContainerResult> {
             debug!("MockDocker up called with gpu_mode: {:?}", gpu_mode);
-
-            // Find existing containers
-            let existing_containers = self.find_matching_containers(identity).await?;
-
-            if !existing_containers.is_empty() && !remove_existing {
-                // Reuse existing container
-                let container_id = existing_containers[0].clone();
-                debug!("MockDocker reusing existing container: {}", container_id);
-
-                // Start the container if it's not running
-                self.start_container(&container_id).await?;
-                super::ensure_container_running(self, &container_id).await?;
-
-                // Get the image ID
-                let image_id = self.get_container_image(&container_id).await?;
-
-                return Ok(ContainerResult {
-                    container_id,
-                    reused: true,
-                    image_id,
-                });
-            }
-
-            // Remove existing containers if requested
-            if remove_existing {
-                for container_id in existing_containers {
-                    debug!("MockDocker removing existing container: {}", container_id);
-                    self.remove_container(&container_id).await?;
-                }
-            }
 
             // Create new container
             let container_id = self
@@ -5062,7 +4972,6 @@ mod tests {
                 &identity,
                 &devcontainer,
                 workspace_path,
-                false,
                 crate::gpu::GpuMode::None,
                 &merged_security,
                 &merged_mounts,
@@ -5955,9 +5864,6 @@ mod reattach_tests {
     }
 
     impl ContainerOps for Calls {
-        async fn find_matching_containers(&self, _: &ContainerIdentity) -> Result<Vec<String>> {
-            unreachable!()
-        }
         async fn create_container(
             &self,
             _: &ContainerIdentity,

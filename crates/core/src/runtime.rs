@@ -434,13 +434,6 @@ impl Docker for ContainerRuntimeImpl {
 
 #[allow(async_fn_in_trait)]
 impl ContainerOps for ContainerRuntimeImpl {
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        match self {
-            Self::Docker(runtime) => runtime.find_matching_containers(identity).await,
-            Self::Podman(runtime) => runtime.find_matching_containers(identity).await,
-        }
-    }
-
     async fn create_container(
         &self,
         identity: &ContainerIdentity,
@@ -517,7 +510,6 @@ impl DockerLifecycle for ContainerRuntimeImpl {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
@@ -530,7 +522,6 @@ impl DockerLifecycle for ContainerRuntimeImpl {
                         identity,
                         config,
                         workspace_path,
-                        remove_existing,
                         gpu_mode,
                         merged_security,
                         merged_mounts,
@@ -544,7 +535,6 @@ impl DockerLifecycle for ContainerRuntimeImpl {
                         identity,
                         config,
                         workspace_path,
-                        remove_existing,
                         gpu_mode,
                         merged_security,
                         merged_mounts,
@@ -654,10 +644,6 @@ impl Docker for DockerRuntime {
 
 #[allow(async_fn_in_trait)]
 impl ContainerOps for DockerRuntime {
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        self.docker.find_matching_containers(identity).await
-    }
-
     async fn create_container(
         &self,
         identity: &ContainerIdentity,
@@ -705,7 +691,6 @@ impl DockerLifecycle for DockerRuntime {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
@@ -716,7 +701,6 @@ impl DockerLifecycle for DockerRuntime {
                 identity,
                 config,
                 workspace_path,
-                remove_existing,
                 gpu_mode,
                 merged_security,
                 merged_mounts,
@@ -833,10 +817,6 @@ impl Docker for PodmanRuntime {
 
 #[allow(async_fn_in_trait)]
 impl ContainerOps for PodmanRuntime {
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        self.runtime.find_matching_containers(identity).await
-    }
-
     async fn create_container(
         &self,
         identity: &ContainerIdentity,
@@ -884,7 +864,6 @@ impl DockerLifecycle for PodmanRuntime {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
@@ -895,7 +874,6 @@ impl DockerLifecycle for PodmanRuntime {
                 identity,
                 config,
                 workspace_path,
-                remove_existing,
                 gpu_mode,
                 merged_security,
                 merged_mounts,
