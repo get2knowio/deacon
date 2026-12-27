@@ -1095,6 +1095,12 @@ async fn execute_build_inner(
         debug!("Validating host requirements");
         let mut evaluator = deacon_core::host_requirements::HostRequirementsEvaluator::new();
 
+        // A `gpu` value the spec does not define warns (strict: fails), as on `up`.
+        deacon_core::gpu::GpuRequirement::from_config(
+            host_requirements.gpu.as_ref(),
+            args.strictness,
+        )?;
+
         // Advisory per spec: the evaluator warns when unmet and proceeds (never
         // errors); --ignore-host-requirements downgrades the warning to debug.
         match evaluator.validate_requirements(

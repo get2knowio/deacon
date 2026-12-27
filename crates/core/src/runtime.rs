@@ -423,6 +423,13 @@ impl Docker for ContainerRuntimeImpl {
             Self::Podman(runtime) => runtime.stop_container(container_id, timeout).await,
         }
     }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        match self {
+            Self::Docker(runtime) => runtime.detect_gpu_capability().await,
+            Self::Podman(runtime) => runtime.detect_gpu_capability().await,
+        }
+    }
 }
 
 #[allow(async_fn_in_trait)]
@@ -639,6 +646,10 @@ impl Docker for DockerRuntime {
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         self.docker.stop_container(container_id, timeout).await
     }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        self.docker.detect_gpu_capability().await
+    }
 }
 
 #[allow(async_fn_in_trait)]
@@ -813,6 +824,10 @@ impl Docker for PodmanRuntime {
 
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         self.runtime.stop_container(container_id, timeout).await
+    }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        self.runtime.detect_gpu_capability().await
     }
 }
 
