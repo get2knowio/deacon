@@ -2167,9 +2167,11 @@ pub(crate) async fn resolve_feature_builder(
 
 /// Refuse the inputs a classic (non-BuildKit) Feature build cannot honour.
 ///
-/// The reference silently drops `--cache-to` on this path. deacon refuses it
-/// instead, as `deacon build --buildkit never --cache-to` already does: a cache
-/// export the user asked for and never got is a silent fallback. `--cache-from`
+/// The reference drops `--cache-to` on this path. On `up`'s single-container
+/// route deacon drops it too by default, with a warning, before calling this
+/// (#916, `commands/up/container.rs`), so a `cache_to` that reaches here is one
+/// `--strict` kept, or one on the Compose route, where `--buildkit never` is
+/// deacon's own extension; both are refused. `--cache-from`
 /// and `--no-cache` are flags the classic builder accepts, and they pass through.
 /// Build-time host-CA injection mounts the bundle through a BuildKit build context
 /// and a `RUN --mount`, and the classic builder has neither, so it is refused.

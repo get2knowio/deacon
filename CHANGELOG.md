@@ -135,6 +135,23 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `hostRequirements: {"cpus": null, "memory": "-Infinity", "storage": "-Infinity"}`.
   The same applies to `set-up`'s `configuration` and `mergedConfiguration` blocks.
 
+- **`build`, `up` and `outdated` tolerate what the reference tolerates on three
+  paths, with one warning; `--strict` restores the refusal**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). Measured against the
+  reference 0.93.0:
+  - `build` on the classic builder (no buildx, or `--buildkit never`) drops
+    `--output` and `--cache-to`, builds, and exits 0. It used to refuse both.
+  - `up --buildkit never --cache-to …` (or `up` on a docker with no buildx) on a
+    single-container configuration with Features drops `--cache-to`, builds the
+    Features on the classic builder, and exits 0. It used to exit 1.
+  - `outdated` with a `devcontainer-lock.json` that parses but fails validation
+    reports from the file's `version` fields and exits 0. It used to exit 1. A
+    lockfile that is unreadable, not JSON, or has no `features` still fails, as it
+    does in the reference; an empty one is now treated as no lockfile.
+
+  Each tolerance prints one `WARN` line on stderr naming what was dropped or
+  ignored. Under `--strict` / `DEACON_STRICT` each is the error it was before.
+
 - **`up` and `exec` reach a running container in a fraction of the time**
   ([#912](https://github.com/get2knowio/deacon/issues/912)). A warm `up` used to
   make 18 sequential `docker exec` calls: the shell was detected three times and

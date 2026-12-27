@@ -2256,7 +2256,6 @@ impl Cli {
                 );
 
                 let args = UpArgs {
-                    strictness: strictness?,
                     id_label,
                     remove_existing_container,
                     expect_existing_container,
@@ -2325,6 +2324,10 @@ impl Cli {
                     workspace_trust: self.workspace_trust,
                     host_ca_activation,
                     control_manifest: control_manifest_source.clone(),
+                    strictness: match strictness {
+                        Ok(strictness) => strictness,
+                        Err(err) => return fail_if_json(true, err),
+                    },
                 };
 
                 // Execute up and emit JSON output per contract (specs/001-up-gap-spec/contracts/up.md)
@@ -2502,7 +2505,6 @@ impl Cli {
                 );
 
                 let args = BuildArgs {
-                    strictness: strictness?,
                     control_manifest: control_manifest_source.clone(),
                     no_cache,
                     platform,
@@ -2545,6 +2547,10 @@ impl Cli {
                     omit_syntax_directive,
                     host_ca_activation,
                     user_data_folder: self.user_data_folder.clone(),
+                    strictness: match strictness {
+                        Ok(strictness) => strictness,
+                        Err(err) => return fail_if_json(json_output, err),
+                    },
                 };
 
                 execute_build(args, self.runtime.map(|r| r.into())).await?;
@@ -2922,7 +2928,6 @@ impl Cli {
                 };
 
                 let args = OutdatedArgs {
-                    strictness: strictness?,
                     workspace_folder: wf.to_string_lossy().to_string(),
                     config: self.config.clone(),
                     override_config: self.override_config.clone(),
@@ -2930,6 +2935,10 @@ impl Cli {
                     cli_merge_paths: self.merge_config.clone(),
                     output: output.clone(),
                     fail_on_outdated,
+                    strictness: match strictness {
+                        Ok(strictness) => strictness,
+                        Err(err) => return fail_if_json(json, err),
+                    },
                 };
 
                 match run_outdated(args).await {
