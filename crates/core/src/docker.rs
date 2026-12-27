@@ -316,6 +316,13 @@ pub struct ContainerInfo {
     /// `postStartCommand` completion marker, so a restart re-arms that hook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// The id of the image the container was created from (`inspect`'s top-level
+    /// `Image`, what `inspect --format {{.Image}}` prints), as opposed to
+    /// [`image`](Self::image), the configured reference. Lets a caller holding an
+    /// inspect skip a second one for the id. `None` when the source does not carry
+    /// it (`docker ps` output, test doubles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
 }
 
 /// Image information returned by Docker operations
@@ -833,6 +840,52 @@ where
     })
 }
 
+/// [`start_existing_container`] for a caller that already inspected the container,
+/// returning the inspect that describes it from here on.
+///
+/// The same outcome with fewer runtime calls. A container `found` running is not
+/// started again (`docker start` on a running container does nothing) and is not
+/// inspected again, and its image id is read from `found` rather than asked for.
+/// Anything else is started, then inspected ONCE: that inspect is the running guard
+/// and the source of the image id, and it is what this returns, because a start moves
+/// `State.StartedAt`, which keys the `postStartCommand` completion marker. A caller
+/// must never key that marker on the pre-start `found`.
+pub async fn start_inspected_container<D>(
+    docker: &D,
+    container_id: &str,
+    found: ContainerInfo,
+) -> Result<(ContainerResult, ContainerInfo)>
+where
+    D: Docker + ContainerOps + ?Sized,
+{
+    let container_id = container_id.to_string();
+    let info = if found.state.eq_ignore_ascii_case("running") {
+        found
+    } else {
+        docker.start_container(&container_id).await?;
+        let info = docker
+            .inspect_container(&container_id)
+            .await?
+            .ok_or_else(|| DockerError::ContainerNotFound {
+                id: container_id.clone(),
+            })?;
+        require_running_after_start(&container_id, &info)?;
+        info
+    };
+    let image_id = match info.image_id.clone() {
+        Some(image_id) => image_id,
+        None => docker.get_container_image(&container_id).await?,
+    };
+    Ok((
+        ContainerResult {
+            container_id,
+            reused: true,
+            image_id,
+        },
+        info,
+    ))
+}
+
 async fn ensure_container_running<D: Docker + ?Sized>(
     docker: &D,
     container_id: &str,
@@ -843,7 +896,10 @@ async fn ensure_container_running<D: Docker + ?Sized>(
         .ok_or_else(|| DockerError::ContainerNotFound {
             id: container_id.to_string(),
         })?;
+    require_running_after_start(container_id, &info)
+}
 
+fn require_running_after_start(container_id: &str, info: &ContainerInfo) -> Result<()> {
     if !info.state.eq_ignore_ascii_case("running") {
         return Err(DockerError::CLIError(format!(
             "Container '{}' is not running after start (state='{}', status='{}')",
@@ -1545,6 +1601,7 @@ impl CliRuntime {
                 user: None,             // Not available in list format (requires inspect)
                 created: None,
                 started_at: None,
+                image_id: None,
             };
             result.push(container_info);
         }
@@ -1573,6 +1630,18 @@ impl CliRuntime {
     /// Kept as the runtime's own strings: they key the in-container completion
     /// markers, which the reference CLI compares as strings, so a reparse/reformat
     /// here would make deacon and the reference disagree about the same container.
+    /// The id of the image the container was created from: `inspect`'s top-level
+    /// `Image`, the same value `inspect --format {{.Image}}` prints. `None` when the
+    /// source does not carry it or it is empty.
+    fn parse_image_id(container: &serde_json::Value) -> Option<String> {
+        container
+            .get("Image")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    }
+
     fn parse_lifecycle_timestamps(
         container: &serde_json::Value,
     ) -> (Option<String>, Option<String>) {
@@ -1730,6 +1799,7 @@ impl CliRuntime {
             user: Self::parse_config_user(container),
             created,
             started_at,
+            image_id: Self::parse_image_id(container),
         };
 
         Ok(Some(container_info))
@@ -2018,6 +2088,7 @@ impl Docker for CliRuntime {
                 user: None,             // Not available in list format (requires inspect)
                 created: None,
                 started_at: None,
+                image_id: None,
             };
             containers.push(container_info);
         }
@@ -2175,6 +2246,7 @@ impl Docker for CliRuntime {
                 user: Self::parse_config_user(container),
                 created,
                 started_at,
+                image_id: Self::parse_image_id(container),
             };
 
             Ok(Some(container_info))
@@ -3585,6 +3657,7 @@ pub mod mock {
                 user: None,
                 created: container.created.clone(),
                 started_at: container.started_at.clone(),
+                image_id: None,
             }
         }
 
@@ -4536,6 +4609,7 @@ mod tests {
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
 
         let serialized = serde_json::to_string(&container).unwrap();
@@ -5750,5 +5824,169 @@ esac
             rm_lines, 28,
             "seven attempts, four times, not a longer retry: {logged}"
         );
+    }
+}
+
+#[cfg(test)]
+mod reattach_tests {
+    use super::*;
+    use crate::container::{ContainerIdentity, ContainerOps};
+    use std::sync::Mutex;
+
+    /// Records every runtime call `start_inspected_container` makes.
+    #[derive(Default)]
+    struct Calls {
+        log: Mutex<Vec<String>>,
+        /// The state an inspect reports once `start` was called.
+        started_state: &'static str,
+    }
+
+    fn container(state: &str, started_at: &str, image_id: Option<&str>) -> ContainerInfo {
+        ContainerInfo {
+            id: "c1".to_string(),
+            names: vec![],
+            image: "alpine:3.20".to_string(),
+            status: state.to_string(),
+            state: state.to_string(),
+            exposed_ports: vec![],
+            port_mappings: vec![],
+            env: HashMap::new(),
+            labels: HashMap::new(),
+            mounts: vec![],
+            user: None,
+            created: Some("2026-01-01T00:00:00Z".to_string()),
+            started_at: Some(started_at.to_string()),
+            image_id: image_id.map(str::to_string),
+        }
+    }
+
+    impl Calls {
+        fn record(&self, call: &str) {
+            self.log.lock().unwrap().push(call.to_string());
+        }
+        fn calls(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    impl Docker for Calls {
+        async fn ping(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn list_containers(&self, _: Option<&str>) -> Result<Vec<ContainerInfo>> {
+            unreachable!("not listed")
+        }
+        async fn inspect_container(&self, _: &str) -> Result<Option<ContainerInfo>> {
+            self.record("inspect");
+            Ok(Some(container(
+                self.started_state,
+                "2026-01-02T00:00:00Z",
+                Some("sha256:after"),
+            )))
+        }
+        async fn inspect_image(&self, _: &str) -> Result<Option<ImageInfo>> {
+            unreachable!("not inspected")
+        }
+        async fn exec(&self, _: &str, _: &[String], _: ExecConfig) -> Result<ExecResult> {
+            unreachable!("no exec")
+        }
+        async fn stop_container(&self, _: &str, _: Option<u32>) -> Result<()> {
+            unreachable!("not stopped")
+        }
+    }
+
+    impl ContainerOps for Calls {
+        async fn find_matching_containers(&self, _: &ContainerIdentity) -> Result<Vec<String>> {
+            unreachable!()
+        }
+        async fn create_container(
+            &self,
+            _: &ContainerIdentity,
+            _: &crate::config::DevContainerConfig,
+            _: &Path,
+            _: crate::gpu::GpuMode,
+            _: &crate::features::MergedSecurityOptions,
+            _: &crate::mount::MergedMounts,
+            _: &crate::features::EntrypointChain,
+        ) -> Result<String> {
+            unreachable!()
+        }
+        async fn start_container(&self, _: &str) -> Result<()> {
+            self.record("start");
+            Ok(())
+        }
+        async fn remove_container(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        async fn get_container_image(&self, _: &str) -> Result<String> {
+            self.record("image");
+            Ok("sha256:asked".to_string())
+        }
+        async fn commit_container(&self, _: &str, _: &str) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    /// A running container is neither started nor inspected again, and its image id
+    /// comes from the inspect already in hand.
+    #[tokio::test]
+    async fn a_running_container_costs_no_runtime_call() {
+        let docker = Calls::default();
+        let found = container("running", "2026-01-01T00:00:00Z", Some("sha256:found"));
+        let (result, info) = start_inspected_container(&docker, "c1", found)
+            .await
+            .unwrap();
+        assert!(docker.calls().is_empty(), "{:?}", docker.calls());
+        assert!(result.reused);
+        assert_eq!(result.image_id, "sha256:found");
+        assert_eq!(info.started_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    /// A stopped container is started and inspected ONCE, and that post-start inspect is
+    /// what the caller gets back: its `StartedAt` keys the `postStartCommand` marker.
+    #[tokio::test]
+    async fn a_stopped_container_is_started_and_described_by_the_post_start_inspect() {
+        let docker = Calls {
+            started_state: "running",
+            ..Default::default()
+        };
+        let found = container("exited", "2026-01-01T00:00:00Z", Some("sha256:found"));
+        let (result, info) = start_inspected_container(&docker, "c1", found)
+            .await
+            .unwrap();
+        assert_eq!(docker.calls(), ["start", "inspect"]);
+        assert_eq!(result.image_id, "sha256:after");
+        assert_eq!(info.started_at.as_deref(), Some("2026-01-02T00:00:00Z"));
+    }
+
+    /// The fail-fast guard survives: a container that is not running after its start
+    /// fails the reattach with the same message as before.
+    #[tokio::test]
+    async fn a_container_that_does_not_stay_up_fails_the_reattach() {
+        let docker = Calls {
+            started_state: "exited",
+            ..Default::default()
+        };
+        let found = container("exited", "2026-01-01T00:00:00Z", None);
+        let error = start_inspected_container(&docker, "c1", found)
+            .await
+            .expect_err("not running after start");
+        assert!(
+            error.to_string().contains("is not running after start"),
+            "{error}"
+        );
+    }
+
+    /// An inspect that carries no image id (a test double, an older runtime) still asks
+    /// for it, as before.
+    #[tokio::test]
+    async fn a_missing_image_id_is_asked_for() {
+        let docker = Calls::default();
+        let found = container("running", "2026-01-01T00:00:00Z", None);
+        let (result, _) = start_inspected_container(&docker, "c1", found)
+            .await
+            .unwrap();
+        assert_eq!(docker.calls(), ["image"]);
+        assert_eq!(result.image_id, "sha256:asked");
     }
 }

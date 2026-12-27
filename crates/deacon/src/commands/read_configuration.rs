@@ -3955,6 +3955,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4009,6 +4010,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4070,6 +4072,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4188,6 +4191,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4271,6 +4275,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4345,6 +4350,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4583,6 +4589,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =
@@ -4656,6 +4663,7 @@ API_KEY=another-secret
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
         let context = SubstitutionContext::new(temp_dir.path()).unwrap();
         let fetcher =

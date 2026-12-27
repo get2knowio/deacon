@@ -108,6 +108,7 @@ fn test_port_event_generation_with_attributes() {
         user: None,
         created: None,
         started_at: None,
+        image_id: None,
     };
 
     // Process container ports without emitting events (for testing)
@@ -234,6 +235,7 @@ fn test_port_attribute_fallback_behavior() {
         user: None,
         created: None,
         started_at: None,
+        image_id: None,
     };
 
     let events =
@@ -276,6 +278,7 @@ fn test_exposed_ports_without_mappings() {
         user: None,
         created: None,
         started_at: None,
+        image_id: None,
     };
 
     let events =
@@ -337,6 +340,7 @@ fn test_port_event_redaction() {
         user: None,
         created: None,
         started_at: None,
+        image_id: None,
     };
 
     let mut port_attrs = HashMap::new();

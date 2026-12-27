@@ -1,0 +1,198 @@
+//! Engine-call budget of `up` against a container that already exists.
+//!
+//! A warm `up` (the container is running) used to make 17 container-engine calls where
+//! the reference CLI makes 10: it started the running container again, inspected it six
+//! times, listed the workspace twice, and detected the shell and probed the environment
+//! in two separate `docker exec`s. This pins the count so a later change cannot quietly
+//! add calls back, and pins the stopped-container path alongside it, because that is
+//! the path where reusing an inspect would be WRONG: a start moves `State.StartedAt`,
+//! which keys the `postStartCommand` completion marker, so the hook must still run
+//! after a real start.
+//!
+//! The calls are counted with a `--docker-path` shim that logs each invocation's first
+//! argument and then runs the real `docker`.
+//!
+//! Requires Docker; self-skips when unavailable.
+#![cfg(unix)]
+
+use assert_cmd::Command;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+fn is_docker_available() -> bool {
+    std::process::Command::new("docker")
+        .arg("info")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+struct ContainerGuard(String);
+impl Drop for ContainerGuard {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", &self.0])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// A `docker` that appends its first argument to `$ENGINE_CALL_LOG`, then runs the real one.
+fn write_shim(dir: &Path) -> PathBuf {
+    let shim = dir.join("docker-shim");
+    fs::write(
+        &shim,
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$ENGINE_CALL_LOG\"\nexec docker \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    shim
+}
+
+struct Run {
+    stdout: serde_json::Value,
+    calls: Vec<String>,
+}
+
+fn up(workspace: &Path, shim: &Path, log: &Path) -> Run {
+    let _ = fs::remove_file(log);
+    let out = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(workspace)
+        .arg("--docker-path")
+        .arg(shim)
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .env("DEACON_LOG", "warn")
+        .env("ENGINE_CALL_LOG", log)
+        .output()
+        .expect("spawn deacon up");
+    assert!(
+        out.status.success(),
+        "up failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = serde_json::from_slice(&out.stdout).expect("up prints one JSON document");
+    let calls = fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    Run { stdout, calls }
+}
+
+fn count(calls: &[String], verb: &str) -> usize {
+    calls.iter().filter(|c| c.as_str() == verb).count()
+}
+
+fn in_container(id: &str, script: &str) -> String {
+    let out = std::process::Command::new("docker")
+        .args(["exec", id, "sh", "-c", script])
+        .output()
+        .expect("docker exec");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn started_at(id: &str) -> String {
+    let out = std::process::Command::new("docker")
+        .args(["inspect", "--format", "{{.State.StartedAt}}", id])
+        .output()
+        .expect("docker inspect");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping warm_and_stopped_up_stay_within_their_engine_call_budget: Docker not available"
+        );
+        return;
+    }
+
+    let temp = TempDir::new().unwrap();
+    let workspace = temp.path().join("ws");
+    fs::create_dir_all(workspace.join(".devcontainer")).unwrap();
+    fs::write(
+        workspace.join(".devcontainer/devcontainer.json"),
+        r#"{
+  "image": "alpine:3.20",
+  "postCreateCommand": "echo pc >> /tmp/post-create.log",
+  "postStartCommand": "echo ps >> /tmp/post-start.log"
+}"#,
+    )
+    .unwrap();
+    let shim = write_shim(temp.path());
+    let log = temp.path().join("calls.log");
+
+    // Create.
+    let cold = up(&workspace, &shim, &log);
+    let id = cold.stdout["containerId"]
+        .as_str()
+        .expect("containerId")
+        .to_string();
+    let _guard = ContainerGuard(id.clone());
+    assert_eq!(in_container(&id, "wc -l < /tmp/post-start.log"), "1");
+
+    // Warm: the container is running. Measured on the reference CLI 0.93.0: 10 calls.
+    let warm = up(&workspace, &shim, &log);
+    assert_eq!(warm.stdout["containerId"].as_str(), Some(id.as_str()));
+    assert_eq!(warm.stdout["outcome"].as_str(), Some("success"));
+    assert_eq!(warm.stdout["remoteUser"].as_str(), Some("root"));
+    let expected_warm = [
+        "-v",      // runtime version check
+        "info",    // GPU probe (`--gpu-mode detect`)
+        "version", // daemon version
+        "ps",      // the workspace's containers, by id label
+        "inspect", // the one inspect of the found container
+        "exec",    // /etc/profile patch (root)
+        "exec",    // shell detection + userEnvProbe, one script
+        "exec",    // postStartCommand completion marker
+    ];
+    assert_eq!(
+        warm.calls, expected_warm,
+        "warm `up` engine calls changed (was 17 before the reattach stopped re-asking)"
+    );
+    assert_eq!(
+        in_container(&id, "wc -l < /tmp/post-start.log"),
+        "1",
+        "postStartCommand must not run again on a warm `up`"
+    );
+
+    // Stopped: `up` must start it, inspect it once AFTER the start, and run
+    // postStartCommand again, keyed on the new `State.StartedAt`.
+    let stop = std::process::Command::new("docker")
+        .args(["stop", "-t", "0", &id])
+        .output()
+        .expect("docker stop");
+    assert!(stop.status.success());
+    let stopped = up(&workspace, &shim, &log);
+    assert_eq!(stopped.stdout["containerId"].as_str(), Some(id.as_str()));
+    assert_eq!(count(&stopped.calls, "start"), 1, "{:?}", stopped.calls);
+    assert_eq!(count(&stopped.calls, "inspect"), 2, "{:?}", stopped.calls);
+    assert_eq!(count(&stopped.calls, "ps"), 1, "{:?}", stopped.calls);
+    // patch, detection + probe, marker, and the hook itself.
+    assert_eq!(count(&stopped.calls, "exec"), 4, "{:?}", stopped.calls);
+    assert_eq!(stopped.calls.len(), 11, "{:?}", stopped.calls);
+    assert_eq!(
+        in_container(&id, "wc -l < /tmp/post-start.log"),
+        "2",
+        "postStartCommand must run again after the container was restarted"
+    );
+    assert_eq!(
+        in_container(&id, "cat /root/.devcontainer/.postStartCommandMarker"),
+        started_at(&id),
+        "the postStartCommand marker must record the post-start StartedAt"
+    );
+    assert_eq!(
+        in_container(&id, "wc -l < /tmp/post-create.log"),
+        "1",
+        "postCreateCommand runs once per container"
+    );
+}

@@ -755,6 +755,7 @@ async fn execute_lifecycle_hooks(
 
     let lifecycle_config = ContainerLifecycleConfig {
         prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: container.id.clone(),
         user: merged_config
@@ -1093,6 +1094,7 @@ mod tests {
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         }
     }
 

@@ -42,13 +42,46 @@ pub async fn resolve_env_and_user<D: Docker>(
     cli_env: &IndexMap<String, String>,
     cache_folder: Option<&std::path::Path>,
 ) -> EnvUserResolution {
+    resolve_env_and_user_with_inspect(
+        docker_client,
+        container_id,
+        cli_user,
+        config_remote_user,
+        probe_mode,
+        config_remote_env,
+        cli_env,
+        cache_folder,
+        None,
+    )
+    .await
+}
+
+/// [`resolve_env_and_user`], reading `Config.Env` from an inspect of the container the
+/// caller already holds instead of a new one when `inspected` is `Some`. The variables
+/// are fixed at create time, so any inspect of this container will do.
+#[allow(clippy::too_many_arguments)]
+pub async fn resolve_env_and_user_with_inspect<D: Docker>(
+    docker_client: &D,
+    container_id: &str,
+    cli_user: Option<String>,
+    config_remote_user: Option<String>,
+    probe_mode: ContainerProbeMode,
+    config_remote_env: Option<&IndexMap<String, Option<String>>>,
+    cli_env: &IndexMap<String, String>,
+    cache_folder: Option<&std::path::Path>,
+    inspected: Option<&deacon_core::docker::ContainerInfo>,
+) -> EnvUserResolution {
     let effective_user = cli_user.or(config_remote_user);
 
     let mut probed_env = HashMap::new();
     let mut probe = None;
     let mut container_env = HashMap::new();
 
-    match docker_client.inspect_container(container_id).await {
+    let inspect = match inspected {
+        Some(info) => Ok(Some(info.clone())),
+        None => docker_client.inspect_container(container_id).await,
+    };
+    match inspect {
         Ok(Some(info)) => {
             container_env = info.env;
         }

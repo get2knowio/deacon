@@ -52,7 +52,7 @@ pub mod terminal;
 pub mod workspace;
 
 pub use config_loader::{ConfigLoadArgs, ConfigLoadResult, load_config};
-pub use env_user::resolve_env_and_user;
+pub use env_user::{resolve_env_and_user, resolve_env_and_user_with_inspect};
 pub use identity::canonical_reconnect_identity;
 pub use remote_env::NormalizedRemoteEnv;
 pub use terminal::TerminalDimensions;

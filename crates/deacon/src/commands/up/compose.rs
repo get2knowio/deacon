@@ -1382,6 +1382,7 @@ async fn execute_compose_lifecycle(
         runtime,
         Some(container_workspace_folder),
         env_user.probe,
+        None,
     )
     .await
 }

@@ -14,7 +14,7 @@ use super::merged_config::{
 };
 use super::ports::handle_container_port_events;
 use super::result::UpContainerInfo;
-use crate::commands::shared::resolve_env_and_user;
+use crate::commands::shared::resolve_env_and_user_with_inspect;
 use anyhow::{Context, Result};
 use deacon_core::IndexMap;
 use deacon_core::build::BuildOptions;
@@ -293,12 +293,20 @@ pub(crate) async fn execute_container_up(
         find_existing_container(docker, identity).await?
     };
 
+    // On a reattach, the lookup that found the container and the inspect that describes
+    // it after any start are carried forward, so nothing below asks the runtime again for
+    // what it already said (warm `up` used to inspect the container six times and list
+    // the workspace twice). `None` on the create path: each consumer inspects for itself.
+    let mut reattach_lookup: Option<deacon_core::container::IdLabelLookup> = None;
+    let mut reattach_inspect: Option<deacon_core::docker::ContainerInfo> = None;
     let (container_result, config, resolved_features, auto_forward_declared) = match existing {
-        Some(existing) => {
-            *container_in_hand = Some(existing.id.clone());
-            let (container_result, config) =
-                reattach_existing_container(docker, &existing, config, identity, workspace_folder)
+        Some(found) => {
+            *container_in_hand = Some(found.existing.id.clone());
+            let (container_result, config, inspect) =
+                reattach_existing_container(docker, &found, config, identity, workspace_folder)
                     .await?;
+            reattach_inspect = Some(inspect);
+            reattach_lookup = Some(found.lookup);
             let auto_forward_declared: Vec<String> = if args.auto_forward {
                 crate::commands::up::forward::declared_port_specs(&config, &[])
             } else {
@@ -959,16 +967,34 @@ pub(crate) async fn execute_container_up(
     // trip above reattach instead of rebuild. `--remove-existing-container`
     // remains the explicit removal path. Lifecycle markers are untouched: they
     // are workspace-scoped, and only #117's explicit replace clears them.
-    deacon_core::container::stop_superseded_containers(
-        docker,
-        identity,
-        deacon_core::container::CurrentContainer {
-            container_id: Some(&container_result.container_id),
-            compose_project: None,
-        },
-        args.supersede_scope(),
-    )
-    .await;
+    //
+    // A reattach created nothing, so the workspace listing that found the container is
+    // still the whole candidate set and is swept instead of listing the workspace again.
+    let current = deacon_core::container::CurrentContainer {
+        container_id: Some(&container_result.container_id),
+        compose_project: None,
+    };
+    match reattach_lookup.as_ref() {
+        Some(lookup) => {
+            deacon_core::container::stop_superseded_containers_in_listing(
+                docker,
+                identity,
+                current,
+                args.supersede_scope(),
+                lookup,
+            )
+            .await;
+        }
+        None => {
+            deacon_core::container::stop_superseded_containers(
+                docker,
+                identity,
+                current,
+                args.supersede_scope(),
+            )
+            .await;
+        }
+    }
 
     // Host-CA runtime injection (016, T026): stream the corporate bundle into
     // the running container and install it into the distro trust store BEFORE
@@ -1021,7 +1047,7 @@ pub(crate) async fn execute_container_up(
         .remote_user
         .clone()
         .or_else(|| config.container_user.clone());
-    let env_user_resolution = resolve_env_and_user(
+    let env_user_resolution = resolve_env_and_user_with_inspect(
         runtime,
         &container_result.container_id,
         None,
@@ -1032,6 +1058,7 @@ pub(crate) async fn execute_container_up(
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
+        reattach_inspect.as_ref(),
     )
     .await;
 
@@ -1122,6 +1149,9 @@ pub(crate) async fn execute_container_up(
         // injected its workspace mount, so the derived path is the mounted one.
         None,
         env_user_resolution.probe.clone(),
+        // Taken after any start (see `reattach_existing_container`), as the
+        // `postStartCommand` marker requires.
+        reattach_inspect.clone(),
     )
     .await?;
 
@@ -1168,13 +1198,14 @@ pub(crate) async fn execute_container_up(
 
     // Collect container information for JSON output. The same rule as the
     // Compose path, from one helper (#842).
-    let remote_user = super::helpers::reported_remote_user(
+    let remote_user = super::helpers::reported_remote_user_with_inspect(
         runtime,
         &container_result.container_id,
         env_user_resolution
             .effective_user
             .as_deref()
             .or(config_user.as_deref()),
+        reattach_inspect.as_ref(),
     )
     .await;
 
@@ -1297,21 +1328,49 @@ struct ExistingContainer {
     config_hash: Option<String>,
 }
 
+/// The container [`find_existing_container`] chose, with what the lookup learned about
+/// it on the way.
+struct FoundContainer {
+    existing: ExistingContainer,
+    /// The lookup's inspect of `existing`, taken BEFORE any start.
+    inspect: deacon_core::docker::ContainerInfo,
+    /// The lookup itself: the workspace listing and every inspect it made.
+    lookup: deacon_core::container::IdLabelLookup,
+}
+
 /// Find the container this `up` should start instead of creating one: the one whose id
 /// labels (`devcontainer.local_folder` + `devcontainer.config_file`) name this workspace
 /// and document, running or stopped. See [`pick_existing_container`] for the choice.
 async fn find_existing_container(
     docker: &ContainerRuntimeImpl,
     identity: &ContainerIdentity,
-) -> Result<Option<ExistingContainer>> {
-    let found = deacon_core::container::find_by_id_labels(
+) -> Result<Option<FoundContainer>> {
+    let Some(lookup) = deacon_core::container::lookup_by_id_labels(
         docker,
         identity,
         deacon_core::container::IdLabelStates::AnyButRemoving,
     )
     .await?
-    .unwrap_or_default();
-    Ok(pick_existing_container(found, &identity.config_hash))
+    else {
+        return Ok(None);
+    };
+    let Some(existing) = pick_existing_container(lookup.matches.clone(), &identity.config_hash)
+    else {
+        return Ok(None);
+    };
+    let Some(inspect) = lookup.inspected.get(&existing.id).cloned() else {
+        // Every match was inspected to become one; this cannot happen, and if it did the
+        // container would be reported missing exactly as a failed re-inspect reports it.
+        return Err(DeaconError::Docker(DockerError::ContainerNotFound {
+            id: existing.id.clone(),
+        })
+        .into());
+    };
+    Ok(Some(FoundContainer {
+        existing,
+        inspect,
+        lookup,
+    }))
 }
 
 /// `--remove-existing-container`: remove every container the id labels name, whatever
@@ -1397,13 +1456,23 @@ fn pick_existing_container(
 /// building anything (#882). The reference's reattach: `startExistingContainer`, then
 /// the configuration merged with the container's own `devcontainer.metadata` label —
 /// the record of what the container was actually built with.
+///
+/// Returns the inspect that describes the container from here on: the lookup's own when
+/// the container was already running (nothing was started, so nothing moved), else the
+/// one taken after the start. That is the only inspect the `postStartCommand` marker may
+/// be keyed on.
 async fn reattach_existing_container(
     docker: &ContainerRuntimeImpl,
-    existing: &ExistingContainer,
+    found: &FoundContainer,
     config: DevContainerConfig,
     identity: &ContainerIdentity,
     workspace_folder: &Path,
-) -> Result<(deacon_core::container::ContainerResult, DevContainerConfig)> {
+) -> Result<(
+    deacon_core::container::ContainerResult,
+    DevContainerConfig,
+    deacon_core::docker::ContainerInfo,
+)> {
+    let existing = &found.existing;
     info!(
         container_id = %existing.id,
         "Found the workspace's existing container; starting it without building"
@@ -1416,23 +1485,16 @@ async fn reattach_existing_container(
              with the changes"
         );
     }
-    let container_result =
-        deacon_core::docker::start_existing_container(docker, &existing.id).await?;
-    let info = docker
-        .inspect_container(&existing.id)
-        .await?
-        .ok_or_else(|| {
-            DeaconError::Docker(DockerError::ContainerNotFound {
-                id: existing.id.clone(),
-            })
-        })?;
+    let (container_result, info) =
+        deacon_core::docker::start_inspected_container(docker, &existing.id, found.inspect.clone())
+            .await?;
     let substitution_context = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
     let resolved = crate::commands::shared::container_metadata::resolve_config_against_container(
         &info,
         config,
         &substitution_context,
     );
-    Ok((container_result, resolved.config))
+    Ok((container_result, resolved.config, info))
 }
 
 #[cfg(test)]
