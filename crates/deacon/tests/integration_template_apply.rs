@@ -713,10 +713,7 @@ mod archive_ownership {
                 "the warning is printed once per run: {default_stderr}"
             );
         } else {
-            eprintln!(
-                "running as uid {}: asserting that nothing is chowned and nothing warns",
-                me.0
-            );
+            // Not root: nothing may be chowned, and nothing may warn.
             for path in applied_paths(&default_target) {
                 assert_eq!(owner(&path), me, "{} changed owner", path.display());
             }
