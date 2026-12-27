@@ -59,7 +59,7 @@ use deacon_core::host_ca::{CorporateCaSet, HOST_CA_BUNDLE_PATH, discover_corpora
 use deacon_core::runtime::ContainerRuntimeImpl;
 use deacon_core::secrets::SecretsCollection;
 use deacon_core::state::StateManager;
-use tracing::{debug, info, instrument, warn};
+use tracing::{debug, info, instrument};
 
 // The cwd default and the reasoning for materializing it at the command boundary
 // live on `shared::workspace::resolve_workspace_folder` (#610, #615).
@@ -140,49 +140,10 @@ pub async fn execute_up(args: UpArgs) -> Result<UpContainerInfo> {
     .await;
     debug!("Using container runtime: {}", runtime.runtime_name());
 
-    // Step 2: Resolve effective GPU mode if detect mode is requested
-    let effective_gpu_mode = if args.gpu_mode == deacon_core::gpu::GpuMode::Detect {
-        debug!("GPU mode is 'detect', probing for GPU capability");
-        // Asked of the resolved binary, not of a name: `runtime_name()` is the
-        // literal "docker", which on a `--docker-path` run probed whatever
-        // `docker` was on PATH instead of the runtime this `up` uses (#780).
-        let gpu_capability = runtime.cli_docker().detect_gpu_capability().await;
-
-        if gpu_capability.available {
-            info!(
-                "GPU runtime '{}' detected, proceeding with GPU acceleration",
-                gpu_capability.runtime_name.as_deref().unwrap_or("unknown")
-            );
-            deacon_core::gpu::GpuMode::All
-        } else {
-            // Emit warning once per invocation
-            if let Some(error) = gpu_capability.probe_error {
-                warn!(
-                    "GPU detection failed: {}. Proceeding without GPU acceleration.",
-                    error
-                );
-            } else {
-                // `detect` is best-effort by design ("use a GPU if one is
-                // present, otherwise proceed without"). Finding none is the
-                // expected outcome on a GPU-less host, not a problem the user
-                // must act on, so this is informational rather than a warning.
-                // (A probe *error* above stays at warn — that's an actual
-                // malfunction, not a clean negative result.)
-                info!(
-                    "GPU mode 'detect' specified but no GPU runtime found. Proceeding without GPU acceleration."
-                );
-            }
-            deacon_core::gpu::GpuMode::None
-        }
-    } else {
-        // Use the mode as-is for 'all' or 'none'
-        args.gpu_mode
-    };
-
-    // Replace the gpu_mode in args with the effective mode
-    let mut args = args;
-    args.gpu_mode = effective_gpu_mode;
-
+    // No GPU probe here. Whether to probe at all depends on the configuration's
+    // `hostRequirements.gpu`, and only a container about to be CREATED needs the answer, so
+    // `gpu::resolve_gpu_request` runs on the create paths (`container.rs`, `compose.rs`), as
+    // the reference's `GU`/`IU` do. `args.gpu_mode` stays as the user asked.
     execute_up_with_runtime(args, runtime).await
 }
 
@@ -484,16 +445,24 @@ pub(crate) async fn execute_up_with_runtime(
         debug!("Validating host requirements");
         let mut evaluator = deacon_core::host_requirements::HostRequirementsEvaluator::new();
 
-        let gpu_available = Some(args.gpu_mode == deacon_core::gpu::GpuMode::All);
+        // The GPU half is NOT evaluated here. Its availability needs a `docker info`
+        // probe, which the reference makes only for a container it is about to create and
+        // only when the configuration asks (`gpu::resolve_gpu_request`, on the create path,
+        // also emits the unmet-GPU warning). Only the value's shape is checked up front, so
+        // a malformed `gpu` still fails before anything else happens.
+        deacon_core::gpu::GpuRequirement::from_config(host_requirements.gpu.as_ref())?;
+        let without_gpu = deacon_core::config::HostRequirements {
+            gpu: None,
+            ..host_requirements.clone()
+        };
 
         // hostRequirements are advisory per the containers.dev spec: the
         // evaluator warns when they are not met and proceeds (it never errors).
         // `--ignore-host-requirements` downgrades that warning to a debug log.
-        match evaluator.validate_requirements_with_gpu_availability(
-            host_requirements,
+        match evaluator.validate_requirements(
+            &without_gpu,
             Some(workspace_folder.as_path()),
             args.ignore_host_requirements,
-            gpu_available,
         ) {
             Ok(evaluation) => {
                 if evaluation.requirements_met {

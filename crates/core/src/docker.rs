@@ -800,6 +800,22 @@ pub trait Docker {
 
     /// Stop a container with optional timeout
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()>;
+
+    /// Ask the engine whether it can give a container a GPU (`docker info -f
+    /// {{.Runtimes.nvidia}}`). Best-effort: a failure is reported in
+    /// [`HostGpuCapability::probe_error`](crate::gpu::HostGpuCapability), never as an error.
+    ///
+    /// Only [`crate::gpu::resolve_gpu_request`] should call this, and only for a
+    /// configuration whose `hostRequirements.gpu` asks for a GPU.
+    ///
+    /// The default reports a probe failure rather than a quiet "no GPU", so a runtime that
+    /// forgets to forward it surfaces a warning instead of silently dropping GPU access.
+    /// Every real and wrapper runtime overrides it.
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        crate::gpu::HostGpuCapability::probe_failed(
+            "this container runtime cannot probe for GPU support",
+        )
+    }
 }
 
 /// Docker client abstraction trait extended with container lifecycle operations
@@ -949,6 +965,10 @@ impl<T: Docker> Docker for &T {
 
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         (*self).stop_container(container_id, timeout).await
+    }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        (*self).detect_gpu_capability().await
     }
 }
 
@@ -1494,20 +1514,6 @@ impl CliRuntime {
     /// Alias for backward compatibility - check if docker is installed
     pub fn check_docker_installed(&self) -> Result<()> {
         self.check_runtime_installed()
-    }
-
-    /// Detect GPU capability on this container runtime.
-    ///
-    /// This is a convenience wrapper around `crate::gpu::detect_gpu_capability`,
-    /// asked of THIS runtime's binary. See that function for detailed
-    /// documentation. The podman short-circuit there is decided by the binary's
-    /// name, so it is decided here by the flavor first: `--runtime podman` with a
-    /// `--docker-path` that does not say "podman" is still podman.
-    pub async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
-        if self.is_podman() {
-            return crate::gpu::HostGpuCapability::unavailable();
-        }
-        crate::gpu::detect_gpu_capability(&self.runtime_path, &self.global_args).await
     }
 
     /// Execute container runtime command and return stdout
@@ -2718,6 +2724,20 @@ impl Docker for CliRuntime {
         debug!("Container {} stopped successfully", container_id);
         Ok(())
     }
+
+    /// Detect GPU capability on this container runtime.
+    ///
+    /// This is a convenience wrapper around `crate::gpu::detect_gpu_capability`,
+    /// asked of THIS runtime's binary. See that function for detailed
+    /// documentation. The podman short-circuit there is decided by the binary's
+    /// name, so it is decided here by the flavor first: `--runtime podman` with a
+    /// `--docker-path` that does not say "podman" is still podman.
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        if self.is_podman() {
+            return crate::gpu::HostGpuCapability::unavailable();
+        }
+        crate::gpu::detect_gpu_capability(&self.runtime_path, &self.global_args).await
+    }
 }
 
 impl ContainerOps for CliRuntime {
@@ -2905,24 +2925,14 @@ impl ContainerOps for CliRuntime {
         // publishes to the same port on the host.
         args.extend(port_publish_args(config));
 
-        // Add GPU flags based on GPU mode
-        // Note: GpuMode::Detect is resolved to All or None by the caller (e.g., in up.rs)
-        match gpu_mode {
-            crate::gpu::GpuMode::All => {
-                args.push("--gpus".to_string());
-                args.push("all".to_string());
-                debug!("Added --gpus all flag for GpuMode::All");
-            }
-            crate::gpu::GpuMode::None => {
-                // Silent no-op per FR-006: no GPU requests, no GPU-related logs
-            }
-            crate::gpu::GpuMode::Detect => {
-                // This should never happen - Detect mode should be resolved upstream
-                warn!(
-                    "GpuMode::Detect passed to docker.rs - this indicates a bug. Skipping GPU flags."
-                );
-            }
+        // GPU flags. `gpu_mode` was resolved on the create path by
+        // `gpu::resolve_gpu_request`, so it is `All` or `None`.
+        if gpu_mode == crate::gpu::GpuMode::Detect {
+            warn!(
+                "GpuMode::Detect passed to docker.rs - this indicates a bug. Skipping GPU flags."
+            );
         }
+        args.extend(crate::gpu::gpu_create_args(gpu_mode));
 
         // Podman rootless/SELinux args (no-op under docker / non-Linux):
         // `--security-opt label=disable` always, and `--userns=keep-id` when the
@@ -3547,6 +3557,8 @@ pub mod mock {
         pub state_after_start: String,
         /// Container status reported after `start_container`
         pub status_after_start: String,
+        /// What `detect_gpu_capability` reports: whether the "engine" has a GPU runtime
+        pub gpu_runtime_available: bool,
     }
 
     impl Default for MockDockerConfig {
@@ -3559,6 +3571,7 @@ pub mod mock {
                 daemon_unavailable: false,
                 state_after_start: "running".to_string(),
                 status_after_start: "Up 1 second".to_string(),
+                gpu_runtime_available: false,
             }
         }
     }
@@ -3572,6 +3585,8 @@ pub mod mock {
         containers: Arc<Mutex<Vec<MockContainer>>>,
         /// History of exec calls made (for testing verification)
         exec_history: Arc<Mutex<Vec<MockExecCall>>>,
+        /// How many times `detect_gpu_capability` (the `docker info` GPU probe) was asked
+        gpu_probe_calls: Arc<Mutex<usize>>,
     }
 
     /// Record of an exec call for verification in tests
@@ -3599,7 +3614,13 @@ pub mod mock {
                 config: Arc::new(Mutex::new(config)),
                 containers: Arc::new(Mutex::new(Vec::new())),
                 exec_history: Arc::new(Mutex::new(Vec::new())),
+                gpu_probe_calls: Arc::new(Mutex::new(0)),
             }
+        }
+
+        /// How many times the GPU probe (`docker info -f {{.Runtimes.nvidia}}`) ran.
+        pub fn gpu_probe_count(&self) -> usize {
+            *self.gpu_probe_calls.lock().unwrap()
         }
 
         /// Add a mock container to the system
@@ -3884,6 +3905,15 @@ pub mod mock {
 
             debug!("MockDocker container not found for stopping");
             Err(DockerError::CLIError(format!("Container {} not found", container_id)).into())
+        }
+
+        async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+            *self.gpu_probe_calls.lock().unwrap() += 1;
+            if self.config.lock().unwrap().gpu_runtime_available {
+                crate::gpu::HostGpuCapability::available("nvidia")
+            } else {
+                crate::gpu::HostGpuCapability::unavailable()
+            }
         }
     }
 

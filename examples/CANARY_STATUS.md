@@ -376,7 +376,7 @@ and aren't listed.
 | up/container-user-vs-remote-user | ✅ pass | 2026-12-14 `30d0579` |  |
 | up/dockerfile-build | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
 | up/dotfiles-integration | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. repo URL `codespaces/dotfiles` (404)→`holman/dotfiles` (#151); `~` target-path expansion (#150) |
-| up/gpu-modes | ✅ pass | 2026-12-14 `30d0579` | GPU `all` failure expected on non-GPU hosts (tolerated) |
+| up/gpu-modes | ❓ not-run | — | README + exec.sh rewritten for GPU-only-when-asked (`detect` on this no-`hostRequirements.gpu` config must print nothing about GPUs); not re-run: no Docker daemon in that session. Last pass 2026-12-14 `30d0579` on the old behavior. |
 | up/host-ca | ✅ pass | 2026-12-14 `30d0579` | `--inject-host-ca` explicit bundle; debian-slim → env-var-only fallback (no `ca-certificates`), canonical bundle + CA env vars present (016) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
 | up/id-labels-reconnect | ✅ pass | 2026-12-14 `30d0579` | full-ID on reconnect (#143) |
 | up/image-metadata-merge | ✅ pass | 2026-12-14 `30d0579` | scenario 4 (warm read-config) regressed by #339, fixed in PR #342 (container-first metadata resolution) |

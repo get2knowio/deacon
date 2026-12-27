@@ -52,8 +52,8 @@ trap 'cleanup; clean_workspace_artifacts' EXIT
 
 cd "$SCRIPT_DIR"
 
-# README: "Explicit CPU-Only Runs (Mode: none)" — default behavior, no GPU requests
-echo "== GPU Mode: none (default) — no GPU requests or warnings ==" >&2
+# README: "Explicit CPU-Only Runs (Mode: none)" — no probe, no GPU requests
+echo "== GPU Mode: none — no GPU probe or requests ==" >&2
 output_none="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --gpu-mode none --remove-existing-container "$@")"
 container_id_none="$(extract_container_id "$output_none")"
 echo "Container (none): ${container_id_none}" >&2
@@ -62,24 +62,29 @@ if [ -n "$container_id_none" ]; then
 	docker rm -f "$container_id_none" >/dev/null 2>&1 || true
 fi
 
-# README: "Auto-Detect with Safe Fallback (Mode: detect)" — check GPU availability
-echo "== GPU Mode: detect — auto-detect with warning on non-GPU hosts ==" >&2
-# Stderr goes to a temp log so we can grep for the warning without polluting
-# the JSON capture on stdout (per the streams contract in CLAUDE.md).
+# README: "Default Detection (Mode: detect)" — this configuration has no
+# hostRequirements.gpu, so detect probes nothing and says nothing about GPUs.
+echo "== GPU Mode: detect — configuration does not ask, so no probe ==" >&2
+# Stderr goes to a temp log so we can grep it without polluting the JSON
+# capture on stdout (per the streams contract in CLAUDE.md).
 stderr_log="$(mktemp)"
 output_detect="$(run "$DEACON_BIN" up --workspace-folder "$SCRIPT_DIR" --gpu-mode detect --remove-existing-container "$@" 2> "$stderr_log")"
 container_id_detect="$(extract_container_id "$output_detect")"
 echo "Container (detect): ${container_id_detect}" >&2
-if grep -q "GPU mode 'detect'" "$stderr_log"; then
-	echo "  ok: detect-mode warning emitted on non-GPU host" >&2
+if grep -qi "gpu" "$stderr_log"; then
+	echo "  unexpected: GPU output from a configuration that does not ask for a GPU" >&2
+	cat "$stderr_log" >&2
+	rm -f "$stderr_log"
+	exit 1
 fi
+echo "  ok: no GPU output (expected)" >&2
 rm -f "$stderr_log"
 
 if [ -n "$container_id_detect" ]; then
 	docker rm -f "$container_id_detect" >/dev/null 2>&1 || true
 fi
 
-# README: "Guarantee GPU Access (Mode: all)" — requires GPU-capable host
+# README: "Always Request a GPU (Mode: all)" — requires GPU-capable host
 # Note: This may fail on non-GPU hosts with a Docker runtime error
 echo "== GPU Mode: all — request GPU resources (may fail on non-GPU hosts) ==" >&2
 stderr_log="$(mktemp)"

@@ -147,7 +147,6 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
     assert_eq!(warm.stdout["remoteUser"].as_str(), Some("root"));
     let expected_warm = [
         "-v",      // runtime version check
-        "info",    // GPU probe (`--gpu-mode detect`)
         "version", // daemon version
         "ps",      // the workspace's containers, by id label
         "inspect", // the one inspect of the found container
@@ -179,7 +178,13 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
     assert_eq!(count(&stopped.calls, "ps"), 1, "{:?}", stopped.calls);
     // patch, detection + probe, marker, and the hook itself.
     assert_eq!(count(&stopped.calls, "exec"), 4, "{:?}", stopped.calls);
-    assert_eq!(stopped.calls.len(), 11, "{:?}", stopped.calls);
+    assert_eq!(stopped.calls.len(), 10, "{:?}", stopped.calls);
+    // No GPU probe on any path, the create included: the configuration has no
+    // `hostRequirements.gpu`, and the reference probes only for a container it is
+    // creating, and only when the configuration asks.
+    assert_eq!(count(&cold.calls, "info"), 0, "{:?}", cold.calls);
+    assert_eq!(count(&warm.calls, "info"), 0, "{:?}", warm.calls);
+    assert_eq!(count(&stopped.calls, "info"), 0, "{:?}", stopped.calls);
     assert_eq!(
         in_container(&id, "wc -l < /tmp/post-start.log"),
         "2",

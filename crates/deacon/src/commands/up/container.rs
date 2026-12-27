@@ -794,12 +794,22 @@ pub(crate) async fn execute_container_up(
                 merged_mounts.mounts.push(mount_spec);
             }
 
-            // Log GPU mode application
-            if args.gpu_mode == deacon_core::gpu::GpuMode::All {
-                info!("Applying GPU mode: all - requesting GPU access for container");
-            } else if args.gpu_mode != deacon_core::gpu::GpuMode::None {
-                debug!("GPU mode: {:?}", args.gpu_mode);
-            }
+            // GPU access for the container about to be created: probed only when the
+            // configuration's `hostRequirements.gpu` asks, and only here on the create
+            // path, as the reference's `GU` does (reattach keeps what the container was
+            // created with).
+            let gpu_mode = deacon_core::gpu::resolve_gpu_request(
+                docker,
+                args.gpu_mode,
+                deacon_core::gpu::GpuRequirement::from_config(
+                    config
+                        .host_requirements
+                        .as_ref()
+                        .and_then(|hr| hr.gpu.as_ref()),
+                )?,
+                args.ignore_host_requirements,
+            )
+            .await;
 
             // When `--auto-forward` is set, declared ports are routed to the detached
             // forwarder and must NOT also be statically `-p` published, so Docker and
@@ -881,7 +891,7 @@ pub(crate) async fn execute_container_up(
                     config_for_create,
                     &workspace_mount_source,
                     args.remove_existing_container,
-                    args.gpu_mode,
+                    gpu_mode,
                     &merged_security,
                     &merged_mounts,
                     &entrypoint_chain,

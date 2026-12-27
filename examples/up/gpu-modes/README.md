@@ -2,15 +2,36 @@
 
 ## Overview
 
-This example demonstrates the GPU mode handling capabilities of the `up` subcommand. GPU modes control how GPU resources are requested or skipped for containers, builds, and compose operations.
+This example shows how `up` decides whether a container gets a GPU. Two inputs decide it:
+
+- the configuration's `hostRequirements.gpu`, which says whether the dev container wants a GPU;
+- the `--gpu-availability` flag (alias `--gpu-mode`), which says how to find out whether the host has one.
+
+As in the reference CLI, a configuration that does not ask for a GPU gets none, and `up` does not
+probe the host for one. This example's configuration does not set `hostRequirements.gpu`.
+
+## How `hostRequirements.gpu` is read
+
+| Value | Meaning |
+|---|---|
+| absent or `false` | No GPU wanted. Nothing is probed and no GPU is requested (unless `--gpu-availability all`). |
+| `true` or an object (`{ "cores": 2 }`) | A GPU is required. If none is available, `up` warns and continues without one. |
+| `"optional"` | A GPU is used when available. No warning when it is not. |
+
+`hostRequirements` are advisory, so a missing GPU never fails `up`.
 
 ## GPU Mode Options
 
-The `--gpu-mode` flag supports three values:
+- **detect** (default): when the configuration asks for a GPU, probe the host
+  (`docker info -f {{.Runtimes.nvidia}}`) and request the GPU (`--gpus all`) if one is found. When the
+  configuration does not ask, do nothing.
+- **all**: always request GPU resources (`--gpus all`), without probing, whether or not the
+  configuration asks. In the reference CLI, `all` only tells a configuration that asks that a GPU is
+  there; deacon keeps its documented "always" meaning.
+- **none**: never probe and never request GPU resources.
 
-- **all**: Request GPU resources for all containers and builds (requires GPU-capable host)
-- **detect**: Auto-detect host GPU availability; request GPUs if present, warn and continue without GPUs if not
-- **none**: (default) Explicitly skip all GPU requests and GPU-related warnings
+Only a container being **created** is affected. `up` reattaching to an existing container probes
+nothing and keeps what the container was created with.
 
 ## Configuration Features
 
@@ -18,67 +39,63 @@ The `--gpu-mode` flag supports three values:
 - **Remote User**: Configured to run as root
 - **Workspace**: Mounts workspace at `/workspace`
 - **Lifecycle Hook**: Simple `postCreateCommand` for verification
+- **No `hostRequirements.gpu`**: so `detect` and `none` both create the container without a GPU
 
 ## Usage Scenarios
 
-### 1. Guarantee GPU Access (Mode: all)
+### 1. Explicit CPU-Only Runs (Mode: none)
 
-Use when your development workflow requires GPU resources and should fail if GPUs are unavailable.
+```bash
+deacon up --workspace-folder . --gpu-mode none
+```
+
+This command will:
+1. Skip the GPU probe
+2. Request no GPU resources
+3. Produce no GPU-related warnings
+
+### 2. Default Detection (Mode: detect)
+
+```bash
+deacon up --workspace-folder . --gpu-mode detect
+```
+
+Or omit the flag (`detect` is the default):
+
+```bash
+deacon up --workspace-folder .
+```
+
+With this example's configuration, which does not ask for a GPU, this command will:
+1. Skip the GPU probe
+2. Create the container without a GPU, on any host
+3. Print nothing about GPUs
+
+To have `detect` request a GPU, ask for one in the configuration:
+
+```json
+"hostRequirements": { "gpu": "optional" }
+```
+
+`up` then probes the host when it creates the container. With `"gpu": true` and no GPU available,
+it prints this warning on stderr and continues:
+
+```
+No GPU support found yet a GPU was required - consider marking it as "optional"
+```
+
+### 3. Always Request a GPU (Mode: all)
 
 ```bash
 deacon up --workspace-folder . --gpu-mode all
 ```
 
 This command will:
-1. Request GPU resources for the container
-2. Pass `--gpus all` to the underlying Docker runtime
-3. Fail if the host cannot provide GPU access
-4. Apply GPU requests consistently to all build steps and services
+1. Skip the GPU probe
+2. Pass `--gpus all` to `docker create`, even though the configuration does not ask
+3. Fail at container start if the host cannot provide a GPU (a Docker error)
 
-**When to use**: GPU-accelerated ML/AI development, CUDA workloads, GPU-based rendering
-
-### 2. Auto-Detect with Safe Fallback (Mode: detect)
-
-Use when you want automatic GPU detection with graceful fallback on non-GPU hosts.
-
-```bash
-deacon up --workspace-folder . --gpu-mode detect
-```
-
-This command will:
-1. Check host GPU availability before starting containers
-2. If GPUs are present: Request GPU resources (behavior matches "all")
-3. If GPUs are absent: Display a warning on stderr and continue without GPU requests
-4. Complete successfully in both cases
-
-**Expected warning on non-GPU hosts**:
-```
-Warning: GPU mode 'detect' was selected but no GPUs were found on the host.
-Execution will proceed without GPU acceleration.
-```
-
-**When to use**: Cross-platform development, team environments with mixed hardware
-
-### 3. Explicit CPU-Only Runs (Mode: none)
-
-Use when you explicitly want to avoid GPU interactions.
-
-```bash
-deacon up --workspace-folder . --gpu-mode none
-```
-
-Or omit the flag entirely (none is the default):
-
-```bash
-deacon up --workspace-folder .
-```
-
-This command will:
-1. Skip all GPU requests
-2. Produce no GPU-related warnings or notices
-3. Run purely on CPU resources
-
-**When to use**: CPU-only workloads, testing without GPU dependencies, resource isolation
+**When to use**: a GPU host where you want a GPU for a configuration you cannot edit.
 
 ## Expected Output Structure
 
@@ -97,68 +114,46 @@ GPU mode selection affects container runtime configuration but does not change t
 
 ## Testing
 
-### Test GPU Mode: all
+### Test GPU Mode: none
 
 ```bash
-# On GPU-capable host: succeeds with GPU access
-deacon up --workspace-folder . --gpu-mode all
-
-# On non-GPU host: runtime error from Docker
-# Expected: Container creation fails with clear GPU error
-```
-
-Verify GPU access in container:
-```bash
-docker exec <container-id> nvidia-smi  # Should show GPU info if successful
+deacon up --workspace-folder . --gpu-mode none --remove-existing-container
 ```
 
 ### Test GPU Mode: detect
 
 ```bash
-# On any host: succeeds with or without GPU
-deacon up --workspace-folder . --gpu-mode detect
-
-# On non-GPU host: check for warning on stderr
-deacon up --workspace-folder . --gpu-mode detect 2>&1 | grep -i "gpu"
+# On any host: succeeds without a GPU, and says nothing about GPUs
+deacon up --workspace-folder . --gpu-mode detect --remove-existing-container 2>&1 >/dev/null | grep -i "gpu" || echo "No GPU mentions (expected)"
 ```
 
-### Test GPU Mode: none
+### Test GPU Mode: all
 
 ```bash
-# On any host: succeeds, no GPU requests
-deacon up --workspace-folder . --gpu-mode none
+# On a GPU host: succeeds with GPU access
+deacon up --workspace-folder . --gpu-mode all --remove-existing-container
 
-# Verify no GPU-related output
-deacon up --workspace-folder . --gpu-mode none 2>&1 | grep -i "gpu" || echo "No GPU mentions (expected)"
+# On a host without a GPU: the container fails to start (Docker error)
 ```
 
-## Multi-Service Compose Consistency
-
-When using Docker Compose configurations, the selected GPU mode applies uniformly to all services:
-
+Verify GPU access in the container:
 ```bash
-# All services receive GPU requests
-deacon up --workspace-folder <compose-project> --gpu-mode all
-
-# All services use auto-detection
-deacon up --workspace-folder <compose-project> --gpu-mode detect
-
-# All services skip GPU requests
-deacon up --workspace-folder <compose-project> --gpu-mode none
+docker exec <container-id> nvidia-smi  # Shows GPU info when a GPU was attached
 ```
 
-This ensures predictable, consistent GPU behavior across complex multi-container setups.
+## Docker Compose
 
-## Build-Time GPU Access
+On a Compose configuration the same rule applies to the primary service. A GPU is requested
+through the override deacon gives `docker compose up` (the reference CLI's form):
 
-GPU modes also apply to build steps (when using Dockerfile-based configs):
-
-```bash
-# Build with GPU access (for GPU-accelerated build tools)
-deacon up --workspace-folder <dockerfile-project> --gpu-mode all
-
-# Build with auto-detection
-deacon up --workspace-folder <dockerfile-project> --gpu-mode detect
+```yaml
+services:
+  app:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
 ```
 
 ## Output Streams
@@ -166,7 +161,7 @@ deacon up --workspace-folder <dockerfile-project> --gpu-mode detect
 Per Deacon's output contract:
 
 - **stdout**: JSON result only (parseable)
-- **stderr**: Logs, warnings, diagnostics (including GPU detection warnings)
+- **stderr**: Logs, warnings, diagnostics (including the missing-GPU warning)
 
 Example safe parsing:
 ```bash
@@ -186,16 +181,16 @@ docker rm -f "$CONTAINER_ID"
 
 ## Edge Cases
 
-- **GPU mode "all" on non-GPU host**: Runtime fails with clear Docker error (GPU resources unavailable)
-- **GPU mode "detect" without drivers**: Warning displayed, execution continues without GPUs
-- **Mixed GPU/non-GPU services**: GPU mode applies consistently to all services (no partial application)
-- **Repeated invocations**: Each `up` invocation respects the current `--gpu-mode` flag (no caching of previous settings)
+- **GPU mode "all" on non-GPU host**: the container fails to start with a Docker error
+- **`hostRequirements.gpu: true` on a non-GPU host**: warning on stderr, `up` continues without a GPU
+- **Reattaching**: `up` on an existing container probes nothing; the container keeps what it was created with
+- **Podman**: no GPU is detected (`detect` finds none; GPU passthrough is not wired for Podman)
 
 ## Related Examples
 
 - `basic-image/` - Simple image-based container (similar base configuration)
-- `compose-basic/` - Multi-service setup (GPU modes apply to all services)
-- `dockerfile-build/` - Build from Dockerfile (GPU modes apply to build steps)
+- `compose-basic/` - Multi-service setup
+- `../doctor/gpu-host-requirements/` - The `hostRequirements.gpu` shapes
 
 ## Specification Reference
 
