@@ -1,0 +1,8 @@
+{
+  "name": "ConformanceUpCapAddNull",
+  "image": "alpine:3.19",
+  "capAdd": [
+    "SYS_PTRACE",
+    null
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "name": "ConformanceEnumStringsSubstituted",
+  "image": "alpine:3.19",
+  "shutdownAction": "${localEnv:CONFORMANCE_SA}",
+  "waitFor": "${localEnv:CONFORMANCE_WF}",
+  "userEnvProbe": "${localEnv:CONFORMANCE_UP}"
+}

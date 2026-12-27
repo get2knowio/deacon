@@ -1810,6 +1810,150 @@
         "tempdir": true
       },
       "notes": "Fixes [#895](https://github.com/get2knowio/deacon/issues/895). A plain `up` runs all five hooks; a following plain `run-user-commands` against the SAME container re-runs only `postAttachCommand`, because the container records each completed hook in the remote user's `~/.devcontainer/.<hook>Marker` — the container's `Created` for `onCreateCommand`, `updateContentCommand` and `postCreateCommand`, its `State.StartedAt` for `postStartCommand`, and nothing for `postAttachCommand`. MEASURED at oracle 0.93.0: the reference leaves six lines — the five, then `postAttach` — and so does deacon after the fix. Before it deacon re-ran every hook on every invocation (measured at 0.87.0 when `wvr-ruc-completed-hooks-not-rerun` was recorded) and would leave ten; disabling the marker check in `container_lifecycle::gate_on_marker` turns this case red. The append-only log is what carries it: both sides exit 0 either way, so the exit codes alone could not have failed at the parent commit, and the line count is the whole claim. It is asserted in ADDITION to the comparison (FR-043) because a differential alone would stay green if both CLIs started re-running everything, or skipping `postAttachCommand` too. The restart half (`postStartCommand` runs again once `StartedAt` changes) needs a `docker restart` between the operations, which the case vocabulary has no operation for; it is pinned by the Docker-gated `integration_run_user_commands_completion_markers`, together with interop against a container the reference itself created."
+    },
+    {
+      "id": "case-run-user-commands-variable-name-missing-differential",
+      "behaviors": [
+        "bhv-container-subcommands-variable-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-container-env-name-missing-subcommands"
+          ]
+        },
+        {
+          "id": "op-ruc-bare",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/bare.json"
+          ]
+        },
+        {
+          "id": "op-ruc-local",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/local.json"
+          ]
+        },
+        {
+          "id": "op-ruc-env",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/env.json"
+          ]
+        },
+        {
+          "id": "op-ruc-empty",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/empty.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc-bare",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc-bare",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${containerEnv}' in bare.json can not be resolved because no environment variable name is given.",
+              "description": "'${containerEnv}' in bare.json can not be resolved because no environment variable name is given."
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc-local",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc-local",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${localEnv}' in local.json can not be resolved because no environment variable name is given.",
+              "description": "'${localEnv}' in local.json can not be resolved because no environment variable name is given."
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc-env",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc-env",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${env}' in env.json can not be resolved because no environment variable name is given.",
+              "description": "'${env}' in env.json can not be resolved because no environment variable name is given."
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc-empty",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc-empty"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`run-user-commands` over a `--config` document holding `${containerEnv}`, `${localEnv}` or `${env}` with NO variable name fails before any hook runs, with the reference's sentence as both `message` and `description` of its result document; `${containerEnv:}` (an EMPTY name) is the control arm and succeeds. MEASURED at oracle 0.93.0 ([#930](https://github.com/get2knowio/deacon/issues/930)): `run-user-commands` printed `{\"outcome\":\"success\",\"result\":\"done\"}` and exited 0 for `${containerEnv}`; for `${localEnv}` / `${env}` it already failed but prefixed the message with `Configuration error: `. The result document carries no container id, so it is compared whole. Perturbed: with the `${containerEnv}` check removed, `op-ruc-bare` exits 0 on deacon and the case fails."
     }
   ]
 }

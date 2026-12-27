@@ -1,0 +1,8 @@
+{
+  "name": "ConformanceUpRunArgsNull",
+  "image": "alpine:3.19",
+  "runArgs": [
+    "--label=conformance=1",
+    null
+  ]
+}

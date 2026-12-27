@@ -223,6 +223,29 @@ The 1.0 release is being assembled across a series of PRs tracked in
   rebuilds a Compose `build:` service that already has an image.
 - **A relative `--env-file` is resolved from the directory deacon was run in** (#934),
   on `up`, `build` and `exec`, not from the workspace folder `docker compose` runs in.
+- **`exec`, `set-up` and `run-user-commands` fail on a `${containerEnv}`, `${localEnv}`
+  or `${env}` that names no variable**, as the reference does and as `up` and
+  `read-configuration` already did
+  ([#930](https://github.com/get2knowio/deacon/issues/930)). `set-up` now prints its
+  error document on failure, and `run-user-commands` reports the reference's sentence
+  without a `Configuration error: ` prefix.
+- **`mergedConfiguration` turns a scalar `forwardPorts`, `capAdd`, `securityOpt` or
+  `mounts` into a one-element list**, as the reference's `[].concat` merge does
+  ([#931](https://github.com/get2knowio/deacon/issues/931)). `--strict` still rejects it.
+- **A `null` in `containerEnv` no longer drops the whole property on `up`**: every entry
+  reaches the container, the null one as the string `null`, and a `null` in `remoteEnv`
+  is exported as `null`, as in the reference
+  ([#932](https://github.com/get2knowio/deacon/issues/932)). `up` also uses a scalar
+  `capAdd`/`securityOpt` and fails on a `null` inside `capAdd`, `securityOpt`, `runArgs`
+  or `appPort`, as the reference does, where it used to drop the property. `--strict`
+  rejects the `containerEnv` null.
+- **`shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd` and
+  `securityOpt` are variable-substituted**, as the reference substitutes them, and the
+  `shutdownAction`/`userEnvProbe` checks run on the substituted value, so `--strict` no
+  longer rejects a valid `"${localEnv:SA}"`
+  ([#939](https://github.com/get2knowio/deacon/issues/939)). This reverses #124's
+  ruling that these fields stay unsubstituted.
+
 - **`build` resolves a relative `--workspace-folder` against the directory it was
   run in**, as the reference does
   ([#920](https://github.com/get2knowio/deacon/issues/920)). `deacon build

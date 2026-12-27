@@ -797,6 +797,9 @@ where
         // Track effective user: CLI --user overrides any config remoteUser; if absent, fall back to config
         let mut config_remote_env: Option<IndexMap<String, Option<String>>> = None;
         let mut config_remote_user: Option<String> = None;
+        // The configuration the reference's `containerSubstitute` pass would run over,
+        // kept for the bare-`${containerEnv}` check below (#930).
+        let mut substituted_config: Option<deacon_core::config::DevContainerConfig> = None;
 
         if let Some(config_ctx) = resolved_config.as_ref() {
             let resolved = match docker_client.inspect_container(&container_id).await {
@@ -843,6 +846,7 @@ where
 
             config_remote_user = resolved.remote_user.clone();
             config_remote_env = Some(resolved.remote_env().clone());
+            substituted_config = Some(resolved);
         } else {
             // #322: `exec --container-id` (no --workspace-folder/--config) has no
             // workspace config, so recover `remoteUser`/`remoteEnv` from the
@@ -861,6 +865,7 @@ where
                     Ok(Some(meta)) => {
                         config_remote_user = meta.remote_user.clone();
                         config_remote_env = Some(meta.remote_env().clone());
+                        substituted_config = Some(meta);
                     }
                     Ok(None) => {}
                     Err(e) => tracing::warn!(
@@ -901,6 +906,27 @@ where
             args.container_data_folder.as_deref(),
         )
         .await;
+
+        // The reference's `containerSubstitute` pass runs here, over the whole
+        // configuration, and fails the command on a `${containerEnv}` that names no
+        // variable, before anything runs in the container (#930, MEASURED at oracle
+        // 0.93.0: exit 1, the sentence on stderr). An empty map means the inspect
+        // failed; there is nothing to look anything up in.
+        if let Some(config) = substituted_config.as_ref() {
+            if !env_user_resolution.container_env.is_empty() {
+                let anchor = match resolved_config.as_ref() {
+                    Some(config_ctx) => config_ctx.workspace_folder.clone(),
+                    None => std::env::current_dir()
+                        .context("Failed to resolve the current directory for exec")?,
+                };
+                crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+                    config,
+                    &anchor,
+                    &env_user_resolution.container_env,
+                    resolved_config.as_ref().map(|c| c.config_path.as_path()),
+                )?;
+            }
+        }
 
         args.user = env_user_resolution.effective_user;
         if let Some(ref user) = args.user {
