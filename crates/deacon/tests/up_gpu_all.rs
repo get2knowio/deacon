@@ -1,8 +1,8 @@
 //! Integration tests for GPU mode "all" propagation in the up command
 //!
-//! These tests verify that when `--gpu-mode all` is specified, the GPU mode
-//! flows through the up command and would result in `--gpus all` flags being
-//! propagated to Docker operations.
+//! These tests verify that `--gpu-mode all` is accepted, and that, as in the
+//! reference CLI, it only says a GPU is available: a configuration whose
+//! `hostRequirements.gpu` does not ask for one gets no `--gpus all`.
 //!
 //! Tests cover:
 //! - CLI parsing of --gpu-mode all
@@ -87,6 +87,53 @@ fn test_gpu_mode_all_cli_parsing() {
             "GPU mode should be set to 'all' in logs when --gpu-mode all is specified"
         );
     }
+}
+
+/// `--gpu-mode all` adds no GPU to a configuration that does not ask for one
+/// (reference `GU`: the GPU decision is gated on `hostRequirements.gpu`), so the
+/// container is created, and starts, on a host without a GPU.
+#[test]
+fn test_gpu_mode_all_requests_nothing_for_a_configuration_that_does_not_ask() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker not available");
+        return;
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let _guard = DeaconGuard::new(tmp.path());
+    fs::create_dir(tmp.path().join(".devcontainer")).unwrap();
+    fs::write(
+        tmp.path().join(".devcontainer/devcontainer.json"),
+        r#"{ "image": "alpine:3.19" }"#,
+    )
+    .unwrap();
+
+    let output = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(tmp.path())
+        .args(["up", "--gpu-mode", "all"])
+        .output()
+        .expect("Failed to execute command");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "up failed. stderr: {stderr}");
+
+    let result: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("up prints one JSON document");
+    let container_id = result["containerId"].as_str().expect("containerId");
+    let inspect = std::process::Command::new("docker")
+        .args([
+            "inspect",
+            "-f",
+            "{{json .HostConfig.DeviceRequests}}",
+            container_id,
+        ])
+        .output()
+        .expect("docker inspect");
+    let device_requests = String::from_utf8_lossy(&inspect.stdout);
+    assert!(
+        matches!(device_requests.trim(), "null" | "[]"),
+        "no GPU may be requested for a configuration that does not ask: {device_requests}"
+    );
 }
 
 /// Test GpuMode enum parsing and serialization (unit test)

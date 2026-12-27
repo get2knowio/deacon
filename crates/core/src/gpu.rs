@@ -238,53 +238,92 @@ fn stdout_names_nvidia_runtime(stdout: &str) -> bool {
 
 /// What a configuration's `hostRequirements.gpu` asks for.
 ///
-/// The reference CLI decides everything GPU-related on the TRUTHINESS of this one value
-/// (`devContainersSpecCLI.js` 0.93.0, `GU` for a single container and `IU` for Compose):
-/// absent or `false` asks for nothing, so nothing is probed and no GPU is requested;
-/// `true` and any object ask for a GPU; `"optional"` asks for one without warning when
-/// there is none. deacon additionally refuses any other value up front (constitution IV:
-/// strict on mistakes), which the reference would treat as "required".
+/// The reference CLI decides everything GPU-related on the JavaScript TRUTHINESS of this
+/// one value (`devContainersSpecCLI.js` 0.93.0, `GU` for a single container and `IU` for
+/// Compose): a falsy value (absent, `null`, `false`, `0`, `""`) asks for nothing, so
+/// nothing is probed and no GPU is requested; `"optional"` asks for one without warning
+/// when there is none; every other value asks for a required GPU. The spec defines only
+/// a boolean, `"optional"` or an object, and deacon warns about any other value
+/// ([`GpuRequirement::from_config`]), or rejects it under `--strict`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuRequirement {
-    /// `hostRequirements.gpu` is absent or `false`.
+    /// `hostRequirements.gpu` is absent or falsy (`false`, and the undefined `null`, `0`
+    /// and `""`).
     NotRequested,
-    /// `true`, or an object (`{"cores": 2}`, even `{}`).
+    /// `true`, an object (`{"cores": 2}`, even `{}`), and any other truthy value the spec
+    /// does not define (`"maybe"`, `1`, `[]`).
     Required,
     /// `"optional"`.
     Optional,
 }
 
 impl GpuRequirement {
-    /// Classify an authored `hostRequirements.gpu` value, rejecting a shape the spec does
-    /// not define.
-    pub fn from_config(value: Option<&serde_json::Value>) -> crate::errors::Result<Self> {
-        use crate::errors::ConfigError;
+    /// Classify a `hostRequirements.gpu` value the way the reference does, by
+    /// JavaScript truthiness, accepting any value. Use [`GpuRequirement::from_config`]
+    /// where the value is first read, so an undefined value is warned about (or rejected
+    /// under `--strict`) exactly once.
+    pub fn classify(value: Option<&serde_json::Value>) -> Self {
+        use serde_json::Value;
         match value {
-            None | Some(serde_json::Value::Bool(false)) => Ok(Self::NotRequested),
-            Some(serde_json::Value::Bool(true)) | Some(serde_json::Value::Object(_)) => {
-                Ok(Self::Required)
-            }
-            Some(serde_json::Value::String(s)) if s == "optional" => Ok(Self::Optional),
-            Some(serde_json::Value::String(s)) => Err(ConfigError::Validation {
-                message: format!(
-                    "Invalid hostRequirements.gpu string '{}'. Expected 'optional'.",
-                    s
-                ),
-            }
-            .into()),
-            Some(other) => Err(ConfigError::Validation {
-                message: format!(
-                    "Invalid hostRequirements.gpu value: expected boolean, 'optional', or object, got {}.",
-                    json_type_name(other)
-                ),
-            }
-            .into()),
+            None | Some(Value::Null) | Some(Value::Bool(false)) => Self::NotRequested,
+            Some(Value::String(s)) if s == "optional" => Self::Optional,
+            Some(Value::String(s)) if s.is_empty() => Self::NotRequested,
+            Some(Value::Number(n)) if n.as_f64() == Some(0.0) => Self::NotRequested,
+            Some(_) => Self::Required,
         }
+    }
+
+    /// Classify an authored `hostRequirements.gpu` value, checking its shape against the
+    /// spec (a boolean, `"optional"` or an object).
+    ///
+    /// A value the spec does not define is tolerated as the reference tolerates it
+    /// ([`GpuRequirement::classify`]) with ONE warning recommending strict mode; under
+    /// `--strict` / `DEACON_STRICT` it is rejected with the validation error deacon has
+    /// always given.
+    pub fn from_config(
+        value: Option<&serde_json::Value>,
+        strictness: crate::strict::Strictness,
+    ) -> crate::errors::Result<Self> {
+        use crate::errors::ConfigError;
+        let classified = Self::classify(value);
+        let Some(message) = undefined_shape_message(value) else {
+            return Ok(classified);
+        };
+        let treated_as = match classified {
+            Self::NotRequested => "as not asking for a GPU",
+            Self::Required => "as requiring a GPU",
+            Self::Optional => "as an optional GPU",
+        };
+        strictness
+            .tolerate(format!(
+                "{message} Treating it {treated_as}, as the reference CLI does; \
+                 use --strict (or DEACON_STRICT=1) to reject it."
+            ))
+            .map_err(|_| ConfigError::Validation { message })?;
+        Ok(classified)
     }
 
     /// Whether the configuration asks for a GPU at all (the reference's truthiness test).
     pub fn is_requested(self) -> bool {
         !matches!(self, Self::NotRequested)
+    }
+}
+
+/// The validation error for a `hostRequirements.gpu` value the spec does not define, or
+/// `None` for a boolean, `"optional"`, an object, or an absent value.
+fn undefined_shape_message(value: Option<&serde_json::Value>) -> Option<String> {
+    use serde_json::Value;
+    match value? {
+        Value::Bool(_) | Value::Object(_) => None,
+        Value::String(s) if s == "optional" => None,
+        Value::String(s) => Some(format!(
+            "Invalid hostRequirements.gpu string '{}'. Expected 'optional'.",
+            s
+        )),
+        other => Some(format!(
+            "Invalid hostRequirements.gpu value: expected boolean, 'optional', or object, got {}.",
+            json_type_name(other)
+        )),
     }
 }
 
@@ -323,11 +362,10 @@ pub const GPU_REQUIRED_BUT_MISSING_WARNING: &str =
 /// The rule, measured from `@devcontainers/cli` 0.93.0 (`GU`, `IU` and `Mf` in
 /// `dist/spec-node/devContainersSpecCLI.js`):
 ///
-/// * `hostRequirements.gpu` absent or `false`: no probe, no GPU. The one deacon
-///   difference: `--gpu-availability all` keeps its documented meaning, "always request
-///   GPU resources", and requests one anyway. The reference's `all` only answers the
-///   availability question for a configuration that asks.
-/// * Asked for (`true`, `"optional"`, an object): `--gpu-availability all` means
+/// * `hostRequirements.gpu` absent or falsy: no probe, no GPU, whatever
+///   `--gpu-availability` says. `all` only answers the availability question for a
+///   configuration that asks; it never adds a GPU to one that does not.
+/// * Asked for (`true`, `"optional"`, an object, any other truthy value): `--gpu-availability all` means
 ///   available and `none` means unavailable, both without a probe; `detect` (the default)
 ///   runs `docker info -f {{.Runtimes.nvidia}}`. A probe that fails warns and counts as
 ///   unavailable.
@@ -347,12 +385,6 @@ where
     D: crate::docker::Docker + ?Sized,
 {
     if !requirement.is_requested() {
-        if requested == GpuMode::All {
-            info!(
-                "--gpu-availability all: requesting GPU access although the configuration does not ask for one"
-            );
-            return GpuMode::All;
-        }
         debug!("Configuration does not ask for a GPU (hostRequirements.gpu); not probing");
         return GpuMode::None;
     }
@@ -530,7 +562,7 @@ mod tests {
         requested: GpuMode,
         gpu: Option<serde_json::Value>,
     ) -> GpuMode {
-        let requirement = GpuRequirement::from_config(gpu.as_ref()).expect("valid gpu value");
+        let requirement = GpuRequirement::classify(gpu.as_ref());
         resolve_gpu_request(docker, requested, requirement, false).await
     }
 
@@ -542,6 +574,10 @@ mod tests {
             json!("optional"),
             json!({}),
             json!({"cores": 2, "memory": "4gb"}),
+            // Values the spec does not define, which the reference treats as required.
+            json!("maybe"),
+            json!(1),
+            json!([]),
         ]
     }
 
@@ -561,13 +597,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn gpu_availability_all_keeps_its_documented_always_meaning_without_a_probe() {
-        // deacon's documented `--gpu-availability all` ("always request GPU resources")
-        // is kept even for a configuration that does not ask; it never probes.
-        let docker = engine(false);
-        let mode = decide(&docker, GpuMode::All, None).await;
-        assert_eq!(docker.gpu_probe_count(), 0);
-        assert_eq!(gpu_create_args(mode), ["--gpus", "all"]);
+    async fn gpu_availability_all_adds_no_gpu_to_a_configuration_that_does_not_ask() {
+        // The reference's `all` (`Mf`) only answers "is a GPU available?", and `GU`/`IU`
+        // never ask that unless `hostRequirements.gpu` is truthy: no probe, no `--gpus`.
+        for gpu in [None, Some(json!(false)), Some(json!(0)), Some(json!(""))] {
+            let docker = engine(true);
+            let mode = decide(&docker, GpuMode::All, gpu.clone()).await;
+            assert_eq!(docker.gpu_probe_count(), 0, "{gpu:?}");
+            assert_eq!(mode, GpuMode::None, "{gpu:?}");
+            assert!(gpu_create_args(mode).is_empty(), "{gpu:?}");
+        }
     }
 
     #[tokio::test]
@@ -660,30 +699,125 @@ mod tests {
 
     #[test]
     fn gpu_requirement_classifies_like_the_references_truthiness() {
-        assert_eq!(
-            GpuRequirement::from_config(None).unwrap(),
-            GpuRequirement::NotRequested
+        use GpuRequirement::*;
+        let cases = [
+            (None, NotRequested),
+            (Some(json!(null)), NotRequested),
+            (Some(json!(false)), NotRequested),
+            (Some(json!(0)), NotRequested),
+            (Some(json!(0.0)), NotRequested),
+            (Some(json!("")), NotRequested),
+            (Some(json!(true)), Required),
+            (Some(json!({})), Required),
+            (Some(json!({"cores": 2})), Required),
+            (Some(json!("optional")), Optional),
+            (Some(json!("maybe")), Required),
+            (Some(json!("Optional")), Required),
+            (Some(json!(1)), Required),
+            (Some(json!(-1)), Required),
+            (Some(json!([])), Required),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(
+                GpuRequirement::classify(value.as_ref()),
+                expected,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_spec_defined_gpu_value_is_accepted_in_both_modes() {
+        use crate::strict::Strictness;
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            for value in [
+                None,
+                Some(json!(true)),
+                Some(json!(false)),
+                Some(json!("optional")),
+                Some(json!({})),
+                Some(json!({"cores": 2})),
+            ] {
+                assert_eq!(
+                    GpuRequirement::from_config(value.as_ref(), strictness).unwrap(),
+                    GpuRequirement::classify(value.as_ref()),
+                    "{strictness:?} / {value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_undefined_gpu_value_is_tolerated_as_the_reference_does_by_default() {
+        use crate::strict::Strictness;
+        let cases = [
+            (json!("maybe"), GpuRequirement::Required),
+            (json!(1), GpuRequirement::Required),
+            (json!([]), GpuRequirement::Required),
+            (json!(0), GpuRequirement::NotRequested),
+            (json!(""), GpuRequirement::NotRequested),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(
+                GpuRequirement::from_config(Some(&value), Strictness::Reference).unwrap(),
+                expected,
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_undefined_gpu_value_is_rejected_under_strict_with_the_validation_error() {
+        use crate::strict::Strictness;
+        let err = GpuRequirement::from_config(Some(&json!("maybe")), Strictness::Strict)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Invalid hostRequirements.gpu string 'maybe'. Expected 'optional'."),
+            "{err}"
         );
-        assert_eq!(
-            GpuRequirement::from_config(Some(&json!(false))).unwrap(),
-            GpuRequirement::NotRequested
-        );
-        assert_eq!(
-            GpuRequirement::from_config(Some(&json!(true))).unwrap(),
-            GpuRequirement::Required
-        );
-        assert_eq!(
-            GpuRequirement::from_config(Some(&json!({}))).unwrap(),
-            GpuRequirement::Required
-        );
-        assert_eq!(
-            GpuRequirement::from_config(Some(&json!("optional"))).unwrap(),
-            GpuRequirement::Optional
-        );
-        // deacon stays strict on a value the spec does not define.
-        assert!(GpuRequirement::from_config(Some(&json!("maybe"))).is_err());
-        assert!(GpuRequirement::from_config(Some(&json!(1))).is_err());
-        assert!(GpuRequirement::from_config(Some(&json!([]))).is_err());
+        for value in [json!(1), json!(0), json!([]), json!("")] {
+            assert!(
+                GpuRequirement::from_config(Some(&value), Strictness::Strict).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_mode_warning_names_the_value_and_recommends_strict_mode() {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            GpuRequirement::from_config(
+                Some(&json!("maybe")),
+                crate::strict::Strictness::Reference,
+            )
+            .unwrap();
+        });
+        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(out.matches("WARN").count(), 1, "{out}");
+        assert!(out.contains("'maybe'"), "{out}");
+        assert!(out.contains("as requiring a GPU"), "{out}");
+        assert!(out.contains("--strict"), "{out}");
     }
 
     #[test]

@@ -5,18 +5,20 @@
 This example shows how `up` decides whether a container gets a GPU. Two inputs decide it:
 
 - the configuration's `hostRequirements.gpu`, which says whether the dev container wants a GPU;
-- the `--gpu-availability` flag (alias `--gpu-mode`), which says how to find out whether the host has one.
+- the `--gpu-availability` flag (alias `--gpu-mode`), which says whether the host has one, or how to find out.
 
 As in the reference CLI, a configuration that does not ask for a GPU gets none, and `up` does not
-probe the host for one. This example's configuration does not set `hostRequirements.gpu`.
+probe the host for one, whatever `--gpu-availability` says. This example's configuration does not set
+`hostRequirements.gpu`.
 
 ## How `hostRequirements.gpu` is read
 
 | Value | Meaning |
 |---|---|
-| absent or `false` | No GPU wanted. Nothing is probed and no GPU is requested (unless `--gpu-availability all`). |
+| absent or `false` | No GPU wanted. Nothing is probed and no GPU is requested, under every `--gpu-availability` value. |
 | `true` or an object (`{ "cores": 2 }`) | A GPU is required. If none is available, `up` warns and continues without one. |
 | `"optional"` | A GPU is used when available. No warning when it is not. |
+| anything else (`"maybe"`, `1`, `[]`) | Not defined by the spec. Treated as the reference CLI treats it: required if truthy, not wanted if `0` or `""`. `up` prints one warning naming the value; with `--strict` (or `DEACON_STRICT=1`) it fails instead. |
 
 `hostRequirements` are advisory, so a missing GPU never fails `up`.
 
@@ -25,9 +27,8 @@ probe the host for one. This example's configuration does not set `hostRequireme
 - **detect** (default): when the configuration asks for a GPU, probe the host
   (`docker info -f {{.Runtimes.nvidia}}`) and request the GPU (`--gpus all`) if one is found. When the
   configuration does not ask, do nothing.
-- **all**: always request GPU resources (`--gpus all`), without probing, whether or not the
-  configuration asks. In the reference CLI, `all` only tells a configuration that asks that a GPU is
-  there; deacon keeps its documented "always" meaning.
+- **all**: when the configuration asks for a GPU, request it (`--gpus all`) without probing: a GPU
+  is known to be there. When the configuration does not ask, do nothing, as in the reference CLI.
 - **none**: never probe and never request GPU resources.
 
 Only a container being **created** is affected. `up` reattaching to an existing container probes
@@ -39,7 +40,7 @@ nothing and keeps what the container was created with.
 - **Remote User**: Configured to run as root
 - **Workspace**: Mounts workspace at `/workspace`
 - **Lifecycle Hook**: Simple `postCreateCommand` for verification
-- **No `hostRequirements.gpu`**: so `detect` and `none` both create the container without a GPU
+- **No `hostRequirements.gpu`**: so every mode creates the container without a GPU
 
 ## Usage Scenarios
 
@@ -90,12 +91,16 @@ No GPU support found yet a GPU was required - consider marking it as "optional"
 deacon up --workspace-folder . --gpu-mode all
 ```
 
-This command will:
+With this example's configuration, which does not ask for a GPU, this command will:
 1. Skip the GPU probe
-2. Pass `--gpus all` to `docker create`, even though the configuration does not ask
-3. Fail at container start if the host cannot provide a GPU (a Docker error)
+2. Create the container without a GPU, on any host
 
-**When to use**: a GPU host where you want a GPU for a configuration you cannot edit.
+With `"hostRequirements": {"gpu": true}` (or `"optional"`), `all` skips the probe and passes
+`--gpus all` to `docker create`; on a host that cannot provide a GPU the container then fails to
+start with a Docker error.
+
+**When to use**: a GPU host where the probe cannot see the GPU (for example a runtime other than
+`nvidia-container-runtime`), for a configuration that asks for one.
 
 ## Expected Output Structure
 
@@ -124,19 +129,18 @@ deacon up --workspace-folder . --gpu-mode none --remove-existing-container
 
 ```bash
 # On any host: succeeds without a GPU, and says nothing about GPUs
-deacon up --workspace-folder . --gpu-mode detect --remove-existing-container 2>&1 >/dev/null | grep -i "gpu" || echo "No GPU mentions (expected)"
+deacon up --workspace-folder . --gpu-mode detect --remove-existing-container 2>&1 >/dev/null | grep -Ei "gpu support|gpu was required" || echo "No GPU messages (expected)"
 ```
 
 ### Test GPU Mode: all
 
 ```bash
-# On a GPU host: succeeds with GPU access
+# On any host: succeeds without a GPU, because this configuration does not ask for one
 deacon up --workspace-folder . --gpu-mode all --remove-existing-container
-
-# On a host without a GPU: the container fails to start (Docker error)
+docker inspect -f '{{json .HostConfig.DeviceRequests}}' <container-id>  # null: no GPU requested
 ```
 
-Verify GPU access in the container:
+With a configuration that asks for a GPU, verify GPU access in the container:
 ```bash
 docker exec <container-id> nvidia-smi  # Shows GPU info when a GPU was attached
 ```
@@ -181,7 +185,7 @@ docker rm -f "$CONTAINER_ID"
 
 ## Edge Cases
 
-- **GPU mode "all" on non-GPU host**: the container fails to start with a Docker error
+- **GPU mode "all" on non-GPU host**: fine for a configuration that does not ask; one that asks fails to start with a Docker error
 - **`hostRequirements.gpu: true` on a non-GPU host**: warning on stderr, `up` continues without a GPU
 - **Reattaching**: `up` on an existing container probes nothing; the container keeps what it was created with
 - **Podman**: no GPU is detected (`detect` finds none; GPU passthrough is not wired for Podman)

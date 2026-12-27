@@ -17,8 +17,9 @@ The 1.0 release is being assembled across a series of PRs tracked in
   configurations that never mention a GPU. Now, as in the reference CLI, a configuration
   without `hostRequirements.gpu` (or with `"gpu": false`) gets no GPU, and nothing is
   probed. If you relied on the old behavior, add `"hostRequirements": {"gpu": true}` (or
-  `"optional"`) to `devcontainer.json`, or pass `--gpu-availability all`, which keeps its
-  documented meaning of always requesting a GPU. A configuration that asks is probed
+  `"optional"`) to `devcontainer.json`. `--gpu-availability all` no longer adds a GPU on
+  its own: as in the reference, it only says a GPU is available (so nothing is probed) for
+  a configuration that asks for one. A configuration that asks is probed
   (`docker info -f {{.Runtimes.nvidia}}`, the reference's own query) only when a
   container is being created, never when `up` reattaches to an existing one, and when a
   required (not `"optional"`) GPU is missing `up` warns with the reference's sentence and
@@ -28,7 +29,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
   GPU now gets one through the reference's `deploy.resources.reservations.devices`
   override: deacon used to pass `--gpus all` to `docker compose up`, which has no such
   flag, so a Compose `up` on a GPU host failed with `unknown flag: --gpus`. Podman still
-  reports no GPU.
+  reports no GPU. A `hostRequirements.gpu` value the spec does not define (`"maybe"`, a
+  number, an array) is no longer an error: it is read as the reference reads it (truthy
+  means a required GPU, `0` and `""` mean none), with one warning naming the value.
+  `--strict` / `DEACON_STRICT` keeps rejecting it. `deacon build` takes the same warning
+  or strict-mode error.
 - **`up` against a container that already exists makes fewer container-engine calls**:
   17 → 8 when it is running (the reference CLI makes 10), 18 → 11 when it is stopped.
   It no longer starts a running container again, inspects the container once instead

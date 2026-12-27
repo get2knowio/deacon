@@ -396,21 +396,20 @@ pub enum Commands {
         include_merged_configuration: bool,
 
         // GPU and advanced options
-        /// GPU availability handling for container operations
+        /// Availability of GPUs in case the configuration requires any
         ///
-        /// Controls how GPU resources are requested when creating a container. Only a
-        /// container being created is affected; an existing one keeps what it was
-        /// created with.
+        /// GPU resources are requested only when the configuration's
+        /// hostRequirements.gpu asks for one (true, "optional" or an object), and
+        /// only for a container being created; an existing one keeps what it was
+        /// created with. This flag answers whether a GPU is available:
         ///
         /// Values:
-        ///   all    - Always request GPU resources (--gpus all), without probing
-        ///   detect - Probe for a GPU only when the configuration's
-        ///            hostRequirements.gpu asks for one (true, "optional" or an
-        ///            object), and request it if found
-        ///   none   - Never probe and never request GPU resources
+        ///   all    - A GPU is available: request it (--gpus all) without probing
+        ///   detect - Probe the host for a GPU and request it if found
+        ///   none   - No GPU is available: never probe and never request one
         ///
-        /// A configuration without hostRequirements.gpu gets no GPU unless `all` is
-        /// given, matching the reference CLI. When hostRequirements.gpu asks for a GPU
+        /// A configuration without hostRequirements.gpu gets no GPU under any value,
+        /// matching the reference CLI. When hostRequirements.gpu asks for a GPU
         /// (other than "optional") and none is available, `up` warns once and
         /// continues without one.
         #[arg(

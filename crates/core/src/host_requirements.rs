@@ -472,7 +472,10 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
         } else {
             "not available"
         };
-        let evaluation = match crate::gpu::GpuRequirement::from_config(Some(requirement))? {
+        // Classified as the reference does, by truthiness. The value's SHAPE is checked (and,
+        // under `--strict`, rejected) by the caller through `GpuRequirement::from_config`,
+        // which knows the run's strictness.
+        let evaluation = match crate::gpu::GpuRequirement::classify(Some(requirement)) {
             crate::gpu::GpuRequirement::NotRequested => RequirementEvaluation {
                 required: 0.0,
                 available,
@@ -834,7 +837,10 @@ mod tests {
     }
 
     #[test]
-    fn test_gpu_requirement_invalid_string_fails_fast() {
+    fn test_gpu_requirement_undefined_string_is_evaluated_as_required() {
+        // The reference treats any truthy value other than "optional" as a required GPU;
+        // the shape check (and its strict-mode rejection) lives in
+        // `GpuRequirement::from_config`, which the callers run first.
         let mut mock_provider = MockFilesystemProvider::new();
         mock_provider.set_available_space(".", 2_000_000_000);
         let mut evaluator =
@@ -849,16 +855,13 @@ mod tests {
             gpu: Some(serde_json::Value::String("maybe".to_string())),
         };
 
-        let result =
-            evaluator.evaluate_requirements_with_gpu_availability(&requirements, None, Some(true));
+        let evaluation = evaluator
+            .evaluate_requirements_with_gpu_availability(&requirements, None, Some(false))
+            .unwrap();
 
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Expected 'optional'")
-        );
+        let gpu = evaluation.gpu_evaluation.unwrap();
+        assert!(!gpu.met);
+        assert_eq!(gpu.description, "GPU: required, not available");
     }
 
     #[test]

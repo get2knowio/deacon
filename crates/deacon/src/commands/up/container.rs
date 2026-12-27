@@ -801,12 +801,12 @@ pub(crate) async fn execute_container_up(
             let gpu_mode = deacon_core::gpu::resolve_gpu_request(
                 docker,
                 args.gpu_mode,
-                deacon_core::gpu::GpuRequirement::from_config(
+                deacon_core::gpu::GpuRequirement::classify(
                     config
                         .host_requirements
                         .as_ref()
                         .and_then(|hr| hr.gpu.as_ref()),
-                )?,
+                ),
                 args.ignore_host_requirements,
             )
             .await;

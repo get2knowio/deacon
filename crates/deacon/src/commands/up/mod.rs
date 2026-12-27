@@ -448,9 +448,13 @@ pub(crate) async fn execute_up_with_runtime(
         // The GPU half is NOT evaluated here. Its availability needs a `docker info`
         // probe, which the reference makes only for a container it is about to create and
         // only when the configuration asks (`gpu::resolve_gpu_request`, on the create path,
-        // also emits the unmet-GPU warning). Only the value's shape is checked up front, so
-        // a malformed `gpu` still fails before anything else happens.
-        deacon_core::gpu::GpuRequirement::from_config(host_requirements.gpu.as_ref())?;
+        // also emits the unmet-GPU warning). Only the value's shape is checked up front,
+        // once: a value the spec does not define warns and is treated as the reference
+        // treats it, and under `--strict` fails before anything else happens.
+        deacon_core::gpu::GpuRequirement::from_config(
+            host_requirements.gpu.as_ref(),
+            args.strictness,
+        )?;
         let without_gpu = deacon_core::config::HostRequirements {
             gpu: None,
             ..host_requirements.clone()
