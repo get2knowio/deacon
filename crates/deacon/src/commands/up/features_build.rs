@@ -345,6 +345,9 @@ struct StagedFeatures {
 /// * `identity` - Container identity for deterministic naming
 /// * `_workspace_folder` - Workspace folder path (reserved for future use)
 /// * `build_options` - Optional build options for cache-from/cache-to/buildx settings
+/// * `image_name` - The name the produced image takes; `None` is `up`'s single-container
+///   `deacon-devcontainer-features:<hash>`. A Compose `image:` service passes the
+///   reference's `vsc-<folder>-<sha256>` (#265).
 ///
 /// When `build_options` is provided and not default, cache arguments are included
 /// in the generated build command. This enables cache-from/cache-to/no-cache/builder
@@ -363,8 +366,13 @@ pub(crate) async fn build_image_with_features(
     lockfile_policy: LockfilePolicy,
     metadata_raw_config: Option<&DevContainerConfig>,
     control_manifest: Option<&ControlManifestSource>,
+    image_name: Option<&str>,
 ) -> Result<FeatureBuildOutput> {
     info!(?builder, "Building extended image with features");
+    // The name the produced image takes: the caller's, else `up`'s single-container tag.
+    let extended_image_tag = image_name
+        .map(str::to_owned)
+        .unwrap_or_else(|| feature_image_tag(identity));
 
     // Get base image
     let base_image = config
@@ -472,7 +480,7 @@ pub(crate) async fn build_image_with_features(
                 &generator,
                 dockerfile_content,
                 &staged,
-                identity,
+                &extended_image_tag,
                 base_image,
                 build_options,
                 classic_option_args,
@@ -487,7 +495,6 @@ pub(crate) async fn build_image_with_features(
     drop_feature_content_image(cli, feature_content_image.as_deref()).await;
     let metadata_label = result?;
 
-    let extended_image_tag = feature_image_tag(identity);
     info!("Successfully built extended image: {}", extended_image_tag);
 
     Ok(FeatureBuildOutput {
@@ -514,7 +521,7 @@ async fn build_generated_feature_image(
     generator: &DockerfileGenerator,
     mut dockerfile_content: String,
     staged: &StagedFeatures,
-    identity: &ContainerIdentity,
+    extended_image_tag: &str,
     base_image: &str,
     build_options: Option<&BuildOptions>,
     classic_option_args: Option<Vec<String>>,
@@ -540,9 +547,6 @@ async fn build_generated_feature_image(
 
     debug!("Generated Dockerfile at {}", dockerfile_path.display());
 
-    // Generate image tag
-    let extended_image_tag = feature_image_tag(identity);
-
     log_cache_configuration(build_options);
 
     // `devcontainer.metadata`, when the caller wants one recorded, computed from
@@ -566,7 +570,7 @@ async fn build_generated_feature_image(
         // buildx driver can resolve this build's `FROM` and no builder is pinned (#595).
         None => generator.generate_build_args(
             &dockerfile_path,
-            &extended_image_tag,
+            extended_image_tag,
             build_options,
             &extra_labels,
         ),
@@ -598,7 +602,7 @@ async fn build_generated_feature_image(
                 "-f".to_string(),
                 dockerfile_path.display().to_string(),
                 "-t".to_string(),
-                extended_image_tag.clone(),
+                extended_image_tag.to_string(),
                 empty_context.display().to_string(),
             ]);
             args
