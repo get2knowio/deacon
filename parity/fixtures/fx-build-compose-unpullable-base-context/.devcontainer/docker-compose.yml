@@ -1,0 +1,8 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      additional_contexts:
+        deacon-parity-no-such-base: docker-image://alpine:3.19
+    command: sleep infinity
