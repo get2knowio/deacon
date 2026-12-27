@@ -27,7 +27,7 @@ use deacon_core::variable::SubstitutionContext;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tracing::{debug, instrument};
+use tracing::{debug, instrument, warn};
 
 /// Read configuration command arguments
 #[derive(Debug, Clone)]
@@ -2094,32 +2094,14 @@ pub async fn execute_read_configuration(
         )?;
         selector.validate()?;
 
-        // Extract id-labels (use provided labels or extract from container)
-        let id_labels: Vec<(String, String)> = if !args.id_label.is_empty() {
-            // Use provided labels (already parsed and validated above)
-            ContainerSelector::parse_labels(&args.id_label)?
-        } else {
-            // For container_id only, we'll extract labels from container if found
-            vec![]
-        };
+        // The caller's `--id-label` pairs (already validated above).
+        let cli_id_labels = ContainerSelector::parse_labels(&args.id_label)?;
 
-        // Compute devcontainerId from id-labels (before container lookup)
-        let dev_container_id = deacon_core::container::compute_dev_container_id(&id_labels);
-        debug!("Computed devcontainerId: {}", dev_container_id);
-
-        // Apply beforeContainerSubstitute: ${devcontainerId}
-        let mut before_context = SubstitutionContext::new(workspace_folder)?;
-        before_context.devcontainer_id = dev_container_id.clone();
-        if let Some(secrets) = &secrets {
-            for (key, value) in secrets.as_env_vars() {
-                before_context.local_env.insert(key.clone(), value.clone());
-            }
-        }
-
-        let (config_after_before, _before_report) =
-            config.apply_variable_substitution(&before_context);
-
-        // Now try to resolve container for additional substitutions
+        // Find the container FIRST: `${devcontainerId}` is computed from the id-labels
+        // the lookup settles on, as the reference's `findContainerAndIdLabels` does, and
+        // resolves only once a container was found (#938). It used to be computed here,
+        // before the lookup, from an EMPTY label set whenever `--id-label` was absent —
+        // `0h0jduhl…`, the hash of `{}`, for every container on every host.
         let resolved = match deacon_core::container::resolve_container(&docker, &selector).await {
             Ok(opt) => opt,
             Err(e) => {
@@ -2133,6 +2115,37 @@ pub async fn execute_read_configuration(
             }
         };
 
+        // Apply beforeContainerSubstitute: ${devcontainerId}. `None` keeps the token
+        // literal: no container was found (the reference substitutes nothing then), or
+        // no workspace was named (see `devcontainer_id_labels_for_found_container`).
+        let id_labels = resolved.as_ref().and_then(|container_info| {
+            crate::commands::shared::identity::devcontainer_id_labels_for_found_container(
+                &cli_id_labels,
+                args.workspace_folder.as_deref(),
+                resolved_config_path.as_deref(),
+                &container_info.labels,
+            )
+        });
+        let dev_container_id = id_labels
+            .as_deref()
+            .map(deacon_core::container::compute_dev_container_id);
+        debug!("Computed devcontainerId: {:?}", dev_container_id);
+        let apply_dev_container_id = |context: &mut SubstitutionContext| match &dev_container_id {
+            Some(id) => context.devcontainer_id = id.clone(),
+            None => context.resolve_devcontainer_id = false,
+        };
+
+        let mut before_context = SubstitutionContext::new(workspace_folder)?;
+        apply_dev_container_id(&mut before_context);
+        if let Some(secrets) = &secrets {
+            for (key, value) in secrets.as_env_vars() {
+                before_context.local_env.insert(key.clone(), value.clone());
+            }
+        }
+
+        let (config_after_before, _before_report) =
+            config.apply_variable_substitution(&before_context);
+
         match resolved {
             Some(container_info) => {
                 debug!(
@@ -2140,21 +2153,19 @@ pub async fn execute_read_configuration(
                     container_info.id, container_info.labels
                 );
 
-                // Extract id-labels from container if we didn't have them from command line
-                let final_id_labels = if !id_labels.is_empty() {
-                    id_labels
-                } else {
-                    // Extract relevant labels from container
+                // Reported for debugging only: the labels the id was computed from, or
+                // the container's own when the id stays literal.
+                let final_id_labels = id_labels.clone().unwrap_or_else(|| {
                     container_info
                         .labels
                         .iter()
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect()
-                };
+                });
 
                 // Apply containerSubstitute: ${containerEnv:VAR}, ${containerWorkspaceFolder}
                 let mut container_context = SubstitutionContext::new(workspace_folder)?;
-                container_context.devcontainer_id = dev_container_id;
+                apply_dev_container_id(&mut container_context);
                 container_context.container_env = Some(container_info.env.clone());
                 // Extract containerWorkspaceFolder from container mounts
                 let container_workspace_folder =
@@ -2195,11 +2206,13 @@ pub async fn execute_read_configuration(
                     ));
                 }
 
-                // Otherwise, succeed with devcontainerId substituted but no container-specific variables
+                // Otherwise, succeed with no container-specific substitutions — and with
+                // `${devcontainerId}` literal, as the reference leaves it when its lookup
+                // finds nothing (#938).
                 debug!(
                     "Proceeding without container-specific substitutions (merged config not requested)"
                 );
-                (config_after_before, Some(id_labels), None, None, None)
+                (config_after_before, Some(cli_id_labels), None, None, None)
             }
         }
     } else {
@@ -2622,24 +2635,31 @@ pub async fn execute_read_configuration(
 /// path. `read-configuration` resolves a document and touches no daemon, which is why
 /// every one of its parity cases is HERMETIC and runs in the no-network lane; probing
 /// for a container on every invocation would spend a `docker ps` on the overwhelming
-/// majority of runs that have nothing to gain from one. A configuration that never
-/// writes `${containerEnv:` cannot observe the difference, so it never pays for it.
+/// majority of runs that have nothing to gain from one. A configuration that writes
+/// neither `${containerEnv:` nor `${devcontainerId}` cannot observe the difference, so it
+/// never pays for it. `${devcontainerId}` joined the gate with #938: the reference
+/// resolves it against the container it finds for the workspace, so a configuration
+/// naming only that token has something to gain from the lookup too.
 ///
 /// Serialized rather than walked field by field, deliberately: the token is legal in
 /// `containerEnv`, `remoteEnv`, `mounts`, `customizations` and any unmodeled key the
 /// `extra` passthrough carries, so a field-by-field predicate would be a second
 /// enumeration to keep in step with `apply_variable_substitution` — the drift CLAUDE.md
 /// already has a checklist about. Serializing asks the document itself.
-fn references_container_env(config: &DevContainerConfig) -> bool {
+fn references_container_tokens(config: &DevContainerConfig) -> bool {
     serde_json::to_string(config)
         // `${containerEnv}` with no name too: it has to reach the container pass to
         // fail there, as the reference's does (#916).
-        .map(|json| json.contains("${containerEnv:") || json.contains("${containerEnv}"))
+        .map(|json| {
+            json.contains("${containerEnv:")
+                || json.contains("${containerEnv}")
+                || json.contains("${devcontainerId}")
+        })
         .unwrap_or(false)
 }
 
-/// Resolve `${containerEnv:*}` against a container already running for this workspace,
-/// when the caller named no container at all (#636).
+/// Resolve `${containerEnv:*}` and `${devcontainerId}` against a container already
+/// running for this workspace, when the caller named no container at all (#636, #938).
 ///
 /// The reference does this and deacon did not: with a container up, its
 /// `read-configuration` reports the container's own values in `configuration.remoteEnv`
@@ -2655,12 +2675,12 @@ fn references_container_env(config: &DevContainerConfig) -> bool {
 /// still prints `${containerEnv:PATH}`). A `read-configuration` that started failing
 /// because a daemon was down would be a far worse regression than the one being fixed.
 ///
-/// Scoped to `${containerEnv:*}` and nothing else. The context deliberately keeps
-/// `resolve_devcontainer_id = false` and does NOT set `container_workspace_folder`:
-/// both tokens have their own characterized answers on this path — the latter is seeded
-/// from `container_workspace_folder()` by the "Divergence A" seam further down — and
-/// resolving them here would change behaviors this fix is not about, on cases that
-/// currently agree with the reference.
+/// Scoped to `${containerEnv:*}` and `${devcontainerId}`, the two tokens the reference
+/// resolves once its lookup finds a container. The context deliberately does NOT set
+/// `container_workspace_folder`: that token has its own characterized answer on this
+/// path — it is seeded from `container_workspace_folder()` by the "Divergence A" seam
+/// further down. `${devcontainerId}` used to stay literal here too, which was #938: the
+/// reference hashes the workspace and config-file labels `up` stamped, so deacon now does.
 async fn adopt_running_container_for_substitution(
     config: DevContainerConfig,
     workspace_folder: &Path,
@@ -2670,7 +2690,7 @@ async fn adopt_running_container_for_substitution(
     args: &ReadConfigurationArgs,
     secrets: Option<&SecretsCollection>,
 ) -> Result<DevContainerConfig> {
-    if !references_container_env(&config) {
+    if !references_container_tokens(&config) {
         return Ok(config);
     }
 
@@ -2717,15 +2737,27 @@ async fn adopt_running_container_for_substitution(
         }
     };
 
-    let Some(container_env) =
-        crate::commands::shared::container_substitution::container_env_for_substitution(
-            &docker,
-            &container_id,
-        )
-        .await
-    else {
-        return Ok(config);
-    };
+    // One inspect for both inputs: the environment `${containerEnv:*}` reads, and the
+    // labels that decide which id-labels `${devcontainerId}` hashes.
+    let container_info =
+        match deacon_core::docker::Docker::inspect_container(&docker, &container_id).await {
+            Ok(Some(info)) => info,
+            Ok(None) => {
+                warn!(
+                    "Container '{}' not found while resolving the reported configuration",
+                    container_id
+                );
+                return Ok(config);
+            }
+            Err(error) => {
+                warn!(
+                    "Container inspect failed while resolving the reported configuration: {}",
+                    error
+                );
+                return Ok(config);
+            }
+        };
+    let container_env = container_info.env;
 
     let mut context = match SubstitutionContext::new(workspace_folder) {
         Ok(context) => context,
@@ -2737,11 +2769,22 @@ async fn adopt_running_container_for_substitution(
             return Ok(config);
         }
     };
-    // `${devcontainerId}` stays literal here exactly as it did before this path existed
-    // (`substitution_context.resolve_devcontainer_id` is keyed on an EXPLICIT container
-    // context further up). Discovering a container must not silently start resolving a
-    // different token.
-    context.resolve_devcontainer_id = false;
+    // `${devcontainerId}` resolves against the container that was found, from the
+    // id-labels the reference's `findContainerAndIdLabels` returns for it — the
+    // workspace and config-file pair `up` hashed (#938). It used to stay literal here
+    // while the reference resolved it. A workspace is always named on this path (the
+    // cwd when no flag was given), so the label set is never the no-workspace one.
+    match crate::commands::shared::identity::devcontainer_id_labels_for_found_container(
+        &[],
+        Some(workspace_folder),
+        config_file,
+        &container_info.labels,
+    ) {
+        Some(id_labels) => {
+            context.devcontainer_id = deacon_core::container::compute_dev_container_id(&id_labels)
+        }
+        None => context.resolve_devcontainer_id = false,
+    }
     if let Some(secrets) = secrets {
         for (key, value) in secrets.as_env_vars() {
             context.local_env.insert(key.clone(), value.clone());
@@ -2777,6 +2820,25 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use tempfile::TempDir;
+
+    /// #938: a configuration naming only `${devcontainerId}` reaches the discovered-container
+    /// pass too — the reference resolves that token against the container it finds — while
+    /// one naming neither container token still never pays for a `docker ps`.
+    #[test]
+    fn container_tokens_gate_covers_devcontainer_id() {
+        let parse =
+            |v: serde_json::Value| -> DevContainerConfig { serde_json::from_value(v).unwrap() };
+
+        assert!(references_container_tokens(&parse(
+            json!({ "image": "alpine", "remoteEnv": { "DID": "${devcontainerId}" } })
+        )));
+        assert!(references_container_tokens(&parse(
+            json!({ "image": "alpine", "remoteEnv": { "P": "${containerEnv:PATH}" } })
+        )));
+        assert!(!references_container_tokens(&parse(
+            json!({ "image": "alpine", "remoteEnv": { "H": "${localEnv:HOME}" } })
+        )));
+    }
 
     #[test]
     fn test_normalize_merged_shape_host_requirements_to_bytes() {

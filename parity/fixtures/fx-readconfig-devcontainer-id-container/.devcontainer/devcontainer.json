@@ -1,0 +1,11 @@
+{
+  "name": "n-${devcontainerId}",
+  "image": "alpine:3.20",
+  "containerEnv": {
+    "CID": "${devcontainerId}"
+  },
+  "remoteEnv": {
+    "DID": "${devcontainerId}",
+    "UPID": "${containerEnv:CID}"
+  }
+}
