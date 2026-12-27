@@ -11,6 +11,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: the result document on stdout may now contain declared secret
+  values, unless you run in strict mode**
+  ([#1009](https://github.com/get2knowio/deacon/issues/1009), PR
+  [#1011](https://github.com/get2knowio/deacon/pull/1011)). The reference CLI masks
+  `--secrets-file` values only in its log stream; its `up` result on stdout (for
+  example `configuration` and `mergedConfiguration` under `--include-configuration`)
+  prints them as they are. deacon used to mask that document too. It now matches the
+  reference by default for `up`, `build` and `read-configuration`. Logs, diagnostics
+  and hook output on stderr are masked exactly as before. `--strict` /
+  `DEACON_STRICT` keeps masking the stdout document; `--no-redact` still turns every
+  surface off. If you store or forward the stdout of `deacon up` and your
+  configuration or image names contain secret values, use `--strict`.
+
 - **User-visible: `up` gives a container a GPU only when its configuration asks for
   one.** Until now `up` ran `docker info` on every invocation and, on a host with the
   NVIDIA container runtime, created EVERY container with `--gpus all`, including

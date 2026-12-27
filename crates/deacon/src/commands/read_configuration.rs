@@ -2055,8 +2055,12 @@ pub async fn execute_read_configuration(
         }
     }
 
-    // Create output helper with redaction support
-    let mut output = Output::new(args.redaction_config.clone(), &args.secret_registry);
+    // Create output helper. The document on stdout is masked only in strict
+    // mode: the reference masks its log stream alone (#1009).
+    let mut output = Output::new(
+        args.redaction_config.for_stdout_document(args.strictness),
+        &args.secret_registry,
+    );
 
     // Determine if we're in container-only mode (only container selectors, no config/workspace)
     let container_only_mode = args.config_path.is_none()

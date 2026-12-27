@@ -633,7 +633,10 @@ DEACON_STRICT=false deacon up           # opt one run back out of the setting
 Precedence: `--strict` > `DEACON_STRICT` > the `strict` setting > off. Strict mode is
 machine-owner controlled: nothing in the workspace can turn it on or off. `deacon doctor`
 reports the resolved mode. Security checks, such as a `--control-manifest` that cannot be read,
-fail in both modes. Which mistakes are tolerated, and what strict mode does with each, is
+fail in both modes. Strict mode also masks declared secrets (`--secrets-file`, `build --secret`)
+in the result document on stdout, which by default carries them as the reference's does; logs
+on stderr are masked in both modes ([#1009](https://github.com/get2knowio/deacon/issues/1009)).
+Which mistakes are tolerated, and what strict mode does with each, is
 recorded per behaviour in [parity/SPEC_STATUS.md](parity/SPEC_STATUS.md)
 ([#916](https://github.com/get2knowio/deacon/issues/916)).
 
@@ -809,7 +812,7 @@ deacon up --log-format json
 DEACON_LOG=deacon_core::config=trace,deacon=info deacon read-configuration
 ```
 
-If you disable secret redaction (`--no-redact`), secret values may appear in logs—avoid in shared terminals or CI unless strictly necessary.
+If you disable secret redaction (`--no-redact`), secret values may appear in logs—avoid in shared terminals or CI unless strictly necessary. Even with redaction on, the result document on stdout (for example `up --include-configuration`) carries secret values unmasked unless you pass `--strict`, as the reference CLI's does.
 
 ### Development Build
 ```bash

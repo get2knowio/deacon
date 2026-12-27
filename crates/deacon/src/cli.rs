@@ -1579,6 +1579,10 @@ pub struct Cli {
     /// `--strict` also stops `templates apply`, run as root, from giving the applied
     /// files the uid/gid recorded in the template archive (#969): they stay the
     /// invoking user's.
+    /// `--strict` also masks declared secrets in the result document on stdout
+    /// (`up`, `build`, `read-configuration`), which by default carries them
+    /// unmasked as the reference's does; logs on stderr are masked in both modes
+    /// (#1009).
     /// Below this flag and its env var comes the `strict` setting
     /// (`deacon settings set strict true`). Machine-owner controlled: nothing
     /// in the workspace can turn it on or off. Accepts `true`/`false`,
@@ -2286,6 +2290,11 @@ impl Cli {
                     resolved_profile.host_ca.as_deref(),
                 );
 
+                let up_strictness = match strictness {
+                    Ok(strictness) => strictness,
+                    Err(err) => return fail_if_json(true, err),
+                };
+
                 let args = UpArgs {
                     id_label,
                     remove_existing_container,
@@ -2355,11 +2364,13 @@ impl Cli {
                     workspace_trust: self.workspace_trust,
                     host_ca_activation,
                     control_manifest: control_manifest_source.clone(),
-                    strictness: match strictness {
-                        Ok(strictness) => strictness,
-                        Err(err) => return fail_if_json(true, err),
-                    },
+                    strictness: up_strictness,
                 };
+
+                // The result document on stdout is masked only in strict mode;
+                // the reference masks its log stream alone (#1009). Logs on
+                // stderr keep `redaction_config`.
+                let document_redaction = redaction_config.for_stdout_document(up_strictness);
 
                 // Execute up and emit JSON output per contract (specs/001-up-gap-spec/contracts/up.md)
                 match execute_up(args).await {
@@ -2421,7 +2432,7 @@ impl Cli {
                         // serialization so a secret containing quotes,
                         // backslashes, or newlines is not hidden by JSON
                         // escaping and then recovered by a parser.
-                        let json = result.to_redacted_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&document_redaction)?;
                         // Everything `up` does — the container, lifecycle, the
                         // `--auto-forward` forwarder — has already happened; a
                         // reader that closed stdout early is reported as an
@@ -2440,7 +2451,7 @@ impl Cli {
                             );
 
                         // Same value-tree redaction as the success path.
-                        let json = result.to_redacted_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&document_redaction)?;
                         // The `up` failure below is the error that matters; a
                         // closed stdout must not turn it into a panic (#825).
                         if let Err(write_err) = write_stdout_document(&json) {

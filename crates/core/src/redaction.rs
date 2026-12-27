@@ -335,6 +335,37 @@ impl RedactionConfig {
             custom_registry: Some(registry),
         }
     }
+
+    /// The redaction a command's RESULT DOCUMENT on stdout gets (#1009).
+    ///
+    /// The reference CLI masks declared secrets only in its log stream: the
+    /// document it prints on stdout (`up`'s `{"outcome":"success",…}`, `build`'s
+    /// result) carries them as they are. By default
+    /// ([`Strictness::Reference`](crate::strict::Strictness::Reference)) deacon
+    /// does the same, so this returns a disabled config. Under `--strict` /
+    /// `DEACON_STRICT` it returns `self` unchanged, so the document is masked
+    /// like the logs (a deacon extension). `--no-redact` already made `self`
+    /// disabled, so it stays off in both modes.
+    ///
+    /// This governs ONLY the stdout result document. Logs, diagnostics and
+    /// forwarded command output on stderr keep `self`.
+    ///
+    /// ```
+    /// use deacon_core::redaction::RedactionConfig;
+    /// use deacon_core::strict::Strictness;
+    ///
+    /// let logs = RedactionConfig::default();
+    /// assert!(!logs.for_stdout_document(Strictness::Reference).enabled);
+    /// assert!(logs.for_stdout_document(Strictness::Strict).enabled);
+    /// assert!(!RedactionConfig::disabled().for_stdout_document(Strictness::Strict).enabled);
+    /// ```
+    pub fn for_stdout_document(&self, strictness: crate::strict::Strictness) -> RedactionConfig {
+        if strictness.is_strict() {
+            self.clone()
+        } else {
+            RedactionConfig::disabled()
+        }
+    }
 }
 
 /// Redact text using the global registry if redaction is enabled
@@ -652,6 +683,48 @@ fn sha256_hash(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1009 ruling: the stdout result document is masked only in strict mode,
+    /// and never under `--no-redact`; the log config itself is left alone.
+    #[test]
+    fn stdout_document_redaction_follows_strict_mode() {
+        use crate::strict::Strictness;
+
+        let registry = SecretRegistry::new();
+        registry.add_secret("sentinel-doc-0001");
+        let logs = RedactionConfig::with_custom_registry(registry);
+        let mut doc = serde_json::json!({"remoteEnv": {"X": "sentinel-doc-0001"}});
+
+        let mut default_doc = doc.clone();
+        redact_json_if_enabled(
+            &mut default_doc,
+            &logs.for_stdout_document(Strictness::Reference),
+        );
+        assert_eq!(
+            default_doc["remoteEnv"]["X"], "sentinel-doc-0001",
+            "default mode must leave the stdout document unmasked, as the reference does"
+        );
+
+        redact_json_if_enabled(&mut doc, &logs.for_stdout_document(Strictness::Strict));
+        assert_eq!(
+            doc["remoteEnv"]["X"], REDACTION_PLACEHOLDER,
+            "strict mode must mask the stdout document"
+        );
+
+        // The log stream keeps masking in both modes.
+        assert!(logs.enabled);
+        assert_eq!(
+            redact_if_enabled("x sentinel-doc-0001 y", &logs),
+            format!("x {REDACTION_PLACEHOLDER} y")
+        );
+
+        // `--no-redact` stays off in strict mode too.
+        assert!(
+            !RedactionConfig::disabled()
+                .for_stdout_document(Strictness::Strict)
+                .enabled
+        );
+    }
 
     #[test]
     fn test_secret_registry_creation() {
