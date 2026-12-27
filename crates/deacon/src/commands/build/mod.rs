@@ -1005,6 +1005,31 @@ async fn execute_build_inner(
         reject_buildkit_only_flags_on_podman(&args)?;
     }
 
+    // #920: the workspace folder is resolved against deacon's OWN working
+    // directory, once, here: absolutized, never canonicalized (#665), as `up`
+    // and `exec` already do through `resolve_workspace_folder` and as the
+    // reference does (`path.resolve`). The configuration-file paths were already
+    // absolutized at ingress by `Cli::absolutize_config_paths` (#847); this is the
+    // same fix for the one path that ingress does not own. Everything derived
+    // from it (the discovered config, and so the config directory, the build
+    // context, the Dockerfile and the Compose files) is then absolute too.
+    //
+    // Left relative, it was handed to an engine that does NOT run in deacon's
+    // working directory: `docker buildx build` is spawned with `current_dir` set
+    // to the workspace folder, so `--workspace-folder s` sent the context
+    // `s/.devcontainer/.` to a process already inside `s`, which looked for
+    // `s/s/.devcontainer`. A `./s` spelling fails the same way; it only appeared
+    // to work when the build-result cache (keyed by the config hash and the
+    // workspace hash, neither of which depends on the spelling) already held an
+    // entry from an earlier absolute-path build, so no engine ran at all.
+    //
+    // The existence check stays where it was, in `discover_config`'s
+    // `WorkspaceNotFound`, so a missing workspace keeps its exact diagnostic
+    // (`case-build-missing-workspace-rejected`).
+    if let Some(workspace_folder) = args.workspace_folder.as_mut() {
+        *workspace_folder = deacon_core::workspace::absolutize(workspace_folder);
+    }
+
     // Load configuration using shared helper for consistency with up/exec
     let load_result = load_config(ConfigLoadArgs {
         strictness: args.strictness,
@@ -3066,14 +3091,23 @@ async fn execute_docker_build(
 
         debug!("Building Docker image");
 
-        // Prepare build context
-        let context_path = build_config.context_folder.join(&build_config.context);
+        // Prepare build context. Both paths are absolutized at this boundary
+        // because the engine below runs with `current_dir(workspace_folder)`: a
+        // path still relative to deacon's own working directory would be read
+        // against the workspace instead (#920). `execute_build_inner` already
+        // absolutizes the paths the user named; this keeps the invariant local to
+        // the one place that changes the directory.
+        let context_path = deacon_core::workspace::absolutize(
+            &build_config.context_folder.join(&build_config.context),
+        );
         // The overlay's merged document replaces the configuration's Dockerfile
         // when Feature layers were spliced into it.
-        let dockerfile_path = overlay
-            .dockerfile_path
-            .clone()
-            .unwrap_or_else(|| build_config.dockerfile_path.clone());
+        let dockerfile_path = deacon_core::workspace::absolutize(
+            overlay
+                .dockerfile_path
+                .as_deref()
+                .unwrap_or(&build_config.dockerfile_path),
+        );
 
         // WHICH BUILDER runs this. `docker build` always runs on the "default"
         // instance — the daemon's own builder — so a builder the user selected with

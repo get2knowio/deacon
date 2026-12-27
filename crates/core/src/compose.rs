@@ -1334,11 +1334,14 @@ impl ComposeManager {
         // working dir still derive from `base_path` (the workspace folder).
         let mut resolved_files = Vec::new();
         for file in &compose_files {
-            let file_path = if Path::new(file).is_absolute() {
+            // Absolutized (never canonicalized, #665): every Compose invocation runs
+            // with `current_dir(base_path)`, so a `-f` still relative to deacon's own
+            // working directory would be read against the workspace instead (#920).
+            let file_path = crate::workspace::absolutize(&if Path::new(file).is_absolute() {
                 PathBuf::from(file)
             } else {
                 config_dir.join(file)
-            };
+            });
 
             if !file_path.exists() {
                 warn!("Compose file does not exist: {}", file_path.display());
