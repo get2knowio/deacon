@@ -2660,9 +2660,11 @@ async fn derive_project_name(
     // to what deacon used to produce here. That collision meant `devcontainer
     // up` would *discover* a compose project deacon brought up (same name,
     // same directory), then fail looking for its own `vsc-*`-tagged image,
-    // which deacon never creates (deacon's compose service images aren't
-    // named that way). The `deacon_` prefix keeps deacon's compose project
-    // cleanly out of the reference CLI's naming convention.
+    // which deacon did not create. The `deacon_` prefix keeps deacon's compose
+    // project cleanly out of the reference CLI's naming convention. (When the
+    // two DO share a project — an authored `name:` — the Feature image of an
+    // `image:` service now carries the reference's `vsc-*` name, so the
+    // reference can reuse the container; see `reference_image_name`.)
     //
     // The name combines BOTH hashes `ContainerIdentity` uses — `workspace_hash`
     // (the `devcontainer.workspaceHash` label) plus `config_hash` — mirroring
