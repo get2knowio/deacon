@@ -7,6 +7,7 @@ pub mod clean;
 pub mod config;
 pub mod down;
 pub mod exec;
+pub mod features;
 pub mod forward_daemon;
 pub mod outdated;
 pub mod read_configuration;

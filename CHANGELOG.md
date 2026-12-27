@@ -109,6 +109,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`features resolve-dependencies`** ([#1000](https://github.com/get2knowio/deacon/issues/1000)),
+  the reference CLI's read-only command that prints a configuration's Feature dependency
+  graph (a Mermaid `flowchart`) and its install order as JSON
+  (`{"installOrder": [{"id", "options"}, …]}`). It takes `--workspace-folder` (default: the
+  current directory), reads `.devcontainer.json` or `.devcontainer/devcontainer.json`
+  (or `--config`), reports an OCI Feature as `<registry>/<repository>@<manifest digest>` at
+  the digest the lockfile pins, and never writes a lockfile. It exits 1 when the
+  configuration is missing, declares no Features, or has no viable install order. The
+  `features` group holds only this command: Feature authoring (`test`, `info`,
+  `package`, `publish`, `generate-docs`) stays out of scope.
 - **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**
   ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon's default
   is moving to match the reference CLI on mistakes the reference tolerates,
@@ -285,6 +295,12 @@ The 1.0 release is being assembled across a series of PRs tracked in
   a secret prints `****`, as the reference masks it (`--no-redact` prints it raw):
   `--secrets-file` values were already registered for redaction before the
   subcommand runs, so only the values themselves were missing.
+- **An OCI Feature reference is case-insensitive, as in the reference CLI.** The
+  reference downcases a Feature id before parsing it, so a `features` key or a
+  `dependsOn` entry such as `ghcr.io/codspace/dependson/C` names the repository
+  `…/dependson/c`. deacon fetched it as written and got a 404 (registry repository names
+  are lowercase-only), and an uppercase `dependsOn` entry did not match the Feature it
+  named. Found by the reference suite's `features resolve-dependencies` test (#1000).
 - **`build` and `up` fail when the base image cannot be inspected or pulled**, as the
   reference does (#929). A `FROM` that only a named build context supplies (a
   `build.options` `--build-context`, or a Compose service's `additional_contexts`)

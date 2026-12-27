@@ -100,7 +100,11 @@ const RENAMED_V1_FEATURE_IDS: &[(&str, &str)] = &[("golang", "go"), ("common", "
 /// Canonicalize a `features` map key into the OCI reference to fetch.
 ///
 /// A key carrying any path segment (`ghcr.io/devcontainers/features/node:1`,
-/// `myorg/myfeature`) is already an OCI reference and passes through untouched.
+/// `myorg/myfeature`) is already an OCI reference and passes through, downcased:
+/// the reference's `getRef` lowercases the WHOLE input before parsing it
+/// (`containerCollectionsOCI.ts`, "Normalize input by downcasing entire string"),
+/// so `ghcr.io/codspace/dependson/C` names the repository `…/c`. OCI repository
+/// names are lowercase-only, so an uppercase reference could only ever 404 here.
 /// A bare single-segment key is the deprecated v1 (GitHub Release) form, which
 /// the reference CLI resolves through a fixed table onto
 /// `ghcr.io/devcontainers/features/<name>:1` — measured at oracle 0.87.0, and
@@ -134,12 +138,21 @@ const RENAMED_V1_FEATURE_IDS: &[(&str, &str)] = &[("golang", "go"), ("common", "
 ///     canonicalize_user_feature_id("ghcr.io/devcontainers/features/node:1").unwrap(),
 ///     "ghcr.io/devcontainers/features/node:1"
 /// );
+/// // ... except for case, which the reference folds.
+/// assert_eq!(
+///     canonicalize_user_feature_id("ghcr.io/codspace/dependson/C").unwrap(),
+///     "ghcr.io/codspace/dependson/c"
+/// );
 /// // Not a known deprecated id: rejected, not mis-derived.
 /// assert!(canonicalize_user_feature_id("my-feature").is_err());
 /// ```
 pub fn canonicalize_user_feature_id(user_feature_id: &str) -> Result<std::borrow::Cow<'_, str>> {
     if user_feature_id.contains('/') {
-        return Ok(std::borrow::Cow::Borrowed(user_feature_id));
+        return Ok(if user_feature_id.chars().any(char::is_uppercase) {
+            std::borrow::Cow::Owned(user_feature_id.to_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(user_feature_id)
+        });
     }
 
     let mapped = if DEPRECATED_V1_FEATURE_IDS.contains(&user_feature_id) {
@@ -1084,12 +1097,12 @@ mod tests {
     }
 
     #[test]
-    fn test_case_sensitivity_oci() {
-        // Test case sensitivity for OCI references
+    fn test_oci_reference_is_case_insensitive() {
+        // An OCI reference is case-insensitive: the reference's `getRef` downcases the
+        // whole input before parsing it, and OCI repository names are lowercase-only.
         let lower = parse_feature_reference("myorg/myfeature:v1").unwrap();
         let upper = parse_feature_reference("MyOrg/MyFeature:v1").unwrap();
-        // They should both parse but be different
-        assert_ne!(lower, upper);
+        assert_eq!(lower, upper);
     }
 
     /// #490: `userFeatureIdWithoutVersion` is derived from the id the
