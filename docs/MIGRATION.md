@@ -103,6 +103,8 @@ Deacon labels containers with `devcontainer.local_folder` and `devcontainer.conf
 
 Giving both spellings of one input is refused. Unlike the reference, deacon validates option values against the template (an unknown option, a non-boolean for a boolean option, or a value outside a declared `enum` is an error) and keeps existing files unless you pass `--force`. `DEACON_WORKSPACE_FOLDER` does not change where `templates apply` writes.
 
+Run as root, `templates apply` gives the applied files, the template's directories and the target folder the uid/gid recorded in the template archive (1001:1001 for the published `devcontainers` templates), as the reference does, and warns that a host account with that uid can edit `devcontainer.json`. Pass `--strict` (or set `DEACON_STRICT=1`) to keep them owned by the invoking user; see [`SECURITY.md`](../SECURITY.md#template-file-ownership-templates-apply).
+
 As in the reference, only `${templateOption:…}` placeholders are substituted (`${localWorkspaceFolder}` is left for whatever reads the configuration), the template's root `README.md` and `NOTES.md` are not applied, and a successful apply prints `{"files":[…]}` on stdout.
 
 ## Lockfiles

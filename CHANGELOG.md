@@ -336,6 +336,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **`templates apply` run as root gives the applied files the template archive's owner,
+  as the reference CLI does, and warns every time**
+  ([#969](https://github.com/get2knowio/deacon/issues/969)). The reference extracts a
+  template with `node-tar`, whose default when the process is root is to keep the
+  uid/gid each archive entry records; the published `devcontainers` templates record
+  `1001:1001`, so the target folder, `.devcontainer/` and every scaffolded file end up
+  owned by uid 1001. deacon now does the same by default, and prints one warning on
+  stderr naming the uid/gid it applied, saying that a host account with that uid can
+  edit `devcontainer.json` (whose `initializeCommand` runs on the host), and
+  recommending `--strict`. Under `--strict` / `DEACON_STRICT` deacon keeps its earlier
+  behavior: every file is written as the invoking user, nothing is chowned, nothing is
+  printed. Run as any other user, both CLIs write the invoking user's files and deacon
+  prints nothing. Template cache entries move to a new key (they now record the
+  archive's owners); entries written by earlier versions are no longer read.
+
 - **The installers require attestations by default**
   ([#871](https://github.com/get2knowio/deacon/issues/871)). `install.sh` and
   `install.ps1` used to install after a checksum-only check when the GitHub CLI

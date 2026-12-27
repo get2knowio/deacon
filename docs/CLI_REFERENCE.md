@@ -264,7 +264,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -567,7 +567,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -947,7 +947,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -1232,7 +1232,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -1502,7 +1502,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -1735,7 +1735,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -1996,7 +1996,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -2236,7 +2236,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -2284,6 +2284,8 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 Apply template to current project
 
 Accepts the reference CLI's invocation as well as deacon's own: `--template-id`/`-t` for the positional TEMPLATE, `--workspace-folder`/`-w` for `--output`, and `--template-args`/`-a` beside `--option`. Giving both forms of one input is refused.
+
+File ownership matches the reference CLI: run as root, the applied files, the template's directories and the target folder get the uid/gid recorded in the template archive (for the published `devcontainers` templates, 1001:1001), and a warning on stderr names that owner — a host account with that uid can then edit `devcontainer.json`, whose `initializeCommand` runs on the host. `--strict` keeps every file owned by the invoking user. Run as any other user, nothing is chowned.
 
 Usage: deacon templates apply [OPTIONS] <TEMPLATE|--template-id <REF>>
 
@@ -2513,7 +2515,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -2755,7 +2757,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -2996,7 +2998,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -3259,7 +3261,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -3535,7 +3537,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -3800,7 +3802,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -4043,7 +4045,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -4288,7 +4290,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -4539,7 +4541,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -4790,7 +4792,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -5034,7 +5036,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -5279,7 +5281,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -5528,7 +5530,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -5770,7 +5772,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -6015,7 +6017,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -6279,7 +6281,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -6522,7 +6524,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 
@@ -6770,7 +6772,7 @@ Options:
       --strict
           Reject mistakes the reference CLI tolerates (#916).
           
-          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
           
           [env: DEACON_STRICT=]
 

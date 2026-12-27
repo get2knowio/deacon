@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use tracing::{debug, info, instrument, warn};
 
+pub mod ownership;
+
 /// Template metadata structure representing devcontainer-template.json
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

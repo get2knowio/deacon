@@ -1118,6 +1118,13 @@ pub enum TemplateCommands {
     /// Accepts the reference CLI's invocation as well as deacon's own: `--template-id`/`-t`
     /// for the positional TEMPLATE, `--workspace-folder`/`-w` for `--output`, and
     /// `--template-args`/`-a` beside `--option`. Giving both forms of one input is refused.
+    ///
+    /// File ownership matches the reference CLI: run as root, the applied files, the
+    /// template's directories and the target folder get the uid/gid recorded in the
+    /// template archive (for the published `devcontainers` templates, 1001:1001), and a
+    /// warning on stderr names that owner — a host account with that uid can then edit
+    /// `devcontainer.json`, whose `initializeCommand` runs on the host. `--strict` keeps
+    /// every file owned by the invoking user. Run as any other user, nothing is chowned.
     #[command(group(
         clap::ArgGroup::new("template_source")
             .required(true)
@@ -1564,6 +1571,9 @@ pub struct Cli {
     /// reference accepts or drops a mistake in `devcontainer.json` or its
     /// inputs, deacon does the same and prints one warning on stderr. With
     /// `--strict` each such warning is an error and the run exits non-zero.
+    /// `--strict` also stops `templates apply`, run as root, from giving the applied
+    /// files the uid/gid recorded in the template archive (#969): they stay the
+    /// invoking user's.
     /// Below this flag and its env var comes the `strict` setting
     /// (`deacon settings set strict true`). Machine-owner controlled: nothing
     /// in the workspace can turn it on or off. Accepts `true`/`false`,
@@ -2719,6 +2729,7 @@ impl Cli {
                         .workspace_folder
                         .filter(|_| self.workspace_folder_from_command_line),
                     config_path: self.config,
+                    strictness: strictness?,
                 };
 
                 execute_templates(args).await

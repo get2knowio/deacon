@@ -249,6 +249,46 @@ reports the store path and entry count and does not add trust.
 This trust check is **deacon-specific** and off unless enabled: the upstream
 [containers.dev spec](https://containers.dev) does not mandate it.
 
+## Template file ownership (`templates apply`)
+
+**What happens by default, and why.** deacon matches the reference CLI here
+([#969](https://github.com/get2knowio/deacon/issues/969)). The reference
+extracts a template's archive with `node-tar`, whose default when the process
+runs as **root** is to keep the uid/gid recorded in each archive entry. The
+published `ghcr.io/devcontainers/templates/*` archives record `1001:1001`, so
+`sudo devcontainer templates apply …` leaves the target folder, `.devcontainer/`,
+`.github/` and every scaffolded file owned by uid 1001. `deacon templates apply`
+run as root does the same: the files it writes, the directories the archive
+lists and — when the archive has a `./` entry, as published templates do — the
+target folder itself get the archive's uid/gid (`lchown`, never following a
+symlink). Parent directories the archive does not list, files deacon keeps
+because they already exist (no `--force`), and paths the archive's filter omits
+are left alone.
+
+**The risk.** Whoever holds that uid on your host — a different local account,
+a service user, or nobody yet — can then edit `devcontainer.json`, and its
+`initializeCommand` runs **on the host** the next time anyone opens the
+workspace. So every run that hands a path to another uid prints one warning on
+stderr:
+
+```text
+templates apply ran as root, so the applied files were given the owner recorded in the template archive, as the reference CLI does: uid 1001 gid 1001 (5 paths), including the target folder /srv/project. Any host account with uid 1001 can now edit the applied devcontainer.json, whose initializeCommand runs on this host. Use --strict (or DEACON_STRICT=1) to keep the files owned by the invoking user.
+```
+
+**The recommendation: use strict mode when you apply templates as root.**
+`--strict`, `DEACON_STRICT=1` or `deacon settings set strict true` keeps every
+applied file owned by the invoking user, copies no ownership and prints nothing.
+Like the rest of strict mode it is machine-owner controlled; a template cannot
+turn it off. To fix files a default-mode run already handed over, `chown -R` the
+target folder back to the account that should own it.
+
+**When nothing is chowned.** Run as any user other than root, `chown` to another
+account is impossible: both CLIs write the invoking user's files, and deacon
+prints no warning. As root, an archive whose entries already record the invoking
+user's uid and gid (`0:0`) needs no change and prints nothing either. A template
+applied from a local directory has no archive and keeps the invoking user's
+ownership.
+
 ## Dynamic port forwarding (`up --auto-forward`)
 
 `up --auto-forward` (a deacon-specific extension, not part of the
