@@ -127,6 +127,20 @@
       "upstreamUrl": "https://raw.githubusercontent.com/devcontainers/spec/c95ffeed/docs/specs/devcontainer-templates-distribution.md",
       "sha256": "9a2a27514a37ce8d89af841f3137815b8cd925737904c71a668c64087f4bb960",
       "scope": "authoring"
+    },
+    {
+      "key": "schema-base",
+      "file": "devContainer.base.schema.json",
+      "upstreamUrl": "https://raw.githubusercontent.com/devcontainers/spec/c95ffeed/schemas/devContainer.base.schema.json",
+      "sha256": "a0883c0405ff433db188849d458fb20b9c0d73e0ba1a6e44c1d83f3b485408dd",
+      "scope": "consumer"
+    },
+    {
+      "key": "schema",
+      "file": "devContainer.schema.json",
+      "upstreamUrl": "https://raw.githubusercontent.com/devcontainers/spec/c95ffeed/schemas/devContainer.schema.json",
+      "sha256": "3c08c6d22cd4a489bac11103b107d179555da5377e818735883b87a6bef8ecec",
+      "scope": "consumer"
     }
   ]
 }
