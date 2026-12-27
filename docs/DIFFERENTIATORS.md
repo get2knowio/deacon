@@ -86,8 +86,9 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
     fields (`features`, `customizations`) and closed enums (`userEnvProbe`, `waitFor`,
     `shutdownAction`) are all held to their spec shape.
   - *Forward-compatible field preservation, in both modes.* For fields deacon does **not**
-    model (new spec properties, editor-specific keys), it neither rejects nor drops them —
-    it passes them through verbatim, matching the reference's fidelity.
+    model (new spec properties, editor-specific keys), it never drops them — it passes
+    them through with variables substituted, as the reference does (#921), warning once
+    per top-level key the schema does not allow (`--strict` rejects one).
     (`crates/core/src/config.rs` — `#[serde(flatten)] extra` round-trips unknown
     top-level fields; `crates/core/src/jsonc_recover.rs` is the reference's recovering
     parser. Coverage: the `case-errors-decl-*` and `case-*-reference-lenient-*` scenarios
