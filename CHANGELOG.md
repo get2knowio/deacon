@@ -19,11 +19,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
   (`devcontainer.local_folder` + `devcontainer.config_file`) cannot see. Compose is
   unchanged. Upgrading (see [`docs/MIGRATION.md`](docs/MIGRATION.md)): a container
   that `up --override-config` created with deacon before v0.6.0-rc.3 used to be
-  reused; `up --override-config` now fails with a container-name conflict until it is
-  removed (`deacon down --remove`). Two documents with identical content in one
-  workspace now give the same conflict instead of sharing a container. `up
-  --override-config` no longer stops the workspace's other containers when it creates
-  one.
+  reused; `up --override-config` now creates a new container next to it, as the
+  reference does. `up --override-config` no longer stops the workspace's other
+  containers when it creates one.
+- **Two documents with identical content in one workspace get a container each**, as
+  in the reference CLI. `up --config b.json` used to report the container of another
+  document with the same content. deacon now names a container it creates after the
+  id labels the lookup uses (workspace path + document path) rather than after the
+  content; nothing finds a container by that name, so existing containers are still
+  reattached by their labels.
 - **`up` against a container that already exists makes fewer container-engine calls**:
   17 → 8 when it is running (the reference CLI makes 10), 18 → 11 when it is stopped.
   It no longer starts a running container again, inspects the container once instead

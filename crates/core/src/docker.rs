@@ -815,8 +815,10 @@ pub trait DockerLifecycle: Docker + ContainerOps {
     /// containers by `configHash` first and reuse or remove what it found: a guard for
     /// containers the id-label lookup cannot see, in practice an `--override-config`
     /// container from a release before v0.6.0-rc.3, which recorded the override file as
-    /// `devcontainer.config_file`. Such a container now fails the create with a name
-    /// conflict instead; see `docs/MIGRATION.md`.
+    /// `devcontainer.config_file`. Such a container is now left alone and a new one is
+    /// created next to it, as the reference does: the generated name follows the id labels
+    /// ([`ContainerIdentity::container_name`]), so it cannot collide with a container the
+    /// lookup did not find. See `docs/MIGRATION.md`.
     #[allow(clippy::too_many_arguments)]
     async fn up(
         &self,

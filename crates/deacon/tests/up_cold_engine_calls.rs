@@ -216,3 +216,51 @@ fn remove_existing_container_does_not_list_by_config_hash() {
         "the id-label lookup and the forwarder reap: {calls:#?}"
     );
 }
+
+/// The `--name` a recorded `create` passed.
+fn created_name(calls: &[(String, String)], what: &str) -> String {
+    let (_, argv) = calls
+        .iter()
+        .find(|(verb, _)| verb == "create")
+        .unwrap_or_else(|| panic!("{what}: `up` never reached `create`: {calls:#?}"));
+    let mut words = argv.split_whitespace();
+    words
+        .by_ref()
+        .find(|w| *w == "--name")
+        .unwrap_or_else(|| panic!("{what}: `create` without `--name`: {argv}"));
+    words
+        .next()
+        .unwrap_or_else(|| panic!("{what}: `--name` without a value: {argv}"))
+        .to_string()
+}
+
+/// Two documents with identical content in one workspace are two identities to the
+/// id-label lookup (`devcontainer.config_file` differs), and the reference gives each its
+/// own container. Their content hashes are equal, so a name derived from
+/// `workspaceHash` + `configHash` made the second `create` fail with a name conflict.
+/// The name now follows the id labels: two documents, two names.
+#[test]
+fn identical_documents_create_under_distinct_names() {
+    let host = Host::new();
+    let doc = r#"{ "image": "alpine:3.20" }"#;
+    for sub in ["a", "b"] {
+        let dir = host.workspace.join(".devcontainer").join(sub);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("devcontainer.json"), doc).unwrap();
+    }
+    let a = host.workspace.join(".devcontainer/a/devcontainer.json");
+    let b = host.workspace.join(".devcontainer/b/devcontainer.json");
+    let name_a = created_name(&host.up(&["--config", a.to_str().unwrap()]), "document a");
+    let name_b = created_name(&host.up(&["--config", b.to_str().unwrap()]), "document b");
+    assert!(name_a.starts_with("deacon-"), "{name_a}");
+    assert_ne!(
+        name_a, name_b,
+        "identical documents at two paths must not compete for one container name"
+    );
+    // The same document names the same container every time (nothing else changed).
+    let again = created_name(
+        &host.up(&["--config", a.to_str().unwrap()]),
+        "document a again",
+    );
+    assert_eq!(name_a, again);
+}
