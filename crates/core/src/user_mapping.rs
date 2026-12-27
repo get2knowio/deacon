@@ -617,7 +617,7 @@ impl<T: UserMapper> UserMappingService<T> {
     ///
     /// This method determines the correct user context for command execution
     /// based on the user mapping configuration.
-    #[instrument(skip(self, config, command))]
+    #[instrument(skip(self, config, command, env))]
     pub async fn execute_command_as_user(
         &self,
         container_id: &str,

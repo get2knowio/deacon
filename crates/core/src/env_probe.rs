@@ -96,7 +96,7 @@ impl EnvironmentProber {
     }
 
     /// Probe environment variables using the specified mode
-    #[instrument(skip(self))]
+    #[instrument(skip(self, remote_env))]
     pub fn probe_environment(
         &self,
         mode: ProbeMode,

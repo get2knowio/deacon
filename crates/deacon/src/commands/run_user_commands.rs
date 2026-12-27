@@ -604,7 +604,7 @@ struct LoadedDocument<'a> {
 /// `document.config_hash` is the hash of the configuration **as loaded** (see the call
 /// site): it is stamped on every lifecycle marker this run writes so `up`'s
 /// config-drift detection survives a `run-user-commands` invocation (#372).
-#[instrument(skip(config, workspace_folder, args))]
+#[instrument(skip(config, workspace_folder, substitution_context, args, cli, document))]
 async fn execute_lifecycle_commands(
     container_id: &str,
     config: &DevContainerConfig,

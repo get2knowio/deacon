@@ -389,6 +389,22 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **Debug and trace logs no longer contain the developer's host environment**
+  ([#999](https://github.com/get2knowio/deacon/issues/999)). `run-user-commands`
+  recorded its variable-substitution context as a tracing span field, and that
+  context holds every host variable for `${localEnv:…}` — tokens and credentials
+  included. Because tracing repeats a span's fields on every event inside it, each
+  line of a `--log-level debug`/`trace` run carried a full copy of the environment:
+  one run of the reference suite's lifecycle fixture wrote 3.6 MB of stderr and
+  overflowed the reference test's 1 MiB exec buffer. The substitution context, a
+  container inspect and a Compose project now print environment variables by NAME
+  only whenever they are formatted with `{:?}`, the span no longer records the
+  context, and the same audit removed values from other spans and debug lines: whole
+  configurations, the `exec`/user-mapping/env-probe env maps, `build`'s `build_args`,
+  and the `Resolved variable '…'` and `Variable substitutions applied` debug lines,
+  which printed resolved `${localEnv:…}` values. Values deacon was told are secret
+  (`--secrets-file`) were already redacted; arbitrary host variables were not.
+
 - **`set-up` no longer writes `remoteEnv` into the container's world-readable
   `/etc/environment`** ([#965](https://github.com/get2knowio/deacon/issues/965)).
   `remoteEnv` is where `${localEnv:TOKEN}`-style secrets go, precisely because it is
