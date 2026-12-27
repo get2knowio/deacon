@@ -1,0 +1,7 @@
+{
+	"image": "alpine:3.19",
+	"features": {
+		"./features/app": { "greeting": "hey" },
+		"./features/soft": true
+	}
+}

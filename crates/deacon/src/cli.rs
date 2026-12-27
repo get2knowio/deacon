@@ -699,6 +699,17 @@ pub enum Commands {
         command: ConfigCommands,
     },
 
+    /// Features commands (consumer-side inspection only)
+    ///
+    /// Holds `resolve-dependencies`, which reads a configuration and prints its Feature
+    /// dependency graph and install order. Feature authoring (`features test`, `info`,
+    /// `package`, `publish`, `generate-docs`) is out of scope and not shipped.
+    Features {
+        /// Features subcommand
+        #[command(subcommand)]
+        command: FeaturesCommands,
+    },
+
     /// Template management commands
     Templates {
         /// Template subcommand
@@ -1113,6 +1124,18 @@ pub enum SettingsCommands {
         #[arg(long)]
         yes: bool,
     },
+}
+
+/// Features subcommands
+#[derive(Debug, Clone, Subcommand)]
+pub enum FeaturesCommands {
+    /// Read and resolve dependency graph from a configuration
+    ///
+    /// Prints a Mermaid flowchart of the Feature dependency graph, then a JSON document
+    /// `{"installOrder": [{"id", "options"}, ...]}` on stdout. Reads the lockfile to pin
+    /// OCI Features, as installation does, and never writes one. Exits 1 when the
+    /// configuration is missing, declares no Features, or has no viable install order.
+    ResolveDependencies {},
 }
 
 /// Template management subcommands
@@ -2003,6 +2026,7 @@ impl Cli {
         let subcommand = match &self.command {
             Some(Commands::Config { .. }) => "config",
             Some(Commands::Templates { .. }) => "templates",
+            Some(Commands::Features { .. }) => "features",
             Some(Commands::Trust { .. }) => "trust",
             Some(Commands::Settings { .. }) => "settings",
             Some(Commands::Clean { .. }) => "clean",
@@ -2735,6 +2759,17 @@ impl Cli {
                 };
 
                 execute_config(args).await
+            }
+            Some(Commands::Features { command }) => {
+                use crate::commands::features::{FeaturesArgs, execute_features};
+
+                execute_features(FeaturesArgs {
+                    command,
+                    workspace_folder: self.workspace_folder,
+                    config_path: self.config,
+                    strictness: strictness?,
+                })
+                .await
             }
             Some(Commands::Templates { command }) => {
                 use crate::commands::templates::{TemplatesArgs, execute_templates};
