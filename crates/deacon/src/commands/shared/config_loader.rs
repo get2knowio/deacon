@@ -68,6 +68,10 @@ pub struct ConfigLoadResult {
     /// configuration reattaches to the workspace's container instead of creating a
     /// second one (#882). See [`identity_config_path`].
     pub identity_config_path: PathBuf,
+    /// The `--secrets-file` collection this load substituted with, `None` when no
+    /// file was given. Handed on so a command that also needs the values (the
+    /// lifecycle hooks' environment, redaction) does not read the files twice.
+    pub secrets: Option<SecretsCollection>,
 }
 
 /// The document that identifies the dev container (see
@@ -217,6 +221,7 @@ pub async fn load_config(args: ConfigLoadArgs<'_>) -> Result<ConfigLoadResult> {
         workspace_folder,
         config_path,
         identity_config_path,
+        secrets,
     })
 }
 

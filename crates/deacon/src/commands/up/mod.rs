@@ -57,7 +57,6 @@ use deacon_core::errors::DeaconError;
 use deacon_core::features::{FeatureMergeConfig, FeatureMerger};
 use deacon_core::host_ca::{CorporateCaSet, HOST_CA_BUNDLE_PATH, discover_corporate_set};
 use deacon_core::runtime::ContainerRuntimeImpl;
-use deacon_core::secrets::SecretsCollection;
 use deacon_core::state::StateManager;
 use tracing::{debug, info, instrument};
 
@@ -173,6 +172,7 @@ pub(crate) async fn execute_up_with_runtime(
         workspace_folder,
         config_path,
         identity_config_path,
+        secrets: secrets_collection,
         ..
     } = load_config(ConfigLoadArgs {
         strictness: args.strictness,
@@ -349,30 +349,22 @@ pub(crate) async fn execute_up_with_runtime(
             .insert(env.name.clone(), Some(env.value.clone()));
     }
 
-    // Secrets files populate remote env for lifecycle and are redacted downstream.
-    let secrets_collection = if !args.secrets_files.is_empty() {
-        Some(SecretsCollection::load_from_files(&args.secrets_files)?)
-    } else {
-        None
-    };
-    if let Some(secrets) = &secrets_collection {
-        // Publish into the process registry (shared with the logging writer).
-        // The collection's private registry is not what host logs scan.
-        // Gated on redaction being enabled so `--no-redact` still surfaces
-        // raw values for debugging.
-        if args.redaction_config.enabled {
-            secrets.register_into(&args.secret_registry);
-        }
-        for (key, value) in secrets.as_env_vars() {
-            cli_remote_env
-                .entry(key.clone())
-                .or_insert_with(|| value.clone());
-            config
-                .remote_env
-                .get_or_insert_default()
-                .entry(key.clone())
-                .or_insert_with(|| Some(value.clone()));
-        }
+    // `--secrets-file` values reach every lifecycle hook and WIN over `remoteEnv`
+    // and `--remote-env`, as the reference's `{ ...remoteEnv, ...secrets }` does
+    // (#1003). `config.remote_env` is the highest layer of the hook environment
+    // here, so overwriting it puts the secrets on top; the label is built from
+    // `raw_config`, so nothing written here is stamped on the container.
+    let lifecycle_secrets = crate::commands::shared::secrets::lifecycle_secrets(
+        secrets_collection.as_ref(),
+        &args.redaction_config,
+        &args.secret_registry,
+    );
+    crate::commands::shared::secrets::overlay_secrets(&mut cli_remote_env, &lifecycle_secrets);
+    for (key, value) in &lifecycle_secrets {
+        config
+            .remote_env
+            .get_or_insert_default()
+            .insert(key.clone(), Some(value.clone()));
     }
 
     // Apply updateRemoteUserUID default when not specified in config
