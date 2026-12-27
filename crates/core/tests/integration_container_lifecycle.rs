@@ -29,6 +29,7 @@ async fn test_container_lifecycle_with_variable_substitution() {
 
     let config = ContainerLifecycleConfig {
         prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container-123".to_string(),
         user: Some("root".to_string()),
@@ -106,6 +107,7 @@ async fn test_container_lifecycle_with_skip_flags() {
     // Test with skip flags enabled
     let config = ContainerLifecycleConfig {
         prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container-456".to_string(),
         user: None, // Test without user specification
@@ -167,6 +169,7 @@ fn test_container_lifecycle_config_validation() {
 
     let config = ContainerLifecycleConfig {
         prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("testuser".to_string()),
@@ -237,6 +240,7 @@ async fn test_all_lifecycle_phases_ordering() {
 
     let config = ContainerLifecycleConfig {
         prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container-all-phases".to_string(),
         user: None,

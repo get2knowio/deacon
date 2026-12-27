@@ -2027,6 +2027,38 @@ pub async fn find_by_id_labels<D>(
 where
     D: crate::docker::Docker + ?Sized,
 {
+    Ok(lookup_by_id_labels(docker, identity, states)
+        .await?
+        .map(|lookup| lookup.matches))
+}
+
+/// Everything [`find_by_id_labels`] learned on the way to its answer, for a caller that
+/// would otherwise ask the runtime again (`up`'s reattach: warm `up` used to inspect the
+/// container it had just inspected five more times, and list the workspace twice).
+#[derive(Debug, Clone)]
+pub struct IdLabelLookup {
+    /// What [`find_by_id_labels`] returns.
+    pub matches: Vec<IdLabelMatch>,
+    /// The inspect of every candidate the lookup inspected (each match, and each
+    /// listed container it rejected for naming another document), by container id.
+    pub inspected: HashMap<String, crate::docker::ContainerInfo>,
+    /// The workspace listing the lookup filtered: every container carrying this
+    /// workspace's `devcontainer.local_folder` label, in every state, as `docker ps`
+    /// reported it (no labels). See [`stop_superseded_containers_in_listing`].
+    pub workspace_listing: Vec<crate::docker::ContainerInfo>,
+}
+
+/// [`find_by_id_labels`], keeping the inspects and the listing it made (see
+/// [`IdLabelLookup`]). The same runtime calls, in the same order.
+#[instrument(skip(docker))]
+pub async fn lookup_by_id_labels<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    states: IdLabelStates,
+) -> Result<Option<IdLabelLookup>>
+where
+    D: crate::docker::Docker + ?Sized,
+{
     let (Some(local_folder), Some(config_file)) = (
         identity.local_folder.as_ref(),
         identity.config_file.as_ref(),
@@ -2037,8 +2069,10 @@ where
     let current_config = config_file.display().to_string();
     let selector = format!("{}={}", LABEL_LOCAL_FOLDER, local_folder.display());
 
+    let workspace_listing = docker.list_containers(Some(&selector)).await?;
     let mut found = Vec::new();
-    for candidate in docker.list_containers(Some(&selector)).await? {
+    let mut inspected_candidates = HashMap::new();
+    for candidate in &workspace_listing {
         let accepted = match states {
             IdLabelStates::RunningOnly => candidate.state == "running",
             IdLabelStates::AnyButRemoving => candidate.state != "removing",
@@ -2049,26 +2083,33 @@ where
         let Some(inspected) = docker.inspect_container(&candidate.id).await? else {
             continue; // removed between the list and the inspect
         };
-        if !names_the_same_config_document(
+        let same_document = names_the_same_config_document(
             crate::label_path::Platform::HOST,
             &current_config,
             inspected.labels.get(LABEL_CONFIG_FILE).map(String::as_str),
-        ) {
+        );
+        if !same_document {
+            inspected_candidates.insert(candidate.id.clone(), inspected);
             continue;
         }
         found.push(IdLabelMatch {
             running: candidate.state == "running",
-            id: candidate.id,
+            id: candidate.id.clone(),
             config_hash: inspected.labels.get(LABEL_CONFIG_HASH).cloned(),
             compose_project: inspected.labels.get(LABEL_COMPOSE_PROJECT).cloned(),
             compose_service: inspected.labels.get(LABEL_COMPOSE_SERVICE).cloned(),
         });
+        inspected_candidates.insert(candidate.id.clone(), inspected);
     }
     debug!(
         matches = found.len(),
         "Resolved running containers by id labels"
     );
-    Ok(Some(found))
+    Ok(Some(IdLabelLookup {
+        matches: found,
+        inspected: inspected_candidates,
+        workspace_listing,
+    }))
 }
 
 #[instrument(skip(docker))]
@@ -2077,6 +2118,44 @@ pub async fn stop_superseded_containers<D>(
     identity: &ContainerIdentity,
     current: CurrentContainer<'_>,
     scope: SupersedeScope,
+) -> Vec<String>
+where
+    D: crate::docker::Docker + ?Sized,
+{
+    sweep_superseded(docker, identity, current, scope, None).await
+}
+
+/// [`stop_superseded_containers`], over a workspace listing the caller already holds
+/// instead of a second `docker ps` (`up`'s reattach, which has just listed the
+/// workspace to find its container: see [`lookup_by_id_labels`]).
+///
+/// The same decision for every container. The listing was filtered on the
+/// workspace label alone, so the sweep's other daemon-side filter,
+/// `devcontainer.source=deacon`, is applied to each candidate's inspected labels
+/// instead, with the same exact-value test. A candidate the lookup already inspected
+/// is not inspected again: labels are fixed at create time.
+///
+/// Use it only when nothing has been created since the listing was taken: a
+/// container created after it is not in it.
+pub async fn stop_superseded_containers_in_listing<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    current: CurrentContainer<'_>,
+    scope: SupersedeScope,
+    lookup: &IdLabelLookup,
+) -> Vec<String>
+where
+    D: crate::docker::Docker + ?Sized,
+{
+    sweep_superseded(docker, identity, current, scope, Some(lookup)).await
+}
+
+async fn sweep_superseded<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    current: CurrentContainer<'_>,
+    scope: SupersedeScope,
+    lookup: Option<&IdLabelLookup>,
 ) -> Vec<String>
 where
     D: crate::docker::Docker + ?Sized,
@@ -2124,12 +2203,15 @@ where
         local_folder.display()
     );
 
-    let candidates = match docker.list_containers(Some(&selector)).await {
-        Ok(c) => c,
-        Err(e) => {
-            debug!("Could not list workspace containers for supersede sweep: {e}");
-            return Vec::new();
-        }
+    let candidates = match lookup {
+        Some(lookup) => lookup.workspace_listing.clone(),
+        None => match docker.list_containers(Some(&selector)).await {
+            Ok(c) => c,
+            Err(e) => {
+                debug!("Could not list workspace containers for supersede sweep: {e}");
+                return Vec::new();
+            }
+        },
     };
 
     let mut to_stop: Vec<String> = Vec::new();
@@ -2158,7 +2240,12 @@ where
         // candidates are few (they are already pinned to this workspace).
         // The same inspect answers BOTH questions: which document this candidate
         // was created from (#584) and which compose project it belongs to (#551).
-        let labels = match docker.inspect_container(&container.id).await {
+        let known = lookup.and_then(|lookup| lookup.inspected.get(&container.id).cloned());
+        let inspected = match known {
+            Some(info) => Ok(Some(info)),
+            None => docker.inspect_container(&container.id).await,
+        };
+        let labels = match inspected {
             Ok(Some(info)) => info.labels,
             Ok(None) => continue, // vanished between list and inspect
             Err(e) => {
@@ -2176,6 +2263,13 @@ where
                 continue;
             }
         };
+
+        // A listing the caller supplied was filtered on the workspace label only; the
+        // daemon-side `devcontainer.source=deacon` filter of the query above is applied
+        // here instead, with the same exact-value test.
+        if lookup.is_some() && labels.get(LABEL_SOURCE).map(String::as_str) != Some(DEACON_SOURCE) {
+            continue;
+        }
 
         // A different document is a SIBLING, not a generation — spared, and with
         // it any compose project it owns, which is why this precedes the project
@@ -2306,6 +2400,7 @@ mod supersede_tests {
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         }
     }
 
@@ -2639,6 +2734,70 @@ mod supersede_tests {
             "{}={},{}={}",
             LABEL_SOURCE, DEACON_SOURCE, LABEL_LOCAL_FOLDER, WS
         )
+    }
+
+    /// The reattach sweep reuses the id-label lookup's workspace listing instead of
+    /// listing the workspace again, and decides every candidate as the querying sweep
+    /// does: the daemon-side `devcontainer.source=deacon` filter becomes a label test,
+    /// so another tool's container in the same folder is still never touched.
+    #[tokio::test]
+    async fn the_listing_sweep_decides_as_the_querying_sweep_without_a_second_query() {
+        let deacon = (LABEL_SOURCE, DEACON_SOURCE);
+        let current = info("current", "running", &[deacon]);
+        let older = info("older", "running", &[deacon]);
+        let stopped_older = info("stopped-older", "exited", &[deacon]);
+        let foreign = info("foreign", "running", &[]);
+        let sibling = info_raw(
+            "sibling",
+            "running",
+            &[deacon, (LABEL_CONFIG_FILE, SIBLING_CONFIG)],
+        );
+        let everything = vec![
+            current.clone(),
+            older.clone(),
+            stopped_older.clone(),
+            foreign.clone(),
+            sibling.clone(),
+        ];
+        let deacon_only = vec![current, older, stopped_older, sibling];
+        let identity = identity_for(Some(WS));
+        let this_up = CurrentContainer {
+            container_id: Some("current"),
+            compose_project: None,
+        };
+
+        let querying = RecordingDocker {
+            listings: vec![(workspace_selector(), deacon_only)],
+            ..Default::default()
+        };
+        let by_query =
+            stop_superseded_containers(&querying, &identity, this_up, SupersedeScope::Document)
+                .await;
+
+        let reusing = RecordingDocker {
+            listings: vec![(id_label_selector(), everything)],
+            ..Default::default()
+        };
+        let lookup = lookup_by_id_labels(&reusing, &identity, IdLabelStates::AnyButRemoving)
+            .await
+            .unwrap()
+            .expect("both id labels are set");
+        let by_listing = stop_superseded_containers_in_listing(
+            &reusing,
+            &identity,
+            this_up,
+            SupersedeScope::Document,
+            &lookup,
+        )
+        .await;
+
+        assert_eq!(by_query, vec!["older".to_string()]);
+        assert_eq!(by_listing, by_query);
+        assert_eq!(
+            *reusing.selectors_seen.lock().unwrap(),
+            vec![id_label_selector()],
+            "the sweep must not list the workspace a second time"
+        );
     }
 
     /// The core of #371: a workspace whose configuration changed holds the container the

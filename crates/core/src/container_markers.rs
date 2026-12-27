@@ -175,7 +175,27 @@ impl ContainerMarkers {
         user: Option<&str>,
         probed_env: &HashMap<String, String>,
     ) -> Result<Option<Self>> {
-        let Some(info) = docker.inspect_container(container_id).await? else {
+        Self::resolve_with_inspect(docker, container_id, user, probed_env, None).await
+    }
+
+    /// [`resolve`](Self::resolve), from an inspect the caller already holds instead of
+    /// a new one when `inspected` is `Some`.
+    ///
+    /// `inspected` MUST postdate the container's last start: `State.StartedAt` keys the
+    /// `postStartCommand` marker, and a pre-start value would make a restarted
+    /// container look as if its `postStartCommand` had already run.
+    pub async fn resolve_with_inspect<D: Docker>(
+        docker: &D,
+        container_id: &str,
+        user: Option<&str>,
+        probed_env: &HashMap<String, String>,
+        inspected: Option<&crate::docker::ContainerInfo>,
+    ) -> Result<Option<Self>> {
+        let inspected = match inspected {
+            Some(info) => Some(info.clone()),
+            None => docker.inspect_container(container_id).await?,
+        };
+        let Some(info) = inspected else {
             // Nothing to key a marker on; the hooks' own execs report the missing
             // container, so nothing is hidden by not failing here first.
             debug!(

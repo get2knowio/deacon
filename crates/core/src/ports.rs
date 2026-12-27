@@ -579,6 +579,7 @@ mod tests {
             user: None,
             created: None,
             started_at: None,
+            image_id: None,
         };
 
         // This should generate a warning for port 9999 which is not configured

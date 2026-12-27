@@ -60,20 +60,40 @@ pub(crate) async fn reported_remote_user<R: deacon_core::docker::Docker + Send +
     container_id: &str,
     configured: Option<&str>,
 ) -> String {
+    reported_remote_user_with_inspect(runtime, container_id, configured, None).await
+}
+
+/// [`reported_remote_user`], reading `Config.User` from an inspect of the container the
+/// caller already holds instead of a new one when `inspected` is `Some`. `Config.User`
+/// is fixed at create time, so any inspect of this container will do.
+pub(crate) async fn reported_remote_user_with_inspect<
+    R: deacon_core::docker::Docker + Send + Sync + ?Sized,
+>(
+    runtime: &R,
+    container_id: &str,
+    configured: Option<&str>,
+    inspected: Option<&deacon_core::docker::ContainerInfo>,
+) -> String {
     let container_user = match configured.filter(|u| !u.is_empty()) {
         Some(_) => None,
-        None => match runtime.inspect_container(container_id).await {
-            Ok(Some(info)) => info.user,
-            Ok(None) => None,
-            Err(e) => {
-                warn!(
-                    "Could not inspect container {} for its user; reporting the configured \
-                     user or root: {}",
-                    container_id, e
-                );
-                None
+        None => {
+            let inspect = match inspected {
+                Some(info) => Ok(Some(info.clone())),
+                None => runtime.inspect_container(container_id).await,
+            };
+            match inspect {
+                Ok(Some(info)) => info.user,
+                Ok(None) => None,
+                Err(e) => {
+                    warn!(
+                        "Could not inspect container {} for its user; reporting the configured \
+                         user or root: {}",
+                        container_id, e
+                    );
+                    None
+                }
             }
-        },
+        }
     };
     reported_user_from(configured, container_user.as_deref())
 }

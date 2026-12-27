@@ -145,6 +145,9 @@ pub(crate) async fn execute_lifecycle_commands(
     runtime: &deacon_core::runtime::ContainerRuntimeImpl,
     container_workspace_folder_override: Option<String>,
     prior_probe: Option<deacon_core::container_env_probe::PriorProbe>,
+    // An inspect of the container taken after its last start, so the in-container
+    // completion markers need no inspect of their own. `None` inspects.
+    prior_inspect: Option<deacon_core::docker::ContainerInfo>,
 ) -> Result<()> {
     use deacon_core::container_lifecycle::{
         ContainerLifecycleCommands, ContainerLifecycleConfig,
@@ -263,6 +266,7 @@ pub(crate) async fn execute_lifecycle_commands(
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
         prior_probe,
+        prior_inspect,
         // Part 3: buffer lifecycle output behind the per-phase spinner in compact
         // mode; verbose/non-TTY/JSON keeps streaming it live.
         capture_output: args.build_output_mode == deacon_core::build::BuildOutputMode::Compact,
@@ -620,6 +624,7 @@ pub(crate) async fn execute_initialize_command(
     // Create a dummy lifecycle config (only needed for container phases, not host phases)
     let lifecycle_config = deacon_core::container_lifecycle::ContainerLifecycleConfig {
         prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "<host-only-no-container>".to_string(),
         user: None,

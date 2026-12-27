@@ -555,6 +555,12 @@ pub struct ContainerLifecycleConfig {
     /// (and, for the environment, in `user_env_probe` mode), its shell and
     /// environment are used instead of probing the container again.
     pub prior_probe: Option<crate::container_env_probe::PriorProbe>,
+    /// An inspect of the container the caller already holds, taken AFTER its last
+    /// start, so the in-container completion markers are keyed without another
+    /// inspect. `None` inspects. A pre-start inspect must never be passed: its
+    /// `State.StartedAt` would make a restarted container's `postStartCommand` look
+    /// as if it had already run (see [`ContainerMarkers::resolve_with_inspect`]).
+    pub prior_inspect: Option<crate::docker::ContainerInfo>,
     /// Host user-data folder (global `--user-data-folder`); `None` → `~/.deacon`.
     /// Roots lifecycle phase markers so they live outside the project (#280).
     pub user_data_folder: Option<std::path::PathBuf>,
@@ -918,11 +924,12 @@ where
         || (!updated_config.skip_non_blocking_commands && commands.post_start.is_some());
     let markers = if anything_gated {
         let empty = HashMap::new();
-        ContainerMarkers::resolve(
+        ContainerMarkers::resolve_with_inspect(
             docker,
             &config.container_id,
             config.user.as_deref(),
             probed_env.as_ref().unwrap_or(&empty),
+            config.prior_inspect.as_ref(),
         )
         .await?
     } else {
@@ -3112,6 +3119,7 @@ mod tests {
     fn test_container_lifecycle_config_creation() {
         let config = ContainerLifecycleConfig {
             prior_probe: None,
+            prior_inspect: None,
             capture_output: false,
             container_id: "test-container".to_string(),
             user: Some("root".to_string()),
@@ -3311,6 +3319,7 @@ mod tests {
 
         let lifecycle_config = ContainerLifecycleConfig {
             prior_probe: None,
+            prior_inspect: None,
             capture_output: false,
             container_id: "test-container".to_string(),
             user: Some("vscode".to_string()),
@@ -3389,6 +3398,7 @@ mod tests {
         let user_data = tempfile::TempDir::new().unwrap();
         let config = ContainerLifecycleConfig {
             prior_probe: None,
+            prior_inspect: None,
             capture_output: false,
             container_id: "c".to_string(),
             user: None,
@@ -3467,6 +3477,7 @@ mod tests {
         let user_data = tempfile::TempDir::new().unwrap();
         let config = ContainerLifecycleConfig {
             prior_probe: prior,
+            prior_inspect: None,
             capture_output: false,
             container_id: "c".to_string(),
             user: user.map(String::from),
@@ -3698,6 +3709,7 @@ mod tests {
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3766,6 +3778,7 @@ mod tests {
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3848,6 +3861,7 @@ mod tests {
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3917,6 +3931,7 @@ mod tests {
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4008,6 +4023,7 @@ mod tests {
             commands: make_config_commands(&["echo 'postStart'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4037,6 +4053,7 @@ mod tests {
             commands: make_config_commands(&["echo 'postAttach'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4118,6 +4135,7 @@ mod tests {
             commands: make_config_commands(&["exit 1"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4205,6 +4223,7 @@ mod tests {
             commands: make_config_commands(&["echo 'postStart'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -4234,6 +4253,7 @@ mod tests {
             commands: make_config_commands(&["echo 'postAttach'"]),
             config: ContainerLifecycleConfig {
                 prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,

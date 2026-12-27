@@ -195,6 +195,104 @@ pub fn shell_detection_script(consult_passwd: bool) -> &'static str {
     }
 }
 
+/// The flags the probe runs the detected shell with, or `None` for
+/// [`ContainerProbeMode::None`], which runs no probe.
+fn probe_shell_flags(mode: ContainerProbeMode) -> Option<&'static str> {
+    match mode {
+        ContainerProbeMode::None => None,
+        ContainerProbeMode::LoginShell => Some("-lc"),
+        ContainerProbeMode::InteractiveShell => Some("-ic"),
+        ContainerProbeMode::LoginInteractiveShell => Some("-lic"),
+        ContainerProbeMode::PlainShell => Some("-c"),
+    }
+}
+
+/// The error a failed probe command reports.
+fn probe_command_failed(result: &crate::docker::ExecResult) -> DeaconError {
+    DeaconError::Internal(crate::errors::InternalError::Generic {
+        message: format!(
+            "Container command failed with exit code {}: {}",
+            result.exit_code,
+            result.stderr.trim()
+        ),
+    })
+}
+
+/// The first word of the line [`detect_and_probe_script`] prints between the
+/// detection's output and the probe's.
+pub const DETECT_AND_PROBE_MARKER: &str = "__DEACON_SHELL_PROBE_8d1f4c2a__";
+
+/// Shell detection ([`shell_detection_script`]) and the userEnvProbe in ONE script, for
+/// one `docker exec` where they used to take two (about 80 ms each).
+///
+/// The detection runs in a command substitution with its stderr discarded (it
+/// discards it itself, and its stderr was never reported), so its `exit 0`s leave the
+/// substitution and nothing it sets reaches the probe. Its output is printed back
+/// verbatim, then one line, `<marker> <detection exit code> run|skip`. With `run`,
+/// the probe follows as the script's last command, `"<shell>" <flags> 'env 2>/dev/null'`
+/// — what the separate probe exec ran under `sh -c` — so the exec's exit status,
+/// stdout after the marker line and stderr are the probe's. It runs only when the
+/// detection exited 0 and printed exactly one plain path (letters, digits, `/._+-`):
+/// then the shell the caller picks from the output by its rule is that very string,
+/// and quoting it changes nothing. Anything else prints `skip`, and the caller probes
+/// with its own pick in a separate exec, as before.
+pub fn detect_and_probe_script(consult_passwd: bool, shell_flags: &str) -> String {
+    let detection = shell_detection_script(consult_passwd);
+    format!(
+        "__deacon_shell=$( {{ {detection}\n}} 2>/dev/null ); __deacon_rc=$?; \
+         printf '%s\n' \"$__deacon_shell\"; \
+         case \"$__deacon_rc:$__deacon_shell\" in \
+         0:*[!A-Za-z0-9/._+-]*|0:) printf '%s %s skip\n' {DETECT_AND_PROBE_MARKER} \"$__deacon_rc\" ;; \
+         0:*) printf '%s %s run\n' {DETECT_AND_PROBE_MARKER} \"$__deacon_rc\"; \
+         \"$__deacon_shell\" {shell_flags} 'env 2>/dev/null' ;; \
+         *) printf '%s %s skip\n' {DETECT_AND_PROBE_MARKER} \"$__deacon_rc\" ;; \
+         esac"
+    )
+}
+
+/// What one run of [`detect_and_probe_script`] printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DetectAndProbe<'a> {
+    /// The detection's stdout (trailing newlines stripped by the substitution).
+    detection_output: &'a str,
+    /// The detection's exit status.
+    detection_exit: i32,
+    /// Whether the script went on to run the probe.
+    probe_ran: bool,
+    /// The probe's stdout, when it ran.
+    probe_output: &'a str,
+}
+
+/// Split [`detect_and_probe_script`]'s stdout at its marker line; `None` when there is
+/// no well-formed one (the script never got that far).
+fn parse_detect_and_probe(stdout: &str) -> Option<DetectAndProbe<'_>> {
+    let mut offset = 0;
+    for line in stdout.split_inclusive('\n') {
+        let mut words = line.trim_end_matches(['\n', '\r']).split(' ');
+        if words.next() == Some(DETECT_AND_PROBE_MARKER) {
+            let detection_exit = words.next()?.parse().ok()?;
+            let probe_ran = match words.next()? {
+                "run" => true,
+                "skip" => false,
+                _ => return None,
+            };
+            if words.next().is_some() || offset == 0 {
+                return None;
+            }
+            // The detection's output, without the newline `printf '%s\n'` added.
+            let detection_output = &stdout[..offset - 1];
+            return Some(DetectAndProbe {
+                detection_output,
+                detection_exit,
+                probe_ran,
+                probe_output: &stdout[offset + line.len()..],
+            });
+        }
+        offset += line.len();
+    }
+    None
+}
+
 impl ContainerEnvironmentProber {
     /// Create a new container environment prober
     pub fn new() -> Self {
@@ -282,15 +380,10 @@ impl ContainerEnvironmentProber {
         // Cache miss - execute fresh probe
         debug!(container_id = %container_id, user = ?user, "Cache miss: executing fresh probe");
 
-        // Detect shell in container
-        let shell = self
-            .detect_container_shell(docker, container_id, user)
-            .await?;
-        info!("Detected shell in container: {}", shell);
-
-        // Execute probe based on mode
-        let env_output = self
-            .execute_probe_in_container(docker, container_id, &shell, mode, user)
+        // Detect the shell and run the probe with it: one `docker exec` (see
+        // [`detect_and_probe_script`]), two when the combined run cannot settle it.
+        let (shell, env_output) = self
+            .detect_shell_and_probe(docker, container_id, mode, user)
             .await?;
 
         // Parse environment output
@@ -398,6 +491,86 @@ impl ContainerEnvironmentProber {
         Ok("sh".to_string())
     }
 
+    /// Detect the shell ([`detect_container_shell`](Self::detect_container_shell)) and
+    /// run the probe with it, in ONE `docker exec` when it can (see
+    /// [`detect_and_probe_script`]); returns the shell and the probe's stdout.
+    ///
+    /// The outcome is the two separate execs' outcome. The detection's result is
+    /// chosen by the same rule (its last non-empty line, `sh` when it failed or printed
+    /// nothing), and the probe's exit status, stdout and stderr are the combined exec's,
+    /// since the probe runs last and nothing else writes to its output after the
+    /// marker line. Whenever the combined run cannot settle it — the exec did not
+    /// return the marker line (no `sh`, a runtime error), the detection failed, or the
+    /// shell it chose is not a plain path the script may run quoted — this falls back
+    /// to the separate exec(s), so a rare shape costs a round trip, never a
+    /// different answer.
+    async fn detect_shell_and_probe<D>(
+        &self,
+        docker: &D,
+        container_id: &str,
+        mode: ContainerProbeMode,
+        user: Option<&str>,
+    ) -> Result<(String, String)>
+    where
+        D: Docker,
+    {
+        let combined = match probe_shell_flags(mode) {
+            Some(flags) => {
+                let script = detect_and_probe_script(user.is_some(), flags);
+                self.exec_command(docker, container_id, &["sh", "-c", &script], user)
+                    .await
+                    .ok()
+            }
+            None => None,
+        };
+        let parsed = combined
+            .as_ref()
+            .and_then(|result| parse_detect_and_probe(&result.stdout));
+        let Some((result, parsed)) = combined.as_ref().zip(parsed) else {
+            debug!("Combined shell detection and probe did not report; running them separately");
+            let shell = self
+                .detect_container_shell(docker, container_id, user)
+                .await?;
+            info!("Detected shell in container: {}", shell);
+            let env_output = self
+                .execute_probe_in_container(docker, container_id, &shell, mode, user)
+                .await?;
+            return Ok((shell, env_output));
+        };
+
+        // `detect_container_shell`'s rule, applied to the detection's own output.
+        let shell = if parsed.detection_exit != 0 {
+            debug!(
+                "Shell detection failed (exit code {}); using ultimate fallback: sh",
+                parsed.detection_exit
+            );
+            "sh".to_string()
+        } else if let Some(shell) = parsed
+            .detection_output
+            .lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+        {
+            debug!("Detected container shell: {}", shell);
+            shell.to_string()
+        } else {
+            debug!("Shell detection printed nothing; using ultimate fallback: sh");
+            "sh".to_string()
+        };
+        info!("Detected shell in container: {}", shell);
+
+        if !parsed.probe_ran || parsed.detection_output != shell {
+            let env_output = self
+                .execute_probe_in_container(docker, container_id, &shell, mode, user)
+                .await?;
+            return Ok((shell, env_output));
+        }
+        if !result.success {
+            return Err(probe_command_failed(result));
+        }
+        Ok((shell, parsed.probe_output.to_string()))
+    }
+
     /// Execute probe command in container
     #[instrument(skip(self, docker))]
     async fn execute_probe_in_container<D>(
@@ -412,18 +585,12 @@ impl ContainerEnvironmentProber {
         D: Docker,
     {
         // Build shell command based on mode
-        let shell_flags = match mode {
-            ContainerProbeMode::None => {
-                return Err(DeaconError::Internal(
-                    crate::errors::InternalError::Generic {
-                        message: "None mode should be handled earlier".to_string(),
-                    },
-                ));
-            }
-            ContainerProbeMode::LoginShell => "-lc",
-            ContainerProbeMode::InteractiveShell => "-ic",
-            ContainerProbeMode::LoginInteractiveShell => "-lic",
-            ContainerProbeMode::PlainShell => "-c",
+        let Some(shell_flags) = probe_shell_flags(mode) else {
+            return Err(DeaconError::Internal(
+                crate::errors::InternalError::Generic {
+                    message: "None mode should be handled earlier".to_string(),
+                },
+            ));
         };
 
         let probe_cmd = format!("{} {} 'env 2>/dev/null'", shell, shell_flags);
@@ -444,6 +611,29 @@ impl ContainerEnvironmentProber {
     where
         D: Docker,
     {
+        let result = self
+            .exec_command(docker, container_id, command, user)
+            .await?;
+
+        if !result.success {
+            return Err(probe_command_failed(&result));
+        }
+
+        // Return the captured stdout
+        Ok(result.stdout)
+    }
+
+    /// Run `command` the way every probe exec runs: as `user`, silently, output captured.
+    async fn exec_command<D>(
+        &self,
+        docker: &D,
+        container_id: &str,
+        command: &[&str],
+        user: Option<&str>,
+    ) -> Result<crate::docker::ExecResult>
+    where
+        D: Docker,
+    {
         use crate::docker::ExecConfig;
 
         let command_strings: Vec<String> = command.iter().map(|s| s.to_string()).collect();
@@ -460,24 +650,9 @@ impl ContainerEnvironmentProber {
             terminal_size: None,
         };
 
-        let result = docker
+        docker
             .exec(container_id, &command_strings, exec_config)
-            .await?;
-
-        if !result.success {
-            return Err(DeaconError::Internal(
-                crate::errors::InternalError::Generic {
-                    message: format!(
-                        "Container command failed with exit code {}: {}",
-                        result.exit_code,
-                        result.stderr.trim()
-                    ),
-                },
-            ));
-        }
-
-        // Return the captured stdout
-        Ok(result.stdout)
+            .await
     }
 
     /// Parse environment output from shell
@@ -1331,5 +1506,230 @@ mod tests {
         assert!(!is_safe_username("a;rm -rf /"));
         assert!(!is_safe_username("$(whoami)"));
         assert!(!is_safe_username("a b"));
+    }
+
+    fn marker_line(rc: i32, verdict: &str) -> String {
+        format!("{DETECT_AND_PROBE_MARKER} {rc} {verdict}\n")
+    }
+
+    #[test]
+    fn detect_and_probe_output_splits_at_the_marker_line() {
+        let stdout = format!(
+            "/bin/bash\n{}HOME=/root\nPATH=/bin\n",
+            marker_line(0, "run")
+        );
+        let parsed = parse_detect_and_probe(&stdout).expect("well-formed");
+        assert_eq!(parsed.detection_output, "/bin/bash");
+        assert_eq!(parsed.detection_exit, 0);
+        assert!(parsed.probe_ran);
+        assert_eq!(parsed.probe_output, "HOME=/root\nPATH=/bin\n");
+    }
+
+    #[test]
+    fn detect_and_probe_output_keeps_a_skipped_run_and_an_empty_detection() {
+        let stdout = format!("\n{}", marker_line(3, "skip"));
+        let parsed = parse_detect_and_probe(&stdout).expect("well-formed");
+        assert_eq!(parsed.detection_output, "");
+        assert_eq!(parsed.detection_exit, 3);
+        assert!(!parsed.probe_ran);
+        assert_eq!(parsed.probe_output, "");
+    }
+
+    /// The probe's own output may contain anything, the marker included: only the
+    /// FIRST marker line separates the two halves.
+    #[test]
+    fn only_the_first_marker_line_counts() {
+        let stdout = format!(
+            "/bin/sh\n{}X={}",
+            marker_line(0, "run"),
+            marker_line(0, "skip")
+        );
+        let parsed = parse_detect_and_probe(&stdout).expect("well-formed");
+        assert!(parsed.probe_ran);
+        assert_eq!(parsed.probe_output, format!("X={}", marker_line(0, "skip")));
+    }
+
+    #[test]
+    fn output_without_a_well_formed_marker_line_is_not_understood() {
+        for stdout in [
+            String::new(),
+            "/bin/sh\n".to_string(),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} 0\n"),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} x run\n"),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} 0 maybe\n"),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} 0 run extra\n"),
+            marker_line(0, "run"),
+        ] {
+            assert_eq!(parse_detect_and_probe(&stdout), None, "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn the_combined_script_embeds_the_detection_and_the_probe_flags() {
+        for consult in [false, true] {
+            let script = detect_and_probe_script(consult, "-lic");
+            assert!(script.contains(shell_detection_script(consult)));
+            assert!(script.contains("\"$__deacon_shell\" -lic 'env 2>/dev/null'"));
+        }
+    }
+
+    fn combined_probe_command(consult: bool, flags: &str) -> String {
+        format!("sh -c {}", detect_and_probe_script(consult, flags))
+    }
+
+    /// The warm-`up` saving: shell detection and the probe are ONE exec.
+    #[tokio::test]
+    async fn detection_and_probe_take_one_exec() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(true, "-lic"),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some(format!(
+                    "/bin/bash\n{}HOME=/home/dev\nPROBED=1\n",
+                    marker_line(0, "run")
+                )),
+                ..Default::default()
+            },
+        );
+        let result = ContainerEnvironmentProber::new()
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::LoginInteractiveShell,
+                Some("dev"),
+                None,
+            )
+            .await
+            .expect("probe");
+        assert_eq!(result.shell_used, "/bin/bash");
+        assert_eq!(result.env_vars.get("PROBED").map(String::as_str), Some("1"));
+        assert_eq!(result.var_count, 2);
+        let history = docker.get_exec_history();
+        assert_eq!(history.len(), 1, "{history:#?}");
+        assert_eq!(history[0].config.user.as_deref(), Some("dev"));
+    }
+
+    /// A probe that fails inside the combined exec fails exactly as the separate probe
+    /// exec did, with its exit code and stderr.
+    #[tokio::test]
+    async fn a_failed_probe_in_the_combined_exec_reports_like_the_separate_one() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(false, "-lc"),
+            MockExecResponse {
+                exit_code: 7,
+                success: false,
+                stdout: Some(format!("/bin/sh\n{}", marker_line(0, "run"))),
+                stderr: Some("probe broke\n".to_string()),
+                ..Default::default()
+            },
+        );
+        let error = ContainerEnvironmentProber::new()
+            .probe_container_environment(&docker, "cid", ContainerProbeMode::LoginShell, None, None)
+            .await
+            .expect_err("the probe failed");
+        assert!(
+            error
+                .to_string()
+                .contains("Container command failed with exit code 7: probe broke"),
+            "{error}"
+        );
+        assert_eq!(docker.get_exec_history().len(), 1);
+    }
+
+    /// When the script did not run the probe (here: detection failed), the shell is
+    /// chosen by `detect_container_shell`'s rule and the probe runs on its own exec.
+    #[tokio::test]
+    async fn a_skipped_probe_runs_separately_with_the_fallback_shell() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(false, "-lic"),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some(format!("/bin/zsh\n{}", marker_line(1, "skip"))),
+                ..Default::default()
+            },
+        );
+        docker.set_exec_response(
+            "sh -c sh -lic 'env 2>/dev/null'".to_string(),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some("FROM_SEPARATE=1\n".to_string()),
+                ..Default::default()
+            },
+        );
+        let result = ContainerEnvironmentProber::new()
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::LoginInteractiveShell,
+                None,
+                None,
+            )
+            .await
+            .expect("probe");
+        assert_eq!(result.shell_used, "sh");
+        assert_eq!(
+            result.env_vars.get("FROM_SEPARATE").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(docker.get_exec_history().len(), 2);
+    }
+
+    /// An exec that never reached the marker line (no `sh`, a runtime error, a test
+    /// double that knows nothing of the script) falls back to the two separate execs.
+    #[tokio::test]
+    async fn an_unreported_combined_run_falls_back_to_separate_execs() {
+        use crate::docker::mock::MockDocker;
+        let docker = MockDocker::new();
+        ContainerEnvironmentProber::new()
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::LoginInteractiveShell,
+                None,
+                None,
+            )
+            .await
+            .expect("probe");
+        let history = docker.get_exec_history();
+        assert_eq!(history.len(), 3, "combined, then detection, then probe");
+        assert_eq!(
+            history[1].command,
+            ["sh", "-c", shell_detection_script(false)]
+        );
+    }
+
+    /// The script is real POSIX shell: run it with the host's `sh` and read it back.
+    #[cfg(unix)]
+    #[test]
+    fn the_combined_script_runs_under_a_posix_sh() {
+        let script = detect_and_probe_script(false, "-c");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("SHELL", "/bin/sh")
+            .env("PROBE_MARK", "seen")
+            .output()
+            .expect("run sh");
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf-8");
+        let parsed = parse_detect_and_probe(&stdout).expect("marker line");
+        assert_eq!(parsed.detection_exit, 0);
+        assert!(parsed.probe_ran, "{stdout}");
+        assert!(parsed.detection_output.starts_with('/'), "{stdout}");
+        assert!(parsed.probe_output.contains("PROBE_MARK=seen"), "{stdout}");
+        assert!(
+            !parsed.probe_output.contains("__deacon_"),
+            "the script's own variables are not exported to the probe: {stdout}"
+        );
     }
 }

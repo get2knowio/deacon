@@ -11,6 +11,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **`up` against a container that already exists makes fewer container-engine calls**:
+  17 → 8 when it is running (the reference CLI makes 10), 18 → 11 when it is stopped.
+  It no longer starts a running container again, inspects the container once instead
+  of six times (once more after a real start, which keys the `postStartCommand`
+  marker), reuses the workspace listing that found the container for the superseded
+  container sweep instead of listing again, and runs shell detection and the
+  userEnvProbe in one `docker exec`. The same container state, result document and
+  lifecycle-hook decisions as before.
 - **The Feature-extended image of a Compose `image:` service is named the way the
   reference CLI names it** ([#265](https://github.com/get2knowio/deacon/issues/265)):
   `vsc-<workspace folder name>-<sha256 of the workspace path>` replaces
