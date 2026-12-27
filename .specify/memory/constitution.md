@@ -215,13 +215,16 @@ if !VALID_CONSISTENCY.contains(&value.as_str()) {
    a typed `forwardPorts` and an object `features` are held to the same standard; "caught here but not there" is
    itself a defect.
 2. *Never drop what you don't model.* Fields the tool does **not** model (unknown / forward‑compatible /
-   editor‑specific keys) MUST be preserved verbatim and passed through — never silently dropped. The spec's
+   editor‑specific keys) MUST be preserved and passed through — never silently dropped. The spec's
    extensibility model assumes tools tolerate unknown fields, so dropping one is a forbidden silent fallback (a
-   fidelity loss versus the reference). Unmodeled fields are preserved exactly as authored (e.g. NOT
-   variable‑substituted), since their semantics are unknown.
+   fidelity loss versus the reference). They are treated as the reference treats them: their string values are
+   variable‑substituted like any other string in the document (#921; this replaced the earlier "NOT
+   variable‑substituted" rule, which the reference does not follow). A top-level key the pinned schema does not
+   allow is named in one warning — usually it is a typo — and, like any tolerated mistake, rejected in strict
+   mode.
 
-The guiding rule: **fail fast and precisely where the developer erred; preserve silently where deacon does not
-model the field.** (Implementation: unknown fields round‑trip via `#[serde(flatten)]` on `DevContainerConfig`;
+The guiding rule: **fail fast and precisely where the developer erred; preserve, and say so, where deacon does
+not model the field.** (Implementation: unknown fields round‑trip via `#[serde(flatten)]` on `DevContainerConfig`;
 object‑shaped fields use a shared object‑only deserializer. Differential coverage: the Tier 1c error corpus in
 `fixtures/parity-corpus/errors/`.)
 

@@ -113,9 +113,12 @@ else
   say ""
 
   changed=0; unchanged=0; unreachable=0
-  while IFS=$'\t' read -r file scope recorded; do
+  while IFS=$'\t' read -r file scope recorded pinned_url; do
     [ -z "${file}" ] && continue
-    url="https://raw.githubusercontent.com/devcontainers/spec/${upstream_head}/docs/specs/${file}"
+    # The document's own upstream path, re-pointed from the pin to HEAD. Prose lives
+    # under `docs/specs/`, the JSON schemas under `schemas/` (#921), so the path is
+    # taken from the recorded `upstreamUrl` rather than assumed.
+    url="${pinned_url/\/${spec_pin}\//\/${upstream_head}\/}"
     actual="$(curl -fsSL "${url}" 2>/dev/null | sha256sum 2>/dev/null | cut -d' ' -f1 || true)"
     if [ -z "${actual}" ]; then
       say "  - ⚠️ \`${file}\` (${scope}) — could not fetch; no conclusion"
@@ -131,7 +134,7 @@ else
 import json
 m = json.load(open('${manifest}'))
 for d in m['documents']:
-    print('\t'.join((d['file'], d.get('scope', '?'), d['sha256'])))
+    print('\t'.join((d['file'], d.get('scope', '?'), d['sha256'], d['upstreamUrl'])))
 ")
 
   say ""
