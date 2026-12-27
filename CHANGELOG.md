@@ -23,6 +23,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
   mistake prints one warning on stderr. `--strict` / `DEACON_STRICT` keeps the
   previous errors.
 
+- **Unknown top-level properties in `devcontainer.json` have their variables
+  substituted, as the reference CLI substitutes them**
+  ([#921](https://github.com/get2knowio/deacon/issues/921)). A property the dev
+  container schema does not declare (often a typo such as `forwardsPorts`) is still
+  kept and reported by `read-configuration`, in `configuration` and
+  `mergedConfiguration`, but `${localEnv:…}`, `${localWorkspaceFolder}`,
+  `${containerWorkspaceFolder}` and the rest now resolve inside it (nested values
+  included) instead of being echoed as written. deacon prints one warning per such
+  property, naming it. `--strict` / `DEACON_STRICT` rejects it, per the schema's
+  top-level `"unevaluatedProperties": false` (spec `c95ffeed`, now vendored under
+  `parity/spec/c95ffeed/`). `customizations` and every nested value stay free-form.
+
 ### Added
 
 - **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**
