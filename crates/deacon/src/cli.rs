@@ -2852,6 +2852,8 @@ impl Cli {
                     override_config_path: self.override_config,
                     cli_merge_paths: self.merge_config,
                     secrets_files: self.secrets_file,
+                    redaction_config: redaction_config.clone(),
+                    secret_registry: secret_registry.clone(),
                     progress_tracker: progress_tracker.clone(),
                     docker_path: self.docker_path.clone(),
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
