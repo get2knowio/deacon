@@ -1,8 +1,8 @@
 //! Integration tests for GPU mode "all" propagation in the up command
 //!
-//! These tests verify that when `--gpu-mode all` is specified, the GPU mode
-//! flows through the up command and would result in `--gpus all` flags being
-//! propagated to Docker operations.
+//! These tests verify that `--gpu-mode all` is accepted. That it adds no GPU to a
+//! configuration that does not ask for one is asserted against a real container in
+//! `integration_up_gpu_all_unrequested.rs`, which only the Docker lanes run.
 //!
 //! Tests cover:
 //! - CLI parsing of --gpu-mode all
