@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "records": [
+    {
+      "id": "case-features-resolve-dependencies-local",
+      "behaviors": [
+        "bhv-features-resolve-dependencies"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-resolve-dependencies-local"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-resolve",
+          "assertion": {
+            "matches": "\\Aflowchart\\n[0-9a-f]{6}\\[\\./features/app<br/><0><br>aliases: app\\]\\n[0-9a-f]{6}\\[\\./features/app<br/><0><br>aliases: app\\] --> [0-9a-f]{6}\\[\\./features/lib<br/><0><br>aliases: lib\\]\\n[0-9a-f]{6}\\[\\./features/soft<br/><0><br>aliases: soft\\]\\n[0-9a-f]{6}\\[\\./features/soft<br/><0><br>aliases: soft\\] -\\.-> [0-9a-f]{6}\\[\\./features/app<br/><0><br>aliases: app\\]\\n\\n\\{"
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-resolve",
+          "assertion": {
+            "matches": "\\n\\{\\n  \"installOrder\": \\[\\n    \\{\\n      \"id\": \"\\./features/lib\",\\n      \"options\": \\{\\}\\n    \\},\\n    \\{\\n      \"id\": \"\\./features/app\",\\n      \"options\": \\{\\n        \"greeting\": \"hey\"\\n      \\}\\n    \\},\\n    \\{\\n      \"id\": \"\\./features/soft\",\\n      \"options\": true\\n    \\}\\n  \\]\\n\\}\\n\\z"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-resolve",
+          "assertion": {
+            "absent": ".devcontainer/devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer/devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1000. `features resolve-dependencies` on local Features: `app` hard-depends on `lib` (auto-added with `{}`), `soft` installs after `app`. MEASURED 2026-12-27 at oracle 0.93.0 on this exact layout: the reference prints the flowchart, a blank line and this install-order document, exits 0, and writes no lockfile; deacon prints the same bytes apart from the six-hex Mermaid node hashes, which the reference derives from a SHA-256 of its in-memory graph node (deacon hashes its own node description), so the hashes are matched as `[0-9a-f]{6}`. Hermetic: local Features need no registry. The two stdout regexes pin the whole output (the first anchored at the start, the second at the end), so the install order, the `options` echoed as authored (`{}`, an object, `true`) and both edge kinds are asserted; the filesystem claim is the read-only contract the reference suite's `lockfile.test.ts` checks. PERTURBED: with the `installOrder` entries reordered, the `options` taken from the resolver's option map instead of the authored value, or the lockfile written, the case fails. A spec-expectation rather than a live differential: a differential compares stdout whole, and the node hashes differ by construction; the exit code and the absent lockfile, the only channels a differential could compare cleanly, are asserted here as well."
+    }
+  ]
+}

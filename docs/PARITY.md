@@ -411,8 +411,8 @@ Every one of the 693 tests at the pin is classified in
 
 | Class | Tests | Meaning | Run? |
 |---|---:|---|---|
-| A | 256 | binary-level, inside deacon's consumer scope | yes, against both CLIs; MUST pass on deacon |
-| B | 27 | binary-level, but drives a feature-authoring or `templates metadata`/`features info` command | no: out of scope by decision (consumer-only) |
+| A | 257 | binary-level, inside deacon's consumer scope | yes, against both CLIs; MUST pass on deacon |
+| B | 26 | binary-level, but drives a feature-authoring or `templates metadata`/`features info` command | no: out of scope by decision (consumer-only) |
 | C | 410 | imports the reference's TypeScript internals | no: not reachable through a binary |
 
 `run.sh` checks that the classification and the suite's own `mocha --dry-run` agree before it
