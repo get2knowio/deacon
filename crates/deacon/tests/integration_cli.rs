@@ -176,11 +176,12 @@ fn features_resolve_dependencies_without_config_exits_1() {
         .arg(dir.path())
         .assert()
         .code(1)
-        .stderr(
-            predicate::str::contains("Dev container config (").and(predicate::str::contains(
-                ".devcontainer/devcontainer.json) not found.",
-            )),
-        );
+        // Separator-agnostic: Windows prints the path with `\`.
+        .stderr(predicate::function(|stderr: &str| {
+            let stderr = stderr.replace('\\', "/");
+            stderr.contains("Dev container config (")
+                && stderr.contains(".devcontainer/devcontainer.json) not found.")
+        }));
 }
 
 /// `features resolve-dependencies` defaults the workspace to the current directory, reads
