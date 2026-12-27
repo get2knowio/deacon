@@ -670,14 +670,21 @@ mod tests {
     /// reference CLI's `********`. The reference's fixture secret is `cycle`.
     #[test]
     fn declared_secrets_of_any_non_empty_length_are_masked() {
+        // Failure messages name the case by its length, never the value, so a
+        // failing run does not print a (fixture) secret.
         for secret in ["Q", "cycle", "eight888", "a-much-longer-secret-value"] {
+            let len = secret.len();
             let registry = SecretRegistry::new();
             registry.add_secret(secret);
-            assert_eq!(registry.secret_count(), 1, "{secret:?} was not registered");
+            assert_eq!(
+                registry.secret_count(),
+                1,
+                "{len}-char secret not registered"
+            );
             assert_eq!(
                 registry.redact_text(&format!("before {secret} after")),
                 "before ******** after",
-                "{secret:?} was not masked"
+                "{len}-char secret not masked"
             );
         }
     }
