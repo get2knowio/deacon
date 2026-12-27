@@ -266,6 +266,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
   instead (`git:1` locked at 1.3.0 was reported `current` 1.3.8). A lockfile
   keyed by the untagged id is no longer read for a tagged declaration, as in the
   reference.
+- **`outdated` reports `wanted` for a Feature declared without a tag or pinned by
+  digest** ([#935](https://github.com/get2knowio/deacon/issues/935),
+  [#936](https://github.com/get2knowio/deacon/issues/936)), where it reported
+  `current`, `wanted` and `wantedMajor` as `null`. As in the reference CLI, an
+  untagged reference (`ghcr.io/devcontainers/features/git`) is `latest`, and
+  `latest` — spelled out or implied — is the newest published version (deacon
+  echoed `:latest` as the string `"latest"`). A digest reference
+  (`…/git@sha256:…`) wants its locked `version`, else the version in the pinned
+  manifest's `dev.containers.metadata` annotation, and `current` is the same value.
+  `outdated --output-format json` now ends its document with a newline, as every
+  JSON mode does.
 - **`build` resolves a relative `--workspace-folder` against the directory it was
   run in**, as the reference does
   ([#920](https://github.com/get2knowio/deacon/issues/920)). `deacon build
