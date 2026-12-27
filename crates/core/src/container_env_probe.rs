@@ -178,10 +178,15 @@ impl Default for ContainerEnvironmentProber {
 /// records for the user the exec runs as (`id -un`, which is the user passed to
 /// `docker exec -u`), so no user name is ever spliced into the command. It prints
 /// the chosen shell on its last line.
+///
+/// It uses no `case`: [`detect_and_probe_script`] embeds it in a `$( … )`, and bash
+/// before 4.0 (macOS's `/bin/sh`, and any image whose `sh` is an old bash) reads an
+/// unparenthesized `case` pattern's `)` as the end of the substitution and fails with
+/// a syntax error.
 pub fn shell_detection_script(consult_passwd: bool) -> &'static str {
     if consult_passwd {
         concat!(
-            r#"s="$SHELL"; case "$s" in ''|/bin/sh|sh) ;; *) if test -x "$s"; then echo "$s"; exit 0; fi ;; esac; "#,
+            r#"s="$SHELL"; if [ -n "$s" ] && [ "$s" != /bin/sh ] && [ "$s" != sh ] && test -x "$s"; then echo "$s"; exit 0; fi; "#,
             r#"u=$(id -un 2>/dev/null); "#,
             r#"p=$( (getent passwd "$u" || grep "^$u:" /etc/passwd) 2>/dev/null | head -n 1 | cut -d: -f7); "#,
             r#"if [ -n "$p" ] && test -x "$p"; then echo "$p"; exit 0; fi; "#,
@@ -189,7 +194,7 @@ pub fn shell_detection_script(consult_passwd: bool) -> &'static str {
         )
     } else {
         concat!(
-            r#"s="$SHELL"; case "$s" in ''|/bin/sh|sh) ;; *) if test -x "$s"; then echo "$s"; exit 0; fi ;; esac; "#,
+            r#"s="$SHELL"; if [ -n "$s" ] && [ "$s" != /bin/sh ] && [ "$s" != sh ] && test -x "$s"; then echo "$s"; exit 0; fi; "#,
             r#"for s in /bin/zsh /usr/bin/zsh /bin/bash /bin/sh; do if test -x "$s"; then echo "$s"; exit 0; fi; done; echo sh"#,
         )
     }
@@ -1705,6 +1710,17 @@ mod tests {
             history[1].command,
             ["sh", "-c", shell_detection_script(false)]
         );
+    }
+
+    /// bash before 4.0 cannot parse a `case` inside `$( … )`, and the combined script
+    /// puts the detection there. Linux CI has no such bash; macOS's `/bin/sh` is one.
+    #[test]
+    fn the_detection_script_uses_no_case_so_old_bash_can_embed_it() {
+        for consult_passwd in [false, true] {
+            let script = shell_detection_script(consult_passwd);
+            assert!(!script.contains("case "), "{script}");
+            assert!(!script.contains("esac"), "{script}");
+        }
     }
 
     /// The script is real POSIX shell: run it with the host's `sh` and read it back.
