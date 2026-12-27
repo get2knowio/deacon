@@ -607,39 +607,6 @@ impl ComposeCommand {
         parse_external_volumes_from_config(&output)
     }
 
-    /// Ask Compose which project name it resolves this file set to.
-    ///
-    /// A compose document's top-level `name:` is a TEMPLATE — Compose interpolates it
-    /// from the process environment and the project's `.env` before using it, and then
-    /// normalizes the result (lowercase, illegal characters dropped). `name: ${CUSTOM_NAME}`
-    /// is therefore not a project name at all until Compose has evaluated it, and no
-    /// reader of the raw document can produce the right answer without reimplementing
-    /// Compose's interpolation grammar (`${VAR:-default}`, `${VAR:?err}`, `$VAR`, `$$`).
-    ///
-    /// So we ask Compose, exactly as the reference CLI does (its `Rp` project resolver
-    /// reads `name` off `docker compose config`'s output). This is a CLIENT-SIDE call:
-    /// `docker compose config` needs the `docker` binary and its compose plugin, both of
-    /// which every compose flow already requires, but NOT a reachable daemon — measured
-    /// with `DOCKER_HOST` pointed at a nonexistent socket, where `config` still exits 0.
-    ///
-    /// The returned name is whatever Compose resolves, which is an authored `name:` when
-    /// the document has one and the project-directory basename when it does not. This
-    /// method cannot tell those apart, so callers MUST establish authorship first (see
-    /// `derive_project_name`) — adopting Compose's directory default would silently
-    /// overrule deacon's own namespaced derivation (#265/#564).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `docker compose config` fails (no `docker` binary, an
-    /// unparseable document, or a `name:` that interpolates to empty — Compose itself
-    /// rejects that with "project name must not be empty") or when its JSON carries no
-    /// usable `name`.
-    #[instrument(skip(self))]
-    pub async fn extract_project_name(&self) -> Result<String> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
-        parse_project_name_from_config(&output)
-    }
-
     /// Extract profiles for target services from compose configuration.
     ///
     /// Uses `docker compose config --format json` to get the merged configuration
@@ -987,29 +954,18 @@ fn parse_external_volumes_from_config(json_output: &str) -> Result<Vec<String>> 
 
 /// Read the resolved project name out of `docker compose config --format json` output.
 ///
-/// Pure counterpart of [`ComposeCommand::extract_project_name`]; the subprocess lives
-/// there and the parsing lives here so the shape of Compose's answer is unit-testable
-/// without a `docker` binary.
-///
-/// Compose always emits a `name` on a successful `config`, so an absent or empty one is
-/// an error rather than a "no name authored" signal — a `name:` that interpolates to
-/// empty makes `config` itself fail with "project name must not be empty" long before
-/// we get here.
-fn parse_project_name_from_config(json_output: &str) -> Result<String> {
+/// `None` when the document carries no non-empty `name` — the reference tests
+/// `composeConfig?.name` for truthiness and falls through to its directory rule.
+fn parse_project_name_from_config(json_output: &str) -> Result<Option<String>> {
     let config: serde_json::Value = serde_json::from_str(json_output).map_err(|e| {
         DockerError::CLIError(format!("Failed to parse compose config JSON: {}", e))
     })?;
 
-    config
+    Ok(config
         .get("name")
         .and_then(|v| v.as_str())
-        .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| {
-            DockerError::CLIError("docker compose config reported no project name".to_string())
-                .into()
-        })
+        .map(str::to_string))
 }
 
 /// Parse service profiles from docker compose config JSON output.
@@ -1263,14 +1219,13 @@ impl ComposeManager {
     /// `env_files` are the `--env-file` paths the caller will run Compose with. They are
     /// stored on the project AND used while resolving the project name, because a
     /// `--env-file` replaces Compose's default `.env` discovery and therefore changes
-    /// what an authored `name: ${VAR}` interpolates to. Taking them as a parameter
+    /// the name Compose resolves (an authored `name: ${VAR}`, or a `COMPOSE_PROJECT_NAME`). Taking them as a parameter
     /// rather than letting callers assign the field afterwards is deliberate: `up`,
     /// `exec` and `down` must all land on the SAME project name, and a name resolved
     /// before the env files were attached would not.
     ///
-    /// This is `async` because resolving an authored project name asks Compose to
-    /// interpolate it (see [`derive_project_name`]). Configurations that author no
-    /// `name:` never spawn a subprocess.
+    /// This is `async` because the project name is resolved by asking Compose for its
+    /// configuration first, as the reference CLI does (see [`derive_project_name`]).
     #[instrument(skip(self))]
     pub async fn create_project(
         &self,
@@ -1278,6 +1233,44 @@ impl ComposeManager {
         base_path: &Path,
         config_dir: &Path,
         env_files: &[PathBuf],
+    ) -> Result<ComposeProject> {
+        let mut project = Self::create_project_with_name(
+            config,
+            base_path,
+            config_dir,
+            env_files,
+            String::new(),
+        )?;
+
+        // `COMPOSE_PROJECT_NAME` is COMPOSE's environment variable, not a deacon flag, so
+        // the CLAUDE.md rule that flag-backed vars must be declared with clap's `env =`
+        // does not reach it — there is no `--project-name` flag on deacon to back it. It is
+        // read here, at the single seam where a project name is resolved, and threaded
+        // down as a parameter so the resolution stays testable (`unsafe_code = "deny"`
+        // rules out `set_var` in a unit test).
+        let process_env_project_name = std::env::var("COMPOSE_PROJECT_NAME").ok();
+
+        project.name = derive_project_name(
+            &self.docker_path,
+            &self.docker_args,
+            self.classic_builder,
+            base_path,
+            &project.compose_files,
+            env_files,
+            process_env_project_name.as_deref(),
+        )
+        .await?;
+        Ok(project)
+    }
+
+    /// [`Self::create_project`] for a caller that already knows the project name: resolves
+    /// the compose files and assembles the project, spawning nothing.
+    pub fn create_project_with_name(
+        config: &DevContainerConfig,
+        base_path: &Path,
+        config_dir: &Path,
+        env_files: &[PathBuf],
+        name: String,
     ) -> Result<ComposeProject> {
         // Check if docker_compose_file is specified
         if config.docker_compose_file.is_none() {
@@ -1326,32 +1319,8 @@ impl ComposeManager {
             resolved_files.push(file_path);
         }
 
-        // Deacon-namespaced project name, unique per devcontainer (workspace +
-        // config hash), so sibling devcontainers in one repo never collide — unless the
-        // user authored a name, in which case Compose resolves it.
-        // `COMPOSE_PROJECT_NAME` is COMPOSE's environment variable, not a deacon flag, so
-        // the CLAUDE.md rule that flag-backed vars must be declared with clap's `env =`
-        // does not reach it — there is no `--project-name` flag on deacon to back it, and
-        // inventing one would add surface the reference does not have. It is read here,
-        // at the single seam where a project name is resolved, and threaded down as a
-        // parameter so `derive_project_name` stays testable: `unsafe_code = "deny"` rules
-        // out `set_var` in a unit test, and a global read would make the precedence rules
-        // in `explicit_compose_project_name` unassertable.
-        let process_env_project_name = std::env::var("COMPOSE_PROJECT_NAME").ok();
-
-        let project_name = derive_project_name(
-            &self.docker_path,
-            &self.docker_args,
-            base_path,
-            config,
-            &resolved_files,
-            env_files,
-            process_env_project_name.as_deref(),
-        )
-        .await?;
-
         Ok(ComposeProject {
-            name: project_name,
+            name,
             base_path: base_path.to_path_buf(),
             compose_files: resolved_files,
             service: service.clone(),
@@ -1453,65 +1422,6 @@ impl ComposeManager {
             .with_env_files(project.env_files.clone())
             .with_profiles(project.profiles.clone())
             .with_classic_builder(self.classic_builder)
-    }
-
-    /// Find Compose projects that still hold NAMED VOLUMES for this workspace under a
-    /// project name deacon no longer derives (#564).
-    ///
-    /// Volumes, not containers, are the subject: `stop_superseded_containers` already
-    /// stops the container side of a superseded generation, and nothing touches volumes
-    /// (they hold data). The query reads Compose's own `com.docker.compose.project` label
-    /// off every volume rather than parsing volume NAMES, so it does not care how either
-    /// tool spells a resource; [`classify_superseded_projects`] then decides which of
-    /// those project names belong to this workspace.
-    ///
-    /// Best-effort and infallible by design — a daemon that cannot be queried costs the
-    /// user a diagnostic, never an `up`. Returns an empty vector in that case.
-    #[instrument(skip(self))]
-    pub async fn detect_superseded_volume_projects(
-        &self,
-        current_project: &str,
-        workspace_hash: &str,
-        workspace_folder: &Path,
-    ) -> Vec<SupersededProject> {
-        let Some(basename) = workspace_folder
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-        else {
-            return Vec::new();
-        };
-
-        let output = crate::runtime_cli::command(&self.docker_path, &self.docker_args)
-            .args([
-                "volume",
-                "ls",
-                "--format",
-                "{{.Label \"com.docker.compose.project\"}}",
-            ])
-            .output()
-            .await;
-
-        let stdout = match output {
-            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
-            Ok(out) => {
-                debug!(
-                    "Could not list volumes for the superseded-project check: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-                return Vec::new();
-            }
-            Err(e) => {
-                debug!("Could not run `{} volume ls`: {e}", self.docker_path);
-                return Vec::new();
-            }
-        };
-
-        classify_superseded_projects(
-            stdout.lines().map(str::trim),
-            current_project,
-            workspace_hash,
-            &basename,
-        )
     }
 
     /// Check if project containers are running
@@ -2370,483 +2280,252 @@ fn escape_yaml_value(value: &str) -> String {
     escaped
 }
 
-/// Parse .env file and extract COMPOSE_PROJECT_NAME if present.
+/// The reference CLI's `toProjectName` (`src/spec-node/dockerCompose.ts`), ported exactly.
 ///
-/// Reads a .env file line by line, looking for COMPOSE_PROJECT_NAME=value.
-/// Returns the value if found, otherwise None.
+/// Lowercase, then drop every character outside `[-_a-z0-9]`. Nothing is replaced, nothing
+/// is trimmed and nothing is truncated: a leading `_` or `-` survives (and Compose then
+/// rejects the name, as it does for the reference), and a name that strips to nothing is
+/// returned empty so the caller can fall through to its next source.
 ///
-/// Per Task T020: Support .env project name propagation for compose workflows.
-fn parse_env_file_for_project_name(env_file_path: &Path) -> Option<String> {
-    use std::fs::File;
-    use std::io::{BufRead, BufReader};
-
-    if !env_file_path.exists() {
-        return None;
-    }
-
-    let file = File::open(env_file_path).ok()?;
-    let reader = BufReader::new(file);
-
-    for line in reader.lines() {
-        let line = line.ok()?;
-        let line = line.trim();
-
-        // Skip comments and empty lines
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        // Look for COMPOSE_PROJECT_NAME=value
-        if let Some(value) = line.strip_prefix("COMPOSE_PROJECT_NAME=") {
-            let value = value.trim();
-            // Remove quotes if present
-            let value = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(value);
-            let value = value
-                .strip_prefix('\'')
-                .and_then(|v| v.strip_suffix('\''))
-                .unwrap_or(value);
-
-            if !value.is_empty() {
-                debug!("Found COMPOSE_PROJECT_NAME in .env: {}", value);
-                return Some(value.to_string());
-            }
-        }
-    }
-
-    None
+/// The reference keeps a second, older form (`[^a-z0-9]`, no hyphen or underscore) for
+/// Compose before 1.21. deacon requires Compose v2, so only the current form is ported.
+///
+/// `to_lowercase` is Unicode-aware on purpose, matching JavaScript's `toLowerCase`: a
+/// character whose lowercase form is ASCII (`K` KELVIN SIGN → `k`, `İ` → `i` + a combining
+/// dot) contributes that ASCII letter, exactly as it does in the reference.
+pub fn to_project_name(basename: &str) -> String {
+    basename
+        .to_lowercase()
+        .chars()
+        .filter(|c| matches!(c, 'a'..='z' | '0'..='9' | '-' | '_'))
+        .collect()
 }
 
-/// Detect whether a compose file AUTHORS a top-level `name`, returning the raw line's
-/// value.
+/// The value of the first `COMPOSE_PROJECT_NAME=` line in a `.env` document, as the
+/// reference reads it: `/^COMPOSE_PROJECT_NAME=(.+)$/m`.
 ///
-/// This is an AUTHORSHIP detector, not a project-name resolver. The value it returns is
-/// the raw document text, which may well be a template (`name: ${CUSTOM_NAME}`) rather
-/// than a usable name — `derive_project_name` hands the resolution to Compose itself via
-/// [`ComposeCommand::extract_project_name`] and uses this only to decide whether to ask.
-///
-/// The split exists because Compose's own answer cannot tell the two apart: `docker
-/// compose config` reports a `name` whether or not the document authored one, falling
-/// back to the project-directory basename. The reference CLI has the same problem and
-/// solves it the same way — its `Rp` resolver re-reads the compose files whenever
-/// Compose's answer is the literal `devcontainer` (its own directory default) to decide
-/// whether a human wrote it. deacon's derived default is namespaced rather than
-/// directory-derived (#265/#564), so it has to ask the question for EVERY document
-/// instead of one special-cased name.
-fn parse_compose_file_for_project_name(compose_file_path: &Path) -> Option<String> {
-    use std::fs::File;
-    use std::io::{BufRead, BufReader};
-
-    if !compose_file_path.exists() {
-        return None;
-    }
-
-    let file = File::open(compose_file_path).ok()?;
-    let reader = BufReader::new(file);
-
-    for line in reader.lines() {
-        let line = line.ok()?;
-        let trimmed = line.trim();
-
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        // Top-level `name:` is unindented in compose files.
-        if line.starts_with(' ') || line.starts_with('\t') {
-            continue;
-        }
-
-        if let Some(value) = trimmed.strip_prefix("name:") {
-            let value = value.trim();
-            let value = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(value);
-            let value = value
-                .strip_prefix('\'')
-                .and_then(|v| v.strip_suffix('\''))
-                .unwrap_or(value);
-
-            if !value.is_empty() {
-                debug!(
-                    "Found compose top-level project name in {}: {}",
-                    compose_file_path.display(),
-                    value
-                );
-                return Some(value.to_string());
-            }
-        }
-    }
-
-    None
+/// Only the FIRST matching line counts, even when its value is blank — a blank first match
+/// makes the whole source empty, and a later line is never consulted. The key must start the
+/// line (no leading whitespace, no `export`). Lines end at any of JavaScript's line
+/// terminators. The value is returned raw; [`to_project_name`] strips quotes and whitespace
+/// along with everything else it does not allow.
+fn dotenv_project_name(contents: &str) -> Option<&str> {
+    contents
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .find_map(|line| {
+            line.strip_prefix("COMPOSE_PROJECT_NAME=")
+                .filter(|value| !value.is_empty())
+        })
 }
 
-/// The most characters of the workspace-folder stem an auto-derived project name keeps.
+/// Read `<workspace>/.env` for [`dotenv_project_name`].
 ///
-/// The stem is readability, not identity — the two hashes after it are what make the name
-/// unique — so truncating a very long folder name costs nothing but keeps the derived
-/// Compose resource names (`<project>-<service>-1`, `<project>_<volume>`) comfortably
-/// inside Docker's 255-character object-name limit.
-const PROJECT_STEM_MAX_LEN: usize = 32;
-
-/// Reduce a workspace-folder basename to a segment that is legal inside a Docker Compose
-/// project name.
-///
-/// Compose requires a project name to match `[a-z0-9][a-z0-9_-]*`, and the value goes
-/// straight into a `--project-name` argument, so this is the ingress filter for a string
-/// the user controls (a directory name). Everything outside the allowed set is replaced
-/// with `-` rather than deleted — deleting would silently glue unrelated words together —
-/// runs of separators collapse, and leading characters that are not alphanumeric are
-/// trimmed because the first character has the stricter rule.
-///
-/// Returns an EMPTY string when nothing survives (`/`, `..`, `---`, a purely non-ASCII
-/// name). The caller must then fall back to the hash-only form: a malformed
-/// `--project-name` is rejected by `docker compose` outright, which is the failure
-/// `bhv-compose-project-name-robust` exists to prevent.
-pub fn sanitize_project_stem(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(PROJECT_STEM_MAX_LEN));
-    let mut last_was_separator = false;
-
-    for ch in raw.chars() {
-        let lowered = ch.to_ascii_lowercase();
-        // Anything outside `[a-z0-9_-]` — whitespace, `.`, `/`, `:`, a non-ASCII grapheme
-        // — becomes a single separator. The `is_ascii_*` tests are deliberate: a
-        // multi-byte char is never legal in a Compose project name, so it is replaced
-        // rather than lowercased and passed through.
-        let mapped = match lowered {
-            c if c.is_ascii_alphanumeric() || c == '_' || c == '-' => c,
-            _ => '-',
-        };
-
-        let is_separator = mapped == '-' || mapped == '_';
-        if is_separator {
-            // Collapse runs, and never let a separator open the stem (the first character
-            // must be `[a-z0-9]`).
-            if last_was_separator || out.is_empty() {
-                continue;
-            }
+/// A missing file or a directory in its place is "no such source", as in the reference;
+/// any other read failure is an error, as in the reference. Bytes that are not UTF-8 are
+/// decoded lossily, as Node's `Buffer#toString` does.
+async fn read_workspace_dotenv(workspace_folder: &Path) -> Result<Option<String>> {
+    let path = workspace_folder.join(".env");
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
+            ) =>
+        {
+            Ok(None)
         }
-        if out.len() >= PROJECT_STEM_MAX_LEN {
-            break;
-        }
-        out.push(mapped);
-        last_was_separator = is_separator;
+        Err(e) => Err(DockerError::CLIError(format!(
+            "Failed to read {} while resolving the Compose project name: {e}",
+            path.display()
+        ))
+        .into()),
     }
-
-    // A trailing separator is legal but reads badly against the `_<hash>` that follows.
-    while out.ends_with('-') || out.ends_with('_') {
-        out.pop();
-    }
-    out
 }
 
-/// Find an explicit `COMPOSE_PROJECT_NAME`, consulting the sources in the order the
-/// reference CLI does (#580).
+/// Whether one compose document AUTHORS a top-level `name` with a truthy value.
 ///
-/// deacon used to look in exactly ONE place — a `.env` in the workspace folder — which is
-/// the middle of three. MEASURED at oracle 0.87.0 on a document authoring no `name:`,
-/// setting the variable in one place at a time:
-///
-/// | set in | reference | deacon before |
-/// |---|---|---|
-/// | the process environment | `env-wins` | derived `deacon_*` |
-/// | the workspace folder's `.env` | `from-workspace` | `from-workspace` |
-/// | `.devcontainer/.env`, beside the compose file | `from-configdir` | derived `deacon_*` |
-/// | both `.env` files | `from-workspace` | `from-workspace` |
-/// | the process environment AND the workspace `.env` | `env-wins` | `from-workspace` |
-///
-/// The last row is why this is an ORDERED search rather than three independent reads: the
-/// two sources deacon was missing sit on either side of the one it had, so adding them
-/// without the order would trade a missing-source bug for a precedence bug.
-///
-/// The third source is Compose's own default `.env` discovery. Compose reads a `.env` from
-/// the PROJECT DIRECTORY, which — absent `--project-directory`, which deacon never passes —
-/// is the directory of the first `-f` file. For the standard layout that is `.devcontainer`,
-/// which is also why `fx-upstream-compose-with-name-env-var` can interpolate `${CUSTOM_NAME}`
-/// from a `.env` deacon itself never reads. A `--env-file` REPLACES that discovery, so when
-/// the caller has env files they are searched instead, last-wins (Compose merges them in
-/// order and a later file overrides an earlier one).
-///
-/// Values are taken verbatim, matching the reference and matching what deacon already did
-/// with the workspace `.env`. Compose would normalize a name it resolved itself, but neither
-/// CLI normalizes an explicitly declared `COMPOSE_PROJECT_NAME` — it is a user's deliberate
-/// override, and Compose rejects an illegal one loudly rather than silently rewriting it.
-fn explicit_compose_project_name(
-    base_path: &Path,
-    compose_files: &[PathBuf],
-    env_files: &[PathBuf],
-    process_env: Option<&str>,
-) -> Option<String> {
-    if let Some(name) = process_env.map(str::trim).filter(|name| !name.is_empty()) {
-        debug!("Using project name from the COMPOSE_PROJECT_NAME environment variable");
-        return Some(name.to_string());
-    }
-
-    if let Some(name) = parse_env_file_for_project_name(&base_path.join(".env")) {
-        debug!("Using project name from the workspace folder's .env: {name}");
-        return Some(name);
-    }
-
-    if env_files.is_empty() {
-        let project_dir = compose_files.first().and_then(|file| file.parent())?;
-        let name = parse_env_file_for_project_name(&project_dir.join(".env"))?;
-        debug!("Using project name from the compose project directory's .env: {name}");
-        Some(name)
-    } else {
-        let name = env_files
+/// The reference asks this only when Compose resolved the project name to the literal
+/// `devcontainer`, which is also Compose's own default for a file in a `.devcontainer`
+/// directory: an authored `name: devcontainer` is kept, a defaulted one is not. It parses
+/// each file with js-yaml and tests `fragment.name` for truthiness; deacon has no YAML
+/// parser, so this reads unindented `name:` lines. Falsy scalars (empty, `~`, `null`,
+/// `false`, `0`, `''`, `""`) count as not authored. A `name` that reaches the top level
+/// only through a YAML merge key (`<<: *anchor`) is not seen.
+fn compose_document_authors_name(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some(rest) = ["name:", "\"name\":", "'name':"]
             .iter()
-            .rev()
-            .find_map(|file| parse_env_file_for_project_name(file))?;
-        debug!("Using project name from an --env-file: {name}");
-        Some(name)
+            .find_map(|key| line.strip_prefix(key))
+        else {
+            return false;
+        };
+        // A trailing ` # comment` is not part of the scalar.
+        let value = match rest.find(" #") {
+            Some(i) => &rest[..i],
+            None => rest,
+        }
+        .trim();
+        !value.is_empty()
+            && !value.starts_with('#')
+            && !matches!(
+                value,
+                "~" | "null" | "Null" | "NULL" | "false" | "False" | "FALSE" | "0" | "''" | "\"\""
+            )
+    })
+}
+
+/// Everything [`project_name_from_sources`] decides on, gathered by
+/// [`derive_project_name`].
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectNameSources<'a> {
+    /// `COMPOSE_PROJECT_NAME` from deacon's own process environment.
+    pub process_env: Option<&'a str>,
+    /// The contents of `<workspace folder>/.env`, when it exists.
+    pub workspace_dotenv: Option<&'a str>,
+    /// The `name` `docker compose config` resolved for the compose file set.
+    pub compose_name: Option<&'a str>,
+    /// Whether any compose file authors a top-level `name` (see
+    /// [`compose_document_authors_name`]). Consulted only when `compose_name` is
+    /// `devcontainer`.
+    pub compose_files_author_name: bool,
+    /// The workspace folder (the reference's `workspace.configFolderPath`, which is the
+    /// workspace folder for a folder workspace — NOT the git root and NOT the directory of
+    /// `devcontainer.json`).
+    pub workspace_folder: &'a Path,
+    /// The first compose file, absolute.
+    pub first_compose_file: Option<&'a Path>,
+}
+
+/// The reference CLI's `getProjectName` (`src/spec-node/dockerCompose.ts`), ported.
+///
+/// First non-empty result wins, each passed through [`to_project_name`]:
+///
+/// 1. `COMPOSE_PROJECT_NAME` from the process environment.
+/// 2. The first `COMPOSE_PROJECT_NAME=` line of `<workspace folder>/.env`. The reference
+///    reads `<cwd>/.env` with its cwd set to the workspace folder.
+/// 3. The `name` Compose resolved — which is where an authored, interpolated `name:`, a
+///    `COMPOSE_PROJECT_NAME` in the compose project directory's `.env` (or an `--env-file`),
+///    and Compose's own directory default all arrive. When that name is `devcontainer` it
+///    is used only if some compose file authors a `name`, because otherwise it is just
+///    Compose's default for a `.devcontainer` directory.
+/// 4. `<basename(workspace folder)>_devcontainer` when the first compose file sits in
+///    `<workspace folder>/.devcontainer`, else the basename of that file's directory.
+///
+/// Paths compare exactly on Linux and case-insensitively elsewhere, as the reference's
+/// `equalPaths` does.
+pub fn project_name_from_sources(sources: &ProjectNameSources<'_>) -> String {
+    if let Some(name) = sources
+        .process_env
+        .map(to_project_name)
+        .filter(|n| !n.is_empty())
+    {
+        return name;
+    }
+
+    if let Some(name) = sources
+        .workspace_dotenv
+        .and_then(dotenv_project_name)
+        .map(to_project_name)
+        .filter(|n| !n.is_empty())
+    {
+        return name;
+    }
+
+    if let Some(compose_name) = sources.compose_name.filter(|n| !n.is_empty()) {
+        if compose_name != "devcontainer" || sources.compose_files_author_name {
+            return to_project_name(compose_name);
+        }
+    }
+
+    let working_dir = sources
+        .first_compose_file
+        .and_then(Path::parent)
+        .unwrap_or(sources.workspace_folder);
+    let basename = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    if equal_paths(working_dir, &sources.workspace_folder.join(".devcontainer")) {
+        return to_project_name(&format!(
+            "{}_devcontainer",
+            basename(sources.workspace_folder)
+        ));
+    }
+    to_project_name(&basename(working_dir))
+}
+
+/// The reference's `equalPaths`: exact on Linux, case-insensitive on every other platform.
+fn equal_paths(a: &Path, b: &Path) -> bool {
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    if cfg!(target_os = "linux") {
+        a == b
+    } else {
+        a.to_lowercase() == b.to_lowercase()
     }
 }
 
+/// Resolve the Compose project name the way the reference CLI does (#997).
+///
+/// Compose is asked for its configuration FIRST, unconditionally, as the reference does
+/// before it names anything (`readDockerComposeConfig`, then `getProjectName`). That is
+/// what makes Compose's own answer available to rule 3, and it is also why a document
+/// Compose cannot load — or a `COMPOSE_PROJECT_NAME` Compose rejects — fails here, as it
+/// fails the reference, rather than later under a name nobody chose.
+///
+/// `docker compose config` is a client-side call: it needs the `docker` binary and its
+/// Compose plugin but no daemon.
 async fn derive_project_name(
     docker_path: &str,
     docker_args: &[String],
-    base_path: &Path,
-    config: &DevContainerConfig,
+    classic_builder: bool,
+    workspace_folder: &Path,
     compose_files: &[PathBuf],
     env_files: &[PathBuf],
     process_env_project_name: Option<&str>,
 ) -> Result<String> {
-    // An explicit COMPOSE_PROJECT_NAME is used verbatim (no suffix) — this is a deliberate
-    // user override, so honor it exactly as docker compose and the reference CLI would.
-    // See `explicit_compose_project_name` for where it is looked for and why in that order.
-    if let Some(project_name) = explicit_compose_project_name(
-        base_path,
-        compose_files,
-        env_files,
-        process_env_project_name,
-    ) {
-        return Ok(project_name);
-    }
-
-    // An AUTHORED top-level `name:` wins over any derivation — but the authored text is
-    // a TEMPLATE, so the value that goes on `--project-name` is Compose's, not ours
-    // (#572). Reading the line ourselves and passing it through produced
-    // `invalid project name "${CUSTOM_NAME}"` and no container at all, while the
-    // reference — which takes the name off `docker compose config` — brought the project
-    // up as `custom-name-with-env-var`. Asking Compose also gets its normalization for
-    // free (`Custom.Name Upper` → `customnameupper`), which is what the reference's own
-    // `Rg` sanitizer reproduces by hand.
-    if let Some(authored) = compose_files
-        .iter()
-        .find_map(|file| parse_compose_file_for_project_name(file))
-    {
-        let command = ComposeCommand::new(base_path.to_path_buf(), compose_files.to_vec())
-            .with_docker_path(docker_path.to_string())
-            .with_docker_args(docker_args.to_vec())
-            .with_env_files(env_files.to_vec());
-
-        // No fallback to the raw line on failure. A `name:` we cannot evaluate has no
-        // safe reading: passing the template through is the defect this replaced, and
-        // quietly deriving a name instead would ignore what the author wrote and strand
-        // the project under a name they never asked for. The reference fails the same
-        // way — a failing `docker compose config` aborts its `up` with "An error
-        // occurred retrieving the Docker Compose configuration."
-        let resolved = command.extract_project_name().await.map_err(|err| {
+    let command = ComposeCommand::new(workspace_folder.to_path_buf(), compose_files.to_vec())
+        .with_docker_path(docker_path.to_string())
+        .with_docker_args(docker_args.to_vec())
+        .with_env_files(env_files.to_vec())
+        .with_classic_builder(classic_builder);
+    let output = command
+        .execute(&["config", "--format", "json"])
+        .await
+        .map_err(|err| {
             DockerError::CLIError(format!(
-                "Compose file declares a top-level project name (`{authored}`) that Docker \
-                 Compose could not resolve. A compose `name:` is a template — Compose \
-                 interpolates it from the environment and the project's `.env` — so deacon \
-                 asks `docker compose config` for the resolved value instead of guessing. \
-                 Underlying failure: {err}"
+                "An error occurred retrieving the Docker Compose configuration: {err}"
             ))
         })?;
+    let compose_name = parse_project_name_from_config(&output)?;
 
-        debug!(
-            "Using compose-resolved project name: {} (authored as `{}`)",
-            resolved, authored
-        );
-        return Ok(resolved);
-    }
+    let workspace_dotenv = read_workspace_dotenv(workspace_folder).await?;
 
-    // Auto-derived default: deacon-namespaced (#265) and unique per devcontainer.
-    //
-    // The reference CLI's own default is `<folder>_devcontainer` — identical
-    // to what deacon used to produce here. That collision meant `devcontainer
-    // up` would *discover* a compose project deacon brought up (same name,
-    // same directory), then fail looking for its own `vsc-*`-tagged image,
-    // which deacon did not create. The `deacon_` prefix keeps deacon's compose
-    // project cleanly out of the reference CLI's naming convention. (When the
-    // two DO share a project — an authored `name:` — the Feature image of an
-    // `image:` service now carries the reference's `vsc-*` name, so the
-    // reference can reuse the container; see `reference_image_name`.)
-    //
-    // The name combines BOTH hashes `ContainerIdentity` uses — `workspace_hash`
-    // (the `devcontainer.workspaceHash` label) plus `config_hash` — mirroring
-    // `ContainerIdentity::container_name`. `workspace_hash` walks to the git
-    // root, so `workspace_hash` alone would be IDENTICAL for two devcontainer
-    // folders in the same repo (e.g. a monorepo's `services/api` and
-    // `services/web`), collapsing them onto one compose project and letting a
-    // `deacon up`/`down` in one silently reconcile or tear down the other.
-    // Folding in `config_hash` disambiguates siblings exactly as the
-    // single-container path does. This is a one-way migration from any prior
-    // naming: projects created by older deacon versions become orphaned (not
-    // deleted) — `docker compose -p <old-name> down` clears them, and `up`
-    // says so once via `superseded_project_advice`.
-    //
-    // The SANITIZED WORKSPACE-FOLDER STEM leads (#564, maintainer ruling
-    // 2026-08-11). `deacon_6fb1205c_532a7bdd` identifies nothing to someone
-    // reading `docker compose ps` or pointing an agent at container state, and
-    // that terminal-first audience is deacon's primary one: there is no VS Code
-    // integration path for deacon (no extension; the Dev Containers extension
-    // bundles and drives the reference CLI), so the two-tools-provisioning-one-
-    // workspace collision #265 defends against is a migration period, not a
-    // steady state. `deacon_site_6fb1205c_532a7bdd` is readable AND still
-    // outside the reference's `<folder>_devcontainer` convention by
-    // construction, so #265's isolation holds unchanged.
-    //
-    // A stem that sanitizes to empty (a folder like `-myproj`, `..`, a
-    // workspace at `/`, a purely non-ASCII basename) falls back to the
-    // hash-only form rather than emitting a malformed `--project-name`
-    // (`bhv-compose-project-name-robust`).
-    let workspace_hash = crate::container::ContainerIdentity::hash_workspace_path(base_path);
-    let config_hash = crate::container::ContainerIdentity::hash_config(config);
-    let stem = base_path
-        .file_name()
-        .map(|n| sanitize_project_stem(&n.to_string_lossy()))
-        .unwrap_or_default();
-    if stem.is_empty() {
-        return Ok(format!("deacon_{workspace_hash}_{config_hash}"));
-    }
-    Ok(format!("deacon_{stem}_{workspace_hash}_{config_hash}"))
-}
-
-/// Which tool/generation named a Compose project deacon no longer derives for this
-/// workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum SupersededProjectOrigin {
-    /// `deacon_<workspaceHash>_<configHash>` — the auto-derived name deacon used before
-    /// #564 put the workspace-folder stem in front of the hashes.
-    DeaconLegacy,
-    /// `<folder>_devcontainer` — the reference CLI's own derivation, i.e. the user came
-    /// from `devcontainer up` or the VS Code Dev Containers extension.
-    ReferenceCli,
-}
-
-/// A Compose project that holds this workspace's named volumes under a project name
-/// deacon will not use.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SupersededProject {
-    /// The Compose project name, exactly as `com.docker.compose.project` reports it.
-    pub name: String,
-    /// What named it.
-    pub origin: SupersededProjectOrigin,
-}
-
-/// Pick out the projects in `projects` that named THIS workspace's volumes under a
-/// superseded naming scheme. Pure — the Docker call that produces `projects` is
-/// [`ComposeManager::detect_superseded_volume_projects`].
-///
-/// Two schemes qualify, and only two:
-///
-/// * **`deacon_<workspaceHash>_<configHash>`** — this workspace's `workspace_hash`
-///   followed by exactly one more field. The trailing field is the *config* hash, which
-///   is unknown for a configuration the user has since edited, so it is matched
-///   structurally (no further `_`) rather than by value. The post-#564 form always has
-///   the stem between `deacon_` and the workspace hash, so it can never be mistaken for
-///   the legacy form unless the stem IS the workspace hash — and in that case the project
-///   is this workspace's anyway.
-/// * **`<folder>_devcontainer`** — the reference CLI's derivation, matched against both
-///   the raw lowercased basename (what the reference passes to `--project-name`) and the
-///   sanitized stem (what Compose may normalize it to).
-///
-/// `current` is never reported: it is the project this `up` is about to use.
-pub fn classify_superseded_projects<I, S>(
-    projects: I,
-    current: &str,
-    workspace_hash: &str,
-    workspace_basename: &str,
-) -> Vec<SupersededProject>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let legacy_prefix = format!("deacon_{workspace_hash}_");
-    let reference_forms = {
-        let mut forms = vec![format!(
-            "{}_devcontainer",
-            workspace_basename.to_ascii_lowercase()
-        )];
-        let sanitized = sanitize_project_stem(workspace_basename);
-        if !sanitized.is_empty() {
-            let form = format!("{sanitized}_devcontainer");
-            if !forms.contains(&form) {
-                forms.push(form);
+    // Only an answer of `devcontainer` needs the authorship check, and the reference reads
+    // the files last to first; read errors count as "not authored", as its `catch` does.
+    let mut compose_files_author_name = false;
+    if compose_name.as_deref() == Some("devcontainer") {
+        for file in compose_files.iter().rev() {
+            if let Ok(bytes) = tokio::fs::read(file).await {
+                if compose_document_authors_name(&String::from_utf8_lossy(&bytes)) {
+                    compose_files_author_name = true;
+                    break;
+                }
             }
         }
-        forms
-    };
-
-    let mut found: Vec<SupersededProject> = Vec::new();
-    for project in projects {
-        let name = project.as_ref();
-        if name.is_empty() || name == current {
-            continue;
-        }
-        let origin = if name
-            .strip_prefix(&legacy_prefix)
-            .is_some_and(|rest| !rest.is_empty() && !rest.contains('_'))
-        {
-            SupersededProjectOrigin::DeaconLegacy
-        } else if reference_forms.iter().any(|f| f == name) {
-            SupersededProjectOrigin::ReferenceCli
-        } else {
-            continue;
-        };
-        let entry = SupersededProject {
-            name: name.to_string(),
-            origin,
-        };
-        if !found.contains(&entry) {
-            found.push(entry);
-        }
-    }
-    found.sort();
-    found
-}
-
-/// The one-time `up` diagnostic for a detected project-name transition (#564).
-///
-/// Compose prefixes every named volume with the project name, so a project rename leaves
-/// the previous project's volumes intact but INVISIBLE to the new project — an unexplained
-/// empty database is the worst outcome here, and it is silent. `stop_superseded_containers`
-/// already handles the container side; nothing touches volumes, deliberately (they hold
-/// data), which is exactly why this has to be said out loud.
-///
-/// Returns `None` when there is nothing to report, so the caller emits nothing.
-pub fn superseded_project_advice(
-    superseded: &[SupersededProject],
-    current_project: &str,
-) -> Option<String> {
-    if superseded.is_empty() {
-        return None;
     }
 
-    let mut message = format!(
-        "This workspace has Docker Compose volumes under {} other project name(s); deacon will use `{current_project}`.",
-        superseded.len()
-    );
-    for project in superseded {
-        let origin = match project.origin {
-            SupersededProjectOrigin::DeaconLegacy => "created by an older deacon",
-            SupersededProjectOrigin::ReferenceCli => "created by the devcontainer CLI",
-        };
-        message.push_str(&format!("\n  - `{}` ({origin})", project.name));
-    }
-    message.push_str(
-        "\nDocker Compose prefixes named volumes with the project name, so those volumes belong to the previous project and are NOT visible to the new one. \
-No data was deleted — it is still there under the old project. \
-To inspect or remove a previous project: `docker compose -p <project> ps` / `docker compose -p <project> down -v`. \
-To migrate a volume's contents: `docker run --rm -v <old-volume>:/from -v <new-volume>:/to alpine sh -c 'cp -a /from/. /to/'`.",
-    );
-    Some(message)
+    let name = project_name_from_sources(&ProjectNameSources {
+        process_env: process_env_project_name,
+        workspace_dotenv: workspace_dotenv.as_deref(),
+        compose_name: compose_name.as_deref(),
+        compose_files_author_name,
+        workspace_folder,
+        first_compose_file: compose_files.first().map(PathBuf::as_path),
+    });
+    debug!(project = %name, compose_name = ?compose_name, "Resolved the Compose project name");
+    Ok(name)
 }
 
 #[cfg(test)]
@@ -2998,8 +2677,8 @@ mod tests {
         assert_eq!(args[..2], ["--context=other", "compose"]);
     }
 
-    #[tokio::test]
-    async fn test_create_project_resolves_compose_files_against_config_dir() {
+    #[test]
+    fn test_create_project_resolves_compose_files_against_config_dir() {
         // Compose files must resolve relative to the directory containing
         // devcontainer.json (the `.devcontainer` dir for the standard layout),
         // NOT the workspace folder — matching the spec and the reference CLI.
@@ -3023,11 +2702,14 @@ mod tests {
             ..Default::default()
         };
 
-        let manager = ComposeManager::new();
-        let project = manager
-            .create_project(&config, &workspace, &config_dir, &[])
-            .await
-            .unwrap();
+        let project = ComposeManager::create_project_with_name(
+            &config,
+            &workspace,
+            &config_dir,
+            &[],
+            "p".to_string(),
+        )
+        .unwrap();
 
         // Files resolved under `.devcontainer`, not the workspace root.
         assert_eq!(
@@ -3041,8 +2723,8 @@ mod tests {
         assert_eq!(project.base_path, workspace);
     }
 
-    #[tokio::test]
-    async fn test_create_project_absolute_compose_path_is_not_rebased() {
+    #[test]
+    fn test_create_project_absolute_compose_path_is_not_rebased() {
         let temp_dir = TempDir::new().unwrap();
         let workspace = temp_dir.path().to_path_buf();
         let config_dir = workspace.join(".devcontainer");
@@ -3055,10 +2737,14 @@ mod tests {
             ..Default::default()
         };
 
-        let project = ComposeManager::new()
-            .create_project(&config, &workspace, &config_dir, &[])
-            .await
-            .unwrap();
+        let project = ComposeManager::create_project_with_name(
+            &config,
+            &workspace,
+            &config_dir,
+            &[],
+            "p".to_string(),
+        )
+        .unwrap();
         assert_eq!(project.compose_files, vec![abs]);
     }
 
@@ -3245,589 +2931,309 @@ mod tests {
         assert_eq!(all_services, vec!["app"]);
     }
 
-    /// Test shim for the HERMETIC half of [`derive_project_name`] — the `.env` override
-    /// and the auto-derived default, neither of which touches Compose.
-    ///
-    /// Every caller of this helper either passes no compose files or short-circuits on a
-    /// `.env`, so no `docker compose config` subprocess is ever spawned. A caller that
-    /// authored a `name:` would need a real `docker` binary and belongs in
-    /// `crates/core/tests/integration_compose.rs` behind the docker group instead.
-    async fn derived_name(
-        base_path: &Path,
-        config: &DevContainerConfig,
-        compose_files: &[PathBuf],
-    ) -> String {
-        derive_project_name("docker", &[], base_path, config, compose_files, &[], None)
-            .await
-            .expect("hermetic derivation must not fail")
-    }
-
-    /// #265 + #564: the auto-derived project name is
-    /// `deacon_<stem>_<workspace_hash>_<config_hash>` — the sanitized workspace-folder
-    /// stem in front of the SAME two hashes `ContainerIdentity` computes — never the
-    /// reference CLI's `<folder>_devcontainer` convention, so `devcontainer up` can
-    /// still not mistake a deacon-owned compose project for its own.
-    #[tokio::test]
-    async fn test_derive_project_name_is_deacon_namespaced_and_hash_based() {
-        let path = Path::new("/tmp/my-workspace");
-        let config = DevContainerConfig::default();
-        let name = derived_name(path, &config, &[]).await;
-        assert!(
-            name.starts_with("deacon_"),
-            "expected deacon_<stem>_<hash>_<hash>, got {name}"
-        );
-        let expected = format!(
-            "deacon_my-workspace_{}_{}",
-            crate::container::ContainerIdentity::hash_workspace_path(path),
-            crate::container::ContainerIdentity::hash_config(&config),
-        );
-        assert_eq!(name, expected);
-    }
-
-    /// #564's whole point: the derived name has to be READABLE, and readable means the
-    /// folder someone is working in appears in `docker compose ps` without them computing
-    /// a hash. Both hashes stay — `workspace_hash` disambiguates two checkouts sharing a
-    /// basename, `config_hash` is what makes an edited configuration a new generation
-    /// (#371, #551 are built on it).
-    #[tokio::test]
-    async fn test_derive_project_name_leads_with_the_workspace_stem() {
-        let config = DevContainerConfig::default();
-        let name = derived_name(Path::new("/home/dev/site"), &config, &[]).await;
-        assert!(
-            name.starts_with("deacon_site_"),
-            "the workspace stem must lead the hashes, got {name}"
-        );
-        let fields: Vec<&str> = name.split('_').collect();
-        assert_eq!(
-            fields.len(),
-            4,
-            "expected deacon_<stem>_<wsHash>_<cfgHash>, got {name}"
-        );
-        assert_eq!(fields[2].len(), 8, "workspace hash must survive: {name}");
-        assert_eq!(fields[3].len(), 8, "config hash must survive: {name}");
-    }
-
-    /// Two checkouts of the same project under different parents share a BASENAME. The
-    /// stem alone would collapse them onto one Compose project; `workspace_hash` is what
-    /// keeps them apart, and it is still there.
-    #[tokio::test]
-    async fn test_derive_project_name_same_stem_different_parents_still_differ() {
-        let config = DevContainerConfig::default();
-        let a = derived_name(Path::new("/home/dev/work/api"), &config, &[]).await;
-        let b = derived_name(Path::new("/home/dev/tmp/api"), &config, &[]).await;
-        assert!(a.starts_with("deacon_api_") && b.starts_with("deacon_api_"));
-        assert_ne!(a, b, "same basename, different checkouts must not collide");
-    }
-
-    /// A folder whose basename sanitizes to nothing falls back to the hash-only form
-    /// rather than emitting a `--project-name` `docker compose` rejects — the robustness
-    /// claim `bhv-compose-project-name-robust` records, preserved verbatim through #564.
-    #[tokio::test]
-    async fn test_derive_project_name_empty_stem_falls_back_to_hash_only() {
-        let config = DevContainerConfig::default();
-        for path in ["/tmp/-", "/tmp/...", "/tmp/---"] {
-            let path = Path::new(path);
-            let name = derived_name(path, &config, &[]).await;
-            let expected = format!(
-                "deacon_{}_{}",
-                crate::container::ContainerIdentity::hash_workspace_path(path),
-                crate::container::ContainerIdentity::hash_config(&config),
-            );
-            assert_eq!(name, expected, "{} must fall back", path.display());
+    /// Sources for [`project_name_from_sources`] in the measured workspace `ws`, with the
+    /// first compose file at `<ws>/<first_file>`. Every other source is absent.
+    fn sources<'a>(ws: &'a Path, first_file: &'a Path) -> ProjectNameSources<'a> {
+        ProjectNameSources {
+            process_env: None,
+            workspace_dotenv: None,
+            compose_name: None,
+            compose_files_author_name: false,
+            workspace_folder: ws,
+            first_compose_file: Some(first_file),
         }
-        // A workspace at the filesystem root has no basename at all.
-        let root = Path::new("/");
+    }
+
+    /// #997, rule 4: a compose file in `<workspace>/.devcontainer` that names nothing gets
+    /// `<workspace basename>_devcontainer`, through `toProjectName`. Compose's own answer
+    /// for such a file is `devcontainer` (its directory default), which is not authored
+    /// and so does not count. MEASURED at oracle 0.93.0: workspace
+    /// `A_Compose-Without.Name` → `a_compose-withoutname_devcontainer`.
+    #[test]
+    fn project_name_defaults_to_the_workspace_basename_with_devcontainer() {
+        let ws = Path::new("/w/A_Compose-Without.Name");
+        let file = ws.join(".devcontainer/docker-compose.yml");
+        let s = ProjectNameSources {
+            compose_name: Some("devcontainer"),
+            ..sources(ws, &file)
+        };
         assert_eq!(
-            derived_name(root, &config, &[]).await,
-            format!(
-                "deacon_{}_{}",
-                crate::container::ContainerIdentity::hash_workspace_path(root),
-                crate::container::ContainerIdentity::hash_config(&config),
-            )
+            project_name_from_sources(&s),
+            "a_compose-withoutname_devcontainer"
+        );
+        // Without Compose's answer at all (no `name` in its output), the same rule.
+        assert_eq!(
+            project_name_from_sources(&sources(ws, &file)),
+            "a_compose-withoutname_devcontainer"
+        );
+        // Nothing is trimmed: a leading `_` survives, as in the reference, whose
+        // `_lead-ws_devcontainer` Compose then rejects (MEASURED at oracle 0.93.0).
+        let ws = Path::new("/w/_Lead-ws");
+        let file = ws.join(".devcontainer/docker-compose.yml");
+        assert_eq!(
+            project_name_from_sources(&sources(ws, &file)),
+            "_lead-ws_devcontainer"
         );
     }
 
-    /// Every derived name must satisfy Compose's `[a-z0-9][a-z0-9_-]*`, including for the
-    /// hostile basenames a user can create. This is the security-adjacent half: the stem
-    /// is user-controlled input that ends up in a `--project-name` argument.
+    /// Rule 4's other half: a `devcontainer` answer for a file that is NOT in
+    /// `<workspace>/.devcontainer` names that file's directory. MEASURED at oracle 0.93.0:
+    /// `../other/.devcontainer/docker-compose.yml` → `devcontainer`.
     #[test]
-    fn test_sanitize_project_stem_covers_hostile_inputs() {
-        // (raw basename, expected stem — empty means "fall back to hash-only")
-        let cases = [
-            ("site", "site"),
-            ("My-Project", "my-project"),
-            ("my project", "my-project"),
-            ("My  Weird   Name", "my-weird-name"),
-            ("café", "caf"),
-            ("日本語", ""),
-            ("..", ""),
-            ("-myproj", "myproj"),
-            ("---", ""),
-            ("", ""),
-            ("_leading", "leading"),
-            ("trailing-", "trailing"),
-            ("a/b:c;d", "a-b-c-d"),
-            ("under_score", "under_score"),
-            ("$(whoami)", "whoami"),
-            ("--project-name=evil", "project-name-evil"),
-            ("9lives", "9lives"),
+    fn project_name_outside_the_workspace_devcontainer_dir_is_the_file_directory() {
+        let ws = Path::new("/w/F2_otherdc");
+        let file = ws.join("other/.devcontainer/docker-compose.yml");
+        let s = ProjectNameSources {
+            compose_name: Some("devcontainer"),
+            ..sources(ws, &file)
+        };
+        assert_eq!(project_name_from_sources(&s), "devcontainer");
+    }
+
+    /// Rule 3: whatever Compose resolved wins when it is not `devcontainer` — an authored
+    /// (interpolated) `name:`, a merged file set's `name:`, a `COMPOSE_PROJECT_NAME` from
+    /// the compose directory's `.env`, Compose's directory default. MEASURED at oracle
+    /// 0.93.0, each in its own workspace: `name: ${CUSTOM_NAME:-custom-default}` →
+    /// `custom-default` (and `fromenv` with `CUSTOM_NAME=From.Env`), `name: Upper_Case` →
+    /// `upper_case`, a second file's `name: Second.Name` → `secondname`,
+    /// `.devcontainer/.env` `COMPOSE_PROJECT_NAME=from-configdir` (0.87.0), a file in
+    /// `compose/_Weird.Dir` → `weirddir`, a root-level `.devcontainer.json` beside the
+    /// compose file in `M_Root.Layout` → `m_rootlayout`.
+    #[test]
+    fn project_name_takes_the_name_compose_resolved() {
+        let ws = Path::new("/w/ws");
+        let file = ws.join(".devcontainer/docker-compose.yml");
+        for (compose_name, expected) in [
+            ("custom-default", "custom-default"),
+            ("From.Env", "fromenv"),
+            ("upper_case", "upper_case"),
+            ("Upper_Case", "upper_case"),
+            ("secondname", "secondname"),
+            ("from-configdir", "from-configdir"),
+            ("weirddir", "weirddir"),
+            ("m_rootlayout", "m_rootlayout"),
+        ] {
+            let s = ProjectNameSources {
+                compose_name: Some(compose_name),
+                ..sources(ws, &file)
+            };
+            assert_eq!(project_name_from_sources(&s), expected, "{compose_name}");
+        }
+    }
+
+    /// Rule 3's special case: `devcontainer` is kept only when a compose file authors a
+    /// `name`. MEASURED at oracle 0.93.0: `name: devcontainer` → `devcontainer`;
+    /// `COMPOSE_PROJECT_NAME=devcontainer` in `.devcontainer/.env` (Compose answers
+    /// `devcontainer`, no file authors it) → `j_cfgenv_dc_devcontainer`.
+    #[test]
+    fn project_name_devcontainer_counts_only_when_authored() {
+        let ws = Path::new("/w/J_cfgenv_dc");
+        let file = ws.join(".devcontainer/docker-compose.yml");
+        let defaulted = ProjectNameSources {
+            compose_name: Some("devcontainer"),
+            ..sources(ws, &file)
+        };
+        assert_eq!(
+            project_name_from_sources(&defaulted),
+            "j_cfgenv_dc_devcontainer"
+        );
+        let authored = ProjectNameSources {
+            compose_files_author_name: true,
+            ..defaulted
+        };
+        assert_eq!(project_name_from_sources(&authored), "devcontainer");
+    }
+
+    /// Rules 1 and 2 outrank Compose, in that order, and each goes through
+    /// `toProjectName`. MEASURED at oracle 0.93.0: a workspace `.env` reading
+    /// `FOO=1\nCOMPOSE_PROJECT_NAME="Quoted.Name"  ` → `quotedname`; the process
+    /// environment beat the workspace `.env` at 0.87.0 (`env-wins`).
+    #[test]
+    fn project_name_environment_then_workspace_dotenv_then_compose() {
+        let ws = Path::new("/w/C_wsdotenv");
+        let file = ws.join(".devcontainer/docker-compose.yml");
+        let base = ProjectNameSources {
+            compose_name: Some("from-compose"),
+            workspace_dotenv: Some("FOO=1\nCOMPOSE_PROJECT_NAME=\"Quoted.Name\"  \n"),
+            ..sources(ws, &file)
+        };
+        assert_eq!(project_name_from_sources(&base), "quotedname");
+        let with_env = ProjectNameSources {
+            process_env: Some("env-wins"),
+            ..base
+        };
+        assert_eq!(project_name_from_sources(&with_env), "env-wins");
+        // A source that strips to nothing falls through to the next one. (Compose itself
+        // rejects such a `COMPOSE_PROJECT_NAME` in its environment before the name is
+        // ever resolved, so for the process environment this is reachable only in
+        // principle.)
+        let blank_env = ProjectNameSources {
+            process_env: Some("!!!"),
+            ..base
+        };
+        assert_eq!(project_name_from_sources(&blank_env), "quotedname");
+        let empty_env = ProjectNameSources {
+            process_env: Some(""),
+            ..base
+        };
+        assert_eq!(project_name_from_sources(&empty_env), "quotedname");
+    }
+
+    /// Rule 2 reads ONLY the first `COMPOSE_PROJECT_NAME=` line at the start of a line.
+    /// MEASURED at oracle 0.93.0, each falling through to `<ws>_devcontainer`:
+    /// `export COMPOSE_PROJECT_NAME=nope` / ` COMPOSE_PROJECT_NAME=nope2`; a blank first
+    /// match ahead of `COMPOSE_PROJECT_NAME=second`; `COMPOSE_PROJECT_NAME=!!!`.
+    #[test]
+    fn project_name_workspace_dotenv_edge_cases() {
+        let ws = Path::new("/w/ws");
+        let file = ws.join(".devcontainer/docker-compose.yml");
+        for dotenv in [
+            "export COMPOSE_PROJECT_NAME=nope\n COMPOSE_PROJECT_NAME=nope2\n",
+            "COMPOSE_PROJECT_NAME=   \nCOMPOSE_PROJECT_NAME=second\n",
+            "COMPOSE_PROJECT_NAME=!!!\n",
+            "\u{feff}COMPOSE_PROJECT_NAME=bom\n",
+        ] {
+            let s = ProjectNameSources {
+                workspace_dotenv: Some(dotenv),
+                compose_name: Some("devcontainer"),
+                ..sources(ws, &file)
+            };
+            assert_eq!(
+                project_name_from_sources(&s),
+                "ws_devcontainer",
+                "{dotenv:?}"
+            );
+        }
+    }
+
+    /// The regex is `/^COMPOSE_PROJECT_NAME=(.+)$/m`: `.` stops at any JavaScript line
+    /// terminator, an empty value is no match (so a later line can match), and the first
+    /// match is the answer.
+    #[test]
+    fn dotenv_project_name_follows_the_reference_regex() {
+        assert_eq!(dotenv_project_name("COMPOSE_PROJECT_NAME=a\r\n"), Some("a"));
+        assert_eq!(
+            dotenv_project_name("X=1\u{2028}COMPOSE_PROJECT_NAME=b\u{2029}"),
+            Some("b")
+        );
+        assert_eq!(
+            dotenv_project_name("COMPOSE_PROJECT_NAME=\nCOMPOSE_PROJECT_NAME=c"),
+            Some("c")
+        );
+        assert_eq!(
+            dotenv_project_name("COMPOSE_PROJECT_NAME= \nCOMPOSE_PROJECT_NAME=d"),
+            Some(" ")
+        );
+        assert_eq!(dotenv_project_name("compose_project_name=e"), None);
+        assert_eq!(dotenv_project_name(""), None);
+    }
+
+    /// `toProjectName`, edge cases included: lowercase first (Unicode-aware, as
+    /// JavaScript's `toLowerCase`), then drop everything outside `[-_a-z0-9]`; no
+    /// replacement, trimming or truncation.
+    #[test]
+    fn to_project_name_matches_the_reference() {
+        for (input, expected) in [
             (
-                "a-very-long-workspace-folder-name-that-keeps-going-and-going",
-                "a-very-long-workspace-folder-nam",
+                "Compose-Without.Name_devcontainer",
+                "compose-withoutname_devcontainer",
             ),
-        ];
-        for (raw, expected) in cases {
-            let got = sanitize_project_stem(raw);
-            assert_eq!(got, expected, "sanitizing {raw:?}");
+            ("My.Env Name", "myenvname"),
+            ("\"Quoted.Name\"  ", "quotedname"),
+            ("_Lead-ws_devcontainer", "_lead-ws_devcontainer"),
+            ("--x--", "--x--"),
+            ("!!!", ""),
+            ("", ""),
+            ("Ünïcödé", "ncd"),
+            ("\u{212A}elvin", "kelvin"),
+            ("\u{130}x", "ix"),
+            ("tab\there", "tabhere"),
+            ("a/b\\c:d", "abcd"),
+        ] {
+            assert_eq!(to_project_name(input), expected, "{input:?}");
+        }
+    }
+
+    /// The authorship check reads unindented `name:` keys and treats YAML's falsy
+    /// scalars as not authored, as the reference's truthiness test does.
+    #[test]
+    fn compose_document_authorship() {
+        for authored in [
+            "name: devcontainer\nservices: {}\n",
+            "services: {}\nname: ${X}\n",
+            "\"name\": devcontainer\n",
+            "name: 'devcontainer' # pinned\n",
+        ] {
+            assert!(compose_document_authors_name(authored), "{authored:?}");
+        }
+        for not_authored in [
+            "services:\n  app:\n    name: x\n",
+            "name:\nservices: {}\n",
+            "name: ~\n",
+            "name: null\n",
+            "name: ''\n",
+            "name: # nothing\n",
+            "# name: commented\n",
+            "x-common: &common\n  name: devcontainer\n<<: *common\n",
+        ] {
             assert!(
-                got.len() <= PROJECT_STEM_MAX_LEN,
-                "{raw:?} produced an over-long stem: {got}"
+                !compose_document_authors_name(not_authored),
+                "{not_authored:?}"
             );
-            if !got.is_empty() {
-                let mut chars = got.chars();
-                let first = chars.next().expect("non-empty");
-                assert!(
-                    first.is_ascii_alphanumeric(),
-                    "{raw:?} produced a stem starting with {first:?}"
-                );
-                assert!(
-                    got.chars().all(|c| c.is_ascii_lowercase()
-                        || c.is_ascii_digit()
-                        || c == '-'
-                        || c == '_'),
-                    "{raw:?} produced an illegal stem: {got}"
-                );
-            }
         }
     }
 
-    /// The classifier that drives the #564 transition diagnostic. Both superseded shapes
-    /// are recognized, and nothing else is — a sibling workspace's project, another
-    /// deacon workspace's project, and the current project are all left alone.
+    /// `equalPaths`: exact on Linux, case-insensitive elsewhere.
     #[test]
-    fn test_classify_superseded_projects_recognizes_both_transitions() {
-        let current = "deacon_site_742b6f14_b5e9edc0";
-        let projects = [
-            current,
-            "deacon_742b6f14_b5e9edc0", // this workspace, older deacon format
-            "deacon_742b6f14_0bad0bad", // same, a different (edited) config
-            "site_devcontainer",        // this workspace, reference CLI
-            "deacon_99999999_b5e9edc0", // a DIFFERENT workspace, older format
-            "deacon_other_742b6f14_b5e9ed", // a stem that merely looks similar
-            "other_devcontainer",       // a different folder's reference project
-            "",
-        ];
-        let found = classify_superseded_projects(projects, current, "742b6f14", "site");
-        assert_eq!(
-            found,
-            vec![
-                SupersededProject {
-                    name: "deacon_742b6f14_0bad0bad".to_string(),
-                    origin: SupersededProjectOrigin::DeaconLegacy,
-                },
-                SupersededProject {
-                    name: "deacon_742b6f14_b5e9edc0".to_string(),
-                    origin: SupersededProjectOrigin::DeaconLegacy,
-                },
-                SupersededProject {
-                    name: "site_devcontainer".to_string(),
-                    origin: SupersededProjectOrigin::ReferenceCli,
-                },
-            ]
-        );
+    fn equal_paths_follows_the_platform() {
+        let a = Path::new("/w/WS/.devcontainer");
+        let b = Path::new("/w/ws/.devcontainer");
+        assert!(equal_paths(a, a));
+        assert_eq!(equal_paths(a, b), !cfg!(target_os = "linux"));
     }
 
-    /// The reference CLI passes the workspace basename to `--project-name` verbatim and
-    /// Compose lowercases it, so a mixed-case folder must still be recognized — the same
-    /// case-insensitivity rule every name-marker sweep here relies on (#442).
-    #[test]
-    fn test_classify_superseded_projects_matches_lowercased_reference_project() {
-        let found = classify_superseded_projects(
-            ["mysite_devcontainer", "my-site_devcontainer"],
-            "deacon_mysite_1111_2222",
-            "1111",
-            "MySite",
-        );
-        assert_eq!(
-            found,
-            vec![SupersededProject {
-                name: "mysite_devcontainer".to_string(),
-                origin: SupersededProjectOrigin::ReferenceCli,
-            }]
-        );
-    }
-
-    /// Nothing detected means nothing said: the diagnostic never fires on a clean machine
-    /// or on the second `up` after the old volumes are gone.
-    #[test]
-    fn test_superseded_project_advice_is_silent_when_nothing_is_superseded() {
-        assert!(superseded_project_advice(&[], "deacon_site_1111_2222").is_none());
-    }
-
-    /// The message has to carry three things or it is not worth emitting: the project
-    /// deacon WILL use, the project(s) whose volumes are now separate, and the fact that
-    /// Compose prefixes named volumes with the project name (which is why the data looks
-    /// gone without being gone).
-    #[test]
-    fn test_superseded_project_advice_names_project_and_explains_volumes() {
-        let advice = superseded_project_advice(
-            &[
-                SupersededProject {
-                    name: "deacon_742b6f14_b5e9edc0".to_string(),
-                    origin: SupersededProjectOrigin::DeaconLegacy,
-                },
-                SupersededProject {
-                    name: "site_devcontainer".to_string(),
-                    origin: SupersededProjectOrigin::ReferenceCli,
-                },
-            ],
-            "deacon_site_742b6f14_b5e9edc0",
-        )
-        .expect("advice");
-        assert!(advice.contains("deacon_site_742b6f14_b5e9edc0"));
-        assert!(advice.contains("deacon_742b6f14_b5e9edc0"));
-        assert!(advice.contains("site_devcontainer"));
-        assert!(advice.contains("older deacon"));
-        assert!(advice.contains("devcontainer CLI"));
-        assert!(advice.contains("prefixes named volumes with the project name"));
-        assert!(advice.contains("No data was deleted"));
-        assert!(advice.contains("docker compose -p"));
-    }
-
-    /// Same input path + config -> same project name (deterministic), and it
-    /// must NOT collide with the reference CLI's `<folder>_devcontainer` form
-    /// for any folder name.
+    /// Compose is asked first and its failure is the run's failure, as in the reference
+    /// ("An error occurred retrieving the Docker Compose configuration."), never a name
+    /// guessed without it. Hermetic: the docker path names no binary.
     #[tokio::test]
-    async fn test_derive_project_name_deterministic_and_not_reference_form() {
-        let path = Path::new("/home/user/myapp");
-        let config = DevContainerConfig::default();
-        let first = derived_name(path, &config, &[]).await;
-        let second = derived_name(path, &config, &[]).await;
-        assert_eq!(first, second, "derivation must be deterministic");
-        assert_ne!(
-            first, "myapp_devcontainer",
-            "must not collide with the reference CLI's own default naming"
-        );
-    }
-
-    /// Distinct workspace paths must not collide on the same project name.
-    #[tokio::test]
-    async fn test_derive_project_name_differs_per_workspace() {
-        let config = DevContainerConfig::default();
-        let a = derived_name(Path::new("/tmp/workspace-a"), &config, &[]).await;
-        let b = derived_name(Path::new("/tmp/workspace-b"), &config, &[]).await;
-        assert_ne!(a, b);
-    }
-
-    /// #265 regression guard: two devcontainers that resolve to the SAME
-    /// workspace path (e.g. sibling folders under one git root in a monorepo,
-    /// both hashing to the git-root `workspace_hash`) but carry DIFFERENT
-    /// configs must derive DIFFERENT compose project names. Otherwise a
-    /// `deacon up`/`down` in one would silently reconcile or tear down the
-    /// other's compose project. The `config_hash` component disambiguates
-    /// them, exactly as it does for the single-container `container_name`.
-    #[tokio::test]
-    async fn test_derive_project_name_differs_by_config_for_same_path() {
-        let path = Path::new("/tmp/shared-workspace");
-        let config_a = DevContainerConfig {
-            name: Some("api".to_string()),
-            ..DevContainerConfig::default()
-        };
-        let config_b = DevContainerConfig {
-            name: Some("web".to_string()),
-            ..DevContainerConfig::default()
-        };
-        let a = derived_name(path, &config_a, &[]).await;
-        let b = derived_name(path, &config_b, &[]).await;
-        assert_ne!(
-            a, b,
-            "sibling devcontainers under one workspace path must not share a compose project name"
-        );
-    }
-
-    /// An explicit `COMPOSE_PROJECT_NAME` in a sibling `.env` is honored
-    /// verbatim — only the auto-derived branch changed under #265.
-    #[tokio::test]
-    async fn test_derive_project_name_env_override_used_verbatim() {
+    async fn project_name_fails_when_compose_cannot_be_asked() {
         let temp_dir = TempDir::new().unwrap();
-        std::fs::write(
-            temp_dir.path().join(".env"),
-            "COMPOSE_PROJECT_NAME=my-custom-project\n",
-        )
-        .unwrap();
-        let config = DevContainerConfig::default();
-        assert_eq!(
-            derived_name(temp_dir.path(), &config, &[]).await,
-            "my-custom-project"
-        );
-    }
-
-    /// The `.env` override short-circuits BEFORE the compose document is consulted, so
-    /// an authored `name:` never reaches Compose here. That ordering is what keeps this
-    /// test hermetic — `derived_name`'s docker path is never invoked — and it is also
-    /// the reference CLI's ordering (`Rp` returns on `COMPOSE_PROJECT_NAME` before it
-    /// ever looks at `composeConfig.name`).
-    #[tokio::test]
-    async fn test_derive_project_name_env_override_wins_over_compose_name() {
-        let temp_dir = TempDir::new().unwrap();
-        std::fs::write(
-            temp_dir.path().join(".env"),
-            "COMPOSE_PROJECT_NAME=my-custom-project\n",
-        )
-        .unwrap();
         let compose_file = temp_dir.path().join("docker-compose.yml");
-        std::fs::write(
-            &compose_file,
-            "name: r4-explicit-project\nservices:\n  app:\n    image: alpine:3.18\n",
-        )
-        .unwrap();
-        let config = DevContainerConfig::default();
-
-        assert_eq!(
-            derived_name(temp_dir.path(), &config, &[compose_file]).await,
-            "my-custom-project"
-        );
-    }
-
-    /// Build a workspace with a compose file in a `.devcontainer` child, plus whichever
-    /// `.env` files the caller names, and return `(workspace, compose_file)`.
-    ///
-    /// The nesting is the point: Compose's project directory is the directory of the first
-    /// `-f` file, so `.devcontainer/.env` and `<workspace>/.env` are two DIFFERENT sources
-    /// and a flat fixture could not tell them apart.
-    fn compose_workspace(env_files: &[(&str, &str)]) -> (TempDir, PathBuf) {
-        let temp_dir = TempDir::new().unwrap();
-        let config_dir = temp_dir.path().join(".devcontainer");
-        std::fs::create_dir_all(&config_dir).unwrap();
-        let compose_file = config_dir.join("docker-compose.yml");
         std::fs::write(&compose_file, "services:\n  app:\n    image: alpine:3.18\n").unwrap();
-        for (relative, name) in env_files {
-            std::fs::write(
-                temp_dir.path().join(relative),
-                format!("COMPOSE_PROJECT_NAME={name}\n"),
-            )
-            .unwrap();
-        }
-        (temp_dir, compose_file)
-    }
-
-    /// #580: the process environment is the FIRST source, ahead of the workspace `.env`
-    /// deacon used to treat as the only one.
-    ///
-    /// This is the row of the measured matrix that the parity lane cannot assert — an
-    /// `Operation` has no field for environment variables — so it is pinned here instead.
-    /// The value arrives as a parameter rather than through `std::env::var` precisely so
-    /// this test can exist: `unsafe_code = "deny"` rules out `set_var`, and a test that
-    /// mutated the process environment would race every other test in the binary anyway.
-    #[test]
-    fn test_explicit_project_name_prefers_the_process_environment() {
-        let (temp_dir, compose_file) = compose_workspace(&[
-            (".env", "from-workspace"),
-            (".devcontainer/.env", "from-configdir"),
-        ]);
-
-        assert_eq!(
-            explicit_compose_project_name(temp_dir.path(), &[compose_file], &[], Some("env-wins")),
-            Some("env-wins".to_string())
-        );
-    }
-
-    /// A blank or whitespace-only `COMPOSE_PROJECT_NAME` is not an override. Compose
-    /// rejects an empty project name outright ("project name must not be empty"), so
-    /// treating an exported-but-empty variable as a declaration would turn a stray
-    /// `export COMPOSE_PROJECT_NAME=` into a hard failure with no name to report.
-    #[test]
-    fn test_explicit_project_name_ignores_a_blank_process_environment_value() {
-        let (temp_dir, compose_file) = compose_workspace(&[(".env", "from-workspace")]);
-
-        assert_eq!(
-            explicit_compose_project_name(temp_dir.path(), &[compose_file], &[], Some("   ")),
-            Some("from-workspace".to_string())
-        );
-    }
-
-    /// #580: a `.env` BESIDE THE COMPOSE FILE is the third source — Compose's own default
-    /// discovery, which deacon never consulted. This is the case where deacon fell all the
-    /// way through to its derived `deacon_*` default while the reference answered
-    /// `from-configdir`.
-    #[test]
-    fn test_explicit_project_name_reads_the_compose_project_directory_env() {
-        let (temp_dir, compose_file) =
-            compose_workspace(&[(".devcontainer/.env", "from-configdir")]);
-
-        assert_eq!(
-            explicit_compose_project_name(temp_dir.path(), &[compose_file], &[], None),
-            Some("from-configdir".to_string())
-        );
-    }
-
-    /// #580, the ordering half: with BOTH `.env` files declaring a name the workspace
-    /// folder's wins. Measured against the reference, which answers `from-workspace` here.
-    ///
-    /// This is what rules out the simpler fix of handing the whole question to `docker
-    /// compose config` — Compose would answer `from-configdir`, because the workspace
-    /// `.env` is not in its project directory at all.
-    #[test]
-    fn test_explicit_project_name_workspace_env_outranks_the_compose_directory() {
-        let (temp_dir, compose_file) = compose_workspace(&[
-            (".env", "from-workspace"),
-            (".devcontainer/.env", "from-configdir"),
-        ]);
-
-        assert_eq!(
-            explicit_compose_project_name(temp_dir.path(), &[compose_file], &[], None),
-            Some("from-workspace".to_string())
-        );
-    }
-
-    /// `--env-file` REPLACES Compose's default `.env` discovery rather than adding to it,
-    /// so the compose directory's `.env` must not be read when the caller supplied env
-    /// files — and when several are supplied the LAST one wins, which is how Compose
-    /// merges them.
-    #[test]
-    fn test_explicit_project_name_env_files_replace_the_default_discovery() {
-        let (temp_dir, compose_file) =
-            compose_workspace(&[(".devcontainer/.env", "from-configdir")]);
-        let first = temp_dir.path().join("first.env");
-        let second = temp_dir.path().join("second.env");
-        std::fs::write(&first, "COMPOSE_PROJECT_NAME=from-first\n").unwrap();
-        std::fs::write(&second, "COMPOSE_PROJECT_NAME=from-second\n").unwrap();
-
-        assert_eq!(
-            explicit_compose_project_name(
-                temp_dir.path(),
-                std::slice::from_ref(&compose_file),
-                &[first, second],
-                None
-            ),
-            Some("from-second".to_string())
-        );
-
-        // With env files that declare nothing, the compose directory's `.env` stays
-        // unread — Compose would not read it either — and the caller derives.
-        let silent = temp_dir.path().join("silent.env");
-        std::fs::write(&silent, "UNRELATED=1\n").unwrap();
-        assert_eq!(
-            explicit_compose_project_name(temp_dir.path(), &[compose_file], &[silent], None),
-            None
-        );
-    }
-
-    /// The explicit override short-circuits ahead of the authored-`name:` branch, so a
-    /// process-environment declaration never spawns `docker compose config`. Asserted with
-    /// a docker path that cannot exist: if the branch were reached, the derivation would
-    /// fail rather than answer.
-    #[tokio::test]
-    async fn test_derive_project_name_process_env_short_circuits_before_compose() {
-        let (temp_dir, compose_file) = compose_workspace(&[]);
-        std::fs::write(
-            &compose_file,
-            "name: authored-literal\nservices:\n  app:\n    image: alpine:3.18\n",
-        )
-        .unwrap();
-        let config = DevContainerConfig::default();
-
-        let name = derive_project_name(
-            "deacon-no-such-docker-binary",
-            &[],
-            temp_dir.path(),
-            &config,
-            &[compose_file],
-            &[],
-            Some("env-wins"),
-        )
-        .await
-        .expect("an explicit COMPOSE_PROJECT_NAME must not depend on Compose");
-        assert_eq!(name, "env-wins");
-    }
-
-    /// #572: an authored `name:` is resolved BY COMPOSE, and when Compose cannot be
-    /// reached there is no second-best answer — deacon errors instead of guessing.
-    ///
-    /// Both wrong guesses are worse than the error. Passing the raw line through is the
-    /// defect this replaced (`invalid project name "${CUSTOM_NAME}"`), and falling back
-    /// to the derived `deacon_*` default would ignore what the author wrote and strand
-    /// the project under a name they never asked for — a `down` computed the same way
-    /// would then match, but any `docker compose -p <authored>` they run by hand would
-    /// not. The reference fails here too: a failing `docker compose config` aborts its
-    /// `up` outright.
-    ///
-    /// Hermetic: the docker path is a name that cannot exist, so the spawn fails without
-    /// a daemon, a registry or a `docker` binary being involved.
-    #[tokio::test]
-    async fn test_derive_project_name_authored_name_errors_when_compose_unavailable() {
-        let temp_dir = TempDir::new().unwrap();
-        let compose_file = temp_dir.path().join("docker-compose.yml");
-        std::fs::write(
-            &compose_file,
-            "name: ${CUSTOM_NAME}\nservices:\n  app:\n    image: alpine:3.18\n",
-        )
-        .unwrap();
-        let config = DevContainerConfig::default();
 
         let err = derive_project_name(
             "deacon-no-such-docker-binary",
             &[],
+            false,
             temp_dir.path(),
-            &config,
             &[compose_file],
             &[],
-            None,
+            Some("from-env"),
         )
         .await
-        .expect_err("an authored name deacon cannot resolve must not be guessed at");
-
-        let message = err.to_string();
+        .expect_err("a project name is never resolved without Compose's configuration");
         assert!(
-            message.contains("${CUSTOM_NAME}"),
-            "the error must quote what the author wrote: {message}"
-        );
-        assert!(
-            message.contains("docker compose config"),
-            "the error must name the mechanism that failed: {message}"
-        );
-        assert!(
-            !message.contains("deacon_"),
-            "no silent fall back to the derived default: {message}"
+            err.to_string()
+                .contains("An error occurred retrieving the Docker Compose configuration"),
+            "{err}"
         );
     }
 
-    /// A document that authors NO `name:` never spawns a subprocess, so the derived
-    /// default stays reachable with no `docker` binary at all — the property that keeps
-    /// `bhv-compose-project-name-robust` independent of #572's Compose call.
-    #[tokio::test]
-    async fn test_derive_project_name_without_authored_name_needs_no_compose() {
-        let temp_dir = TempDir::new().unwrap();
-        let compose_file = temp_dir.path().join("docker-compose.yml");
-        std::fs::write(&compose_file, "services:\n  app:\n    image: alpine:3.18\n").unwrap();
-        let config = DevContainerConfig::default();
-
-        let name = derive_project_name(
-            "deacon-no-such-docker-binary",
-            &[],
-            temp_dir.path(),
-            &config,
-            &[compose_file],
-            &[],
-            None,
-        )
-        .await
-        .expect("derivation must not depend on Compose when nobody authored a name");
-        assert!(name.starts_with("deacon_"), "got {name}");
-    }
-
-    /// The pure half of the resolution: Compose's answer is a JSON `name`.
+    /// The pure half of reading Compose's answer: a JSON `name`, or none.
     #[test]
     fn test_parse_project_name_from_config() {
         assert_eq!(
             parse_project_name_from_config(r#"{"name":"custom-name-with-env-var"}"#).unwrap(),
-            "custom-name-with-env-var"
+            Some("custom-name-with-env-var".to_string())
         );
-        // Compose always emits a name on success; an absent or blank one is a broken
-        // answer rather than "nobody authored one", so it must not be silently accepted
-        // (an empty `--project-name` is rejected by Compose anyway).
-        assert!(parse_project_name_from_config(r#"{"services":{}}"#).is_err());
-        assert!(parse_project_name_from_config(r#"{"name":"   "}"#).is_err());
+        assert_eq!(
+            parse_project_name_from_config(r#"{"services":{}}"#).unwrap(),
+            None
+        );
+        assert_eq!(
+            parse_project_name_from_config(r#"{"name":""}"#).unwrap(),
+            None
+        );
         assert!(parse_project_name_from_config("not json").is_err());
     }
 

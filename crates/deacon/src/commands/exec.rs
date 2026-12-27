@@ -236,7 +236,6 @@ where
             compose_manager,
             workspace_folder,
             config,
-            config_file,
             config_dir,
             target_service,
             env_files,
@@ -442,14 +441,13 @@ async fn resolve_compose_target_container(
     compose_manager: ComposeManager,
     workspace_folder: &Path,
     config: &DevContainerConfig,
-    config_file: Option<&Path>,
     config_dir: &Path,
     target_service: Option<&str>,
     env_files: &[PathBuf],
 ) -> Result<String> {
     debug!("Resolving compose target container");
 
-    let (compose_manager, mut project) = create_compose_project_for_exec(
+    let (compose_manager, project) = create_compose_project_for_exec(
         compose_manager,
         workspace_folder,
         config,
@@ -459,27 +457,6 @@ async fn resolve_compose_target_container(
     .await?;
 
     debug!("Created compose project: {:?}", project.name);
-
-    // #883: the project `up` reattached to keeps the name it was created with, which the
-    // derived name stops matching after an edit to the configuration. Find it the way
-    // `up` does — by the id labels on its primary service container — and use its name.
-    let identity = canonical_reconnect_identity(workspace_folder, config, None, config_file);
-    if let Some(existing) = deacon_core::container::find_compose_project_by_id_labels(
-        docker_client,
-        &identity,
-        &project.service,
-    )
-    .await?
-    {
-        if existing.project != project.name {
-            debug!(
-                existing = %existing.project,
-                derived = %project.name,
-                "Using the workspace's existing Compose project"
-            );
-            project.name = existing.project;
-        }
-    }
 
     // Determine which service to target
     let service_name = if let Some(service) = target_service {

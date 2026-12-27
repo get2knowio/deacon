@@ -357,12 +357,13 @@ pub fn runtime_state_dump(workspace: &std::path::Path) -> String {
         }
     };
 
-    // deacon names a compose project `deacon_<sanitized-workspace-stem>_<hashes>`
-    // (`compose.rs::generate_project_name`), so the workspace's basename, reduced
-    // to lowercase alphanumerics, identifies this test's containers among any
-    // siblings running concurrently. Approximated here rather than shared: a
+    // A compose project that names nothing is `<workspace basename>_devcontainer`
+    // (`compose.rs::project_name_from_sources`, #997), so the workspace's basename,
+    // reduced to lowercase alphanumerics, identifies this test's containers among
+    // any siblings running concurrently. Approximated here rather than shared: a
     // diagnostic filter that is slightly too broad costs nothing, and coupling a
-    // test helper to the sanitizer would make a product change able to break it.
+    // test helper to the product's naming would make a product change able to
+    // break it.
     let fragment: String = workspace
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
