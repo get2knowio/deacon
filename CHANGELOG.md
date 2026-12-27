@@ -245,6 +245,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
   longer rejects a valid `"${localEnv:SA}"`
   ([#939](https://github.com/get2knowio/deacon/issues/939)). This reverses #124's
   ruling that these fields stay unsubstituted.
+- **`read-configuration` resolves `${devcontainerId}` to the id `up` used for the
+  container it reads**, as the reference does
+  ([#938](https://github.com/get2knowio/deacon/issues/938)). With `--container-id`
+  and `--workspace-folder` it reported `0h0jduhl…` — the hash of an empty label set,
+  the same for every container — in `name`, `remoteEnv` and `mergedConfiguration`; with
+  `--workspace-folder` alone and a container running it left the token literal. The id
+  is now computed after the container lookup from the workspace and config-file labels
+  `up` stamps (or from `--id-label` when given), and stays literal when no container is
+  found. With `--container-id` and no workspace it stays literal on purpose: the
+  reference hashes the string `undefined` there, one id for every container on the
+  host, which the spec's per-host uniqueness rules out.
 
 - **`outdated` reports the locked version as `current` for a lockfile `upgrade`
   wrote** ([#922](https://github.com/get2knowio/deacon/issues/922)). Both CLIs'

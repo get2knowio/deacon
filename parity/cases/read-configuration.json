@@ -6117,6 +6117,274 @@
         "tempdir": true
       },
       "notes": "`service`, `runServices`, `capAdd` and `securityOpt` are substituted too: MEASURED at oracle 0.93.0, the reference reports `${localEnv:SVC}` with `SVC=app` as `app`, and `${localEnv:CAP}` as its value. deacon left all four literal, a deliberate choice of #124 made without measuring the reference, and reversed in [#939](https://github.com/get2knowio/deacon/issues/939)."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-from-workspace-labels",
+      "behaviors": [
+        "bhv-readconfig-devcontainer-id-from-workspace-labels"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-container"
+          ]
+        },
+        {
+          "id": "op-read-container",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        },
+        {
+          "id": "op-read-discovered",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-container"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-discovered"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-discovered"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#938](https://github.com/get2knowio/deacon/issues/938). `read-configuration` resolves `${devcontainerId}` against the container it finds from the id-labels the reference's `findContainerAndIdLabels` returns — `{devcontainer.local_folder, devcontainer.config_file}` built from the caller's workspace and config path, which is exactly the pair `up` hashed — and on BOTH routes to that container: named with `--container-id` next to `--workspace-folder` (`op-read-container`), and discovered from the workspace with no selector (`op-read-discovered`).\n\nMEASURED at oracle 0.93.0 before the fix, on a container `up` created: with `--container-id` and `--workspace-folder` the reference reported the container's own id (the value its `containerEnv.CID` carries) in `name`, `remoteEnv` and `mergedConfiguration`, and deacon reported `0h0jduhl…`, the spec hash of an EMPTY label set, because it computed the id before the lookup from `--id-label`'s pairs and there were none. On the discovered route deacon left the token literal where the reference resolved it.\n\n**The fixture is built so the comparison can SEE a wrong id, which a plain `${devcontainerId}` cannot.** The id is a hash of the per-side workspace path, so `devcontainer_id_token` must rewrite it to a token before two sides compare, and until #938 it rewrote EVERY id — and the unresolved template — to the one token `<ID>`. A side reporting the hash of `{}` and a side reporting the right id both became `<ID>`, and this case would have been green against the bug. `remoteEnv.UPID` reads `${containerEnv:CID}`, the id `up` itself put in the container's environment, so a correct document carries ONE id value and a wrong one carries TWO; the normalizer now numbers distinct ids per document (`<ID>`, `<ID2>`, …, NORMALIZER_VERSION 10), and a wrong id surfaces as `<ID2>` against the reference's `<ID>`. PERTURBED to confirm: restoring the empty label set, and separately restoring the discovered route's literal token, each made this case diverge.\n\nIts `spec-expectation` twin `case-readconfig-devcontainer-id-from-workspace-labels-gated` asserts the same one-id shape on deacon alone, so the claim also gates in `parity_docker`; this differential is the one that keeps it honest against the reference in the nightly lane. The no-workspace `--container-id` shape is deliberately NOT here — it is a documented difference (`case-readconfig-devcontainer-id-container-only-literal`). Image pinned to alpine:3.20."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-from-workspace-labels-gated",
+      "behaviors": [
+        "bhv-readconfig-devcontainer-id-from-workspace-labels"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-container"
+          ]
+        },
+        {
+          "id": "op-read-container",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        },
+        {
+          "id": "op-read-discovered",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-container",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "name": "n-<ID>",
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              },
+              "mergedConfiguration": {
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-discovered",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-discovered",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "name": "n-<ID>",
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              },
+              "mergedConfiguration": {
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The gating twin of `case-readconfig-devcontainer-id-from-workspace-labels` ([#938](https://github.com/get2knowio/deacon/issues/938)): the same fixture and the same two reads, asserted on deacon alone so a regression fails `parity_docker` and the release gate rather than only the nightly differential, which gates nothing.\n\n`<ID>` in the subset is not a wildcard. `devcontainer_id_token` numbers the DISTINCT id values of a document, so every `<ID>` here asserts the SAME id — the one `up` stamped, which `remoteEnv.UPID` reads back through `${containerEnv:CID}`. A read that hashed a different label set, or left the token literal next to the resolved `UPID`, normalizes to `<ID2>` in those fields and fails the subset. PERTURBED to confirm, both ways."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-container-only-literal",
+      "behaviors": [
+        "bhv-readconfig-devcontainer-id-no-workspace-literal"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-container"
+          ]
+        },
+        {
+          "id": "op-read-container-only",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--include-merged-configuration"
+          ]
+        },
+        {
+          "id": "op-read-container-config",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/devcontainer.json",
+            "--include-merged-configuration"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container-only",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read-container-only",
+          "assertion": {
+            "contains": "\"DID\":\"${devcontainerId}\""
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container-config",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read-container-config",
+          "assertion": {
+            "contains": "\"name\":\"n-${devcontainerId}\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The documented exception to [#938](https://github.com/get2knowio/deacon/issues/938), on data-safety grounds. With `--container-id` and NO workspace — alone (`op-read-container-only`) or with only `--config` (`op-read-container-config`) — `${devcontainerId}` stays LITERAL. The reference resolves it: its `findContainerAndIdLabels` builds the labels from an absent workspace as `devcontainer.local_folder=undefined` (and `devcontainer.config_file=undefined` or the `--config` path), MEASURED at oracle 0.93.0 as `106hjvvh…` for `--container-id` alone — one constant for every container on every host. `parity/spec/c95ffeed/devcontainer-id-variable.md` requires the id to be \"unique among other dev containers on the same Docker host\", and a Feature that keys a volume on it (docker-in-docker's `dind-var-lib-docker-${devcontainerId}`) would hand every such container the same volume. deacon leaves the token literal instead, as `run-user-commands --container-id` already does ([#765](https://github.com/get2knowio/deacon/issues/765)). It used to emit a DIFFERENT host-wide constant, the hash of `{}`.\n\n`spec-expectation` because it pins deacon's own answer to a recorded difference; a differential would only report that difference. Asserted on `chan-stdout`, which is not id-tokenized, so the literal is observed as the literal: on `chan-structured-output` the template and a resolved id would both normalize to `<ID>` in a document holding one id value. PERTURBED to confirm: resolving the id from the `undefined` labels fails both reads."
     }
   ]
 }
