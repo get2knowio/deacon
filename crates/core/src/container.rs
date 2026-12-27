@@ -114,9 +114,6 @@ pub struct ContainerResult {
 /// Container operations for lifecycle management
 #[allow(async_fn_in_trait)]
 pub trait ContainerOps {
-    /// Find existing containers with matching workspace and config hashes
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>>;
-
     /// Create a new container with the specified identity and configuration
     #[allow(clippy::too_many_arguments)]
     async fn create_container(
@@ -284,11 +281,45 @@ impl ContainerIdentity {
         format!("{:016x}", hash)[..8].to_string()
     }
 
-    /// Generate a deterministic container name
+    /// Generate a deterministic container name.
+    ///
+    /// `--container-name` wins. Otherwise, when the identity carries both id labels, the
+    /// name is derived from exactly what `up`'s lookup matches on —
+    /// `devcontainer.local_folder` + `devcontainer.config_file`, in their normalized label
+    /// form ([`crate::label_path::normalize`]) — so the name is taken only when the lookup
+    /// would have found (and reattached) the container holding it. Two documents with
+    /// identical content in one workspace are two identities and get two names, as the
+    /// reference gives them two containers (it runs `docker run` with no `--name` and
+    /// tells them apart by those labels). Nothing finds a container by this name; reattach
+    /// is label-based, so a name never needs to match the one an older deacon chose.
+    ///
+    /// Without both labels (identities built for hashing only, never by `up`), the name
+    /// falls back to `workspaceHash` + `configHash`.
     pub fn container_name(&self) -> String {
         // Use custom name if provided
         if let Some(ref custom_name) = self.custom_name {
             return custom_name.clone();
+        }
+
+        if let (Some(local_folder), Some(config_file)) =
+            (self.local_folder.as_ref(), self.config_file.as_ref())
+        {
+            use sha2::{Digest, Sha256};
+            let platform = crate::label_path::Platform::HOST;
+            let mut hasher = Sha256::new();
+            hasher.update(
+                crate::label_path::normalize(platform, &local_folder.display().to_string())
+                    .as_bytes(),
+            );
+            // NUL cannot occur in a path, so the pair cannot be re-split differently.
+            hasher.update([0u8]);
+            hasher.update(
+                crate::label_path::normalize(platform, &config_file.display().to_string())
+                    .as_bytes(),
+            );
+            let digest = hasher.finalize();
+            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+            return format!("deacon-{hex}");
         }
 
         // Otherwise generate deterministic name
@@ -762,6 +793,54 @@ mod tests {
         let identity2 = ContainerIdentity::new(temp_dir2.path(), &config);
 
         assert_ne!(identity1.workspace_hash, identity2.workspace_hash);
+    }
+
+    #[test]
+    fn identical_documents_at_two_paths_get_two_container_names() {
+        // Two documents with the same bytes in one workspace are two identities to `up`'s
+        // id-label lookup, so they must not compete for one name: the reference creates a
+        // second container for the second document.
+        let temp_dir = TempDir::new().unwrap();
+        let ws = temp_dir.path();
+        let config = DevContainerConfig {
+            image: Some("alpine:3.19".to_string()),
+            ..Default::default()
+        };
+        let a = ContainerIdentity::new(ws, &config)
+            .with_config_file(ws.join(".devcontainer/a/devcontainer.json"));
+        let b = ContainerIdentity::new(ws, &config)
+            .with_config_file(ws.join(".devcontainer/b/devcontainer.json"));
+        assert_eq!(a.workspace_hash, b.workspace_hash);
+        assert_eq!(a.config_hash, b.config_hash);
+        assert_ne!(a.container_name(), b.container_name());
+        assert!(a.container_name().starts_with("deacon-"));
+        assert_eq!(a.container_name().len(), 15);
+    }
+
+    #[test]
+    fn container_name_follows_the_id_labels_not_the_config_content() {
+        // The lookup reattaches an edited document's container, so the name it holds is
+        // the one the same document must keep naming — content does not move it.
+        let temp_dir = TempDir::new().unwrap();
+        let ws = temp_dir.path();
+        let doc = ws.join(".devcontainer/devcontainer.json");
+        let one = DevContainerConfig {
+            image: Some("alpine:3.19".to_string()),
+            ..Default::default()
+        };
+        let two = DevContainerConfig {
+            image: Some("alpine:3.20".to_string()),
+            ..Default::default()
+        };
+        let a = ContainerIdentity::new(ws, &one).with_config_file(&doc);
+        let b = ContainerIdentity::new(ws, &two).with_config_file(&doc);
+        assert_ne!(a.config_hash, b.config_hash);
+        assert_eq!(a.container_name(), b.container_name());
+
+        // A different workspace naming the same document is a different identity too.
+        let other = TempDir::new().unwrap();
+        let c = ContainerIdentity::new(other.path(), &one).with_config_file(&doc);
+        assert_ne!(a.container_name(), c.container_name());
     }
 
     #[test]
