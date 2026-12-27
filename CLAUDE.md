@@ -603,8 +603,12 @@ Document this checklist in plan.md or PR description to prevent spec drift.
    pattern and PR #125 for the entrypoint / container_env pattern — both build a
    `SubstitutionContext` anchored to the workspace folder with `devcontainerId` from
    `compute_dev_container_id(&identity.labels())`).
-3. If fixed identifier: leave it out, and add a comment explaining why (see `wait_for`
-   for the pattern).
+3. Before deciding a field is a "fixed identifier" that stays unsubstituted, MEASURE the
+   reference: it substitutes the whole document, enum-valued and identifier fields
+   included (`shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`,
+   `capAdd`, `securityOpt` — all MEASURED at oracle 0.93.0, #939). A field with an enum
+   check is checked on the SUBSTITUTED value (`ConfigLoader::validate_substituted`), so
+   `--strict` never rejects a template, only what it resolves to.
 
 **Object-shaped raw-JSON fields carrying user templates must ALSO be substituted.**
 The checklist above is worded for `String`/`Option<String>` fields, but a
@@ -800,9 +804,11 @@ rediscover-and-investigate loop:
   `run_user_commands`, so identities match. The exec bug #111 was elsewhere (exec walked
   the path BEFORE `load_config`, loading the wrong config). Confirmed empirically by
   running `up --workspace-folder X` then `down --workspace-folder X` — same workspace_hash.
-- **`cap_add`, `security_opt`, `service`, `run_services`, `wait_for` not substituted.**
-  These hold enum-like / fixed identifiers, not user template strings. Per #124
-  acceptance criteria.
+- ~~`cap_add`, `security_opt`, `service`, `run_services`, `wait_for` not substituted~~ —
+  REVERSED by #939. #124 ruled these fixed identifiers without measuring the reference,
+  which substitutes every one of them (oracle 0.93.0, `configuration` and
+  `mergedConfiguration`). They are substituted in both passes now; don't re-file the old
+  ruling as a non-bug.
 - **`down` doesn't clear `.devcontainer-state/<phase>.json` markers.** Intentional —
   markers should survive `down && up` for resume workflows. Markers are workspace-scoped,
   not container-scoped; they get cleared on `up --remove-existing-container` (per #117) —

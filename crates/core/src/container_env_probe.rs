@@ -582,7 +582,7 @@ impl ContainerEnvironmentProber {
             result.insert(k.clone(), v.clone());
         }
 
-        // Apply config.remoteEnv (Option<String> -> String, None -> empty string).
+        // Apply config.remoteEnv (Option<String> -> String, None -> "null", #932).
         //
         // remoteEnv values may reference `${containerEnv:VAR}` (e.g. the
         // canonical PATH-append `"${containerEnv:PATH}:/custom/bin"`). That
@@ -625,8 +625,8 @@ impl ContainerEnvironmentProber {
                         result.insert(k.clone(), resolved);
                     }
                     None => {
-                        // Explicit null in remoteEnv should result in empty string override
-                        result.insert(k.clone(), String::new());
+                        // An authored `null`: the reference exports the string `null` (#932).
+                        result.insert(k.clone(), crate::config::remote_env_value(None));
                     }
                 }
             }
@@ -1014,11 +1014,12 @@ mod tests {
         let mut config_remote_env: IndexMap<String, Option<String>> = IndexMap::new();
         // Config sets A to Some -> should override probed
         config_remote_env.insert("A".to_string(), Some("from_config".to_string()));
-        // Config sets B to None -> should result in empty string
+        // Config sets B to None (an authored `null`) -> the string `null`, as the
+        // reference interpolates it (#932)
         config_remote_env.insert("B".to_string(), None);
 
         let mut cli_env: IndexMap<String, String> = IndexMap::new();
-        // CLI sets B to 'from_cli' -> the config's explicit empty wins, as in the
+        // CLI sets B to 'from_cli' -> the config's explicit null wins, as in the
         // reference (`{...cliRemoteEnv, ...config.remoteEnv}`)
         cli_env.insert("B".to_string(), "from_cli".to_string());
         // CLI sets A too -> the config's value wins
@@ -1036,7 +1037,7 @@ mod tests {
         // A should come from config (overrides probed)
         assert_eq!(result.get("A"), Some(&"from_config".to_string()));
         // B should come from config's explicit None (the CLI does not override it)
-        assert_eq!(result.get("B"), Some(&String::new()));
+        assert_eq!(result.get("B"), Some(&"null".to_string()));
         // C should be present from CLI
         assert_eq!(result.get("C"), Some(&"from_cli_c".to_string()));
         // KEEP should be preserved from probed since not overridden

@@ -1,0 +1,13 @@
+{
+  "name": "ConformanceUpEnvNulls",
+  "image": "alpine:3.19",
+  "containerEnv": {
+    "CA": "1",
+    "CB": null
+  },
+  "remoteEnv": {
+    "RA": "1",
+    "RB": null
+  },
+  "postAttachCommand": "env | grep -E '^(CA|CB|RA|RB)=' | sort > /tmp/attach-env"
+}

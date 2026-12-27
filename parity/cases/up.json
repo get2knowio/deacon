@@ -6908,6 +6908,354 @@
         "tempdir": true
       },
       "notes": "`up` on a Compose `build:` service with no Features whose base only an `additional_contexts` entry supplies. The reference inspects the base before `compose up` and fails; MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. deacon handed the build to `compose up` and created the project. It now resolves and inspects the service's base first, as `build` does. Exit code only."
+    },
+    {
+      "id": "case-up-env-nulls-differential",
+      "behaviors": [
+        "bhv-up-authored-null-env-values-passed"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-env-nulls"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^(CA|CB|RA|RB)=' | sort"
+          ]
+        },
+        {
+          "id": "op-exec-hook-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "cat",
+            "/tmp/attach-env"
+          ]
+        },
+        {
+          "id": "op-exec-clear",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "rm",
+            "/tmp/attach-env"
+          ]
+        },
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ]
+        },
+        {
+          "id": "op-exec-ruc-hook-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "cat",
+            "/tmp/attach-env"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "CA=1\nCB=null\nRA=1\nRB=null\n"
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-hook-env",
+          "assertion": {
+            "equals": "CA=1\nCB=null\nRA=1\nRB=null\n"
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-ruc-hook-env",
+          "assertion": {
+            "equals": "CA=1\nCB=null\nRA=1\nRB=null\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `null` value in `containerEnv` or `remoteEnv` reaches the container as the STRING `null`, and every other entry reaches it as written — in `exec`, in `up`'s `postAttachCommand`, and in `run-user-commands`' one. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932)): deacon set the whole `containerEnv` aside on the one `null`, so the container got neither `CA` nor `CB`, and exported the `remoteEnv` `null` as the empty string. The env is printed with `env | grep`, so an unset variable and an empty one read differently. Perturbed: with the `containerEnv` coercion removed every stdout here loses `CA=1` and `CB=null`; with the `remoteEnv` one, `RB=` replaces `RB=null`. The strict-mode rejection is `case-up-env-nulls-strict-rejected`."
+    },
+    {
+      "id": "case-up-env-nulls-strict-rejected",
+      "behaviors": [
+        "bhv-up-authored-null-env-values-passed"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-env-nulls"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "invalid type: null, expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a `null` value in `containerEnv`, which the schema types as a string and the reference passes as `null` ([#932](https://github.com/get2knowio/deacon/issues/932)). Default mode matches the reference (`case-up-env-nulls-differential`). The `remoteEnv` `null` alone would not fail: the schema allows `null` there."
+    },
+    {
+      "id": "case-up-cap-add-null-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-cap-add-null"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`capAdd: [\"SYS_PTRACE\", null]` fails `up` on both CLIs: the reference interpolates the `null` into `--cap-add null` and Docker refuses it (`unknown capability: \"CAP_NULL\"`). MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932)): deacon set the whole property aside and created the container without ANY of its capabilities, at exit 0. Exit code only: the result documents carry each side's own Docker message. Perturbed: with `adopt_set_aside_container_properties` not called, deacon exits 0."
+    },
+    {
+      "id": "case-up-cap-add-null-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-cap-add-null"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "invalid type: null, expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a `null` entry in `capAdd` when the configuration is read, before anything reaches Docker ([#932](https://github.com/get2knowio/deacon/issues/932)). Default mode fails later, at `docker run`, as the reference does (`case-up-cap-add-null-differential`)."
+    },
+    {
+      "id": "case-up-run-args-null-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-run-args-null"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`runArgs: [\"--label=conformance=1\", null]` fails `up` on both CLIs. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932)): the reference throws `Cannot read properties of null (reading 'startsWith')` while building its arguments; deacon set the property aside and created the container without it, at exit 0. deacon now fails before creating anything. Exit code only: the two messages differ by construction. Perturbed: with `adopt_set_aside_container_properties` not called, deacon exits 0."
+    },
+    {
+      "id": "case-up-cap-add-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-cap-add-string"
+          ]
+        },
+        {
+          "id": "op-exec-caps",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "grep",
+            "CapEff",
+            "/proc/self/status"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-caps"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`capAdd: \"SYS_PTRACE\"` (a string, not a list) adds the capability on both CLIs: the reference's merge is `[].concat`, so a string is one entry. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932) family): deacon set it aside and the container ran without `SYS_PTRACE`. Observed as the effective capability mask a process in the container gets, which is the same mask on both sides only when the capability arrived. Perturbed: with `adopt_set_aside_container_properties` not called, the masks differ."
     }
   ]
 }

@@ -1039,6 +1039,22 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
         }
     }
 
+    // waitFor / remoteUser / containerUser / userEnvProbe / shutdownAction: upstream
+    // takes the last entry's value that is TRUTHY (`entries.reverse().find(e => e.X)`),
+    // so an empty string — what `"${localEnv:UNSET}"` substitutes to — is omitted
+    // (MEASURED at oracle 0.93.0, #939).
+    for key in [
+        "waitFor",
+        "remoteUser",
+        "containerUser",
+        "userEnvProbe",
+        "shutdownAction",
+    ] {
+        if obj.get(key).and_then(|v| v.as_str()) == Some("") {
+            obj.remove(key);
+        }
+    }
+
     // containerEnv / remoteEnv / portsAttributes: always objects in the merged shape.
     // Upstream builds each as `Object.assign({}, ...entries.map(e => e.X))`, so a merge
     // no entry contributed to still reports `{}` (#916).
@@ -1098,6 +1114,59 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
     }
 }
 
+/// Merge a wrongly-typed `forwardPorts`, `capAdd`, `securityOpt` or `mounts` the way the
+/// reference's `mergeConfiguration` merges it (#931).
+///
+/// In default mode such a value is set aside verbatim (#916), so it reached the merged
+/// document as authored: `"forwardPorts": "3000"` stayed a string. The reference's merge
+/// is `[].concat(...)` over the entries for all four (`fU`, `bx`, `hU` in the pinned
+/// bundle), so a scalar becomes a one-element list and is then deduplicated and
+/// normalized with everything else: `"localhost:3000"` becomes `3000`, a falsy value
+/// contributes nothing and an empty result omits the property. MEASURED at oracle
+/// 0.93.0 for a string, a number, a boolean, an object and `""` on each.
+///
+/// `config` is the configuration whose set-aside value may have been shadowed: when
+/// another entry produced a typed list, the merge kept only that list
+/// (`drop_shadowed_extra`), and the configuration — the reference's LAST entry — is
+/// folded back in after it. A merged value that is already a list with no set-aside
+/// value behind it is left alone.
+pub(crate) fn merge_set_aside_array_properties(
+    document: &mut serde_json::Value,
+    config: &deacon_core::config::DevContainerConfig,
+) {
+    use deacon_core::reference_merge::{merge_concatenated, merge_forward_ports, merge_mounts};
+    let Some(obj) = document.as_object_mut() else {
+        return;
+    };
+    for key in ["forwardPorts", "capAdd", "securityOpt", "mounts"] {
+        let set_aside = config.extra.get(key);
+        let current = obj.get(key);
+        let entries: Vec<serde_json::Value> = match (current, set_aside) {
+            (Some(current), Some(set_aside)) if current != set_aside => {
+                vec![current.clone(), set_aside.clone()]
+            }
+            (Some(current), _) if set_aside.is_some() || !current.is_array() => {
+                vec![current.clone()]
+            }
+            (None, Some(set_aside)) => vec![set_aside.clone()],
+            _ => continue,
+        };
+        let merged = match key {
+            "forwardPorts" => merge_forward_ports(&entries),
+            "mounts" => merge_mounts(&entries),
+            _ => merge_concatenated(&entries),
+        };
+        match merged {
+            Some(value) => {
+                obj.insert(key.to_string(), value);
+            }
+            None => {
+                obj.remove(key);
+            }
+        }
+    }
+}
+
 /// Properties upstream's `mergeConfiguration` recomputes from the metadata entries, or
 /// deletes from the `{...config}` spread it starts from (`replaceProperties` plus the
 /// collected singulars). An authored `null` on any OTHER property survives that spread
@@ -1140,15 +1209,19 @@ const MERGE_COMPUTED_OR_REMOVED_PROPERTIES: &[&str] = &[
 ///
 /// A top-level property survives upstream's `{...config}` spread unless the merge
 /// recomputes or removes it ([`MERGE_COMPUTED_OR_REMOVED_PROPERTIES`]). Below the top
-/// level, only `portsAttributes` / `otherPortsAttributes` carry the config's own
-/// objects through (`Object.assign` and a `find`, respectively); every other
+/// level, only `portsAttributes` / `otherPortsAttributes` / `containerEnv` / `remoteEnv`
+/// carry the config's own values through (`Object.assign`, or a `find` for
+/// `otherPortsAttributes`), so a `null` value inside one survives (#932); every other
 /// recomputed property is rebuilt from scratch, so a nested `null` there is gone.
 pub(crate) fn skip_in_merged_configuration(path: &[String]) -> bool {
     match path {
         [key] => MERGE_COMPUTED_OR_REMOVED_PROPERTIES.contains(&key.as_str()),
         [root, ..] => {
             MERGE_COMPUTED_OR_REMOVED_PROPERTIES.contains(&root.as_str())
-                && !matches!(root.as_str(), "portsAttributes" | "otherPortsAttributes")
+                && !matches!(
+                    root.as_str(),
+                    "portsAttributes" | "otherPortsAttributes" | "containerEnv" | "remoteEnv"
+                )
         }
         [] => true,
     }
@@ -1557,7 +1630,7 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
                 }
             }
 
-            let cfg: deacon_core::config::DevContainerConfig = serde_json::from_value(entry)
+            let cfg: deacon_core::config::DevContainerConfig = deacon_core::config::type_metadata_entry(entry)
                 .with_context(|| {
                     format!(
                         "Failed to deserialize devcontainer.metadata entry [{}] from container '{}'",
@@ -1597,7 +1670,10 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
         }
 
         let merged = deacon_core::config::ConfigMerger::merge_configs(&chain);
-        let base_json = serde_json::to_value(&merged)?;
+        let mut base_json = serde_json::to_value(&merged)?;
+        // A label entry's `containerEnv` `null` is typed as `"null"`; report it as the
+        // `null` the reference's `Object.assign` keeps (#932).
+        merged.insert_container_env_nulls(&mut base_json);
 
         debug!(
             "Container-based merged configuration computed successfully ({} metadata entries, {} customizations entries)",
@@ -2550,6 +2626,7 @@ pub async fn execute_read_configuration(
         )
         .await?;
         normalize_merged_configuration_shape(&mut merged);
+        merge_set_aside_array_properties(&mut merged, &config);
         // An authored `null` on a property the merge does not recompute rides through
         // the reference's `{...config}` spread into this block too (#916).
         config.insert_authored_nulls(&mut merged, skip_in_merged_configuration);
@@ -2976,6 +3053,63 @@ mod tests {
             ..image_only.clone()
         };
         assert!(!config_contributes_metadata_entry(&named).unwrap());
+    }
+
+    /// #931: a set-aside `forwardPorts` / `capAdd` / `securityOpt` / `mounts` merges
+    /// as the reference's `[].concat` merges it, alone or after another entry's list.
+    #[test]
+    fn set_aside_array_properties_merge_as_the_reference_merges_them() {
+        let mut config = deacon_core::config::DevContainerConfig::default();
+        for (key, value) in [
+            ("forwardPorts", serde_json::json!("localhost:3000")),
+            ("capAdd", serde_json::json!("SYS_PTRACE")),
+            ("securityOpt", serde_json::json!("")),
+            (
+                "mounts",
+                serde_json::json!("type=volume,source=v,target=/v"),
+            ),
+        ] {
+            config.extra.insert(key.to_string(), value);
+        }
+        let mut alone = serde_json::json!({
+            "forwardPorts": "localhost:3000",
+            "capAdd": "SYS_PTRACE",
+            "securityOpt": "",
+            "mounts": "type=volume,source=v,target=/v"
+        });
+        merge_set_aside_array_properties(&mut alone, &config);
+        assert_eq!(
+            alone,
+            serde_json::json!({
+                "forwardPorts": [3000],
+                "capAdd": ["SYS_PTRACE"],
+                "mounts": ["type=volume,source=v,target=/v"]
+            })
+        );
+
+        // Another entry produced typed lists, which shadowed the set-aside values.
+        let mut shadowed = serde_json::json!({
+            "forwardPorts": [3000, 8080],
+            "capAdd": ["NET_ADMIN"],
+            "mounts": ["type=volume,source=w,target=/v"]
+        });
+        merge_set_aside_array_properties(&mut shadowed, &config);
+        assert_eq!(
+            shadowed,
+            serde_json::json!({
+                "forwardPorts": [3000, 8080],
+                "capAdd": ["NET_ADMIN", "SYS_PTRACE"],
+                "mounts": ["type=volume,source=v,target=/v"]
+            })
+        );
+
+        // A typed list with nothing set aside is left exactly as merged.
+        let mut typed = serde_json::json!({"capAdd": ["A", "A"]});
+        merge_set_aside_array_properties(
+            &mut typed,
+            &deacon_core::config::DevContainerConfig::default(),
+        );
+        assert_eq!(typed, serde_json::json!({"capAdd": ["A", "A"]}));
     }
 
     #[test]

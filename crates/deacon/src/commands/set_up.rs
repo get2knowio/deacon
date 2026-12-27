@@ -253,9 +253,12 @@ fn merged_configuration_document(
     let mut shaped = apply_upstream_merge_shape(merged_json, &entries);
     shaped = apply_customizations_shape(shaped, &customizations_entries);
     normalize_merged_configuration_shape(&mut shaped);
+    crate::commands::read_configuration::merge_set_aside_array_properties(&mut shaped, base_config);
     // An authored `null` the merge does not recompute survives the reference's
     // `{...config}` spread (#916).
     base_config.insert_authored_nulls(&mut shaped, skip_in_merged_configuration);
+    // …and a `containerEnv` `null` from any entry survives its `Object.assign` (#932).
+    merged.insert_container_env_nulls(&mut shaped);
     let any_entry = label_has_entries || config_contributes_metadata_entry(base_config)?;
     insert_host_requirements_of_no_entries(&mut shaped, any_entry);
     if let Some(path) = config_path {
@@ -272,6 +275,24 @@ fn merged_configuration_document(
 /// (handled in `crates/deacon/src/main.rs` via the existing error path).
 #[instrument(skip(args, runtime), fields(container_id = %args.container_id))]
 pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Result<()> {
+    let result = execute_set_up_inner(args, runtime).await;
+    // The reference prints `{"outcome":"error","message":…,"description":…}` on a
+    // failure too (MEASURED at oracle 0.93.0); deacon printed nothing (#930). The
+    // error is still propagated so the binary boundary reports it and exits 1.
+    if let Err(err) = &result {
+        let document = crate::commands::run_user_commands::error_document(err);
+        if let Ok(json) = serde_json::to_string(&document) {
+            if let Err(write_err) =
+                crate::commands::shared::stdout_document::write_stdout_document(&json)
+            {
+                tracing::warn!(error = %write_err, "could not write the set-up failure document to stdout");
+            }
+        }
+    }
+    result
+}
+
+async fn execute_set_up_inner(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Result<()> {
     info!("Starting set-up execution");
 
     // Phase 1: Validate --remote-env early (fail-fast per spec §9).
@@ -344,8 +365,34 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     // The merge belongs to `mergedConfiguration` (#483/#501), and this is the same
     // authored-vs-resolved contract `up`'s and `read-configuration`'s blocks keep
     // (#490/#407). Measured at oracle 0.87.0 (#502).
-    let (substituted_config, _) = base_config.apply_variable_substitution(&substitution_context);
+    let (substituted_config, report) =
+        base_config.apply_variable_substitution(&substitution_context);
+    // A `${localEnv}` / `${env}` naming no variable fails the reference's read of the
+    // `--config` document, before anything else happens (#930, MEASURED at oracle
+    // 0.93.0). `set-up` substitutes the document itself rather than through the shared
+    // loader, which is where every other subcommand gets this check.
+    report.ensure_variable_names_given(args.config_path.as_deref())?;
+    if let Some(path) = args.config_path.as_deref() {
+        deacon_core::config::ConfigLoader::validate_substituted(
+            &substituted_config,
+            path,
+            args.strictness,
+        )?;
+    }
     let (substituted_merged, _) = merged_config.apply_variable_substitution(&substitution_context);
+
+    // The reference's `containerSubstitute` pass runs next, over the merged
+    // configuration, and fails on a `${containerEnv}` that names no variable before
+    // any patch or hook runs (#930). An empty environment means the inspect gave
+    // nothing to look anything up in.
+    if !container.env.is_empty() {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            &substituted_merged,
+            &cwd,
+            &container.env,
+            args.config_path.as_deref(),
+        )?;
+    }
 
     // Phase 6: System patches (spec §5 phase 3a). Best-effort per spec §9
     // — failure to write either /etc patch logs a WARN but does NOT abort
@@ -598,7 +645,7 @@ fn restrict_to_metadata_properties(metadata: &DevContainerConfig) -> Result<DevC
     if let Some(object) = value.as_object_mut() {
         object.retain(|key, _| METADATA_MERGE_PROPERTIES.contains(&key.as_str()));
     }
-    let mut restricted: DevContainerConfig = serde_json::from_value(value)
+    let mut restricted: DevContainerConfig = deacon_core::config::type_metadata_entry(value)
         .context("Failed to re-read the restricted container metadata configuration")?;
     restricted
         .metadata_lifecycle_layers
@@ -606,6 +653,11 @@ fn restrict_to_metadata_properties(metadata: &DevContainerConfig) -> Result<DevC
     restricted
         .metadata_customizations_layers
         .clone_from(&metadata.metadata_customizations_layers);
+    // Not serialized either: the `containerEnv` `null`s a label entry was typed around
+    // (#932), which the merged document prints back.
+    restricted
+        .authored_nulls
+        .clone_from(&metadata.authored_nulls);
     Ok(restricted)
 }
 
