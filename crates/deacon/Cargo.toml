@@ -45,6 +45,8 @@ assert_cmd.workspace = true
 predicates = "3.1"
 zip.workspace = true
 serde_json.workspace = true
+# Builds a template archive whose entries record a chosen uid/gid (#969).
+tar.workspace = true
 testcontainers.workspace = true
 temp-env.workspace = true
 # Dev-only parity harness (publish = false). Consumed by the `parity_*` and

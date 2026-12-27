@@ -28,6 +28,34 @@ pub(crate) const FEATURE_METADATA_FILE: &str = "devcontainer-feature.json";
 /// The metadata file that makes a cached TEMPLATE entry complete.
 pub(crate) const TEMPLATE_METADATA_FILE: &str = "devcontainer-template.json";
 
+/// The extracted tree inside a cached TEMPLATE entry.
+const TEMPLATE_TREE_DIR: &str = "template";
+
+/// The owners a template's archive records, stored beside its tree (#969).
+const TEMPLATE_OWNERSHIP_FILE: &str = "ownership.json";
+
+/// The file that makes a cached TEMPLATE entry complete.
+const TEMPLATE_CACHE_MARKER: &str = "template/devcontainer-template.json";
+
+/// Separates the template cache's keys from the bare-tree entries older versions wrote.
+const TEMPLATE_CACHE_KEY_SUFFIX: &str = "#template+ownership";
+
+/// Fill a template cache staging directory: the archive's tree under
+/// [`TEMPLATE_TREE_DIR`] and its recorded owners in [`TEMPLATE_OWNERSHIP_FILE`] (#969).
+fn unpack_template_layer(layer_data: &[u8], staging: &Path) -> Result<()> {
+    let ownership = crate::templates::ownership::TemplateOwnership::from_tar(layer_data)?;
+    unpack_oci_layer(layer_data, &staging.join(TEMPLATE_TREE_DIR))?;
+    let json = serde_json::to_vec(&ownership).map_err(|e| FeatureError::Extraction {
+        message: format!("Failed to serialize template ownership: {e}"),
+    })?;
+    std::fs::write(staging.join(TEMPLATE_OWNERSHIP_FILE), json).map_err(|e| {
+        FeatureError::Extraction {
+            message: format!("Failed to write template ownership: {e}"),
+        }
+    })?;
+    Ok(())
+}
+
 /// Disambiguates staging directories created by the same process.
 static EXTRACTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -743,11 +771,14 @@ impl<C: HttpClient> FeatureFetcher<C> {
         let layer = &manifest.layers[0];
         debug!("Using layer: digest={}, size={}", layer.digest, layer.size);
 
-        // Check cache first
-        let cache_key = self.get_cache_key(&layer.digest);
+        // Check cache first. A template entry is laid out as `<key>/template/` (the
+        // extracted tree) beside `<key>/ownership.json` (the owners its archive records,
+        // #969), under a key of its own so an entry an older deacon wrote — a bare tree
+        // with no owners — is never mistaken for one.
+        let cache_key = self.get_cache_key(&format!("{}{TEMPLATE_CACHE_KEY_SUFFIX}", layer.digest));
         let cached_dir = self.cache_dir.join(&cache_key);
 
-        if is_complete_cache_entry(&cached_dir, TEMPLATE_METADATA_FILE) {
+        if is_complete_cache_entry(&cached_dir, TEMPLATE_CACHE_MARKER) {
             info!("Found cached template at: {}", cached_dir.display());
             return self
                 .load_cached_template(cached_dir, layer.digest.clone())
@@ -759,19 +790,19 @@ impl<C: HttpClient> FeatureFetcher<C> {
             .download_layer_template(template_ref, &layer.digest)
             .await?;
         let extracted_dir = self
-            .extract_layer(layer_data, &cache_key, TEMPLATE_METADATA_FILE)
+            .extract_layer_with(
+                layer_data,
+                &cache_key,
+                TEMPLATE_CACHE_MARKER,
+                unpack_template_layer,
+            )
             .await?;
 
-        // Parse metadata
-        let metadata_path = extracted_dir.join(TEMPLATE_METADATA_FILE);
-        let metadata = crate::templates::parse_template_metadata(&metadata_path)?;
-
-        info!("Successfully fetched template: {}", metadata.id);
-        Ok(DownloadedTemplate {
-            path: extracted_dir,
-            metadata,
-            digest: layer.digest.clone(),
-        })
+        let downloaded = self
+            .load_cached_template(extracted_dir, layer.digest.clone())
+            .await?;
+        info!("Successfully fetched template: {}", downloaded.metadata.id);
+        Ok(downloaded)
     }
 
     /// Get the OCI manifest for a template
@@ -862,20 +893,34 @@ impl<C: HttpClient> FeatureFetcher<C> {
         Ok(layer_data)
     }
 
-    /// Load cached template from directory
+    /// Load a cached template entry: `<entry>/template/` and `<entry>/ownership.json`.
     async fn load_cached_template(
         &self,
         cached_dir: PathBuf,
         digest: String,
     ) -> Result<DownloadedTemplate> {
-        let metadata_path = cached_dir.join(TEMPLATE_METADATA_FILE);
-        let metadata = crate::templates::parse_template_metadata(&metadata_path)?;
-
-        Ok(DownloadedTemplate {
-            path: cached_dir,
-            metadata,
-            digest,
+        let template_dir = cached_dir.join(TEMPLATE_TREE_DIR);
+        let metadata_path = template_dir.join(TEMPLATE_METADATA_FILE);
+        let ownership_path = cached_dir.join(TEMPLATE_OWNERSHIP_FILE);
+        tokio::task::spawn_blocking(move || -> Result<DownloadedTemplate> {
+            let metadata = crate::templates::parse_template_metadata(&metadata_path)?;
+            let raw = std::fs::read(&ownership_path).map_err(|e| FeatureError::Extraction {
+                message: format!("Failed to read {}: {e}", ownership_path.display()),
+            })?;
+            let ownership = serde_json::from_slice(&raw).map_err(|e| FeatureError::Extraction {
+                message: format!("Failed to parse {}: {e}", ownership_path.display()),
+            })?;
+            Ok(DownloadedTemplate {
+                path: template_dir,
+                metadata,
+                digest,
+                ownership,
+            })
         })
+        .await
+        .map_err(|e| FeatureError::Extraction {
+            message: format!("load_cached_template join error: {e}"),
+        })?
     }
 
     /// Download a layer blob
@@ -952,6 +997,19 @@ impl<C: HttpClient> FeatureFetcher<C> {
         cache_key: &str,
         marker: &str,
     ) -> Result<PathBuf> {
+        self.extract_layer_with(layer_data, cache_key, marker, unpack_oci_layer)
+            .await
+    }
+
+    /// [`Self::extract_layer`] with the step that fills the staging directory supplied:
+    /// `populate(layer, staging)` must leave `marker` in place on success.
+    async fn extract_layer_with(
+        &self,
+        layer_data: Bytes,
+        cache_key: &str,
+        marker: &str,
+        populate: fn(&[u8], &Path) -> Result<()>,
+    ) -> Result<PathBuf> {
         let extraction_dir = self.cache_dir.join(cache_key);
         let cache_dir = self.cache_dir.clone();
         let dest = extraction_dir.clone();
@@ -977,7 +1035,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
                     .as_nanos(),
             ));
 
-            let unpack = unpack_oci_layer(&layer_data, &staging);
+            let unpack = populate(&layer_data, &staging);
 
             if let Err(e) = unpack {
                 // Publish nothing on a failed extraction: the destination must

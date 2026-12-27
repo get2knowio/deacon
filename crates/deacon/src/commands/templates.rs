@@ -21,6 +21,9 @@ pub struct TemplatesArgs {
     pub workspace_folder: Option<PathBuf>,
     #[allow(dead_code)] // Reserved for future use
     pub config_path: Option<PathBuf>,
+    /// `--strict` / `DEACON_STRICT`: `templates apply` copies no ownership from the
+    /// template archive (#969).
+    pub strictness: deacon_core::strict::Strictness,
 }
 
 /// Execute the templates command
@@ -56,6 +59,7 @@ pub async fn execute_templates(args: TemplatesArgs) -> Result<()> {
                 force,
                 dry_run,
                 omit_paths,
+                strict: args.strictness.is_strict(),
             })?;
             execute_templates_apply(request).await
         }
@@ -78,6 +82,7 @@ struct ApplyInputs {
     force: bool,
     dry_run: bool,
     omit_paths: Option<String>,
+    strict: bool,
 }
 
 /// One `templates apply` run, with every input validated and each pair of spellings
@@ -95,6 +100,9 @@ struct ApplyRequest {
     force: bool,
     dry_run: bool,
     omit_paths: Vec<String>,
+    /// Strict mode: write every file as the invoking user, copying no ownership from the
+    /// template archive (#969).
+    strict: bool,
 }
 
 impl ApplyRequest {
@@ -150,6 +158,7 @@ impl ApplyRequest {
             force: inputs.force,
             dry_run: inputs.dry_run,
             omit_paths: parse_omit_paths(inputs.omit_paths.as_deref())?,
+            strict: inputs.strict,
         })
     }
 }
@@ -320,6 +329,7 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
         force,
         dry_run,
         omit_paths,
+        strict,
     } = request;
     let template = template.as_str();
 
@@ -343,7 +353,9 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
 
     // Check if template is a local path or registry reference
     let template_path = Path::new(template);
-    let (template_dir, metadata) = if template_path.exists() && template_path.is_dir() {
+    // `ownership` is what the template's archive records; a local template directory has
+    // no archive, so nothing to copy (the reference applies only registry templates).
+    let (template_dir, metadata, ownership) = if template_path.exists() && template_path.is_dir() {
         // Local template directory
         debug!(
             "Using local template directory: {}",
@@ -358,7 +370,7 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
         let metadata_file = template_path.join("devcontainer-template.json");
         let metadata = parse_template_metadata(&metadata_file)
             .map_err(|e| anyhow::anyhow!("Failed to parse template metadata: {}", e))?;
-        (template_path.to_path_buf(), metadata)
+        (template_path.to_path_buf(), metadata, None)
     } else {
         // Registry reference - fetch template first
         debug!("Fetching template from registry: {}", template);
@@ -383,7 +395,11 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
         let metadata = parse_template_metadata(&metadata_file)
             .map_err(|e| anyhow::anyhow!("Failed to parse template metadata: {}", e))?;
 
-        (downloaded_template.path, metadata)
+        (
+            downloaded_template.path,
+            metadata,
+            Some(downloaded_template.ownership),
+        )
     };
 
     let option_values = resolve_option_values(&metadata, &options)?;
@@ -411,7 +427,7 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
         options: option_values,
         overwrite: force,
         dry_run,
-        omit_paths,
+        omit_paths: omit_paths.clone(),
     };
 
     // Apply the template
@@ -531,6 +547,12 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
 
     if !features.is_empty() {
         add_features_to_applied_config(&result, &output_dir, &features, dry_run).await?;
+    }
+
+    // Last, once every file is in its final form: hand what was written to the owners the
+    // template's archive records, as the reference does when run as root (#969).
+    if let (Some(ownership), false) = (&ownership, dry_run) {
+        apply_archive_ownership(ownership, &result, &output_dir, &omit_paths, strict).await?;
     }
 
     info!(
@@ -706,6 +728,80 @@ async fn add_features_to_applied_config(
     Ok(())
 }
 
+/// Give the paths this run wrote the uid/gid the template's archive records, as the
+/// reference CLI's extraction does when run as root, and warn each time it does (#969).
+///
+/// Nothing happens under `--strict`, when not running as root, or when the archive's
+/// owner is already the invoking user — see
+/// [`deacon_core::templates::ownership::plan_ownership_changes`].
+async fn apply_archive_ownership(
+    ownership: &deacon_core::templates::ownership::TemplateOwnership,
+    result: &deacon_core::templates::ApplyResult,
+    output_dir: &std::path::Path,
+    omit_paths: &[String],
+    strict: bool,
+) -> Result<()> {
+    use deacon_core::templates::ownership::{
+        ProcessIds, apply_ownership_changes, ownership_warning, plan_ownership_changes,
+    };
+
+    let written: std::collections::HashSet<String> = written_relative_paths(result, output_dir)
+        .into_iter()
+        .collect();
+    let ownership = ownership.clone();
+    let output_dir = output_dir.to_path_buf();
+    let omit_paths = omit_paths.to_vec();
+    let changes = tokio::task::spawn_blocking(move || -> Result<_> {
+        let changes = plan_ownership_changes(
+            &ownership,
+            &output_dir,
+            &written,
+            &omit_paths,
+            ProcessIds::current(),
+            strict,
+            |path| {
+                std::fs::symlink_metadata(path)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false)
+            },
+        );
+        apply_ownership_changes(&changes)
+            .context("Failed to give the applied files the template archive's owner")?;
+        Ok((changes, output_dir))
+    })
+    .await
+    .context("template ownership task failed")??;
+    let (changes, output_dir) = changes;
+    if let Some(message) = ownership_warning(&changes, &output_dir) {
+        warn!("{message}");
+    }
+    Ok(())
+}
+
+/// The files `result` wrote, relative to `output_dir` and joined with `/`.
+fn written_relative_paths(
+    result: &deacon_core::templates::ApplyResult,
+    output_dir: &std::path::Path,
+) -> Vec<String> {
+    result
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            deacon_core::templates::PlannedAction::CopyFile { dest, .. }
+            | deacon_core::templates::PlannedAction::OverwriteFile { dest, .. } => Some(dest),
+            deacon_core::templates::PlannedAction::SkipExistingFile { .. } => None,
+        })
+        .map(|dest| {
+            let relative = dest.strip_prefix(output_dir).unwrap_or(dest);
+            relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .collect()
+}
+
 /// `path` made absolute against the current directory, without resolving symlinks.
 fn absolute_path(path: &std::path::Path) -> Result<PathBuf> {
     if path.is_absolute() {
@@ -752,22 +848,9 @@ fn applied_files_document(
     result: &deacon_core::templates::ApplyResult,
     output_dir: &std::path::Path,
 ) -> Result<String> {
-    let mut files: Vec<String> = result
-        .actions
-        .iter()
-        .filter_map(|action| match action {
-            deacon_core::templates::PlannedAction::CopyFile { dest, .. }
-            | deacon_core::templates::PlannedAction::OverwriteFile { dest, .. } => Some(dest),
-            deacon_core::templates::PlannedAction::SkipExistingFile { .. } => None,
-        })
-        .map(|dest| {
-            let relative = dest.strip_prefix(output_dir).unwrap_or(dest);
-            let parts: Vec<String> = relative
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect();
-            format!("./{}", parts.join("/"))
-        })
+    let mut files: Vec<String> = written_relative_paths(result, output_dir)
+        .into_iter()
+        .map(|relative| format!("./{relative}"))
         .collect();
     files.sort();
     serde_json::to_string(&serde_json::json!({ "files": files }))
