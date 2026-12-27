@@ -72,7 +72,12 @@ impl Default for SubstitutionOptions {
 }
 
 /// Substitution context containing values for variable resolution
-#[derive(Debug, Clone)]
+///
+/// `Debug` is implemented by hand and prints the variable NAMES of every map, never
+/// the values: `local_env` is the developer's whole host environment, tokens
+/// included, and a context recorded as a tracing span field was repeated on every
+/// log line of `run-user-commands --log-level trace` (#999).
+#[derive(Clone)]
 pub struct SubstitutionContext {
     /// Canonical workspace folder path
     pub local_workspace_folder: String,
@@ -107,6 +112,38 @@ pub struct SubstitutionContext {
     /// [`SubstitutionContext::without_workspace`] and the tokens survive as literals,
     /// which is what the reference CLI emits there (#510).
     pub resolve_workspace_folder_vars: bool,
+}
+
+impl std::fmt::Debug for SubstitutionContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::redaction::env_var_names;
+        f.debug_struct("SubstitutionContext")
+            .field("local_workspace_folder", &self.local_workspace_folder)
+            .field("local_env", &env_var_names(self.local_env.keys()))
+            .field("devcontainer_id", &self.devcontainer_id)
+            .field(
+                "container_workspace_folder",
+                &self.container_workspace_folder,
+            )
+            .field(
+                "container_env",
+                &self.container_env.as_ref().map(|e| env_var_names(e.keys())),
+            )
+            .field("feature_vars", &env_var_names(self.feature_vars.keys()))
+            .field(
+                "template_options",
+                &self
+                    .template_options
+                    .as_ref()
+                    .map(|o| env_var_names(o.keys())),
+            )
+            .field("resolve_devcontainer_id", &self.resolve_devcontainer_id)
+            .field(
+                "resolve_workspace_folder_vars",
+                &self.resolve_workspace_folder_vars,
+            )
+            .finish()
+    }
 }
 
 impl SubstitutionContext {
@@ -594,7 +631,12 @@ impl VariableSubstitution {
 
             match Self::resolve_variable(variable_expr, context) {
                 Some(value) => {
-                    debug!("Resolved variable '{}' to: {}", variable_expr, value);
+                    // The NAME only: a `${localEnv:…}` value is a host variable
+                    // and may be a credential nobody registered for redaction (#999).
+                    debug!(
+                        value_len = value.len(),
+                        "Resolved variable '{}'", variable_expr
+                    );
                     report.add_replacement(variable_expr.to_string(), value.clone());
                     value
                 }
@@ -833,6 +875,44 @@ impl VariableSubstitution {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// #999: `{:?}` of a context names the variables of every map but never prints a
+    /// value — `local_env` is the developer's whole host environment.
+    #[test]
+    fn debug_names_variables_but_never_prints_their_values() -> anyhow::Result<()> {
+        const NAME: &str = "DEACON_TEST_SECRET";
+        const VALUE: &str = "s3cr3t-sentinel";
+        let temp_dir = TempDir::new()?;
+        let mut context = SubstitutionContext::new(temp_dir.path())?
+            .with_container_env(HashMap::from([(
+                "CONTAINER_TOKEN".to_string(),
+                format!("container-{VALUE}"),
+            )]))
+            .with_feature_vars(HashMap::from([(
+                "FEATURE_OPT".to_string(),
+                format!("feature-{VALUE}"),
+            )]));
+        context
+            .local_env
+            .insert(NAME.to_string(), VALUE.to_string());
+        context.template_options = Some(HashMap::from([(
+            "TEMPLATE_OPT".to_string(),
+            format!("template-{VALUE}"),
+        )]));
+
+        for rendered in [format!("{context:?}"), format!("{context:#?}")] {
+            assert!(!rendered.contains(VALUE), "a value leaked: {rendered}");
+            for name in [NAME, "CONTAINER_TOKEN", "FEATURE_OPT", "TEMPLATE_OPT"] {
+                assert!(rendered.contains(name), "{name} missing: {rendered}");
+            }
+            // `Debug` escapes strings, so a Windows path's `\` renders as `\\`:
+            // look for the escaped spelling, which is what the output holds.
+            let escaped = |s: &str| format!("{s:?}").trim_matches('"').to_string();
+            assert!(rendered.contains(&escaped(&context.local_workspace_folder)));
+            assert!(rendered.contains(&escaped(&context.devcontainer_id)));
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_substitution_context_creation() -> anyhow::Result<()> {

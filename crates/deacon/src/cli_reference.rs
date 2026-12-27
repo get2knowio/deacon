@@ -193,9 +193,9 @@ const LIMITATIONS: &str = r#"## Extension limitations
 
 Deacon implements the consumer surface of the Development Containers CLI.
 
-In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`, `templates pull`, `config substitute`, `doctor`, `trust`, `settings`, `clean`.
+In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`, `templates pull`, `config substitute`, `features resolve-dependencies`, `doctor`, `trust`, `settings`, `clean`.
 
-Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
+Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`, `generate-docs`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
 
 {deacon_only}
 

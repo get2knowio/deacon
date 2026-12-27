@@ -140,3 +140,87 @@ fn test_debug_logging_with_subcommand() {
     // should appear in stderr when running with RUST_LOG=debug, but it's hard
     // to test reliably due to logging initialization timing.
 }
+
+/// `features resolve-dependencies` (#1000): the reference's exit 1 and message when the
+/// configuration declares no Features, or an empty `features` object.
+#[test]
+fn features_resolve_dependencies_without_features_exits_1() {
+    for body in [
+        r#"{"image":"alpine:3.19"}"#,
+        r#"{"image":"alpine:3.19","features":{}}"#,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".devcontainer")).unwrap();
+        std::fs::write(dir.path().join(".devcontainer/devcontainer.json"), body).unwrap();
+        Command::cargo_bin("deacon")
+            .unwrap()
+            .args(["features", "resolve-dependencies", "--workspace-folder"])
+            .arg(dir.path())
+            .assert()
+            .code(1)
+            .stdout(predicate::str::is_empty())
+            .stderr(predicate::str::contains(
+                "Could not parse features object in configuration",
+            ));
+    }
+}
+
+/// `features resolve-dependencies` with no configuration: the reference's
+/// `Dev container config (<path>) not found.`, exit 1.
+#[test]
+fn features_resolve_dependencies_without_config_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    Command::cargo_bin("deacon")
+        .unwrap()
+        .args(["features", "resolve-dependencies", "--workspace-folder"])
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        // Separator-agnostic: Windows prints the path with `\`.
+        .stderr(predicate::function(|stderr: &str| {
+            let stderr = stderr.replace('\\', "/");
+            stderr.contains("Dev container config (")
+                && stderr.contains(".devcontainer/devcontainer.json) not found.")
+        }));
+}
+
+/// `features resolve-dependencies` defaults the workspace to the current directory, reads
+/// `.devcontainer.json`, and writes no lockfile (the reference suite's `lockfile.test.ts`
+/// "read-only commands do not create a lockfile").
+#[test]
+fn features_resolve_dependencies_defaults_to_cwd_and_writes_no_lockfile() {
+    let dir = tempfile::tempdir().unwrap();
+    // A local Feature must live under `.devcontainer/`, also beside a root
+    // `.devcontainer.json` (measured: the reference rejects `./hello` there too).
+    let feature = dir.path().join(".devcontainer").join("hello");
+    std::fs::create_dir_all(&feature).unwrap();
+    std::fs::write(
+        feature.join("devcontainer-feature.json"),
+        r#"{"id":"hello","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(feature.join("install.sh"), "#!/bin/sh\ntrue\n").unwrap();
+    std::fs::write(
+        dir.path().join(".devcontainer.json"),
+        r#"{"image":"alpine:3.19","features":{"./.devcontainer/hello":{}}}"#,
+    )
+    .unwrap();
+    let out = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["features", "resolve-dependencies"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(out).unwrap();
+    let json_start = stdout.find("\n{").expect("JSON document") + 1;
+    let doc: serde_json::Value = serde_json::from_str(&stdout[json_start..]).unwrap();
+    assert_eq!(
+        doc,
+        serde_json::json!({"installOrder": [{"id": "./.devcontainer/hello", "options": {}}]})
+    );
+    assert!(stdout.starts_with("flowchart\n"), "{stdout}");
+    assert!(!dir.path().join(".devcontainer-lock.json").exists());
+}

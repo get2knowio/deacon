@@ -127,6 +127,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`features resolve-dependencies`** ([#1000](https://github.com/get2knowio/deacon/issues/1000)),
+  the reference CLI's read-only command that prints a configuration's Feature dependency
+  graph (a Mermaid `flowchart`) and its install order as JSON
+  (`{"installOrder": [{"id", "options"}, …]}`). It takes `--workspace-folder` (default: the
+  current directory), reads `.devcontainer.json` or `.devcontainer/devcontainer.json`
+  (or `--config`), reports an OCI Feature as `<registry>/<repository>@<manifest digest>` at
+  the digest the lockfile pins, and never writes a lockfile. It exits 1 when the
+  configuration is missing, declares no Features, or has no viable install order. The
+  `features` group holds only this command: Feature authoring (`test`, `info`,
+  `package`, `publish`, `generate-docs`) stays out of scope.
 - **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**
   ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon's default
   is moving to match the reference CLI on mistakes the reference tolerates,
@@ -291,6 +301,12 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **An OCI Feature reference is case-insensitive, as in the reference CLI.** The
+  reference downcases a Feature id before parsing it, so a `features` key or a
+  `dependsOn` entry such as `ghcr.io/codspace/dependson/C` names the repository
+  `…/dependson/c`. deacon fetched it as written and got a 404 (registry repository names
+  are lowercase-only), and an uppercase `dependsOn` entry did not match the Feature it
+  named. Found by the reference suite's `features resolve-dependencies` test (#1000).
 - **`build` and `up` fail when the base image cannot be inspected or pulled**, as the
   reference does (#929). A `FROM` that only a named build context supplies (a
   `build.options` `--build-context`, or a Compose service's `additional_contexts`)
@@ -406,6 +422,22 @@ The 1.0 release is being assembled across a series of PRs tracked in
   deacon always used HTTPS.
 
 ### Security
+
+- **Debug and trace logs no longer contain the developer's host environment**
+  ([#999](https://github.com/get2knowio/deacon/issues/999)). `run-user-commands`
+  recorded its variable-substitution context as a tracing span field, and that
+  context holds every host variable for `${localEnv:…}` — tokens and credentials
+  included. Because tracing repeats a span's fields on every event inside it, each
+  line of a `--log-level debug`/`trace` run carried a full copy of the environment:
+  one run of the reference suite's lifecycle fixture wrote 3.6 MB of stderr and
+  overflowed the reference test's 1 MiB exec buffer. The substitution context, a
+  container inspect and a Compose project now print environment variables by NAME
+  only whenever they are formatted with `{:?}`, the span no longer records the
+  context, and the same audit removed values from other spans and debug lines: whole
+  configurations, the `exec`/user-mapping/env-probe env maps, `build`'s `build_args`,
+  and the `Resolved variable '…'` and `Variable substitutions applied` debug lines,
+  which printed resolved `${localEnv:…}` values. Values deacon was told are secret
+  (`--secrets-file`) were already redacted; arbitrary host variables were not.
 
 - **`set-up` no longer writes `remoteEnv` into the container's world-readable
   `/etc/environment`** ([#965](https://github.com/get2knowio/deacon/issues/965)).

@@ -52,8 +52,9 @@ If you encounter build or test failures during CI or local testing, fix them eve
 
 **3. Consumer-Only Scope**
 - Deacon implements only the consumer surface of the DevContainer spec
-- In-scope commands: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `templates apply`, `doctor`
-- Feature authoring (test, info, plan, package, publish) is permanently out of scope
+- In-scope commands: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `templates apply`, `doctor`, `features resolve-dependencies`
+- `features resolve-dependencies` (#1000) is the one `features` subcommand deacon ships: it inspects a consumer's configuration (graph + install order, never a lockfile write), like `read-configuration`, and reuses `feature_resolver::resolve_features_ordered`
+- Feature AUTHORING (`features test`, `info`, `plan`, `package`, `publish`, `generate-docs`) is permanently out of scope
 - The feature *installer* (fetching/installing OCI features during `up`) is consumer functionality and stays
 
 **4. No Silent Fallbacks - Fail Fast** *(amended by #916, constitution 2.0.0 — pending maintainer sign-off)*
