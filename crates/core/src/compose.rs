@@ -426,14 +426,8 @@ impl ComposeCommand {
 
     /// Start services
     #[instrument(skip(self))]
-    pub async fn up(
-        &self,
-        services: &[String],
-        detached: bool,
-        gpu_mode: crate::gpu::GpuMode,
-    ) -> Result<String> {
-        self.up_with_injection(services, detached, gpu_mode, None)
-            .await
+    pub async fn up(&self, services: &[String], detached: bool) -> Result<String> {
+        self.up_with_injection(services, detached, None).await
     }
 
     /// Start services with optional inline injection override.
@@ -447,7 +441,6 @@ impl ComposeCommand {
         &self,
         services: &[String],
         detached: bool,
-        gpu_mode: crate::gpu::GpuMode,
         injection_override: Option<&str>,
     ) -> Result<String> {
         let mut args = vec!["up"];
@@ -455,25 +448,8 @@ impl ComposeCommand {
             args.push("-d");
         }
 
-        // Add GPU flags based on GPU mode
-        // Note: GpuMode::Detect is resolved to All or None by the caller (e.g., in up.rs)
-        match gpu_mode {
-            crate::gpu::GpuMode::All => {
-                args.push("--gpus");
-                args.push("all");
-                debug!("Added --gpus all flag for compose up (GpuMode::All)");
-            }
-            crate::gpu::GpuMode::None => {
-                // Silent no-op per FR-006: no GPU requests, no GPU-related logs
-            }
-            crate::gpu::GpuMode::Detect => {
-                // This should never happen - Detect mode should be resolved upstream
-                warn!(
-                    "GpuMode::Detect passed to compose.rs - this indicates a bug. Skipping GPU flags."
-                );
-            }
-        }
-
+        // No `--gpus` here: `docker compose up` has no such flag ("unknown flag: --gpus").
+        // A GPU is requested in the injected override instead (`start_project`).
         args.extend(services.iter().map(|s| s.as_str()));
         self.execute_with_stdin(&args, injection_override).await
     }
@@ -1605,11 +1581,22 @@ impl ComposeManager {
             }
         };
 
-        // Generate injection override if we have mounts or env to inject
-        let injection_override = project.generate_injection_override(service_entrypoint.as_deref());
+        if gpu_mode == crate::gpu::GpuMode::Detect {
+            // Resolved on the create path by `gpu::resolve_gpu_request`; reaching here
+            // unresolved is a caller bug, and requesting nothing is the safe reading.
+            warn!(
+                "GpuMode::Detect passed to start_project - this indicates a bug. Skipping GPU request."
+            );
+        }
+        // Generate injection override if we have mounts or env to inject. A GPU is requested
+        // here, in the document, because `compose up` takes no `--gpus` flag.
+        let injection_override = project.generate_injection_override_with_gpu(
+            service_entrypoint.as_deref(),
+            gpu_mode == crate::gpu::GpuMode::All,
+        );
 
         command
-            .up_with_injection(&services, true, gpu_mode, injection_override.as_deref())
+            .up_with_injection(&services, true, injection_override.as_deref())
             .await?;
 
         debug!("Compose project {} started successfully", project.name);
@@ -2064,6 +2051,25 @@ impl ComposeProject {
         &self,
         service_entrypoint: Option<&[String]>,
     ) -> Option<String> {
+        self.generate_injection_override_with_gpu(service_entrypoint, false)
+    }
+
+    /// [`generate_injection_override`](Self::generate_injection_override), plus — when
+    /// `request_gpu` is set — the reference's GPU reservation on the primary service
+    /// (`devContainersSpecCLI.js` 0.93.0, `IU`):
+    ///
+    /// ```yaml
+    ///     deploy:
+    ///       resources:
+    ///         reservations:
+    ///           devices:
+    ///             - capabilities: [gpu]
+    /// ```
+    pub fn generate_injection_override_with_gpu(
+        &self,
+        service_entrypoint: Option<&[String]>,
+        request_gpu: bool,
+    ) -> Option<String> {
         // Spec default for `overrideCommand` is `true` for an image/Dockerfile and
         // **`false` when referencing a Docker Compose file** (devcontainerjson-reference.md,
         // which spells out the reason: "Set to `false` if the default command must run for
@@ -2160,6 +2166,12 @@ impl ComposeProject {
                 }
                 yaml.push_str(&format!("      - {}\n", mount_str));
             }
+        }
+
+        if request_gpu {
+            yaml.push_str(
+                "    deploy:\n      resources:\n        reservations:\n          devices:\n            - capabilities: [gpu]\n",
+            );
         }
 
         // Per #100: emit deacon labels on the primary service plus every
@@ -3952,6 +3964,47 @@ mod tests {
         assert!(override_yaml.contains("environment:"));
         assert!(override_yaml.contains("FOO:"));
         assert!(override_yaml.contains("BAZ:"));
+    }
+
+    #[test]
+    fn test_generate_injection_override_requests_a_gpu_only_when_asked() {
+        // The reference's GPU reservation (`IU`): a `deploy` block on the PRIMARY service,
+        // because `docker compose up` takes no `--gpus` flag.
+        let mut deacon_labels: IndexMap<String, String> = IndexMap::new();
+        deacon_labels.insert("devcontainer.local_folder".to_string(), "/ws".to_string());
+        let project = ComposeProject {
+            name: "test".to_string(),
+            base_path: PathBuf::from("/test"),
+            compose_files: vec![PathBuf::from("docker-compose.yml")],
+            service: "app".to_string(),
+            run_services: vec!["app".to_string(), "sidecar".to_string()],
+            env_files: Vec::new(),
+            additional_mounts: Vec::new(),
+            profiles: Vec::new(),
+            additional_env: IndexMap::new(),
+            external_volumes: Vec::new(),
+            override_command: Some(false),
+            service_image_override: None,
+            deacon_labels,
+        };
+
+        let without = project.generate_injection_override(None).unwrap();
+        assert!(!without.contains("deploy:"), "{without}");
+        assert_eq!(
+            without,
+            project
+                .generate_injection_override_with_gpu(None, false)
+                .unwrap()
+        );
+
+        let with = project
+            .generate_injection_override_with_gpu(None, true)
+            .unwrap();
+        let block = "    deploy:\n      resources:\n        reservations:\n          devices:\n            - capabilities: [gpu]\n";
+        let at = with.find(block).expect("GPU reservation present");
+        assert_eq!(with.matches("deploy:").count(), 1, "{with}");
+        assert!(with.find("  app:\n").unwrap() < at, "{with}");
+        assert!(at < with.find("  sidecar:\n").unwrap(), "{with}");
     }
 
     #[test]
