@@ -666,7 +666,12 @@ fn pick_nonempty(record: &serde_json::Value, keys: &[&str]) -> serde_json::Map<S
 /// layout into a label that travels with the image, making it wrong for every
 /// consumer but the one that produced it.
 pub(crate) fn config_metadata_entry(config: &DevContainerConfig) -> serde_json::Value {
-    let full = serde_json::to_value(config).unwrap_or(serde_json::Value::Null);
+    let mut full = serde_json::to_value(config).unwrap_or(serde_json::Value::Null);
+    // The reference picks from the parsed document, so a `null` the author wrote inside
+    // a picked property (`containerEnv: {"CB": null}`, which deacon types as the string
+    // `"null"`) is recorded as `null` (#932). A top-level `null` is put back too, and
+    // then dropped by the pick like any other empty value.
+    config.insert_authored_nulls(&mut full, |_| false);
     serde_json::Value::Object(pick_nonempty(&full, CONFIG_PICK))
 }
 

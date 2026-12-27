@@ -68,12 +68,13 @@ pub fn config_from_metadata_label(container: &ContainerInfo) -> Result<Option<De
 
     let mut configs = Vec::with_capacity(fragments.len());
     for (idx, fragment) in fragments.into_iter().enumerate() {
-        let cfg: DevContainerConfig = serde_json::from_value(fragment).with_context(|| {
-            format!(
-                "Failed to deserialize devcontainer.metadata fragment {} for container '{}'",
-                idx, container.id
-            )
-        })?;
+        let cfg: DevContainerConfig = deacon_core::config::type_metadata_entry(fragment)
+            .with_context(|| {
+                format!(
+                    "Failed to deserialize devcontainer.metadata fragment {} for container '{}'",
+                    idx, container.id
+                )
+            })?;
         configs.push(cfg);
     }
 

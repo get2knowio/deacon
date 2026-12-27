@@ -5560,6 +5560,477 @@
         "tempdir": true
       },
       "notes": "`read-configuration --include-merged-configuration` inspects the Dockerfile's base image for the `devcontainer.metadata` that seeds `mergedConfiguration`, and the reference fails the run when that image is `scratch` (MEASURED at oracle 0.93.0: exit 1, empty stdout, after five `docker pull scratch` retries). deacon fails at the same point without asking the engine ([#916](https://github.com/get2knowio/deacon/issues/916)). Without `--include-merged-configuration` neither side inspects anything and both exit 0."
+    },
+    {
+      "id": "case-readconfig-merged-wrong-type-arrays-differential",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-merged-wrong-type-arrays"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "forwardPorts": "localhost:3000",
+                "capAdd": "SYS_PTRACE",
+                "securityOpt": "",
+                "mounts": "type=volume,source=conformance-merged,target=/merged"
+              },
+              "mergedConfiguration": {
+                "forwardPorts": [
+                  3000
+                ],
+                "capAdd": [
+                  "SYS_PTRACE"
+                ],
+                "mounts": [
+                  "type=volume,source=conformance-merged,target=/merged"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `forwardPorts`, `capAdd`, `securityOpt` or `mounts` written as a scalar is echoed as written in `configuration` and merged into a LIST in `mergedConfiguration`, as the reference's `[].concat` merge does: `\"localhost:3000\"` becomes `[3000]` (the `localhost:N` normalization), a string becomes a one-element list, and the falsy `\"\"` contributes nothing, so `securityOpt` is omitted. MEASURED at oracle 0.93.0 ([#931](https://github.com/get2knowio/deacon/issues/931)): deacon reported each value unchanged in `mergedConfiguration`. The whole document is compared; `securityOpt`'s absence is part of it. Docker-backed because `mergedConfiguration` inspects the image. Perturbed: with `merge_set_aside_array_properties` not called, all four keys diverge. The strict-mode rejection of this document is `case-readconfig-merged-wrong-type-arrays-strict-rejected`."
+    },
+    {
+      "id": "case-readconfig-merged-wrong-type-arrays-strict-rejected",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-merged-wrong-type-arrays"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "expected a sequence"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a scalar where the schema declares a list, at configuration read and before any merge ([#931](https://github.com/get2knowio/deacon/issues/931)). Default mode merges it as the reference does (`case-readconfig-merged-wrong-type-arrays-differential`)."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-differential",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read-valid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "none",
+            "CONFORMANCE_WF": "onCreateCommand",
+            "CONFORMANCE_UP": "none"
+          }
+        },
+        {
+          "id": "op-read-bogus",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "bogus",
+            "CONFORMANCE_WF": "bogus",
+            "CONFORMANCE_UP": "bogus"
+          }
+        },
+        {
+          "id": "op-read-unset",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {}
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-valid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-valid",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "none",
+                "waitFor": "onCreateCommand",
+                "userEnvProbe": "none"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-bogus",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-bogus",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "bogus",
+                "waitFor": "bogus",
+                "userEnvProbe": "bogus"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-unset",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-unset",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "",
+                "waitFor": "",
+                "userEnvProbe": ""
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`shutdownAction`, `waitFor` and `userEnvProbe` written as `${localEnv:X}` are substituted in `configuration`, whatever `X` holds, as the reference substitutes the whole document. MEASURED at oracle 0.93.0 ([#939](https://github.com/get2knowio/deacon/issues/939)): deacon echoed all three templates literally, and warned about `shutdownAction` and `userEnvProbe` on the TEMPLATE. Three arms: values in each enum, values outside them (still substituted, kept with a warning in default mode), and an unset variable (the empty string). Perturbed: with the three fields left out of `apply_variable_substitution`, every arm diverges. `case-readconfig-enum-strings-substituted-merged-differential` covers `mergedConfiguration`; the strict-mode cases are `case-readconfig-enum-strings-substituted-strict-*`."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-merged-differential",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read-valid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "none",
+            "CONFORMANCE_WF": "onCreateCommand",
+            "CONFORMANCE_UP": "none"
+          }
+        },
+        {
+          "id": "op-read-unset",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {}
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-valid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-valid",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "shutdownAction": "none",
+                "waitFor": "onCreateCommand",
+                "userEnvProbe": "none"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-unset",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-unset"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `mergedConfiguration` half of `case-readconfig-enum-strings-substituted-differential` ([#939](https://github.com/get2knowio/deacon/issues/939)): the substituted value is merged. With the variable unset the three properties are ABSENT from `mergedConfiguration` (the reference keeps the last TRUTHY entry's value, and `\"\"` is falsy) while `configuration` reports `\"\"`; the whole document is compared. Docker-backed because the merge inspects the image."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-strict-valid",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "none",
+            "CONFORMANCE_WF": "onCreateCommand",
+            "CONFORMANCE_UP": "none",
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "none",
+                "waitFor": "onCreateCommand",
+                "userEnvProbe": "none"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Strict mode checks the SUBSTITUTED value, never the template ([#939](https://github.com/get2knowio/deacon/issues/939)): with values inside each enum the configuration is valid and is read. deacon used to exit 1 with `Invalid shutdownAction '${localEnv:SA}'` here, rejecting a valid configuration."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-strict-invalid",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "bogus",
+            "CONFORMANCE_WF": "bogus",
+            "CONFORMANCE_UP": "bogus",
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Invalid shutdownAction 'bogus'"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a substituted `shutdownAction` outside the enum, as it rejects a literal one (#916, [#939](https://github.com/get2knowio/deacon/issues/939)). Default mode keeps it with a warning, as the reference does (`case-readconfig-enum-strings-substituted-differential`)."
+    },
+    {
+      "id": "case-readconfig-compose-service-substituted-differential",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-compose-service-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SVC": "app",
+            "CONFORMANCE_CAP": "SYS_PTRACE",
+            "CONFORMANCE_SO": "seccomp=unconfined"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "service": "app",
+                "runServices": [
+                  "app"
+                ],
+                "capAdd": [
+                  "SYS_PTRACE"
+                ],
+                "securityOpt": [
+                  "seccomp=unconfined"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`service`, `runServices`, `capAdd` and `securityOpt` are substituted too: MEASURED at oracle 0.93.0, the reference reports `${localEnv:SVC}` with `SVC=app` as `app`, and `${localEnv:CAP}` as its value. deacon left all four literal, a deliberate choice of #124 made without measuring the reference, and reversed in [#939](https://github.com/get2knowio/deacon/issues/939)."
     }
   ]
 }

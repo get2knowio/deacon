@@ -1176,6 +1176,9 @@ impl DevContainerConfig {
     /// document of this configuration, wherever the path's parent object exists and
     /// has no value for the key, and `skip` does not exclude the path (#916).
     ///
+    /// A recorded path holding the string `"null"` gets its `null` back too: that
+    /// string is what the loader typed a `containerEnv` `null` as (#932).
+    ///
     /// `skip` lets a caller leave out properties it synthesizes rather than echoes:
     /// `mergedConfiguration` recomputes some properties from every metadata entry,
     /// and an authored `null` on those is not what the reference reports there.
@@ -1197,11 +1200,28 @@ impl DevContainerConfig {
                 .map(|p| format!("/{}", p.replace('~', "~0").replace('/', "~1")))
                 .collect();
             if let Some(serde_json::Value::Object(obj)) = document.pointer_mut(&pointer) {
-                if !obj.contains_key(key) {
+                // The string `"null"` at an authored-`null` path is the loader's own
+                // coercion of that `null` (a `containerEnv` value, #932), not a value
+                // anyone wrote, so the `null` is put back in its place.
+                let coerced =
+                    matches!(obj.get(key), Some(serde_json::Value::String(s)) if s == "null");
+                if !obj.contains_key(key) || coerced {
                     obj.insert(key.clone(), serde_json::Value::Null);
                 }
             }
         }
+    }
+
+    /// [`Self::insert_authored_nulls`] for the `containerEnv` values alone (#932).
+    ///
+    /// The reference's merge builds `containerEnv` with `Object.assign`, so a `null`
+    /// value from ANY entry — the configuration's or a `devcontainer.metadata` entry's —
+    /// is reported as `null` in a merged document. Call it on the MERGED configuration,
+    /// whose paths are the union of every entry's.
+    pub fn insert_container_env_nulls(&self, document: &mut serde_json::Value) {
+        self.insert_authored_nulls(document, |path| {
+            !(path.len() == 2 && path[0] == "containerEnv")
+        });
     }
 
     /// Whether the author wrote this top-level property as `null` (#916).
@@ -1275,6 +1295,78 @@ impl DevContainerConfig {
             _ => {}
         }
         Some(serde_json::Value::Object(view))
+    }
+
+    /// Take up the container-creation properties that were set aside because they
+    /// did not type, the way the reference CLI's `docker run` uses them (#932).
+    ///
+    /// In default mode a `capAdd`, `securityOpt`, `runArgs` or `appPort` that does not
+    /// type is kept verbatim in `extra` (#916), where no typed consumer sees it, so
+    /// `up` silently created the container without it — a `"capAdd": ["SYS_PTRACE",
+    /// null]` lost `SYS_PTRACE` as well. MEASURED at oracle 0.93.0, the reference:
+    ///
+    /// - merges `capAdd` / `securityOpt` with `[].concat` (a string is one entry) and
+    ///   interpolates each entry into the argument list, so `null` reaches Docker as
+    ///   `null` and the run fails there (`unknown capability: "CAP_NULL"`), while a
+    ///   string `"SYS_PTRACE"` adds that capability. deacon now does the same.
+    /// - fails on any `runArgs` that is not a list of strings (`Cannot read properties
+    ///   of null (reading 'startsWith')`) and any `appPort` it cannot publish
+    ///   (`-p null`). deacon fails too, before creating anything.
+    ///
+    /// Strict mode never gets here: the loader rejects these at read. Called by `up`
+    /// on its runtime configuration only, after the identity snapshot, so the label
+    /// and the identity still describe the configuration as authored.
+    pub fn adopt_set_aside_container_properties(&mut self) -> Result<()> {
+        for key in ["runArgs", "appPort"] {
+            if let Some(value) = self.extra.get(key) {
+                return Err(DeaconError::Config(ConfigError::Validation {
+                    message: format!(
+                        "`{key}` cannot be passed to the container runtime as written ({value}); \
+                         the reference CLI fails on it too"
+                    ),
+                }));
+            }
+        }
+        for key in ["capAdd", "securityOpt"] {
+            let Some(value) = self.extra.remove(key) else {
+                continue;
+            };
+            let adopted: Vec<String> = crate::reference_merge::concat_truthy([&value])
+                .iter()
+                .map(crate::reference_merge::to_js_string)
+                .collect();
+            let field = match key {
+                "capAdd" => &mut self.cap_add,
+                _ => &mut self.security_opt,
+            };
+            let merged = ConfigMerger::union_arrays(field.as_deref().unwrap_or(&[]), &adopted);
+            *field = Some(merged);
+        }
+        Ok(())
+    }
+
+    /// Take a substituted `userEnvProbe` that was set aside as a template (#939).
+    ///
+    /// The loader sets a `userEnvProbe` holding `${` aside untyped, because only the
+    /// substituted value can be checked against the enum. A value that is now a
+    /// known mode becomes the typed field; anything else stays in `extra`, substituted,
+    /// which is what the reference reports, and is checked by
+    /// [`ConfigLoader::validate_substituted`].
+    fn adopt_substituted_user_env_probe(&mut self, substituted: String) {
+        match serde_json::from_value::<ContainerProbeMode>(serde_json::Value::String(
+            substituted.clone(),
+        )) {
+            Ok(mode) => {
+                self.extra.remove("userEnvProbe");
+                self.user_env_probe = Some(mode);
+            }
+            Err(_) => {
+                self.extra.insert(
+                    "userEnvProbe".to_string(),
+                    serde_json::Value::String(substituted),
+                );
+            }
+        }
     }
 
     /// Tool-specific customizations, an empty object when unauthored.
@@ -1446,6 +1538,41 @@ impl DevContainerConfig {
                 context,
                 &mut report,
             ));
+        }
+
+        // `shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd`
+        // and `securityOpt` (#939). The reference substitutes the whole document, so a template in any of
+        // them resolves in `configuration` and `mergedConfiguration` (MEASURED at oracle
+        // 0.93.0: `"${localEnv:SA}"` with `SA=none` reports `none`). Their enum checks
+        // run on the substituted value ([`ConfigLoader::validate_substituted`]).
+        for field in [
+            &mut config.shutdown_action,
+            &mut config.wait_for,
+            &mut config.service,
+        ] {
+            if let Some(value) = field.as_ref() {
+                *field = Some(VariableSubstitution::substitute_string(
+                    value,
+                    context,
+                    &mut report,
+                ));
+            }
+        }
+        for services in [
+            config.run_services.as_mut(),
+            config.cap_add.as_mut(),
+            config.security_opt.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for service in services.iter_mut() {
+                *service = VariableSubstitution::substitute_string(service, context, &mut report);
+            }
+        }
+        if let Some(serde_json::Value::String(probe)) = config.extra.get("userEnvProbe") {
+            let substituted = VariableSubstitution::substitute_string(probe, context, &mut report);
+            config.adopt_substituted_user_env_probe(substituted);
         }
 
         // Substitute workspace_mount
@@ -1660,6 +1787,40 @@ impl DevContainerConfig {
                 options,
                 report,
             )?);
+        }
+
+        // `shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd`
+        // and `securityOpt`, as in
+        // `apply_variable_substitution` (#939).
+        for field in [
+            &mut config.shutdown_action,
+            &mut config.wait_for,
+            &mut config.service,
+        ] {
+            if let Some(value) = field.as_ref() {
+                *field = Some(VariableSubstitution::substitute_string_advanced(
+                    value, context, options, report,
+                )?);
+            }
+        }
+        for services in [
+            config.run_services.as_mut(),
+            config.cap_add.as_mut(),
+            config.security_opt.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for service in services.iter_mut() {
+                *service = VariableSubstitution::substitute_string_advanced(
+                    service, context, options, report,
+                )?;
+            }
+        }
+        if let Some(serde_json::Value::String(probe)) = config.extra.get("userEnvProbe") {
+            let substituted =
+                VariableSubstitution::substitute_string_advanced(probe, context, options, report)?;
+            config.adopt_substituted_user_env_probe(substituted);
         }
 
         // Substitute workspace_mount
@@ -1930,6 +2091,14 @@ impl DevContainerConfig {
     }
 }
 
+/// The value a `remoteEnv` entry is exported with. An entry authored as `null` is
+/// exported as the string `"null"`, which is what the reference CLI's string
+/// interpolation produces for it in `exec` and in every lifecycle hook (MEASURED at
+/// oracle 0.93.0, #932). deacon used to export the empty string.
+pub fn remote_env_value(value: Option<&str>) -> String {
+    value.unwrap_or("null").to_string()
+}
+
 /// Record every `null` in a configuration document as a key path (through objects
 /// only), then remove the TOP-LEVEL ones so the document types as if they were
 /// omitted (#916). See [`DevContainerConfig::authored_nulls`].
@@ -1968,6 +2137,74 @@ fn union_in_order(base: &[Vec<String>], overlay: &[Vec<String>]) -> Vec<Vec<Stri
     out
 }
 
+/// Type one `devcontainer.metadata` entry.
+///
+/// An entry records the configuration as authored, so a `containerEnv` value written
+/// as `null` is recorded as `null` (#932). It is typed as the string `"null"`, which is
+/// what the reference passes to the container for it, so that one such value does not
+/// make the whole label unreadable.
+///
+/// Each such value is recorded in [`DevContainerConfig::authored_nulls`], so a document
+/// built from a merge that includes this entry can print the `null` back
+/// ([`DevContainerConfig::insert_container_env_nulls`]).
+pub fn type_metadata_entry(
+    mut entry: serde_json::Value,
+) -> std::result::Result<DevContainerConfig, serde_json::Error> {
+    let mut nulls = Vec::new();
+    if let Some(serde_json::Value::Object(env)) = entry.get_mut("containerEnv") {
+        for (name, value) in env.iter_mut().filter(|(_, v)| v.is_null()) {
+            *value = serde_json::Value::String("null".to_string());
+            nulls.push(vec!["containerEnv".to_string(), name.clone()]);
+        }
+    }
+    let mut config = type_setting_aside(entry)?;
+    config.authored_nulls = nulls;
+    Ok(config)
+}
+
+/// Type a document, setting aside each top-level property that does not type ON ITS
+/// OWN: `features` into its raw-JSON field, anything else into `extra`, verbatim.
+///
+/// The label is a record of a configuration the reference accepted, so a property
+/// the configuration's own load set aside (#916) is recorded as written and must not
+/// make the whole label unreadable when it is read back (#931).
+fn type_setting_aside(
+    document: serde_json::Value,
+) -> std::result::Result<DevContainerConfig, serde_json::Error> {
+    let whole_error = match serde_json::from_value::<DevContainerConfig>(document.clone()) {
+        Ok(config) => return Ok(config),
+        Err(e) => e,
+    };
+    let serde_json::Value::Object(mut map) = document else {
+        return Err(whole_error);
+    };
+    let mut set_aside = Vec::new();
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for key in keys {
+        let mut single = serde_json::Map::new();
+        if let Some(value) = map.get(&key) {
+            single.insert(key.clone(), value.clone());
+        }
+        if serde_json::from_value::<DevContainerConfig>(single.into()).is_err() {
+            if let Some(value) = map.shift_remove(&key) {
+                set_aside.push((key, value));
+            }
+        }
+    }
+    if set_aside.is_empty() {
+        return Err(whole_error);
+    }
+    let mut config: DevContainerConfig = serde_json::from_value(serde_json::Value::Object(map))?;
+    for (key, value) in set_aside {
+        if key == "features" {
+            config.features = Some(value);
+        } else {
+            config.extra.insert(key, value);
+        }
+    }
+    Ok(config)
+}
+
 /// Parse a `devcontainer.metadata` image LABEL value into partial config entries.
 ///
 /// Per the containers.dev image-metadata specification, the LABEL may hold either
@@ -1981,13 +2218,10 @@ pub fn parse_image_metadata_label(
 ) -> std::result::Result<Vec<DevContainerConfig>, serde_json::Error> {
     let value: serde_json::Value = serde_json::from_str(label_json)?;
     match value {
-        serde_json::Value::Array(values) => values
-            .into_iter()
-            .map(serde_json::from_value::<DevContainerConfig>)
-            .collect(),
+        serde_json::Value::Array(values) => values.into_iter().map(type_metadata_entry).collect(),
         // A single object (or any other scalar, which will fail deserialization
         // below with a precise serde error) is treated as one entry.
-        other => Ok(vec![serde_json::from_value::<DevContainerConfig>(other)?]),
+        other => Ok(vec![type_metadata_entry(other)?]),
     }
 }
 
@@ -3473,6 +3707,7 @@ impl ConfigLoader {
             .config
             .apply_variable_substitution(&substitution_context);
         substitution_report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
 
         // Reconstruct the result with the substituted config
         let final_result = crate::config::merge::MergedDevContainerConfig {
@@ -3662,6 +3897,7 @@ impl ConfigLoader {
         let (substituted_config, substitution_report) =
             merged.apply_variable_substitution(&substitution_context);
         substitution_report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
 
         debug!("Configuration loading with overrides and substitution complete");
         Ok((merged, substituted_config, substitution_report))
@@ -3719,6 +3955,7 @@ impl ConfigLoader {
         // Apply variable substitution
         let (substituted_config, report) = config.apply_variable_substitution(&context);
         report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
 
         debug!(
             "Configuration loaded and substituted - {} replacements",
@@ -3836,6 +4073,26 @@ impl ConfigLoader {
                 message: format!("Deserialization error: {}", e),
             })
         };
+        // A `userEnvProbe` that is a template can only be checked once it is
+        // substituted (#939), in either mode: set it aside untyped, with no warning, and
+        // let substitution type it (`adopt_substituted_user_env_probe`).
+        let mut raw = raw;
+        let template_probe = match raw.as_object_mut() {
+            Some(map)
+                if map
+                    .get("userEnvProbe")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| v.contains("${")) =>
+            {
+                map.shift_remove("userEnvProbe")
+            }
+            _ => None,
+        };
+        if let Some(probe) = template_probe {
+            let mut config = Self::type_document(raw, path, strictness)?;
+            config.extra.insert("userEnvProbe".to_string(), probe);
+            return Ok(config);
+        }
         let whole_error = match serde_json::from_value::<DevContainerConfig>(raw.clone()) {
             Ok(config) => return Ok(config),
             Err(e) => e,
@@ -3846,6 +4103,35 @@ impl ConfigLoader {
         let serde_json::Value::Object(mut map) = raw else {
             return Err(typing_error(whole_error));
         };
+
+        // A `null` value in `containerEnv` reaches the reference's `docker run` as
+        // `-e NAME=null` (string interpolation), with every other entry intact (#932).
+        // Pass it the same way rather than setting the whole map aside, which would
+        // drop the valid entries with it. The `null` is still recorded in
+        // `authored_nulls`, so the documents that echo the configuration print it.
+        if let Some(serde_json::Value::Object(env)) = map.get_mut("containerEnv") {
+            for (name, value) in env.iter_mut().filter(|(_, v)| v.is_null()) {
+                tolerate_once(
+                    strictness,
+                    format!(
+                        "{}: `containerEnv.{name}`: invalid type: null, expected a string; \
+                         passed to the container as the string \"null\", as the reference CLI does",
+                        path.display()
+                    ),
+                )
+                .map_err(|violation| {
+                    DeaconError::Config(ConfigError::Validation {
+                        message: violation.message,
+                    })
+                })?;
+                *value = serde_json::Value::String("null".to_string());
+            }
+        }
+        if let Ok(config) =
+            serde_json::from_value::<DevContainerConfig>(serde_json::Value::Object(map.clone()))
+        {
+            return Ok(config);
+        }
 
         let mut set_aside = Vec::new();
         let keys: Vec<String> = map.keys().cloned().collect();
@@ -3908,8 +4194,53 @@ impl ConfigLoader {
             }
         }
 
-        // Validate shutdown action values
+        // A template is checked once it is substituted (#939).
+        Self::check_shutdown_action(config, path, strictness, false)?;
+
+        // Validate port attributes references
+        Self::validate_port_attributes(config)?;
+
+        Ok(())
+    }
+
+    /// The enum checks that must see the SUBSTITUTED configuration (#939): a
+    /// `shutdownAction` or `userEnvProbe` written as `${localEnv:X}` is valid or not
+    /// only once `X` is known. Default mode warns once and keeps the value, as the
+    /// reference does; strict mode rejects it. `waitFor` is checked where it is used
+    /// (`lifecycle::wait_for_phase_with`), which is already after substitution.
+    pub fn validate_substituted(
+        config: &DevContainerConfig,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
+        Self::check_shutdown_action(config, path, strictness, true)?;
+        if let Some(probe) = config.extra.get("userEnvProbe").and_then(|v| v.as_str()) {
+            let message = format!(
+                "Invalid userEnvProbe '{probe}' - must be 'none', 'loginShell', \
+                 'interactiveShell', or 'loginInteractiveShell'"
+            );
+            tolerate_once(
+                strictness,
+                format!(
+                    "{}: {message}; kept as written, as the reference CLI does",
+                    path.display()
+                ),
+            )
+            .map_err(|_| DeaconError::Config(ConfigError::Validation { message }))?;
+        }
+        Ok(())
+    }
+
+    fn check_shutdown_action(
+        config: &DevContainerConfig,
+        path: &Path,
+        strictness: Strictness,
+        substituted: bool,
+    ) -> Result<()> {
         if let Some(action) = &config.shutdown_action {
+            if !substituted && action.contains("${") {
+                return Ok(());
+            }
             match action.as_str() {
                 "none" | "stopContainer" | "stopCompose" => {
                     // Valid values
@@ -3932,10 +4263,6 @@ impl ConfigLoader {
                 }
             }
         }
-
-        // Validate port attributes references
-        Self::validate_port_attributes(config)?;
-
         Ok(())
     }
 
@@ -4039,6 +4366,106 @@ mod tests {
                 "portsAttributes": {"3000": {"label": null}}
             })
         );
+    }
+
+    /// #932: one `null` in `containerEnv` used to set the whole map aside, so `up`
+    /// gave the container none of it. The reference passes every entry, the `null` one
+    /// as the string `null`; strict mode still rejects it.
+    #[tokio::test]
+    async fn a_container_env_null_is_typed_as_the_string_null_and_echoed_as_null() {
+        let text = r#"{"image": "alpine:3.20", "containerEnv": {"CA": "1", "CB": null}}"#;
+        let (_dir, path) = write_devcontainer_json(text);
+        let config = ConfigLoader::load_from_path(&path, Strictness::Reference)
+            .await
+            .unwrap();
+        assert_eq!(
+            config.container_env().iter().collect::<Vec<_>>(),
+            [
+                (&"CA".to_string(), &"1".to_string()),
+                (&"CB".to_string(), &"null".to_string())
+            ]
+        );
+        assert!(!config.extra.contains_key("containerEnv"));
+
+        let mut document = serde_json::to_value(&config).unwrap();
+        config.insert_authored_nulls(&mut document, |_| false);
+        assert_eq!(
+            document["containerEnv"],
+            serde_json::json!({"CA": "1", "CB": null})
+        );
+
+        let (_dir, path) = write_devcontainer_json(text);
+        let err = ConfigLoader::load_from_path(&path, Strictness::Strict)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid type: null"), "{err}");
+    }
+
+    /// A label records the configuration as authored, so its `containerEnv` `null`s
+    /// and set-aside properties must not make it unreadable (#931, #932).
+    #[test]
+    fn a_metadata_entry_types_around_nulls_and_wrong_types() {
+        let entry = type_metadata_entry(serde_json::json!({
+            "containerEnv": {"CB": null},
+            "forwardPorts": "3000",
+            "remoteUser": "node"
+        }))
+        .unwrap();
+        assert_eq!(
+            entry.container_env().get("CB").map(String::as_str),
+            Some("null")
+        );
+        assert_eq!(
+            entry.authored_nulls,
+            vec![vec!["containerEnv".to_string(), "CB".to_string()]]
+        );
+        assert_eq!(
+            entry.extra.get("forwardPorts"),
+            Some(&serde_json::json!("3000"))
+        );
+        assert_eq!(entry.remote_user.as_deref(), Some("node"));
+
+        let mut document = serde_json::to_value(&entry).unwrap();
+        entry.insert_container_env_nulls(&mut document);
+        assert_eq!(document["containerEnv"], serde_json::json!({"CB": null}));
+    }
+
+    /// #932: what the reference's `docker run` does with a set-aside `capAdd`,
+    /// `securityOpt`, `runArgs` or `appPort`, MEASURED at oracle 0.93.0.
+    #[test]
+    fn set_aside_container_properties_are_used_as_the_reference_uses_them() {
+        let mut config = DevContainerConfig::default();
+        config.extra.insert(
+            "capAdd".to_string(),
+            serde_json::json!(["SYS_PTRACE", null]),
+        );
+        config.extra.insert(
+            "securityOpt".to_string(),
+            serde_json::json!("seccomp=unconfined"),
+        );
+        config.adopt_set_aside_container_properties().unwrap();
+        // `null` reaches Docker as `null`, which Docker then refuses, as it does there.
+        assert_eq!(config.cap_add(), ["SYS_PTRACE", "null"]);
+        assert_eq!(config.security_opt(), ["seccomp=unconfined"]);
+        assert!(config.extra.is_empty());
+
+        for (key, value) in [
+            ("runArgs", serde_json::json!(["--init", null])),
+            ("runArgs", serde_json::json!("--init")),
+            ("appPort", serde_json::json!([null])),
+        ] {
+            let mut config = DevContainerConfig::default();
+            config.extra.insert(key.to_string(), value);
+            let err = config.adopt_set_aside_container_properties().unwrap_err();
+            assert!(err.to_string().contains(key), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_remote_env_null_is_exported_as_the_string_null() {
+        assert_eq!(remote_env_value(None), "null");
+        assert_eq!(remote_env_value(Some("")), "");
+        assert_eq!(remote_env_value(Some("x")), "x");
     }
 
     #[test]
@@ -5286,6 +5713,98 @@ mod tests {
             .unwrap();
         assert!(compose_file.ends_with("/compose.yml"));
         assert!(!compose_file.contains("${"));
+    }
+
+    /// #939: the reference substitutes the whole document, enum-valued strings and
+    /// Compose service names included (MEASURED at oracle 0.93.0), in both passes.
+    #[test]
+    fn test_substitution_covers_enum_strings_and_compose_services() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut context = SubstitutionContext::new(temp_dir.path()).unwrap();
+        for (k, v) in [
+            ("SA", "none"),
+            ("WF", "onCreateCommand"),
+            ("UP", "loginShell"),
+            ("SVC", "app"),
+        ] {
+            context.local_env.insert(k.to_string(), v.to_string());
+        }
+        let mut config = DevContainerConfig {
+            shutdown_action: Some("${localEnv:SA}".to_string()),
+            wait_for: Some("${localEnv:WF}".to_string()),
+            service: Some("${localEnv:SVC}".to_string()),
+            run_services: Some(vec!["${localEnv:SVC}-db".to_string()]),
+            cap_add: Some(vec!["${localEnv:SVC}_CAP".to_string()]),
+            security_opt: Some(vec!["label=${localEnv:SVC}".to_string()]),
+            ..Default::default()
+        };
+        config.extra.insert(
+            "userEnvProbe".to_string(),
+            serde_json::json!("${localEnv:UP}"),
+        );
+        let check = |substituted: &DevContainerConfig| {
+            assert_eq!(substituted.shutdown_action.as_deref(), Some("none"));
+            assert_eq!(substituted.wait_for.as_deref(), Some("onCreateCommand"));
+            assert_eq!(substituted.service.as_deref(), Some("app"));
+            assert_eq!(substituted.run_services(), ["app-db"]);
+            assert_eq!(substituted.cap_add(), ["app_CAP"]);
+            assert_eq!(substituted.security_opt(), ["label=app"]);
+            assert_eq!(
+                substituted.user_env_probe,
+                Some(ContainerProbeMode::LoginShell)
+            );
+            assert!(!substituted.extra.contains_key("userEnvProbe"));
+        };
+        check(&config.apply_variable_substitution(&context).0);
+        let mut report = SubstitutionReport::new();
+        check(
+            &config
+                .apply_variable_substitution_advanced(
+                    &context,
+                    &crate::variable::SubstitutionOptions::default(),
+                    &mut report,
+                )
+                .unwrap(),
+        );
+
+        // A substituted value outside the enum stays as substituted, and strict mode
+        // rejects it; the template itself is never what is checked.
+        context
+            .local_env
+            .insert("UP".to_string(), "bogus".to_string());
+        context
+            .local_env
+            .insert("SA".to_string(), "bogus".to_string());
+        let (substituted, _) = config.apply_variable_substitution(&context);
+        assert_eq!(
+            substituted.extra["userEnvProbe"],
+            serde_json::json!("bogus")
+        );
+        let path = Path::new("/w/.devcontainer/devcontainer.json");
+        assert!(
+            ConfigLoader::validate_substituted(&substituted, path, Strictness::Strict).is_err()
+        );
+        assert!(
+            ConfigLoader::validate_substituted(&substituted, path, Strictness::Reference).is_ok()
+        );
+        assert!(ConfigLoader::validate_config(&config, path, Strictness::Strict).is_ok());
+    }
+
+    /// #939: a template `userEnvProbe` loads in strict mode too; only its substituted
+    /// value can be wrong.
+    #[tokio::test]
+    async fn a_template_user_env_probe_loads_in_strict_mode() {
+        let (_dir, path) = write_devcontainer_json(
+            r#"{"image": "alpine:3.20", "userEnvProbe": "${localEnv:UP}", "shutdownAction": "${localEnv:SA}"}"#,
+        );
+        let config = ConfigLoader::load_from_path(&path, Strictness::Strict)
+            .await
+            .unwrap();
+        assert_eq!(
+            config.extra["userEnvProbe"],
+            serde_json::json!("${localEnv:UP}")
+        );
+        assert_eq!(config.shutdown_action.as_deref(), Some("${localEnv:SA}"));
     }
 
     #[test]
