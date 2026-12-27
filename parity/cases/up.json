@@ -6778,6 +6778,136 @@
         "tempdir": true
       },
       "notes": "`up` on a Dockerfile whose target stage derives from `scratch` fails BEFORE it builds or creates anything, as the reference's does (MEASURED at oracle 0.93.0: exit 1, `Command failed: docker pull scratch`, no container). deacon used to build the image, create a container from it and fail starting it (`exec: \"/bin/sh\": stat /bin/sh: no such file or directory`), leaving the container behind ([#916](https://github.com/get2knowio/deacon/issues/916))."
+    },
+    {
+      "id": "case-up-unpullable-base-fails",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-unpullable-base-context"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "The base image 'deacon-parity-no-such-base' the build derives from could not be inspected or pulled"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The Dockerfile's `FROM deacon-parity-no-such-base` names no image a registry holds, but the build can still succeed: a named build context supplies it from `alpine:3.19`. The reference inspects the base image for its `devcontainer.metadata` and `USER` BEFORE it builds (`inspectDockerImage(…, pullImageOnError = true)`); the inspect, the registry lookup and five `docker pull` attempts all fail, so the run fails. MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): `up` exits 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. deacon used to build the image and create a container from it. It now fails before it builds or creates anything."
+    },
+    {
+      "id": "case-up-unpullable-base-differential",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-unpullable-base-context"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-up-unpullable-base-fails`. Exit code only, as for `build`: the messages differ by design. Before #929 deacon exited 0 and left a container."
+    },
+    {
+      "id": "case-up-compose-unpullable-base-differential",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-compose-unpullable-base-context"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` on a Compose `build:` service with no Features whose base only an `additional_contexts` entry supplies. The reference inspects the base before `compose up` and fails; MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. deacon handed the build to `compose up` and created the project. It now resolves and inspects the service's base first, as `build` does. Exit code only."
     }
   ]
 }
