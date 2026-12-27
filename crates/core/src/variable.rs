@@ -905,8 +905,11 @@ mod tests {
             for name in [NAME, "CONTAINER_TOKEN", "FEATURE_OPT", "TEMPLATE_OPT"] {
                 assert!(rendered.contains(name), "{name} missing: {rendered}");
             }
-            assert!(rendered.contains(&context.local_workspace_folder));
-            assert!(rendered.contains(&context.devcontainer_id));
+            // `Debug` escapes strings, so a Windows path's `\` renders as `\\`:
+            // look for the escaped spelling, which is what the output holds.
+            let escaped = |s: &str| format!("{s:?}").trim_matches('"').to_string();
+            assert!(rendered.contains(&escaped(&context.local_workspace_folder)));
+            assert!(rendered.contains(&escaped(&context.devcontainer_id)));
         }
         Ok(())
     }
