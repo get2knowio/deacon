@@ -212,6 +212,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`build` and `up` fail when the base image cannot be inspected or pulled**, as the
+  reference does (#929). A `FROM` that only a named build context supplies (a
+  `build.options` `--build-context`, or a Compose service's `additional_contexts`)
+  used to log the failed pull and build an image without the base's
+  `devcontainer.metadata` entries. Both commands now fail before building, on
+  Dockerfile and Compose configurations, naming the image.
+- **`build --no-cache` rebuilds** instead of returning deacon's cached build result
+  (#933), and `--no-cache` now reaches `docker compose build`. `up --build-no-cache`
+  rebuilds a Compose `build:` service that already has an image.
+- **A relative `--env-file` is resolved from the directory deacon was run in** (#934),
+  on `up`, `build` and `exec`, not from the workspace folder `docker compose` runs in.
 - **`exec`, `set-up` and `run-user-commands` fail on a `${containerEnv}`, `${localEnv}`
   or `${env}` that names no variable**, as the reference does and as `up` and
   `read-configuration` already did

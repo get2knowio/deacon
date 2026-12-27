@@ -321,8 +321,9 @@ pub(crate) async fn execute_container_up(
             {
                 if let Some(build_config) = dockerfile_build {
                     // The reference inspects the Dockerfile's base image before it
-                    // builds, and fails the run on `scratch` (#916) — before it has
-                    // built or created anything.
+                    // builds, and fails the run on `scratch` (#916) or on a base it
+                    // cannot inspect or pull (#929) — before it has built or created
+                    // anything.
                     let dockerfile_content = tokio::fs::read_to_string(&build_config.dockerfile)
                         .await
                         .with_context(|| {
@@ -337,7 +338,8 @@ pub(crate) async fn execute_container_up(
                         .context(
                             "Failed to resolve the build platform for the Dockerfile's FROM",
                         )?;
-                    deacon_core::dockerfile_utils::ensure_inspectable_base_image(
+                    super::merged_config::require_base_image(
+                        &runtime.cli_docker(),
                         deacon_core::dockerfile_utils::resolve_base_image(
                             &dockerfile_content,
                             &build_config.build_args,
@@ -345,7 +347,8 @@ pub(crate) async fn execute_container_up(
                             &global_buildx_args,
                         )
                         .as_deref(),
-                    )?;
+                    )
+                    .await?;
                     info!("Building image from Dockerfile configuration");
                     let built_image_id = {
                         // Pause the spinner so the build's streaming renderer owns stderr.

@@ -1,0 +1,10 @@
+{
+  "name": "ConformanceBuildUnpullableBaseContext",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "options": [
+      "--build-context",
+      "deacon-parity-no-such-base=docker-image://alpine:3.19"
+    ]
+  }
+}

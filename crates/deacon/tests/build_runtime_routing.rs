@@ -34,6 +34,10 @@ case "$*" in
   # The engine-platform probe `FROM`/`USER` resolution makes (#812).
   "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
     echo 'linux/amd64'; exit 0 ;;
+  # The Dockerfile's base: present, so the pre-build inspect deacon makes, as the
+  # reference does, finds it (#929). Any other image is absent.
+  "image inspect "*alpine:*)
+    echo '[{"Id":"sha256:base","Config":{"Env":[]}}]'; exit 0 ;;
 esac
 case "$1 $2" in
   "image inspect"*) echo '[]' ;;
@@ -63,7 +67,7 @@ fn write_workspace(dir: &Path) {
         r#"{ "name": "runtime-routing", "build": { "dockerfile": "Dockerfile" } }"#,
     )
     .unwrap();
-    // A base the shim reports as absent, so nothing here depends on a real image.
+    // A base the shim reports as present, so nothing here depends on a real image.
     fs::write(dc.join("Dockerfile"), "FROM alpine:3.18\nRUN true\n").unwrap();
 }
 
@@ -132,6 +136,10 @@ case "$*" in
   # The engine-platform probe `FROM`/`USER` resolution makes (#812).
   "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
     echo 'linux/amd64'; exit 0 ;;
+  # The Dockerfile's base: present, so the pre-build inspect deacon makes, as the
+  # reference does, finds it (#929). Any other image is absent.
+  "image inspect "*alpine:*)
+    echo '[{"Id":"sha256:base","Config":{"Env":[]}}]'; exit 0 ;;
 esac
 case "$1" in
   -v|--version) echo "Docker version 99.0.0, build shim" ;;
@@ -216,6 +224,10 @@ case "$*" in
   # The engine-platform probe `FROM`/`USER` resolution makes (#812).
   "version --format {{.Server.Os}}/{{.Server.Arch}}"|"info --format {{.Host.OS}}/{{.Host.Arch}}")
     echo 'linux/amd64'; exit 0 ;;
+  # The Dockerfile's base: present, so the pre-build inspect deacon makes, as the
+  # reference does, finds it (#929). Any other image is absent.
+  "image inspect "*alpine:*)
+    echo '[{"Id":"sha256:base","Config":{"Env":[]}}]'; exit 0 ;;
 esac
 prev=""
 for a in "$@"; do

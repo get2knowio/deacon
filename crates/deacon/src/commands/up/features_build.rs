@@ -17,7 +17,6 @@ use deacon_core::build::BuildOptions;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
 use deacon_core::control_manifest::ControlManifestSource;
-use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::{
     DockerfileConfig, DockerfileGenerator, FeatureInstallEnv, HOST_CA_BUILD_CONTEXT,
     HOST_CA_MOUNT_TARGET, cache_to_values_from_argv, push_inline_cache_build_arg,
@@ -747,23 +746,12 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         target,
         &global_buildx_args,
     );
-    // The reference inspects this image, and fails the run on `scratch` (#916).
-    deacon_core::dockerfile_utils::ensure_inspectable_base_image(base_image_ref.as_deref())?;
-    let base_image_env = match &base_image_ref {
-        Some(image) => match cli.ensure_image_available(image).await {
-            Ok(info) => info.map(|info| info.env).unwrap_or_default(),
-            Err(e) => {
-                debug!(
-                    image = %image,
-                    error = %e,
-                    "Could not make the base image available for metadata inspection; \
-                     proceeding with no inherited devcontainer.metadata entries"
-                );
-                HashMap::new()
-            }
-        },
-        None => HashMap::new(),
-    };
+    // The reference inspects this image before it builds, and fails the run on
+    // `scratch` (#916) and on a base it cannot inspect or pull (#929).
+    let base_image_env = super::merged_config::require_base_image(cli, base_image_ref.as_deref())
+        .await?
+        .map(|info| info.env)
+        .unwrap_or_default();
 
     // `_REMOTE_USER` / `_CONTAINER_USER` for this shape. The "base" is a *stage
     // name* inside the user's Dockerfile, so there is no image to inspect until
