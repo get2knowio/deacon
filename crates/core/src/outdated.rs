@@ -249,25 +249,21 @@ pub fn derive_current_version(
     locked: Option<&lockfile::LockedVersions>,
     stable_tags: &[String],
 ) -> Option<String> {
-    if let Some(version) = locked.and_then(|l| l.get(reference)) {
-        return Some(version.to_string());
-    }
-
     // No lockfile entry: what is installed is whatever the declared reference resolves
     // to, which for a partial pin is the newest published version satisfying it — the
     // same resolution `wanted` performs (#407). Returning the pin's literal text here
-    // reported `"current": "1"`, which is not a version.
-    resolve_wanted_version(reference, stable_tags)
+    // reported `"current": "1"`, which is not a version. A digest reference needs the
+    // pinned manifest's version, which this helper does not have; see
+    // [`resolve_report_versions`].
+    resolve_report_versions(reference, locked, stable_tags, None).0
 }
 
-/// Fetch the latest stable semver tag for the given declared feature reference.
-///
-/// This performs a registry `list_tags` via the core `FeatureFetcher` and uses
-/// `semver_utils` to filter and sort tags. Returns `None` on any error or if
-/// no stable semver tags are present.
-pub async fn fetch_stable_tags_descending(reference: &str) -> Option<Vec<String>> {
-    // Build a FeatureRef for listing tags. We make a best-effort parse: registry is the
-    // first path segment, repository is the remainder. For nested namespaces we keep them.
+/// The registry coordinates of a declared reference, for the registry calls
+/// `outdated` makes. `version` carries the digest of a digest-pinned reference
+/// (so a manifest request names it), and is `None` otherwise.
+fn feature_ref_for(reference: &str) -> Option<FeatureRef> {
+    // A best-effort parse: registry is the first path segment, repository is the
+    // remainder. For nested namespaces we keep them.
     let canonical = canonical_feature_id(reference);
     let mut parts = canonical.splitn(2, '/');
     let registry = parts.next()?.to_string();
@@ -275,14 +271,45 @@ pub async fn fetch_stable_tags_descending(reference: &str) -> Option<Vec<String>
 
     // Namespace is everything except the final segment
     let mut repo_parts: Vec<&str> = remainder.split('/').collect();
-    if repo_parts.is_empty() {
-        return None;
-    }
     let name = repo_parts.pop()?.to_string();
     let namespace = repo_parts.join("/");
 
-    // Try to create a feature ref with no specific version (uses default tag 'latest')
-    let feature_ref = FeatureRef::new(registry, namespace, name, None);
+    let digest = pinned_digest(reference).map(str::to_string);
+    Some(FeatureRef::new(registry, namespace, name, digest))
+}
+
+/// The digest a digest-pinned reference names (`sha256:…`, the text after `@`),
+/// or `None` for a tagged or untagged reference.
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::outdated::pinned_digest;
+///
+/// assert_eq!(
+///     pinned_digest("ghcr.io/devcontainers/features/git@sha256:abcd"),
+///     Some("sha256:abcd")
+/// );
+/// assert_eq!(pinned_digest("ghcr.io/devcontainers/features/git:1"), None);
+/// assert_eq!(pinned_digest("ghcr.io/devcontainers/features/git"), None);
+/// ```
+pub fn pinned_digest(reference: &str) -> Option<&str> {
+    reference
+        .split_once('@')
+        .map(|(_, digest)| digest)
+        .filter(|d| !d.is_empty())
+}
+
+/// Fetch the published stable semver tags for the given declared feature reference,
+/// highest first.
+///
+/// This performs a registry `list_tags` via the core `FeatureFetcher` and uses
+/// `semver_utils` to filter and sort tags. Returns `None` on any error or if
+/// no stable semver tags are present.
+pub async fn fetch_stable_tags_descending(reference: &str) -> Option<Vec<String>> {
+    // List tags with no specific version: the tag list is per repository.
+    let mut feature_ref = feature_ref_for(reference)?;
+    feature_ref.version = None;
 
     // Use default fetcher with sensible defaults
     let fetcher = match default_fetcher() {
@@ -323,8 +350,91 @@ pub async fn fetch_latest_stable_version(reference: &str) -> Option<String> {
         .next()
 }
 
-/// Resolve the version the declared reference ASKS FOR, given the published stable tags
-/// in descending order.
+/// The annotation an OCI Feature manifest carries its `devcontainer-feature.json` in.
+pub const FEATURE_METADATA_ANNOTATION: &str = "dev.containers.metadata";
+
+/// Where a pinned manifest's Feature `version` comes from, decided from the manifest
+/// alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManifestVersion {
+    /// The manifest carries a `dev.containers.metadata` annotation; this is its
+    /// `version`, `None` when the annotation has none (or is not a JSON object).
+    Annotated(Option<String>),
+    /// No annotation: the version is only in the Feature's own
+    /// `devcontainer-feature.json`, inside the layer.
+    NotAnnotated,
+}
+
+/// Read the Feature `version` from a raw OCI manifest's `dev.containers.metadata`
+/// annotation, the way the reference's `outdated` does for a digest-pinned Feature
+/// (`J9` in its compiled `devContainersSpecCLI.js`, 0.93.0: parse the annotation and
+/// take `.version`; only when the annotation is ABSENT does it read the layer).
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::outdated::{ManifestVersion, manifest_annotated_version};
+/// use serde_json::json;
+///
+/// let manifest = json!({
+///     "annotations": {"dev.containers.metadata": "{\"id\":\"git\",\"version\":\"1.3.2\"}"}
+/// });
+/// assert_eq!(
+///     manifest_annotated_version(&manifest),
+///     ManifestVersion::Annotated(Some("1.3.2".to_string()))
+/// );
+/// assert_eq!(manifest_annotated_version(&json!({})), ManifestVersion::NotAnnotated);
+/// ```
+pub fn manifest_annotated_version(manifest: &serde_json::Value) -> ManifestVersion {
+    let Some(annotation) = manifest
+        .get("annotations")
+        .and_then(|a| a.get(FEATURE_METADATA_ANNOTATION))
+        .and_then(|a| a.as_str())
+    else {
+        return ManifestVersion::NotAnnotated;
+    };
+    let version = serde_json::from_str::<serde_json::Value>(annotation)
+        .ok()
+        .and_then(|metadata| {
+            metadata
+                .get("version")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        });
+    ManifestVersion::Annotated(version)
+}
+
+/// Fetch the Feature `version` a digest-pinned reference's manifest declares.
+///
+/// The reference's `outdated` does this for a digest reference with no lockfile entry
+/// (#936): it fetches the pinned manifest and reads `version` from its
+/// `dev.containers.metadata` annotation, and only when the manifest has no such
+/// annotation does it download the layer and read `devcontainer-feature.json`. Both
+/// steps are ported. The manifest is requested BY the pinned digest and the body is
+/// re-checked against it, so a registry serving other content is not believed.
+///
+/// Returns `None` for a reference that is not digest-pinned and on any registry
+/// failure, which reports as `null` like every other field `outdated` cannot look up.
+pub async fn fetch_pinned_manifest_version(reference: &str) -> Option<String> {
+    let digest = pinned_digest(reference)?.to_string();
+    let feature_ref = feature_ref_for(reference)?;
+    let fetcher = default_fetcher().ok()?;
+
+    let (manifest, _) = fetcher.get_manifest_with_digest(&feature_ref).await.ok()?;
+    match manifest_annotated_version(&manifest) {
+        ManifestVersion::Annotated(version) => version,
+        ManifestVersion::NotAnnotated => fetcher
+            .fetch_feature_pinned(&feature_ref, Some(&digest))
+            .await
+            .ok()?
+            .metadata
+            .version
+            .clone(),
+    }
+}
+
+/// Resolve the version a TAGGED or UNTAGGED declared reference asks for, given the
+/// published stable tags in descending order.
 ///
 /// `wanted` means "the newest published version satisfying what the configuration
 /// declared" — which is what the neighbouring `latest` and `wantedMajor` fields imply,
@@ -332,16 +442,47 @@ pub async fn fetch_latest_stable_version(reference: &str) -> Option<String> {
 /// verbatim, so a configuration pinning `git:1` reported `"wanted": "1"` — not a version
 /// at all, and unusable for deciding whether an upgrade is available (#407 divergence 2).
 ///
+/// A reference with NO tag is `latest`, and `latest` is the newest published version
+/// (#935). That is the reference's rule (`lx` in its compiled `devContainersSpecCLI.js`,
+/// 0.93.0: an untagged reference parses with tag `latest`, and
+/// `tag === "latest" ? tags[0] : tags.find(satisfies)`); deacon used to report `null`
+/// for an untagged reference and the literal string `"latest"` for an explicit one.
+///
 /// An exactly-pinned reference resolves to itself and needs no tag list; only a partial
-/// pin (`1`, `1.3`) has to consult the registry. Non-numeric tags (`latest`, a named
-/// channel) are returned as declared: they name a moving target the registry alone
-/// resolves, and guessing would be worse than echoing.
+/// pin (`1`, `1.3`) has to consult the registry. Other non-numeric tags (a named channel)
+/// are returned as declared: they name a moving target the registry alone resolves, and
+/// guessing would be worse than echoing.
+///
+/// A DIGEST reference yields `None` here: its version is not in any tag, but in the
+/// lockfile or the pinned manifest — see [`resolve_report_versions`].
 ///
 /// deacon's own `upgrade` already resolved ranges this way, so the two subcommands
 /// disagreed with each other as well as with the reference — which is what settled the
 /// direction.
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::outdated::resolve_wanted_version;
+///
+/// let tags = vec!["1.3.8".to_string(), "1.3.2".to_string(), "1.2.1".to_string()];
+/// let git = "ghcr.io/devcontainers/features/git";
+/// assert_eq!(resolve_wanted_version(git, &tags).as_deref(), Some("1.3.8"));
+/// assert_eq!(resolve_wanted_version(&format!("{git}:latest"), &tags).as_deref(), Some("1.3.8"));
+/// assert_eq!(resolve_wanted_version(&format!("{git}:1.2"), &tags).as_deref(), Some("1.2.1"));
+/// assert_eq!(resolve_wanted_version(&format!("{git}@sha256:abcd"), &tags), None);
+/// ```
 pub fn resolve_wanted_version(reference: &str, stable_tags: &[String]) -> Option<String> {
-    let declared = compute_wanted_version(reference)?;
+    if pinned_digest(reference).is_some() {
+        return None;
+    }
+
+    let declared = match compute_wanted_version(reference) {
+        // No tag is `latest` (#935).
+        None => return stable_tags.first().cloned(),
+        Some(tag) if tag == "latest" => return stable_tags.first().cloned(),
+        Some(tag) => tag,
+    };
 
     // A full `major.minor.patch` pin is already the answer.
     let parts: Vec<&str> = declared.split('.').collect();
@@ -368,6 +509,70 @@ pub fn resolve_wanted_version(reference: &str, stable_tags: &[String]) -> Option
     // declared rather than reporting nothing. Degrading to today's answer is better than
     // turning a transient lookup failure into a missing field.
     Some(matched.cloned().unwrap_or(declared))
+}
+
+/// Whether `outdated` must fetch the pinned manifest to report `reference`: a digest
+/// reference with no lockfile entry under its declared key (#936). The reference makes
+/// the same request under the same condition (`ref.digest && !lockedVersion`) and no
+/// other, so a locked digest reference costs no manifest request on either side.
+pub fn needs_pinned_manifest_version(
+    reference: &str,
+    locked: Option<&lockfile::LockedVersions>,
+) -> bool {
+    pinned_digest(reference).is_some() && locked.and_then(|l| l.get(reference)).is_none()
+}
+
+/// The `current` and `wanted` versions `outdated` reports for one declared reference,
+/// in that order.
+///
+/// The reference's rule, ported exactly (`lx` in `devContainersSpecCLI.js`, 0.93.0):
+///
+/// ```text
+/// locked = lockfile.features[declaredReference]?.version
+/// wanted = locked
+/// if tag (an untagged reference is `latest`): wanted = resolve(tag, publishedTags)
+/// else if digest && !wanted:                   wanted = pinnedManifest.version
+/// current = locked || wanted
+/// ```
+///
+/// So for a tagged or untagged reference the lockfile supplies only `current` and
+/// `wanted` is always recomputed from the published tags (#935); for a digest
+/// reference `wanted` IS the locked version, else the version the pinned manifest
+/// declares (`pinned_manifest_version`, see [`fetch_pinned_manifest_version`]), and
+/// `current` is the same value (#936).
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::outdated::resolve_report_versions;
+///
+/// let tags = vec!["1.3.8".to_string()];
+/// let digest = "ghcr.io/devcontainers/features/git@sha256:abcd";
+/// assert_eq!(
+///     resolve_report_versions(digest, None, &tags, Some("1.3.2")),
+///     (Some("1.3.2".to_string()), Some("1.3.2".to_string()))
+/// );
+/// assert_eq!(
+///     resolve_report_versions("ghcr.io/devcontainers/features/git", None, &tags, None),
+///     (Some("1.3.8".to_string()), Some("1.3.8".to_string()))
+/// );
+/// ```
+pub fn resolve_report_versions(
+    reference: &str,
+    locked: Option<&lockfile::LockedVersions>,
+    stable_tags: &[String],
+    pinned_manifest_version: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let locked_version = locked.and_then(|l| l.get(reference)).map(str::to_string);
+    let wanted = if pinned_digest(reference).is_some() {
+        locked_version
+            .clone()
+            .or_else(|| pinned_manifest_version.map(str::to_string))
+    } else {
+        resolve_wanted_version(reference, stable_tags)
+    };
+    let current = locked_version.or_else(|| wanted.clone());
+    (current, wanted)
 }
 
 /// Return the major portion of the latest stable version string.
@@ -578,14 +783,183 @@ mod tests {
         );
     }
 
-    /// A non-numeric tag names a moving target only the registry resolves; echoing it is
-    /// better than guessing which published version it points at.
+    /// A non-numeric tag other than `latest` names a moving target only the registry
+    /// resolves; echoing it is better than guessing which published version it points at.
     #[test]
     fn wanted_echoes_a_non_numeric_tag() {
         assert_eq!(
-            resolve_wanted_version("ghcr.io/x/y/z:latest", &tags(&["2.0.0"])),
-            Some("latest".to_string())
+            resolve_wanted_version("ghcr.io/x/y/z:stable", &tags(&["2.0.0"])),
+            Some("stable".to_string())
         );
+    }
+
+    /// `latest`, spelled out or implied by an untagged reference, is the newest published
+    /// version, as the reference resolves it (#935). deacon reported `null` for an
+    /// untagged reference and the literal `"latest"` for an explicit one.
+    #[test]
+    fn wanted_resolves_latest_and_an_untagged_reference_to_the_newest_version() {
+        let published = tags(&["1.3.8", "1.3.2"]);
+        for reference in ["ghcr.io/x/y/git", "ghcr.io/x/y/git:latest"] {
+            assert_eq!(
+                resolve_wanted_version(reference, &published),
+                Some("1.3.8".to_string()),
+                "{reference}"
+            );
+        }
+        // Nothing published (or unreachable): nothing to want, as on the reference.
+        assert_eq!(resolve_wanted_version("ghcr.io/x/y/git", &[]), None);
+    }
+
+    /// A registry with a port is not a tag: `localhost:5000/x/git` is untagged.
+    #[test]
+    fn wanted_treats_a_registry_port_as_untagged() {
+        assert_eq!(
+            resolve_wanted_version("localhost:5000/x/git", &tags(&["2.0.0"])),
+            Some("2.0.0".to_string())
+        );
+    }
+
+    fn some(v: &str) -> Option<String> {
+        Some(v.to_string())
+    }
+
+    /// #935, the three rows measured at oracle 0.93.0: an untagged reference reports the
+    /// newest version as `wanted` whether or not anything is locked, and `current` is the
+    /// locked version when there is one.
+    #[test]
+    fn report_versions_for_an_untagged_reference() {
+        let git = "ghcr.io/devcontainers/features/git";
+        let published = tags(&["1.3.8", "1.3.0"]);
+        assert_eq!(
+            resolve_report_versions(git, None, &published, None),
+            (some("1.3.8"), some("1.3.8"))
+        );
+        assert_eq!(
+            resolve_report_versions(git, Some(&locked(&[(git, "1.3.8")])), &published, None),
+            (some("1.3.8"), some("1.3.8"))
+        );
+        assert_eq!(
+            resolve_report_versions(git, Some(&locked(&[(git, "1.3.0")])), &published, None),
+            (some("1.3.0"), some("1.3.8"))
+        );
+    }
+
+    /// #936, the three rows measured at oracle 0.93.0: a digest reference's `wanted` is
+    /// the locked version, else the pinned manifest's, and `current` is the same value.
+    /// A locked version WINS over the manifest's, even when it disagrees with it.
+    #[test]
+    fn report_versions_for_a_digest_reference() {
+        let pinned = "ghcr.io/devcontainers/features/git@sha256:63c9";
+        let published = tags(&["1.3.8", "1.3.2"]);
+        assert_eq!(
+            resolve_report_versions(pinned, None, &published, Some("1.3.2")),
+            (some("1.3.2"), some("1.3.2"))
+        );
+        assert_eq!(
+            resolve_report_versions(
+                pinned,
+                Some(&locked(&[(pinned, "1.3.2")])),
+                &published,
+                None
+            ),
+            (some("1.3.2"), some("1.3.2"))
+        );
+        assert_eq!(
+            resolve_report_versions(
+                pinned,
+                Some(&locked(&[(pinned, "1.3.1")])),
+                &published,
+                Some("1.3.2")
+            ),
+            (some("1.3.1"), some("1.3.1"))
+        );
+        // Neither a lock nor a manifest version: nothing is known.
+        assert_eq!(
+            resolve_report_versions(pinned, None, &published, None),
+            (None, None)
+        );
+        // An entry under another spelling of the Feature is not this reference's.
+        assert_eq!(
+            resolve_report_versions(
+                pinned,
+                Some(&locked(&[("ghcr.io/devcontainers/features/git", "1.0.0")])),
+                &published,
+                Some("1.3.2")
+            ),
+            (some("1.3.2"), some("1.3.2"))
+        );
+    }
+
+    /// A tagged reference's `wanted` ignores the lockfile; only `current` reads it.
+    #[test]
+    fn report_versions_for_a_tagged_reference_recompute_wanted() {
+        let git = "ghcr.io/devcontainers/features/git:1";
+        assert_eq!(
+            resolve_report_versions(
+                git,
+                Some(&locked(&[(git, "1.3.0")])),
+                &tags(&["1.3.8"]),
+                Some("9.9.9")
+            ),
+            (some("1.3.0"), some("1.3.8"))
+        );
+    }
+
+    /// The manifest is fetched for a digest reference only when nothing is locked under
+    /// its declared key, the reference's own condition.
+    #[test]
+    fn the_pinned_manifest_is_needed_only_for_an_unlocked_digest_reference() {
+        let pinned = "ghcr.io/x/y/git@sha256:abc";
+        assert!(needs_pinned_manifest_version(pinned, None));
+        assert!(needs_pinned_manifest_version(
+            pinned,
+            Some(&locked(&[("ghcr.io/x/y/git", "1.0.0")]))
+        ));
+        assert!(!needs_pinned_manifest_version(
+            pinned,
+            Some(&locked(&[(pinned, "1.0.0")]))
+        ));
+        assert!(!needs_pinned_manifest_version("ghcr.io/x/y/git", None));
+        assert!(!needs_pinned_manifest_version("ghcr.io/x/y/git:1", None));
+    }
+
+    #[test]
+    fn the_manifest_annotation_supplies_the_version() {
+        let annotated = |metadata: &str| {
+            serde_json::json!({
+                "schemaVersion": 2,
+                "annotations": {FEATURE_METADATA_ANNOTATION: metadata}
+            })
+        };
+        assert_eq!(
+            manifest_annotated_version(&annotated(r#"{"id":"git","version":"1.3.2"}"#)),
+            ManifestVersion::Annotated(some("1.3.2"))
+        );
+        // Present but carrying no version (or not JSON): the annotation is still the
+        // answer, and the layer is not consulted, as on the reference.
+        assert_eq!(
+            manifest_annotated_version(&annotated(r#"{"id":"git"}"#)),
+            ManifestVersion::Annotated(None)
+        );
+        assert_eq!(
+            manifest_annotated_version(&annotated("not json")),
+            ManifestVersion::Annotated(None)
+        );
+        assert_eq!(
+            manifest_annotated_version(&serde_json::json!({"annotations": {}})),
+            ManifestVersion::NotAnnotated
+        );
+    }
+
+    #[test]
+    fn feature_ref_for_a_digest_reference_names_the_digest() {
+        let r = feature_ref_for("ghcr.io/devcontainers/features/git@sha256:abc").unwrap();
+        assert_eq!(r.registry, "ghcr.io");
+        assert_eq!(r.namespace, "devcontainers/features");
+        assert_eq!(r.name, "git");
+        assert_eq!(r.tag(), "sha256:abc");
+        let r = feature_ref_for("ghcr.io/devcontainers/features/git:1").unwrap();
+        assert_eq!(r.version, None);
     }
 
     /// A digest reference carries no version to want.
