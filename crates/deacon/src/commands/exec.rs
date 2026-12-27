@@ -208,7 +208,7 @@ pub(crate) fn pick_id_label_match(
 /// single-container configuration resolves the way the reference CLI does, by the
 /// `devcontainer.local_folder` + `devcontainer.config_file` labels an edit to the document
 /// does not change (#798); without it, by deacon's own `configHash`-pinned selector alone.
-#[instrument(skip(docker_client))]
+#[instrument(skip(docker_client, config))]
 #[allow(clippy::too_many_arguments)]
 pub async fn resolve_target_container<D>(
     docker_client: &D,
@@ -435,7 +435,7 @@ async fn create_compose_project_for_exec(
 }
 
 /// Resolve the target container for Docker Compose configurations
-#[instrument(skip(docker_client, compose_manager))]
+#[instrument(skip(docker_client, compose_manager, config))]
 #[allow(clippy::too_many_arguments)]
 async fn resolve_compose_target_container(
     docker_client: &impl Docker,
@@ -619,7 +619,7 @@ fn substitute_without_workspace(
 }
 
 /// Execute the exec command
-#[instrument]
+#[instrument(skip(args))]
 pub async fn execute_exec(
     mut args: ExecArgs,
     runtime: Option<deacon_core::runtime::RuntimeKind>,
@@ -638,7 +638,10 @@ pub async fn execute_exec(
 }
 
 /// Execute the exec command with a custom Docker implementation
-#[instrument(skip(docker_client), fields(workdir, user, labels_used, match_count))]
+#[instrument(
+    skip(args, docker_client),
+    fields(workdir, user, labels_used, match_count)
+)]
 pub async fn execute_exec_with_docker<D>(mut args: ExecArgs, docker_client: &D) -> Result<()>
 where
     D: Docker,

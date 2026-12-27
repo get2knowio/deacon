@@ -1172,7 +1172,17 @@ async fn execute_build_inner(
 
     // Extract build configuration
     let build_config = extract_build_config(&config, &config_path)?;
-    debug!("Build config: {:?}", build_config);
+    // Field by field rather than `{:?}`: `build_args` values are often
+    // `${localEnv:…}`-substituted credentials (`NPM_TOKEN`), so only their names
+    // go to the log (#999).
+    debug!(
+        dockerfile = %build_config.dockerfile,
+        context = %build_config.context,
+        target = ?build_config.target,
+        build_arg_names = ?deacon_core::redaction::env_var_names(build_config.build_args.keys()),
+        options = ?build_config.options,
+        "Build config"
+    );
 
     // Calculate configuration hash for caching. The feature-set digest is part
     // of the identity so two feature sets do not share a tag. The cache lookup

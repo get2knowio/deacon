@@ -2625,7 +2625,11 @@ fn substitute_shell_and_log(template: &str, context: &SubstitutionContext) -> St
         template, substituted
     );
     if report.has_substitutions() {
-        debug!("Variable substitutions applied: {:?}", report.replacements);
+        // Names only: the values are host or container variables (#999).
+        debug!(
+            "Variable substitutions applied: {:?}",
+            crate::redaction::env_var_names(report.replacements.keys())
+        );
         if !report.unknown_variables.is_empty() {
             debug!(
                 "Unknown variables left unchanged: {:?}",

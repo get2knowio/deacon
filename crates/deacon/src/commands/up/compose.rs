@@ -96,7 +96,15 @@ async fn resolve_primary_container_id_with_retry(
 /// Execute up for Docker Compose configurations
 #[allow(clippy::needless_borrows_for_generic_args)] // config borrowed twice for serialization
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, workspace_folder, args, state_manager, runtime))]
+#[instrument(skip(
+    config,
+    raw_config,
+    workspace_folder,
+    args,
+    state_manager,
+    effective_env,
+    runtime
+))]
 pub(crate) async fn execute_compose_up(
     config: &DevContainerConfig,
     raw_config: &DevContainerConfig,
@@ -1232,7 +1240,14 @@ pub(crate) async fn execute_compose_up(
 /// contributed only by the image reaches these phases exactly as it does on the
 /// single-container path.
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, identity, args, cli_remote_env, resolved_features))]
+#[instrument(skip(
+    config,
+    identity,
+    args,
+    cli_remote_env,
+    resolved_features,
+    primary_inspect
+))]
 async fn execute_compose_lifecycle(
     container_id: &str,
     config: &DevContainerConfig,
@@ -1480,7 +1495,13 @@ async fn install_features_for_compose(
 ///   BuildKit is switched off does it build on the classic builder, with the
 ///   content staged as an image.
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, compose_manager, project, workspace_folder))]
+#[instrument(skip(
+    config,
+    compose_manager,
+    project,
+    workspace_folder,
+    metadata_raw_config
+))]
 pub(crate) async fn resolve_compose_feature_image(
     config: &DevContainerConfig,
     compose_manager: &ComposeManager,

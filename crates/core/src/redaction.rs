@@ -18,6 +18,23 @@ const MIN_REDACTION_LENGTH: usize = 8;
 /// Replacement text for redacted secrets
 const REDACTION_PLACEHOLDER: &str = "****";
 
+/// The NAMES of an environment-shaped map, sorted, for a `Debug` impl or a span
+/// field that must not carry the values (#999).
+///
+/// Every map of variable values deacon holds — the host environment captured for
+/// `${localEnv:…}`, a container's `Config.Env`, a configuration's `containerEnv` —
+/// can hold a credential nobody registered with the [`SecretRegistry`], so the
+/// redaction layer cannot catch it. Printing names only keeps a log useful
+/// ("which variables were there?") without making it a copy of the environment.
+pub fn env_var_names<'a, I>(keys: I) -> Vec<&'a str>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut names: Vec<&str> = keys.into_iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names
+}
+
 /// Thread-safe registry for storing secrets that should be redacted
 #[derive(Debug, Clone)]
 pub struct SecretRegistry {
