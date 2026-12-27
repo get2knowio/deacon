@@ -1476,6 +1476,15 @@ impl FeatureIdResolver {
         if let Some(canonical) = self.source_notag_to_canonical.get(dep_notag) {
             return Some(canonical.clone());
         }
+        // 5. An OCI reference is case-insensitive: the reference's `getRef` downcases
+        //    the whole input, and `canonicalize_user_feature_id` folds the sources the
+        //    same way, so `…/dependson/C` names the Feature fetched as `…/dependson/c`.
+        //    A local path is a filesystem path and stays case-sensitive.
+        let is_local =
+            dep_id.starts_with("./") || dep_id.starts_with("../") || dep_id.starts_with('/');
+        if !is_local && dep_id.contains('/') && dep_id.chars().any(char::is_uppercase) {
+            return self.resolve(&dep_id.to_lowercase());
+        }
         None
     }
 }
@@ -3596,6 +3605,65 @@ mod tests {
             .position(|x| x == "local:/abs/feature-app")
             .unwrap();
         assert!(pos_app > pos_lib);
+    }
+
+    /// An OCI `dependsOn` key is matched case-insensitively, as the reference's `getRef`
+    /// downcases it: `…/dependson/C` names the Feature fetched as `…/dependson/c`. A local
+    /// path stays case-sensitive.
+    #[test]
+    fn test_oci_depends_on_matches_case_insensitively() {
+        let oci = |name: &str, depends_on: HashMap<String, serde_json::Value>| {
+            let source = format!("ghcr.io/codspace/dependson/{name}:latest");
+            ResolvedFeature {
+                id: source.clone(),
+                source,
+                metadata: FeatureMetadata {
+                    id: name.to_uppercase(),
+                    depends_on,
+                    ..Default::default()
+                },
+                options: HashMap::new(),
+            }
+        };
+        let c = oci("c", HashMap::new());
+        let b = oci(
+            "b",
+            HashMap::from([(
+                "ghcr.io/codspace/dependson/C".to_string(),
+                serde_json::json!({}),
+            )]),
+        );
+        let resolver = FeatureDependencyResolver::new(None);
+        let graph = resolver
+            .build_dependency_graph(&[c.clone(), b.clone()])
+            .expect("an uppercase OCI dependsOn key resolves");
+        assert!(graph[&1].contains(&0), "{graph:?}");
+
+        let mut local_dep = HashMap::new();
+        local_dep.insert("./Feature-Lib".to_string(), serde_json::json!({}));
+        let lib = ResolvedFeature {
+            id: "local:/abs/feature-lib".to_string(),
+            source: "./feature-lib".to_string(),
+            metadata: FeatureMetadata {
+                id: "lib".to_string(),
+                ..Default::default()
+            },
+            options: HashMap::new(),
+        };
+        let app = ResolvedFeature {
+            id: "local:/abs/feature-app".to_string(),
+            source: "./feature-app".to_string(),
+            metadata: FeatureMetadata {
+                id: "app".to_string(),
+                depends_on: local_dep,
+                ..Default::default()
+            },
+            options: HashMap::new(),
+        };
+        assert!(
+            resolver.build_dependency_graph(&[lib, app]).is_err(),
+            "a local path is case-sensitive"
+        );
     }
 
     #[test]
