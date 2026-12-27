@@ -1,0 +1,11 @@
+{
+	"name": "ParitySetUpEtcEnvironment",
+	"image": "alpine:3.19",
+	"remoteUser": "root",
+	"containerEnv": {
+		"PARITY_CONTAINER_ENV": "from-container-env"
+	},
+	"remoteEnv": {
+		"PARITY_REMOTE_TOKEN": "remote-env-secret-must-not-persist"
+	}
+}
