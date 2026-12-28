@@ -284,18 +284,21 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
         image.starts_with("vsc-") && image.ends_with("-uid"),
         "the container must be created from the `vsc-<folder>-<hash>-uid` image, got {image:?}"
     );
-    let passwd = runtime(&[
+    // Only the uid and gid fields are read, so nothing else from the account entry is
+    // printed on failure.
+    let ids = runtime(&[
         "run",
         "--rm",
         "--entrypoint",
-        "grep",
+        "sh",
         &image,
-        "^target:",
-        "/etc/passwd",
+        "-c",
+        "awk -F: '$1 == \"target\" { print $3 \":\" $4 }' /etc/passwd",
     ]);
-    assert!(
-        passwd.starts_with(&format!("target:x:{REMAP_UID}:{REMAP_GID}:")),
-        "the remap must be a layer of the image: {passwd:?}"
+    assert_eq!(
+        ids.trim(),
+        format!("{REMAP_UID}:{REMAP_GID}"),
+        "the remap must be a layer of the image (target's uid:gid in /etc/passwd)"
     );
 
     // A second `up` reattaches: same container, still remapped, nothing rebuilt onto it.
