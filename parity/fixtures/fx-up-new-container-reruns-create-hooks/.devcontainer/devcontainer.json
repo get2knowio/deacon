@@ -1,0 +1,9 @@
+{
+	"name": "ParityUpNewContainerRerunsCreateHooks",
+	"image": "alpine:3.20",
+	"workspaceFolder": "/workspace",
+	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+	"onCreateCommand": "echo onCreate >> /workspace/hooks.txt",
+	"updateContentCommand": "echo updateContent >> /workspace/hooks.txt",
+	"postCreateCommand": "echo postCreate >> /workspace/hooks.txt"
+}

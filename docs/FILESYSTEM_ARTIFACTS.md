@@ -20,7 +20,7 @@ to delete when you want to reclaim space.
 | Path | Written by | Purpose | Cleanup |
 | --- | --- | --- | --- |
 | `~/.deacon/cache/` | any command that pulls OCI features/images | Content-addressed OCI blob/feature/manifest cache (shared across all workspaces). Override with `DEACON_CACHE_DIR`. | Persistent; safe to delete anytime. |
-| `~/.deacon/state/<workspace_hash>/[prebuild/]<phase>.json` | `up`, `build`, `run-user-commands`, `set-up` | Lifecycle-phase resume markers (`onCreate`, `postCreate`, …). Keyed by a stable workspace hash so they survive `down && up` (resumed runs skip completed phases). | Cleared by `up --remove-existing-container`; safe to delete. |
+| `~/.deacon/state/<workspace_hash>/[prebuild/]<phase>.json` | `up`, `build`, `run-user-commands`, `set-up` | A record of which lifecycle phases (`onCreate`, `postCreate`, …) completed, keyed by a stable workspace hash. Nothing reads it to skip a hook (#944): what already ran is decided by the markers inside the container, as in the reference. | `deacon clean --lifecycle-markers`; safe to delete. |
 | `~/.deacon/build-cache/<workspace_hash>/<config_hash>.json` | `build` | Build metadata cache keyed by config hash, under a per-workspace subdir. | Auto-invalidated when the cached image disappears; safe to delete. |
 | `~/.deacon/entrypoints/<workspace_hash>/entrypoint-wrapper.sh` | `up` (only when multiple feature entrypoints must be chained) | Wrapper script bind-mounted into the container; the stable path lets it survive container restarts. | Safe to delete when the container is gone. |
 | `~/.deacon/trusted_workspaces.json` (+ sibling `trusted_workspaces.lock`) | `--trust-workspace-persist`, `deacon trust revoke` | Workspace-trust allowlist for host-side hooks (`initializeCommand`). Inspect with `deacon trust list` / `check`. Writes hold an advisory lock on the sibling `.lock` file and publish via a temp file + `rename`. | Persistent. `deacon clean` never deletes it; use `deacon trust revoke`. |
@@ -46,15 +46,17 @@ projects, diffing the tree before/after):
 | Artifact | Reference CLI | deacon |
 | --- | --- | --- |
 | Feature lockfile | `.devcontainer/devcontainer-lock.json` (in project) | same |
-| Lifecycle markers | inside the container (`~/.devcontainer/.<phase>CommandMarker`) | host user-data folder (`~/.deacon/state/…`) |
+| Lifecycle markers | inside the container (`~/.devcontainer/.<phase>CommandMarker`) | same (the only gate); deacon also writes a host-side record in `~/.deacon/state/…` that nothing gates on |
 | Build cache | Docker layer cache + image labels (not in project) | host user-data folder (`~/.deacon/build-cache/…`) |
 | Entrypoint chaining | composed inside the image/container | host user-data folder (`~/.deacon/entrypoints/…`) |
 | OCI cache | host-global (not in project) | host user-data folder (`~/.deacon/cache/`) |
 
-`deacon` keeps lifecycle markers on the host (rather than in the container, as the
-reference does) so resume state survives `down && up` — a deliberate deacon feature —
-but it stores them in the user-data folder, not the project, so there is no stray
-project pollution either way.
+`deacon` decides which lifecycle hooks a container has already run from the same
+in-container markers the reference uses, so a new container runs its create-time hooks
+and dotfiles again and the same container does not (#944). It used to gate on the
+host-side records instead, which survived `down && up` and so skipped the hooks on a
+brand-new container; those records are still written, outside the project, but are no
+longer read.
 
 ## Recommended `.gitignore` snippet
 

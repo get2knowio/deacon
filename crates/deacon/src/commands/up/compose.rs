@@ -498,22 +498,8 @@ pub(crate) async fn execute_compose_up(
         if let Err(e) = compose_manager.down_project(&project).await {
             warn!("Failed to remove existing project: {}", e);
         }
-        // Spec parity (#117): recreating containers means a fresh project that has
-        // never had any lifecycle phase run, so wipe the workspace's prior markers —
-        // matching the single-container path (container.rs). Best-effort; markers are
-        // deacon-internal state, so a failure here never blocks the up flow.
-        if let Err(e) = deacon_core::state::clear_markers(
-            workspace_folder,
-            args.prebuild,
-            args.user_data_folder.as_deref(),
-        )
-        .await
-        {
-            debug!(
-                "Failed to clear lifecycle markers for --remove-existing-container: {}",
-                e
-            );
-        }
+        // No host markers to clear (#944): the fresh containers carry no in-container
+        // lifecycle markers, so their create-time hooks run.
     }
 
     // #883: the workspace already has this project and it is not all running, so start
@@ -1317,29 +1303,10 @@ async fn execute_compose_lifecycle(
     )
     .unwrap_or_else(|| "/".to_string());
 
-    // Prior phase markers for the resume decision, filtered by the current
-    // config hash — the same read the single-container path performs (#93/#117).
-    // `--remove-existing-container` already cleared them further up, symmetrically
-    // with `up/container.rs`. On a reattach the filter is dropped, as there: the
-    // container's create-phase hooks ran when it was created, from whatever document
-    // it was created from, and an edit since must not make them run again (#883).
-    let marker_config_hash = if reattached {
-        None
-    } else {
-        Some(identity.config_hash.as_str())
-    };
-    let prior_markers = deacon_core::state::read_all_markers_for_config(
-        workspace_folder,
-        args.prebuild,
-        marker_config_hash,
-        args.user_data_folder.as_deref(),
-    )
-    .await
-    .unwrap_or_else(|e| {
-        debug!("Failed to read prior lifecycle markers: {}", e);
-        Vec::new()
-    });
-
+    // #944: no host-side completion markers. The primary container's in-container
+    // markers (#895) decide what has already run, so a reattach skips the create-time
+    // hooks whatever document the project was created from (#883), and a recreated
+    // project runs them again.
     super::lifecycle::execute_lifecycle_commands(
         container_id,
         config,
@@ -1349,7 +1316,6 @@ async fn execute_compose_lifecycle(
         env_user.effective_user,
         cache_folder,
         resolved_features,
-        prior_markers,
         Some(&identity.config_hash),
         runtime,
         Some(container_workspace_folder),

@@ -131,6 +131,44 @@ impl Default for MySubcommandArgs {
 
 ---
 
+### Lifecycle Completion Is Decided by the Container (#895, #944)
+
+**Purpose**: Run each create-time lifecycle hook (`onCreateCommand`,
+`updateContentCommand`, `postCreateCommand`) and the dotfiles install once per
+container, `postStartCommand` once per container start, and `postAttachCommand` on every
+invocation — exactly as the reference CLI does.
+
+**How it works**: the reference's own in-container markers, in the remote user's
+`~/.devcontainer/`: `.onCreateCommandMarker`, `.updateContentCommandMarker` and
+`.postCreateCommandMarker` hold the container's `Created`, `.postStartCommandMarker` its
+`State.StartedAt`, and `.dotfilesMarker` exists once the install script has claimed it. The
+shared executor (`core::container_lifecycle`, via `core::container_markers`) runs the
+reference's check-and-set before each hook, so `up`, `set-up` and `run-user-commands` all
+agree, and deacon and the reference agree about one container whichever created it. A new
+container (after `docker rm -f`, `down --remove` or `--remove-existing-container`) has no
+markers and runs everything again; the same container skips what it has done.
+
+**What the host records are NOT**: deacon also writes
+`~/.deacon/state/<workspace hash>/[prebuild/]<phase>.json` after each successful phase. These
+are keyed by workspace, so they outlive every container, and `up` used to skip hooks on
+them — which made a brand-new container skip its create-time hooks and dotfiles (#944).
+They are now a write-only record: no command reads them to decide anything, and `down` /
+`--remove-existing-container` leave them alone. `deacon clean --lifecycle-markers` deletes
+them.
+
+**When to apply**: any new code that decides whether a lifecycle phase has already run
+must ask the container (its markers), never a workspace-scoped host file.
+
+**Code references**:
+- In-container markers: `crates/core/src/container_markers.rs`
+- Gating in the executor: `crates/core/src/container_lifecycle.rs` (`gate_on_marker`, the
+  dotfiles marker guard)
+- Flag-only phase skipping (`--prebuild`, `--skip-post-create`):
+  `crates/deacon/src/commands/up/lifecycle.rs::build_invocation_context`
+- Host records: `crates/core/src/state.rs` (`marker_base_dir`)
+
+---
+
 ## Future Patterns
 
 As new cross-cutting patterns emerge in the codebase, they should be documented here following the same structure:

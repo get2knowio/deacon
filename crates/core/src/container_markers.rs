@@ -33,8 +33,12 @@
 //! next invocation — the reference's behavior, kept on purpose so that deacon and
 //! the reference agree about one container whichever of them runs next.
 //!
-//! These markers are separate from deacon's host-side phase markers
-//! (`crate::state`), which `up` still consults for its own resume decisions.
+//! These markers are the ONLY completion gate for create-time hooks, dotfiles and
+//! `postStartCommand`, as in the reference (#944). deacon also writes host-side phase
+//! records (`crate::state`, `~/.deacon/state/<workspace hash>/`), but nothing reads
+//! them to skip a hook: they are keyed by workspace, so they outlive the container,
+//! and gating on them skipped every create-time hook and the dotfiles on a brand-new
+//! container after `docker rm -f` or `down --remove`.
 
 use std::collections::HashMap;
 

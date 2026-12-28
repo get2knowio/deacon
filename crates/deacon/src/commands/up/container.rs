@@ -972,8 +972,8 @@ pub(crate) async fn execute_container_up(
     // Stopped, not removed (maintainer ruling 2026-08-07): ports and memory are released,
     // container-local state and volumes survive so a generation can be recovered with
     // `docker start`. `--remove-existing-container` remains the explicit removal path.
-    // Lifecycle markers are untouched: they are workspace-scoped, and only #117's explicit
-    // replace clears them. Reattach created nothing, so the workspace listing that found
+    // The stopped generations keep their in-container lifecycle markers, so one brought
+    // back with `docker start` does not re-run its create-time hooks. Reattach created nothing, so the workspace listing that found
     // the container is still the whole candidate set and is swept instead of listing the
     // workspace again (#963).
     //
@@ -1085,62 +1085,15 @@ pub(crate) async fn execute_container_up(
         )?;
     }
 
-    // T014: Read prior lifecycle markers for resume decision logic
-    // Per SC-002: On resume, skip onCreate, updateContent, postCreate, dotfiles; run postStart, postAttach
-    // Per FR-004: On partial resume, skip completed phases, run remaining from earliest incomplete
-    //
-    // Spec parity (#117): `--remove-existing-container` destroys and
-    // recreates the container. A new container has never had any lifecycle
-    // phase run on it, so wipe the workspace's prior markers before we
-    // build the invocation context — otherwise onCreate / updateContent /
-    // postCreate are silently skipped on the fresh container.
-    if args.remove_existing_container {
-        if let Err(e) = deacon_core::state::clear_markers(
-            workspace_folder,
-            args.prebuild,
-            args.user_data_folder.as_deref(),
-        )
-        .await
-        {
-            debug!(
-                "Failed to clear lifecycle markers for --remove-existing-container: {}",
-                e
-            );
-        }
-    }
-
-    // Spec parity (#93): filter markers by the *current* config_hash so
-    // a re-invocation with a different `--override-config` (or any input
-    // that produces a different resolved config) reruns lifecycle from
-    // scratch. Markers without a recorded config_hash predate this
-    // change and remain compatible with any current hash.
-    //
-    // Not on a reattach (#882): the container being started has already run its
-    // create phases, whatever configuration it was created from, and the reference
-    // does not run them again — its markers live in the container itself. Filtering
-    // here would re-run `onCreate`/`postCreate` on the existing container after an edit.
-    let marker_config_hash = if container_result.reused {
-        None
-    } else {
-        Some(identity.config_hash.as_str())
-    };
-    let prior_markers = deacon_core::state::read_all_markers_for_config(
-        workspace_folder,
-        args.prebuild,
-        marker_config_hash,
-        args.user_data_folder.as_deref(),
-    )
-    .await
-    .unwrap_or_else(|e| {
-        debug!("Failed to read prior lifecycle markers: {}", e);
-        Vec::new()
-    });
-
-    debug!(
-        "Prior lifecycle markers: {} markers loaded (prebuild={})",
-        prior_markers.len(),
-        args.prebuild
-    );
+    // #944: no host-side completion markers are read or cleared here. Which create-time
+    // hooks and whether the dotfiles already ran is decided per container by the
+    // reference's in-container markers (`core::container_markers`, #895), which record
+    // the container's `Created` time. A new container — after `docker rm -f`,
+    // `down --remove` or `--remove-existing-container` — has none, so everything runs
+    // again; a reattached container keeps them, so a second `up` skips them, whatever
+    // configuration the container was created from (#882). The host markers under
+    // `~/.deacon/state/<workspace hash>/` were keyed by workspace and outlived the
+    // container, so a brand-new container skipped its create-time hooks and dotfiles.
 
     // Execute lifecycle commands if not skipped
     // Pass resolved features for lifecycle command aggregation (feature commands execute before config)
@@ -1153,7 +1106,6 @@ pub(crate) async fn execute_container_up(
         env_user_resolution.effective_user.clone(),
         cache_folder,
         resolved_features.as_deref().unwrap_or(&[]),
-        prior_markers,
         Some(&identity.config_hash),
         runtime,
         // Host-side derivation is correct here: `up` created this container and

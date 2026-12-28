@@ -5580,7 +5580,75 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "[#652](https://github.com/get2knowio/deacon/issues/652). On a resume — a second `up` against the container the first one created — deacon skipped `onCreate`, `updateContent` and `postCreate` on their completion markers and then installed the dotfiles AGAIN. Both authorities say skip: the reference short-circuits its whole dotfiles script on a container-side `.dotfilesMarker` (its second run logs `dotfiles marker found` and does nothing else), and deacon's own 008 SC-002 names dotfiles in the list of phases a resume skips.\n\nThe decision was simply never asked for. `commands/up/lifecycle.rs` ran `InvocationContext::should_skip_phase` over an array of five phases that did not include `Dotfiles`, and built the dotfiles configuration from the CLI flags alone. `should_skip_phase` had handled the case correctly the whole time — `Dotfiles` is not a runtime hook, so a prior `Executed` marker returns `Some(\"prior completion marker\")` — and deacon wrote a `dotfiles.json` marker after every run and read it as a gate nowhere.\n\nMEASURED at oracle 0.87.0 on a fixture whose hooks and install script each append a line to the bind-mounted workspace: after two `up`s the reference's counts are onCreate 1 / postCreate 1 / dotfiles 1 / postStart 1, and deacon's were 1 / 1 / **2** / 2. The `postStart` difference is deliberate and stays — deacon treats it as a runtime hook that runs whenever the container is brought up, where the reference's marker suppresses it — which is why this case counts the DOTFILES runs and not the hooks.\n\nTHE LINE COUNT IS THE OBSERVATION. Both `up`s exit 0 before and after the fix, and the dotfiles directory is present either way; only the number of times the install script ran distinguishes them. Watched to fail against the pre-fix binary, where the file holds two lines.\n\nThe fix puts dotfiles on deacon's EXISTING marker semantics rather than adopting the reference's container-side marker, so it inherits the trade its sibling phases already make: markers are host-side and survive `down`, and they are cleared by `--remove-existing-container` (#117) — measured, a third `up` with that flag re-installs."
+      "notes": "[#652](https://github.com/get2knowio/deacon/issues/652). On a resume — a second `up` against the container the first one created — deacon skipped `onCreate`, `updateContent` and `postCreate` on their completion markers and then installed the dotfiles AGAIN. Both authorities say skip: the reference short-circuits its whole dotfiles script on a container-side `.dotfilesMarker` (its second run logs `dotfiles marker found` and does nothing else), and deacon's own 008 SC-002 names dotfiles in the list of phases a resume skips.\n\nThe decision was simply never asked for. `commands/up/lifecycle.rs` ran `InvocationContext::should_skip_phase` over an array of five phases that did not include `Dotfiles`, and built the dotfiles configuration from the CLI flags alone. `should_skip_phase` had handled the case correctly the whole time — `Dotfiles` is not a runtime hook, so a prior `Executed` marker returns `Some(\"prior completion marker\")` — and deacon wrote a `dotfiles.json` marker after every run and read it as a gate nowhere.\n\nMEASURED at oracle 0.87.0 on a fixture whose hooks and install script each append a line to the bind-mounted workspace: after two `up`s the reference's counts are onCreate 1 / postCreate 1 / dotfiles 1 / postStart 1, and deacon's were 1 / 1 / **2** / 2. The `postStart` difference is deliberate and stays — deacon treats it as a runtime hook that runs whenever the container is brought up, where the reference's marker suppresses it — which is why this case counts the DOTFILES runs and not the hooks.\n\nTHE LINE COUNT IS THE OBSERVATION. Both `up`s exit 0 before and after the fix, and the dotfiles directory is present either way; only the number of times the install script ran distinguishes them. Watched to fail against the pre-fix binary, where the file holds two lines.\n\nThe fix put dotfiles on deacon's then-existing host-side marker semantics; [#895](https://github.com/get2knowio/deacon/issues/895) added the reference's container-side `.dotfilesMarker`, and [#944](https://github.com/get2knowio/deacon/issues/944) stopped reading the host-side marker, which outlived the container and skipped the install on a brand-new one. The second `up` here reattaches to the same container, so the container's own marker now does the skipping and the assertion is unchanged."
+    },
+    {
+      "id": "case-up-new-container-reruns-create-hooks",
+      "behaviors": [
+        "bhv-up-new-container-reruns-create-hooks"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up-first",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-new-container-reruns-create-hooks"
+          ]
+        },
+        {
+          "id": "op-down-remove",
+          "subcommand": "down",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--remove"
+          ]
+        },
+        {
+          "id": "op-up-new-container",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-new-container",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up-new-container",
+          "assertion": {
+            "jsonSubset": {
+              "hooks.txt": "onCreate\nupdateContent\npostCreate\nonCreate\nupdateContent\npostCreate\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "hooks.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#944](https://github.com/get2knowio/deacon/issues/944). After `down --remove`, the next `up` creates a NEW container, and the reference runs its create-time hooks on it: it gates them only on markers inside the container that record the container's `Created` time (`injectHeadless.ts`, `runPostCreateCommand` / `updateMarkerFile`), and a new container has none. deacon ALSO gated on host-side records under `~/.deacon/state/<workspaceHash>/`, keyed by workspace, so they outlived the container and the new one skipped `onCreate`, `updateContent` and `postCreate`. MEASURED at oracle 0.93.0 with a counter in a named volume: the reference reads 2 after `docker rm -f` and `up`; deacon read 1 after `down --remove` and `up`. The pinned reference has no `down` command, so this is evaluated against the declared expectation (the reference's own rule), and `integration_container_scoped_markers` covers the `docker rm -f` arm, the same-container arm and dotfiles. THE LINE COUNT IS THE OBSERVATION: every `up` exits 0 either way, and only the number of hook runs recorded in the bind-mounted workspace distinguishes the behaviors. Watched to fail against the pre-fix binary, where the file holds each hook once."
     },
     {
       "id": "case-up-dotfiles-secrets-reach-install-script",

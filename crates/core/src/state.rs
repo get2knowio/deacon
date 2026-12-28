@@ -343,10 +343,10 @@ fn ensure_private_dir(path: &Path, owner_uid: u32) -> Result<()> {
 // operations for lifecycle phase markers. They support both normal and prebuild
 // marker isolation per research.md Decision 1.
 
-/// Directory name for devcontainer state files
 /// Subdirectory of the host user-data folder that holds per-workspace lifecycle
-/// markers (`~/.deacon/state/<workspace_hash>/`). Relocated out of the project
-/// (`<workspace>/.devcontainer-state/`) per #280.
+/// phase records (`~/.deacon/state/<workspace_hash>/`). Relocated out of the project
+/// (`<workspace>/.devcontainer-state/`) per #280. No command skips a hook on them
+/// (#944); see [`marker_base_dir`].
 const STATE_SUBDIR: &str = "state";
 
 /// Subdirectory for prebuild-isolated markers
@@ -371,9 +371,14 @@ pub fn marker_base_dir(
 ) -> Result<PathBuf> {
     // Markers live in the host user-data folder
     // (`~/.deacon/state/<workspace_hash>/[prebuild/]`), keyed by a stable
-    // per-workspace hash, NOT inside the project (`<workspace>/.devcontainer-state/`).
-    // This keeps resume state surviving `down && up` (the hash is stable across
-    // container removal) while leaving no stray files in the user's repo (#280).
+    // per-workspace hash, NOT inside the project (`<workspace>/.devcontainer-state/`),
+    // so they leave no stray files in the user's repo (#280).
+    //
+    // Being keyed by workspace, they outlive every container, which is why they are a
+    // RECORD of what ran and never a gate (#944): `up` used to skip create-time hooks
+    // on them, so a brand-new container after `docker rm -f` or `down --remove`
+    // skipped its `onCreate`/`postCreate` and dotfiles. Completion is decided by the
+    // in-container markers (`crate::container_markers`), as in the reference.
     let workspace_hash = crate::container::ContainerIdentity::hash_workspace_path(workspace);
     let mut base = crate::trust::user_data_root(user_data_folder)
         .map_err(|source| StateError::UserDataFolder {

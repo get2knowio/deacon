@@ -363,7 +363,7 @@ the same thing.
 ## Filesystem Artifacts
 
 Like the reference DevContainers CLI, deacon keeps its machine-level state (the
-OCI cache, lifecycle-resume markers, build cache, feature entrypoint wrappers,
+OCI cache, lifecycle-phase records, build cache, feature entrypoint wrappers,
 trust store, port-forward registry) in the host **user-data folder** (`~/.deacon/`
 by default, override with `--user-data-folder`) — never inside your project. The
 **only** file written into the workspace is the spec-mandated feature lockfile
