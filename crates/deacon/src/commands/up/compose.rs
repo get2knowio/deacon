@@ -720,6 +720,9 @@ pub(crate) async fn execute_compose_up(
                     .as_ref()
                     .map(|fb| fb.resolved_features.as_slice())
                     .unwrap_or(&[]),
+                super::merged_config::config_entry_omissions(
+                    args.omit_config_remote_env_from_metadata,
+                ),
             )
             .await
             {

@@ -871,6 +871,9 @@ pub(crate) async fn execute_container_up(
                         image_ref,
                         raw_config,
                         resolved_features.as_deref().unwrap_or(&[]),
+                        super::merged_config::config_entry_omissions(
+                            args.omit_config_remote_env_from_metadata,
+                        ),
                     )
                     .await
                     {
