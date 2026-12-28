@@ -314,14 +314,28 @@ did exactly that — `chown <uid>:<gid>` on the container workspace folder for a
 non-root `remoteUser` — and a directory re-owned that way should be `chown`ed
 back to the account that should own it.
 
-What `updateRemoteUserUID` changes now matches the reference CLI's
-`scripts/updateUID.Dockerfile`: it rewrites the remote user's uid/gid in
-`/etc/passwd` and `/etc/group` and runs `chown -R <uid>:<gid>` on that user's
-home folder (as `/etc/passwd` names it) — and only when it actually remaps. It
-does nothing for a root remote user or a root host user, and refuses to move a
-user onto a uid another user already owns
-([#618](https://github.com/get2knowio/deacon/issues/618)). A home folder that is
-itself a bind mount is re-owned recursively, as the reference does.
+`updateRemoteUserUID` never edits a running container
+([#1044](https://github.com/get2knowio/deacon/issues/1044)). Like the reference CLI,
+`up` builds a derived image, `vsc-<folder>-<hash>-uid`, from the reference's own
+`scripts/updateUID.Dockerfile` and creates the container from it. The build rewrites the
+remote user's uid/gid in `/etc/passwd` and `/etc/group` and runs
+`chown -R <uid>:<gid>` on that user's home folder (as `/etc/passwd` names it), only when it
+actually remaps. Because this is an image build, nothing is mounted: a host directory you
+bind-mount under the remote user's home (`~/.ssh`, `~/.aws`) and named volumes keep their
+ownership. Earlier deacon versions ran that `chown -R` inside the running container, which
+re-owned such a bind mount on the host; `chown` any such directory back to your account.
+
+The remap never creates a user that is not in the image, refuses to move a user onto a
+uid another user already owns ([#618](https://github.com/get2knowio/deacon/issues/618)),
+and does nothing for a root or numeric remote user, on a non-Linux host, or under
+`--update-remote-user-uid-default never`. A build that fails fails `up` before a container
+exists.
+
+**One deliberate difference from the reference: a root host user builds no `-uid`
+image.** The reference builds one with `NEW_UID=0`. On an image whose `/etc/passwd` has
+entries with gid 0 after root's (Alpine's `sync`, `shutdown`, `halt`), its script's
+"User with UID exists" check misfires and the configured non-root user is rewritten to
+uid 0 — root inside the container. deacon skips the remap for a root host user instead.
 
 ## Dynamic port forwarding (`up --auto-forward`)
 

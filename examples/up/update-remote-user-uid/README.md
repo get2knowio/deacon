@@ -6,9 +6,11 @@ user is UID 1000, bind-mounted workspace files end up owned by `5000`
 back on the host — which is a permission nightmare.
 
 `updateRemoteUserUID: true` (the spec's default on Linux) tells the
-runtime to **re-stamp `remoteUser`'s UID/GID inside the container to
-match the host user's** before lifecycle hooks run. Files written from
-inside the container then land at the right ownership on the host.
+runtime to **re-stamp `remoteUser`'s UID/GID to match the host user's**.
+Like the reference CLI, deacon does it in a derived `vsc-<folder>-<hash>-uid`
+image built before the container is created, so nothing the container
+mounts is re-owned. Files written from inside the container then land at
+the right ownership on the host.
 
 This example builds an image that creates `devuser` with UID/GID 5000,
 then runs with and without the UID sync to make the difference visible.
@@ -50,10 +52,11 @@ docker exec <cid> id -u   # 5000 (unchanged from the image)
 - This is Linux-only semantics; on macOS / Windows the spec leaves the
   flag's effect undefined because the Docker VM handles UID translation
   already.
-- The `--update-remote-user-uid-default` CLI flag sets the default when
-  the config doesn't specify; explicit config wins.
-- Run as a non-root host user. deacon, like the reference CLI, does not map
-  the container user to UID 0, so as root `exec.sh` prints `NOT-RUN` and
+- The `--update-remote-user-uid-default` CLI flag (`on`, `off`, `never`)
+  sets the default when the config doesn't specify; explicit config wins,
+  except over `never`, which always disables the remap.
+- Run as a non-root host user. deacon does not remap for a root host user
+  (no `-uid` image is built), so as root `exec.sh` prints `NOT-RUN` and
   exits 2 instead of reporting a result.
 
 ## Spec references

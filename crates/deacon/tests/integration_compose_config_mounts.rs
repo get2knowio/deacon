@@ -13,6 +13,9 @@
 //! - #460: the compose path runs the FULL lifecycle phase set, in every command
 //!   form, and honors `--skip-post-create` / `--skip-non-blocking-commands` the
 //!   way the single-container path does.
+//! - #1044: `updateRemoteUserUID` on the compose path builds a `-uid` image the
+//!   service is created from, and so never re-owns a host directory the service
+//!   mounts under the remote user's home.
 //! - #564: the compose project name carries the sanitized workspace-folder stem,
 //!   and `up` says so out loud when this workspace still has named volumes under
 //!   a superseded project name (an older deacon's, or the reference CLI's).
@@ -237,10 +240,10 @@ impl Drop for ImageGuard {
 /// On a ROOT test runner, give the remap a non-root target and hand the
 /// workspace to it; on any other runner (and off Unix) nothing changes.
 ///
-/// deacon (like the reference) does not remap for a root host user, so as root
-/// the hook's write into a root-owned workspace could only ever succeed if
-/// something chowned the workspace — which `up` used to do and no longer does
-/// (#1014). Forcing the host identity through deacon's `UID`/`GID` override and
+/// deacon does not remap for a root host user (a guard of its own, see
+/// `user_mapping::plan_uid_image`), so as root the hook's write into a root-owned
+/// workspace could only ever succeed if something chowned the workspace — which
+/// `up` used to do and no longer does (#1014). Forcing the host identity through deacon's `UID`/`GID` override and
 /// owning the workspace as that uid keeps the claim this test makes — the write
 /// succeeds only through the remap — true on every substrate.
 fn force_a_remap_on_a_root_runner(up: &mut assert_cmd::Command, workspace: &Path) {
@@ -1011,4 +1014,145 @@ fn test_compose_up_derives_the_reference_project_name() {
         !String::from_utf8_lossy(&labelled.stdout).trim().is_empty(),
         "the service container must carry com.docker.compose.project={expected}"
     );
+}
+
+/// #1044, compose half: the remap is an image the service is created FROM — the
+/// reference's `image:` override (`dockerCompose.ts:413`) — so a host directory the
+/// service mounts under the remote user's home keeps its owner, while the user and the
+/// image's own home content move to the host's ids. Both service shapes: `image:` and
+/// `build:` (which deacon now builds before `compose up`, as the reference does, so the
+/// remap has an image to build on).
+fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
+    if !is_docker_available() {
+        eprintln!("Skipping compose uid-image test: Docker not available");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        const REMAP: u32 = 4321;
+
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path();
+        let _down = DeaconDownGuard(workspace);
+        let host_aws = TempDir::new().unwrap();
+        fs::write(host_aws.path().join("credentials"), "not real\n").unwrap();
+        let owner = |p: &Path| {
+            let m = fs::metadata(p).unwrap();
+            (m.uid(), m.gid())
+        };
+        let before = (
+            owner(host_aws.path()),
+            owner(&host_aws.path().join("credentials")),
+        );
+        assert_ne!(before.0.0, REMAP);
+
+        let image_dir = workspace.join("image");
+        fs::create_dir_all(&image_dir).unwrap();
+        fs::write(
+            image_dir.join("Dockerfile"),
+            "FROM alpine:3.20\nRUN adduser -D -u 1234 -s /bin/sh metauser && touch /home/metauser/.image-file\n",
+        )
+        .unwrap();
+        let image_tag = format!(
+            "deacon-test-compose-uid-image-{}-{}:local",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        );
+        let _image = ImageGuard(image_tag.clone());
+        let service_source = if build_shape {
+            format!("    build: ./image\n    image: {image_tag}\n")
+        } else {
+            let build = std::process::Command::new("docker")
+                .args(["build", "-q", "-t", &image_tag])
+                .arg(&image_dir)
+                .output()
+                .expect("docker build should run");
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            format!("    image: {image_tag}\n")
+        };
+        fs::write(
+            workspace.join("docker-compose.yml"),
+            format!(
+                "services:\n  app:\n{service_source}    volumes:\n      - .:/workspace\n      - {}:/home/metauser/.aws\n    command: sleep infinity\n",
+                host_aws.path().display()
+            ),
+        )
+        .unwrap();
+        fs::create_dir(workspace.join(".devcontainer")).unwrap();
+        fs::write(
+            workspace.join(".devcontainer/devcontainer.json"),
+            r#"{
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "remoteUser": "metauser"
+}"#,
+        )
+        .unwrap();
+
+        let up_output = support::deacon_command()
+            .current_dir(workspace)
+            .arg("up")
+            .arg("--workspace-folder")
+            .arg(workspace)
+            .env("UID", REMAP.to_string())
+            .env("GID", REMAP.to_string())
+            .output()
+            .unwrap();
+        assert!(
+            up_output.status.success(),
+            "deacon up failed: {}",
+            String::from_utf8_lossy(&up_output.stderr)
+        );
+        let container_id = up_container_id(&up_output).expect("containerId");
+        let inspect = inspect_container(&container_id);
+        let image = inspect["Config"]["Image"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let _uid_image = ImageGuard(image.clone());
+        assert!(
+            image.starts_with("vsc-") && image.ends_with("-uid"),
+            "the service must run the `-uid` image, got {image:?}"
+        );
+
+        let ids = std::process::Command::new("docker")
+            .args(["exec", "-u", "metauser", &container_id, "sh", "-c"])
+            .arg("id -u; id -g; stat -c %u /home/metauser/.image-file")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ids.stdout)
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["4321", "4321", "4321"],
+            "metauser and its image home content must carry the host ids"
+        );
+        assert_eq!(
+            (
+                owner(host_aws.path()),
+                owner(&host_aws.path().join("credentials"))
+            ),
+            before,
+            "`up` re-owned the host directory mounted under the remote user's home (#1044)"
+        );
+    }
+}
+
+#[test]
+fn test_compose_up_remaps_an_image_service_in_a_uid_image() {
+    compose_remap_is_an_image_and_leaves_a_home_mount_alone(false);
+}
+
+#[test]
+fn test_compose_up_remaps_a_build_service_in_a_uid_image() {
+    compose_remap_is_an_image_and_leaves_a_home_mount_alone(true);
 }

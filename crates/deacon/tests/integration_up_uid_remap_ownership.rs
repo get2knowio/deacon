@@ -1,44 +1,34 @@
-//! A UID remap re-owns the remote user's home folder and NEVER the workspace
-//! ([#1014](https://github.com/get2knowio/deacon/issues/1014)).
+//! `updateRemoteUserUID` remaps in an IMAGE built before the container is created, and
+//! never touches what the container mounts
+//! ([#1044](https://github.com/get2knowio/deacon/issues/1044),
+//! [#1014](https://github.com/get2knowio/deacon/issues/1014)).
 //!
-//! The reference CLI's `scripts/updateUID.Dockerfile` makes exactly one
-//! ownership change, inside the branch that actually remaps:
+//! The reference CLI builds `<image>-uid` from its `scripts/updateUID.Dockerfile`, whose
+//! one ownership change is `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER`, and creates the
+//! container from that image. deacon used to run the equivalent in the RUNNING container,
+//! where `chown -R` crosses mount points: a host directory bind-mounted under the remote
+//! user's home (`~/.ssh`, `~/.aws`) was re-owned ON THE HOST. These tests bind-mount such
+//! a directory and a temp workspace, both owned by the test runner, have `up` remap the
+//! remote user to a DIFFERENT uid, and assert that neither host directory moved while
+//! the image's own home content did.
 //!
-//! ```sh
-//! chown -R $NEW_UID:$NEW_GID $HOME_FOLDER;
-//! ```
-//!
-//! deacon used to chown the container workspace as well. The workspace is a bind
-//! mount of the developer's host project, so that chown rewrote the owner of the
-//! developer's own directory ON THE HOST. These tests bind-mount a temp
-//! workspace owned by the test runner, have `up` remap the remote user to a
-//! DIFFERENT uid, and assert that the host directory is untouched while the home
-//! folder — recursively, group included — follows the remap.
-//!
-//! **The remap target is forced through deacon's `UID`/`GID` host-identity
-//! override** rather than taken from the runner, for two reasons. If the remap
-//! target equalled the workspace owner, a workspace chown would be a no-op and
-//! the test could not see it. And a root runner gets no remap at all (deacon
-//! skips `updateRemoteUserUID` for a root host user), which would make the case
+//! **The remap target is forced through deacon's `UID`/`GID` host-identity override**
+//! (#1043 tracks replacing it) rather than taken from the runner. If the target equalled
+//! the mounts' owner a chown would be invisible, and a root runner gets no remap at all
+//! (deacon skips `updateRemoteUserUID` for a root host user), which would make the cases
 //! vacuous on the most common local substrate.
 //!
-//! Both routes `update_user_uid` takes are covered: shadow-utils `usermod`
-//! (Debian) and the `/etc/passwd` rewrite fallback (BusyBox/Alpine). The Debian
-//! case also pins the home chown's GROUP: `usermod -u` re-owns home files the
-//! old uid owned but never their group, so without the reference's recursive
-//! `chown -R uid:gid` a file in the home folder kept the image's old gid.
-//!
-//! Docker-gated: skips cleanly when Docker is unavailable. Unix-only — the
-//! subject is uid arithmetic on a bind mount.
+//! Docker-gated: skips cleanly when Docker is unavailable. Unix-only — the subject is uid
+//! arithmetic on bind mounts.
 
 #![cfg(unix)]
 
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::{Command as StdCommand, Stdio};
+use std::process::{Command as StdCommand, Output, Stdio};
 use tempfile::TempDir;
 
-/// The ids `up` is told the host user has, and so remaps `remoteUser` to.
+/// The ids `up` is told the host user has, and so remaps the remote user to.
 /// Chosen to collide with nothing the base images assign.
 const REMAP_UID: u32 = 4321;
 const REMAP_GID: u32 = 4321;
@@ -69,18 +59,97 @@ fn write(ws: &Path, rel: &str, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-/// Tears the container down on drop, so a failed assertion leaks nothing.
-struct Down<'a>(&'a Path);
+/// Tears the container down, and removes the `-uid` image the case built, on drop, so
+/// a failed assertion leaks nothing.
+struct Cleanup<'a> {
+    ws: &'a Path,
+    images: std::cell::RefCell<Vec<String>>,
+}
 
-impl Drop for Down<'_> {
+impl<'a> Cleanup<'a> {
+    fn new(ws: &'a Path) -> Self {
+        Self {
+            ws,
+            images: Default::default(),
+        }
+    }
+    fn image(&self, name: &str) {
+        self.images.borrow_mut().push(name.to_string());
+    }
+}
+
+impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
         let _ = deacon()
             .args(["down", "--remove", "--workspace-folder"])
-            .arg(self.0)
+            .arg(self.ws)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        // Containers this workspace left behind without `down` reaching them (a failed
+        // `up`), found by their identity label.
+        if let Ok(out) = StdCommand::new(runtime_bin())
+            .args(["ps", "-aq", "--filter"])
+            .arg(format!(
+                "label=devcontainer.local_folder={}",
+                self.ws.display()
+            ))
+            .output()
+        {
+            for id in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+                let _ = StdCommand::new(runtime_bin())
+                    .args(["rm", "-f", id])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+        for image in self.images.borrow().iter() {
+            let _ = StdCommand::new(runtime_bin())
+                .args(["image", "rm", "-f", image])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
     }
+}
+
+/// `deacon up` over `ws` with the remap target forced to `REMAP_UID:REMAP_GID`.
+fn up(ws: &Path, extra: &[&str]) -> Output {
+    deacon()
+        .args(["up", "--workspace-folder"])
+        .arg(ws)
+        .args(["--mount-workspace-git-root", "false"])
+        .args(extra)
+        .env("UID", REMAP_UID.to_string())
+        .env("GID", REMAP_GID.to_string())
+        .output()
+        .expect("spawn deacon up")
+}
+
+fn container_id(out: &Output) -> String {
+    let doc: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("`up` prints one JSON document");
+    doc["containerId"]
+        .as_str()
+        .expect("`up` reports a containerId")
+        .to_string()
+}
+
+/// `<runtime> <args>`, trimmed stdout, asserting success.
+fn runtime(args: &[&str]) -> String {
+    let out = StdCommand::new(runtime_bin())
+        .args(args)
+        .output()
+        .expect("spawn the runtime");
+    assert!(
+        out.status.success(),
+        "`{} {}` failed: {}",
+        runtime_bin(),
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// `deacon exec --workspace-folder <ws> -- sh -c '<script>'`, trimmed stdout.
@@ -99,53 +168,90 @@ fn exec_sh(ws: &Path, script: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn remap_leaves_the_host_workspace_alone(dockerfile: &str) {
+fn owner(path: &Path) -> (u32, u32) {
+    let meta = std::fs::metadata(path).unwrap_or_else(|e| panic!("stat {}: {e}", path.display()));
+    (meta.uid(), meta.gid())
+}
+
+fn workspace_containers(ws: &Path) -> String {
+    runtime(&[
+        "ps",
+        "-aq",
+        "--filter",
+        &format!("label=devcontainer.local_folder={}", ws.display()),
+    ])
+}
+
+fn remap_leaves_every_mount_alone(dockerfile: &str) {
     if !is_docker_available() {
         eprintln!("skipping: docker unavailable");
         return;
     }
 
     let ws = TempDir::new().unwrap();
+    // A host folder the configuration mounts under the remote user's home, as a
+    // `~/.ssh` mount does. Owned by the test runner, like the developer's own.
+    let host_ssh = TempDir::new().unwrap();
+    std::fs::write(host_ssh.path().join("id_ed25519"), "not a real key\n").unwrap();
+    std::fs::create_dir(host_ssh.path().join("nested")).unwrap();
+
     write(ws.path(), ".devcontainer/Dockerfile", dockerfile);
     write(
         ws.path(),
         ".devcontainer/devcontainer.json",
-        r#"{
-  "build": { "dockerfile": "Dockerfile" },
+        &format!(
+            r#"{{
+  "build": {{ "dockerfile": "Dockerfile" }},
   "remoteUser": "target",
   "updateRemoteUserUID": true,
-  "overrideCommand": true
-}
+  "overrideCommand": true,
+  "mounts": ["source={},target=/home/target/.ssh,type=bind"]
+}}
 "#,
+            host_ssh.path().display()
+        ),
     );
     write(ws.path(), "project-file.txt", "the developer's own file\n");
 
-    let before = std::fs::metadata(ws.path()).expect("stat workspace");
-    let file_before = std::fs::metadata(ws.path().join("project-file.txt")).expect("stat file");
-    assert_ne!(
-        before.uid(),
-        REMAP_UID,
-        "the workspace owner must differ from the remap target, or a workspace \
-         chown would be invisible"
-    );
+    let watched = [
+        ws.path().to_path_buf(),
+        ws.path().join("project-file.txt"),
+        host_ssh.path().to_path_buf(),
+        host_ssh.path().join("id_ed25519"),
+        host_ssh.path().join("nested"),
+    ];
+    let before: Vec<_> = watched.iter().map(|p| owner(p)).collect();
+    for (path, (uid, _)) in watched.iter().zip(&before) {
+        assert_ne!(
+            *uid,
+            REMAP_UID,
+            "{} must not be owned by the remap target, or a chown of it would be invisible",
+            path.display()
+        );
+    }
 
-    let _down = Down(ws.path());
-    let out = deacon()
-        .args(["up", "--workspace-folder"])
-        .arg(ws.path())
-        .args(["--mount-workspace-git-root", "false"])
-        .env("UID", REMAP_UID.to_string())
-        .env("GID", REMAP_GID.to_string())
-        .stderr(Stdio::inherit())
-        .output()
-        .expect("spawn deacon up");
+    let cleanup = Cleanup::new(ws.path());
+    let out = up(ws.path(), &[]);
     assert!(
         out.status.success(),
         "`deacon up` failed: {}",
-        String::from_utf8_lossy(&out.stdout)
+        String::from_utf8_lossy(&out.stderr)
     );
+    let id = container_id(&out);
 
-    // The remap happened — otherwise nothing below means anything.
+    // The host folders, seen from the host: untouched. The bind mount under the home
+    // folder is the #1044 hazard; the workspace is #1014's.
+    let after: Vec<_> = watched.iter().map(|p| owner(p)).collect();
+    for ((path, b), a) in watched.iter().zip(&before).zip(&after) {
+        assert_eq!(
+            a,
+            b,
+            "`up` changed the owner of the host path {} (#1044/#1014)",
+            path.display()
+        );
+    }
+
+    // The remap happened — otherwise the above means nothing.
     let identity = exec_sh(ws.path(), "id -un; id -u; id -g");
     assert_eq!(
         identity.lines().map(str::trim).collect::<Vec<_>>(),
@@ -157,7 +263,7 @@ fn remap_leaves_the_host_workspace_alone(dockerfile: &str) {
         "the remote user was not remapped"
     );
 
-    // The home folder follows the remap, recursively and group included —
+    // The image's home content follows the remap, recursively and group included —
     // the reference's `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER`.
     let home = exec_sh(
         ws.path(),
@@ -167,28 +273,46 @@ fn remap_leaves_the_host_workspace_alone(dockerfile: &str) {
     assert_eq!(
         home.lines().map(str::trim).collect::<Vec<_>>(),
         vec![want.as_str(); 3],
-        "every entry in the home folder must be owned by the remapped uid:gid"
+        "every image entry in the home folder must be owned by the remapped uid:gid"
     );
 
-    // The host workspace, seen from the host: untouched (#1014).
-    let after = std::fs::metadata(ws.path()).expect("stat workspace");
-    let file_after = std::fs::metadata(ws.path().join("project-file.txt")).expect("stat file");
-    assert_eq!(
-        (after.uid(), after.gid()),
-        (before.uid(), before.gid()),
-        "`up` chowned the bind-mounted host workspace (#1014)"
+    // ... because the container was created from the reference-named `-uid` image, and
+    // the remap is in that image, not in the container.
+    let image = runtime(&["inspect", "-f", "{{.Config.Image}}", &id]);
+    cleanup.image(&image);
+    assert!(
+        image.starts_with("vsc-") && image.ends_with("-uid"),
+        "the container must be created from the `vsc-<folder>-<hash>-uid` image, got {image:?}"
     );
-    assert_eq!(
-        (file_after.uid(), file_after.gid()),
-        (file_before.uid(), file_before.gid()),
-        "`up` changed the owner of a file in the host workspace"
+    let passwd = runtime(&[
+        "run",
+        "--rm",
+        "--entrypoint",
+        "grep",
+        &image,
+        "^target:",
+        "/etc/passwd",
+    ]);
+    assert!(
+        passwd.starts_with(&format!("target:x:{REMAP_UID}:{REMAP_GID}:")),
+        "the remap must be a layer of the image: {passwd:?}"
     );
+
+    // A second `up` reattaches: same container, still remapped, nothing rebuilt onto it.
+    let again = up(ws.path(), &[]);
+    assert!(
+        again.status.success(),
+        "the reattaching `up` failed: {}",
+        String::from_utf8_lossy(&again.stderr)
+    );
+    assert_eq!(container_id(&again), id, "the second `up` must reattach");
+    assert_eq!(exec_sh(ws.path(), "id -u"), REMAP_UID.to_string());
 }
 
-/// shadow-utils route: `groupmod` + `usermod`.
+/// A Debian image.
 #[test]
-fn a_usermod_remap_reowns_home_and_leaves_the_workspace() {
-    remap_leaves_the_host_workspace_alone(&format!(
+fn a_debian_remap_reowns_image_home_content_and_no_mount() {
+    remap_leaves_every_mount_alone(&format!(
         "FROM debian:bookworm-slim\n\
          RUN groupadd -g {IMAGE_ID} target \
           && useradd -m -u {IMAGE_ID} -g {IMAGE_ID} -s /bin/sh target \
@@ -198,14 +322,169 @@ fn a_usermod_remap_reowns_home_and_leaves_the_workspace() {
     ));
 }
 
-/// BusyBox route: no `usermod`, so `/etc/passwd` is rewritten directly.
+/// A BusyBox/Alpine image.
 #[test]
-fn a_busybox_remap_reowns_home_and_leaves_the_workspace() {
-    remap_leaves_the_host_workspace_alone(&format!(
-        "FROM alpine:3.19\n\
+fn an_alpine_remap_reowns_image_home_content_and_no_mount() {
+    remap_leaves_every_mount_alone(&format!(
+        "FROM alpine:3.20\n\
          RUN adduser target --disabled-password --uid {IMAGE_ID} \
           && touch /home/target/.image-file \
           && mkdir -p /home/target/nested/deep \
           && chown -R {IMAGE_ID}:{IMAGE_ID} /home/target\n"
     ));
+}
+
+/// #1040: a `remoteUser` the image does not have is NOT created. The remap reports the
+/// reference's "Remote user not found" and changes nothing; with `updateRemoteUserUID:
+/// false` nothing runs at all. Either way `/etc/passwd` is the image's.
+fn a_missing_remote_user_is_not_created(update_remote_user_uid: bool) {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let ws = TempDir::new().unwrap();
+    write(
+        ws.path(),
+        ".devcontainer/devcontainer.json",
+        &format!(
+            r#"{{
+  "image": "alpine:3.20",
+  "remoteUser": "ghost",
+  "updateRemoteUserUID": {update_remote_user_uid},
+  "overrideCommand": true
+}}
+"#
+        ),
+    );
+    let cleanup = Cleanup::new(ws.path());
+    let out = up(ws.path(), &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    let message = "Remote user not found in /etc/passwd (ghost).";
+    assert_eq!(
+        stderr.contains(message),
+        update_remote_user_uid,
+        "the remap reports the missing user exactly when it runs: {stderr}"
+    );
+
+    // Whatever `up` made of the missing user afterwards, the container exists and its
+    // passwd has no `ghost`.
+    let ids = workspace_containers(ws.path());
+    let id = ids
+        .split_whitespace()
+        .next()
+        .unwrap_or_else(|| panic!("`up` created no container: {stderr}"))
+        .to_string();
+    let image = runtime(&["inspect", "-f", "{{.Config.Image}}", &id]);
+    cleanup.image(&image);
+    assert_eq!(
+        image.ends_with("-uid"),
+        update_remote_user_uid,
+        "the `-uid` image is built exactly when the remap runs, got {image:?}"
+    );
+    let _ = runtime(&["start", &id]);
+    let ghosts = runtime(&[
+        "exec",
+        "-u",
+        "root",
+        &id,
+        "sh",
+        "-c",
+        "grep -c '^ghost:' /etc/passwd || true",
+    ]);
+    assert_eq!(ghosts, "0", "`up` created the missing remoteUser (#1040)");
+}
+
+#[test]
+fn a_missing_remote_user_is_reported_and_not_created() {
+    a_missing_remote_user_is_not_created(true);
+}
+
+#[test]
+fn a_missing_remote_user_is_not_created_without_the_remap() {
+    a_missing_remote_user_is_not_created(false);
+}
+
+/// #1041: a remap that fails fails `up`, before any container exists. The fixture's
+/// user has a home folder that is not there, so the script's `chown -R` fails.
+#[test]
+fn a_failed_remap_build_fails_up_and_creates_nothing() {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let ws = TempDir::new().unwrap();
+    write(
+        ws.path(),
+        ".devcontainer/Dockerfile",
+        &format!(
+            "FROM alpine:3.20\n\
+             RUN adduser target --disabled-password --uid {IMAGE_ID} -h /home/gone \
+              && rm -rf /home/gone\n"
+        ),
+    );
+    write(
+        ws.path(),
+        ".devcontainer/devcontainer.json",
+        r#"{
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "target",
+  "overrideCommand": true
+}
+"#,
+    );
+    let _cleanup = Cleanup::new(ws.path());
+    let out = up(ws.path(), &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "`up` must fail when the remap fails");
+    assert!(
+        stderr.contains("updateRemoteUserUID failed for 'target'"),
+        "the failure must name the remap: {stderr}"
+    );
+    let ids = workspace_containers(ws.path());
+    assert!(
+        ids.is_empty(),
+        "a failed remap must leave no container behind, found {ids:?}"
+    );
+}
+
+/// #1046: `--update-remote-user-uid-default never` wins over an authored
+/// `updateRemoteUserUID: true`, where `off` would not.
+#[test]
+fn never_overrides_an_authored_true() {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let ws = TempDir::new().unwrap();
+    write(
+        ws.path(),
+        ".devcontainer/Dockerfile",
+        &format!("FROM alpine:3.20\nRUN adduser target --disabled-password --uid {IMAGE_ID}\n"),
+    );
+    write(
+        ws.path(),
+        ".devcontainer/devcontainer.json",
+        r#"{
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "target",
+  "updateRemoteUserUID": true,
+  "overrideCommand": true
+}
+"#,
+    );
+    let cleanup = Cleanup::new(ws.path());
+    let out = up(ws.path(), &["--update-remote-user-uid-default", "never"]);
+    assert!(
+        out.status.success(),
+        "`deacon up` failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let image = runtime(&["inspect", "-f", "{{.Config.Image}}", &container_id(&out)]);
+    cleanup.image(&image);
+    assert!(
+        !image.ends_with("-uid"),
+        "`never` must build no `-uid` image"
+    );
+    assert_eq!(exec_sh(ws.path(), "id -u"), IMAGE_ID.to_string());
 }

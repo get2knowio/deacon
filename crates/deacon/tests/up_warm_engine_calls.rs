@@ -179,7 +179,8 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
         "inspect", // the one inspect of the found container
         "exec",    // /etc/profile patch (root)
         "exec",    // shell detection + userEnvProbe, one script
-        "exec",    // postStartCommand completion marker
+        "exec", // postCreateCommand completion marker (#1017: the in-container marker is the gate)
+        "exec", // postStartCommand completion marker
     ];
     assert_eq!(
         warm.calls, expected_warm,
@@ -203,9 +204,10 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
     assert_eq!(count(&stopped.calls, "start"), 1, "{:?}", stopped.calls);
     assert_eq!(count(&stopped.calls, "inspect"), 2, "{:?}", stopped.calls);
     assert_eq!(count(&stopped.calls, "ps"), 1, "{:?}", stopped.calls);
-    // patch, detection + probe, marker, and the hook itself.
-    assert_eq!(count(&stopped.calls, "exec"), 4, "{:?}", stopped.calls);
-    assert_eq!(stopped.calls.len(), 10, "{:?}", stopped.calls);
+    // patch, detection + probe, the postCreateCommand marker (#1017), the
+    // postStartCommand marker, and the hook itself.
+    assert_eq!(count(&stopped.calls, "exec"), 5, "{:?}", stopped.calls);
+    assert_eq!(stopped.calls.len(), 11, "{:?}", stopped.calls);
     // No GPU probe on any path, the create included: the configuration has no
     // `hostRequirements.gpu`, and the reference probes only for a container it is
     // creating, and only when the configuration asks.
