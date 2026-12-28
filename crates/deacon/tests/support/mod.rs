@@ -6,6 +6,9 @@ use assert_cmd::Command;
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+pub mod host_identity;
+
 /// Process-global isolated temp home, created once per test process.
 ///
 /// deacon's workspace-state cache lives at
@@ -50,6 +53,33 @@ pub fn deacon_command() -> Command {
 /// [`assert_cmd`]. Set it as `TMPDIR`/`TMP`/`TEMP` on the outer process.
 pub fn isolated_home_for_external_spawn() -> &'static std::path::Path {
     isolated_tmp_home()
+}
+
+/// `deacon` as the host user the `updateRemoteUserUID` remap targets: the runner, or
+/// on a root runner a non-root uid ([`host_identity::deacon`]). The remap's host
+/// identity is the process's own real uid (#1043), so this is how a test chooses it.
+/// Off Unix, where nothing is remapped, a plain `deacon` with the isolated temp home.
+pub fn deacon_as_remap_host() -> std::process::Command {
+    #[cfg(unix)]
+    {
+        host_identity::deacon()
+    }
+    #[cfg(not(unix))]
+    {
+        let home = isolated_tmp_home();
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_deacon"));
+        cmd.env("TMPDIR", home).env("TMP", home).env("TEMP", home);
+        cmd
+    }
+}
+
+/// Let [`deacon_as_remap_host`] read `path` ([`host_identity::open_to_remap_host`]);
+/// nothing to do off Unix.
+pub fn open_to_remap_host(path: &std::path::Path) {
+    #[cfg(unix)]
+    host_identity::open_to_remap_host(path);
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Helper to skip tests that require network access.

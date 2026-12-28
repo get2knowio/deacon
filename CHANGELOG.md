@@ -543,6 +543,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **`updateRemoteUserUID` remaps to the real uid/gid of the deacon process; a previously
+  exported `UID`/`GID` no longer changes the remap target**
+  ([#1043](https://github.com/get2knowio/deacon/issues/1043)). deacon used to prefer the
+  `UID` and `GID` environment variables (`GID` falling back to `UID`) over `id -u`/`id -g`.
+  `UID` is a shell parameter that Compose-oriented profiles, CI and `sudo -E` commonly
+  export, and when it was set the remote user's home folder — and so everything the
+  container writes to the bind-mounted workspace — was re-owned to that uid rather than to
+  yours. The reference CLI reads `process.getuid()`/`process.getgid()`; deacon now does the
+  same, spawns no `id`, and has no replacement override of any kind.
+
 - **`up` no longer chowns the workspace; a UID remap re-owns only the remote user's home
   folder, as in the reference CLI** ([#1014](https://github.com/get2knowio/deacon/issues/1014)).
   For any non-root `remoteUser` — with or without `updateRemoteUserUID` — deacon ran

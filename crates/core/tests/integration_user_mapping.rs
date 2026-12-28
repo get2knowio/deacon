@@ -72,24 +72,55 @@ async fn test_config_with_minimal_user_mapping() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The host identity is the process's real uid and gid, as the reference's
+/// `process.getuid()` / `process.getgid()` (#1043).
 #[cfg(unix)]
 #[tokio::test]
 async fn test_get_host_user_info() {
-    // This should work on Unix systems
-    let result = deacon_core::user_mapping::get_host_user_info().await;
+    let ids = deacon_core::user_mapping::get_host_user_info()
+        .await
+        .expect("the host identity is always readable on Unix");
+    assert_eq!(
+        ids,
+        (
+            nix::unistd::getuid().as_raw(),
+            nix::unistd::getgid().as_raw()
+        )
+    );
+}
 
-    match result {
-        Ok((uid, gid)) => {
-            // UID and GID should be reasonable values
-            assert!(uid < 65536);
-            assert!(gid < 65536);
-            println!("Host user: UID={}, GID={}", uid, gid);
-        }
-        Err(e) => {
-            // This might fail in some test environments, which is okay
-            println!("Could not get host user info: {}", e);
-        }
-    }
+/// #1043: an exported `UID`/`GID` no longer changes the host identity.
+///
+/// The environment is set through `temp_env`, which restores it afterwards and
+/// serializes against every other `temp_env` user in the binary; nothing else in this
+/// binary reads `UID`/`GID`, so a test sharing the process under `cargo test` cannot
+/// observe the change either.
+#[cfg(unix)]
+#[test]
+fn an_exported_uid_and_gid_do_not_change_the_host_identity() {
+    let uid = nix::unistd::getuid().as_raw();
+    let gid = nix::unistd::getgid().as_raw();
+    // Any value that is neither of ours will do.
+    let fake = (4321..)
+        .find(|v| *v != uid && *v != gid)
+        .unwrap()
+        .to_string();
+    let ids = temp_env::with_vars(
+        [("UID", Some(fake.as_str())), ("GID", Some(fake.as_str()))],
+        || {
+            assert_eq!(std::env::var("UID").as_deref(), Ok(fake.as_str()));
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a current-thread runtime")
+                .block_on(deacon_core::user_mapping::get_host_user_info())
+                .expect("the host identity is always readable on Unix")
+        },
+    );
+    assert_eq!(
+        ids,
+        (uid, gid),
+        "with UID=GID={fake} exported the host identity must still be the process's own"
+    );
 }
 
 #[cfg(not(unix))]
@@ -231,4 +262,17 @@ fn the_script_remaps_passwd_group_and_the_home_folder() {
     assert!(passwd.contains("\ntarget:x:1000:1001::/home/target:/bin/sh\n"));
     assert!(group.contains("\ntarget:x:1001:\n"));
     assert!(passwd.contains("decoy:x:1500:1500:"));
+}
+
+/// A root host user (`NEW_UID=0`, which `plan_uid_image` builds with, as the reference
+/// does) on a Debian-style `/etc/passwd`: the script sees uid 0 is root's and changes
+/// nothing. The hermetic half of `integration_up_uid_remap_ownership`'s
+/// `a_root_host_builds_the_uid_image_with_new_uid_0`, which needs a root runner now
+/// that the host identity is the process's own (#1043).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_script_refuses_a_root_host_uid_on_a_debian_passwd() {
+    let (out, passwd, group) = run_script(PASSWD, GROUP, "target", 0, 0);
+    assert_eq!(out.trim(), "User with UID exists (root=0).");
+    assert_eq!((passwd.as_str(), group.as_str()), (PASSWD, GROUP));
 }

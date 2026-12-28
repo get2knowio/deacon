@@ -692,6 +692,7 @@ dependencies = [
  "flate2",
  "futures",
  "indicatif",
+ "nix 0.32.0",
  "parity-harness",
  "predicates",
  "regex",
