@@ -186,7 +186,8 @@ Pattern axes worth re-running periodically:
   (#682; the one-sided compare was caught by the Windows lane, and the regression test for it
   takes the platform as a parameter so it runs everywhere). `--id-label` values are exempt —
   the reference never normalizes those either.
-- State markers (any container reset / replace operation should clear markers).
+- Lifecycle completion (any new skip decision must key on the CONTAINER — its
+  in-container markers — never on a workspace-scoped host record; #944).
 - Stdio contract (any `silent: false` `ExecConfig` on the `up` flow should set
   `stdout_to_stderr: true`).
 - Local-feature dispatch (any code iterating feature IDs should handle `./`, `../`,
@@ -810,11 +811,16 @@ rediscover-and-investigate loop:
   which substitutes every one of them (oracle 0.93.0, `configuration` and
   `mergedConfiguration`). They are substituted in both passes now; don't re-file the old
   ruling as a non-bug.
-- **`down` doesn't clear `.devcontainer-state/<phase>.json` markers.** Intentional —
-  markers should survive `down && up` for resume workflows. Markers are workspace-scoped,
-  not container-scoped; they get cleared on `up --remove-existing-container` (per #117) —
-  on BOTH the single-container path (`commands/up/container.rs`) and the compose path
-  (`commands/up/compose.rs`, which now calls `clear_markers()` symmetrically).
+- **`down` and `up --remove-existing-container` don't touch the host lifecycle records
+  (`~/.deacon/state/<workspace hash>/<phase>.json`).** Correct since #944, which REVERSED
+  the entry that stood here ("markers should survive `down && up` for resume workflows")
+  and the #280/#117 rationale behind it: nothing skips a hook on those records any more.
+  The only completion gate is the reference's in-container markers
+  (`core::container_markers`, #895), keyed on the container's `Created` / `StartedAt`, so a
+  NEW container — after `docker rm -f`, `down --remove` or `--remove-existing-container` —
+  runs its create-time hooks and dotfiles again, and the SAME container does not. The host
+  records are a write-only log (`deacon clean --lifecycle-markers` deletes them); do not
+  reintroduce a read of them as a skip gate.
 - **deacon reads a malformed or mistyped `devcontainer.json` the way the reference does, and
   that is the design, not a lost validation** (#916). Default mode: a hard JSONC syntax error is
   recovered by `deacon_core::jsonc_recover` (a token-for-token port of the reference's bundled

@@ -456,13 +456,11 @@ async fn execute_run_user_commands_inner(
 
     debug!("Loaded configuration with overrides and secrets support");
 
-    // Lifecycle phase markers are keyed on the WORKSPACE hash alone, so `up` and
-    // `run-user-commands` write into the same directory. Writing `None` here
-    // stamped the markers as "legacy, no recorded hash" — which
-    // `read_all_markers_for_config` treats as compatible with any config — and
-    // silently erased `up`'s config-drift detection: a later
-    // `up --override-config <changed>` created a fresh container and then SKIPPED
-    // `postCreate` because the clobbered marker still claimed it had run (#372).
+    // Host-side lifecycle phase records are keyed on the WORKSPACE hash alone, so
+    // `up` and `run-user-commands` write into the same directory, and both stamp the
+    // resolved config hash on them (#372). They are a record only: no command skips a
+    // hook on them any more (#944) — the in-container markers decide that — so a
+    // stale or mismatched record can no longer make a new container skip `postCreate`.
     //
     // The hash must be computed from the configuration **as loaded**, via the same
     // `canonical_reconnect_identity` contract that makes this command's container
