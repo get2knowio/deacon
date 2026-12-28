@@ -147,7 +147,7 @@ fn chown_in_container(root: &Path, uid: u32, gid: u32) {
         .expect("spawn the runtime for a chown");
     assert!(
         out.status.success(),
-        "could not chown {} to {uid}:{gid} through the runtime: {}",
+        "could not chown {} to the requested owner through the runtime: {}",
         root.display(),
         String::from_utf8_lossy(&out.stderr)
     );

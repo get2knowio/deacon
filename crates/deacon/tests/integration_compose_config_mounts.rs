@@ -1055,7 +1055,7 @@ fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
         let (remap_uid, remap_gid) = support::host_identity::remap_host();
         assert!(
             remap_uid != 1234 && remap_gid != 1234,
-            "the host ids {remap_uid}:{remap_gid} collide with the fixture's 1234"
+            "the host ids collide with the fixture's 1234"
         );
 
         let temp_dir = TempDir::new().unwrap();

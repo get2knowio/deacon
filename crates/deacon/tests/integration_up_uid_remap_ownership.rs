@@ -65,8 +65,7 @@ fn remap_target() -> (u32, u32) {
     let (uid, gid) = host_identity::remap_host();
     assert!(
         uid != IMAGE_ID && gid != IMAGE_ID,
-        "the host ids {uid}:{gid} collide with the fixture's {IMAGE_ID}; the remap would be \
-         invisible"
+        "the host ids collide with the fixture's {IMAGE_ID}; the remap would be invisible"
     );
     (uid, gid)
 }
