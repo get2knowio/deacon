@@ -2368,6 +2368,9 @@ async fn compose_metadata_label(
         // No Features on this path, by construction: the caller routes a config
         // that declares any to `execute_compose_build_with_features`.
         &[],
+        // `build` has no `--omit-config-remote-env-from-metadata`; the reference's
+        // build path never omits a config property (#987).
+        &[],
     )
     .await;
     if entries.is_empty() {
@@ -2871,6 +2874,9 @@ async fn execute_single_container_build(
         base_image_ref.as_deref(),
         raw_config,
         &resolved_features,
+        // `build` has no `--omit-config-remote-env-from-metadata`; the reference's
+        // build path never omits a config property (#987).
+        &[],
     )
     .await;
     if entries.is_empty() {

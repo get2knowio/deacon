@@ -358,6 +358,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **User-visible: `up --omit-config-remote-env-from-metadata` now leaves `remoteEnv` out of
+  the container's `devcontainer.metadata` label**
+  ([#987](https://github.com/get2knowio/deacon/issues/987)). deacon accepted the flag and
+  ignored it, so the configuration's entry in the label still carried `remoteEnv`. It now
+  drops `remoteEnv` from that entry, as the reference CLI does, for image, Dockerfile and
+  Compose configurations, with or without Features. Only the label changes: the lifecycle
+  hooks still get `remoteEnv`, and `read-configuration --include-merged-configuration` still
+  reports it from the workspace configuration. A tool that reads the container's `remoteEnv`
+  only from the label will not find it on a container created with the flag. Without the
+  flag nothing changes. `build` has no such flag, in deacon or the reference.
 - **A Feature's `containerEnv` is set while its own `install.sh` runs**
   ([#1013](https://github.com/get2knowio/deacon/issues/1013)). deacon wrote a Feature's
   `containerEnv` as `ENV` lines after that Feature's install step, so an installer reading its
