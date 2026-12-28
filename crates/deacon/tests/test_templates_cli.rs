@@ -6,7 +6,9 @@ use predicates::prelude::*;
 #[test]
 fn test_templates_apply_network_error() {
     let mut cmd = Command::cargo_bin("deacon").unwrap();
-    cmd.args(["templates", "apply", "some-template"]);
+    // A reserved host (RFC 2606 `.invalid`) so the failure is deterministic and the
+    // test never reaches a real registry (#1052): a bare id resolves to ghcr.io.
+    cmd.args(["templates", "apply", "some-registry.invalid/x/y:1"]);
 
     // Should fail with network/authentication error (not "not implemented")
     // since the command is now fully implemented

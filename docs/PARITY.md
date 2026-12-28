@@ -328,6 +328,15 @@ is a visible non-selection, and the property it checks belongs to the case DATA,
 identical on every platform. At run time it never skips — a host that cannot create a
 namespace FAILS with that cause named, because "could not verify" is not "verified".
 
+The namespace catches a case whose RESULT changes offline, not one that reaches out and
+ignores the answer — eleven `outdated` cases asked `ghcr.io` for `latest` on every run and
+asserted only what the lockfile supplies, and stayed green in it (#1052). So a second guard,
+`hermetic_lane_requests_no_real_host`, re-runs the drivers with every proxy variable pointed
+at a listener the test owns and FAILS on any request naming a host outside the reserved
+names (`.invalid`, `.test`, `.example`, `.localhost`, `example.{com,net,org}`, loopback). It
+sees only clients that honour the proxy variables (deacon's `reqwest` client, `git`); a raw
+socket is the namespace guard's to catch. The two are complementary.
+
 **Selection is profile-based. There is no env-var opt-in and no silent skip.** Live parity
 runs ONLY under `cargo nextest run --profile parity`; every other profile excludes it, so
 those lanes are truthful by non-selection — a green fast run never *implies* parity ran. A

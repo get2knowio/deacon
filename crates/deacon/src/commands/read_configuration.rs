@@ -5143,51 +5143,72 @@ API_KEY=another-secret
 
     #[tokio::test]
     async fn test_read_configuration_string_value_auto_mapping() {
-        // Test that top-level string values are auto-mapped to "version" option
+        // The top-level string shorthand (`"features": {"x": "lts"}`) is auto-mapped to
+        // the `version` option (#498). Options are part of a Feature's identity
+        // (`feature-dependencies.md` §Definition: Feature Equality), so the mapping is
+        // observable through dependency dedup: a `dependsOn` that asks for the same
+        // Feature with `{"version": "lts"}` is the SAME Feature as the shorthand and must
+        // not install a second instance. Were the shorthand left unmapped (no options),
+        // the two would differ and `lib` would appear twice.
+        //
+        // Local Features only, so the test is hermetic (#1052): it used to resolve
+        // `ghcr.io/devcontainers/features/node:1` and asserted nothing.
         let temp_dir = TempDir::new().unwrap();
-        let config_path = temp_dir.path().join("devcontainer.json");
+        let workspace = temp_dir.path();
+        let config_dir = workspace.join(".devcontainer");
+        for (name, body) in [
+            (
+                "lib",
+                r#"{ "id": "lib", "version": "1.0.0", "name": "Lib" }"#,
+            ),
+            (
+                "app",
+                r#"{ "id": "app", "version": "1.0.0", "name": "App",
+                     "dependsOn": { "./lib": { "version": "lts" } } }"#,
+            ),
+        ] {
+            let dir = config_dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("devcontainer-feature.json"), body).unwrap();
+            std::fs::write(dir.join("install.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+        }
+        let config: deacon_core::config::DevContainerConfig =
+            serde_json::from_value(serde_json::json!({
+                "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+                "features": { "./lib": "lts", "./app": {} }
+            }))
+            .unwrap();
+        let fetcher =
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
 
-        // Config with string feature value (common pattern)
-        let config_content = r#"{
-            "name": "test-container",
-            "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-            "features": {
-                "ghcr.io/devcontainers/features/node:1": "lts"
-            }
-        }"#;
+        let resolved = resolve_features_configuration(
+            &config,
+            None,
+            false,
+            &fetcher,
+            &config_dir,
+            workspace,
+            &workspace.join("staging"),
+        )
+        .await
+        .expect("local Features resolve without a registry");
 
-        fs::write(&config_path, config_content).unwrap();
-
-        let args = ReadConfigurationArgs {
-            strictness: deacon_core::strict::Strictness::Strict,
-            include_merged_configuration: false,
-            include_features_configuration: true,
-            container_id: None,
-            id_label: vec![],
-            mount_workspace_git_root: true,
-            mount_git_worktree_common_dir: false,
-            additional_features: None,
-            ignore_additional_features: false,
-            docker_path: "docker".to_string(),
-            docker_args: Vec::new(),
-            docker_compose_path: "docker-compose".to_string(),
-            user_data_folder: None,
-            terminal_columns: None,
-            terminal_rows: None,
-            workspace_folder: Some(temp_dir.path().to_path_buf()),
-            config_path: Some(config_path),
-            settings_merge_paths: Vec::new(),
-            cli_merge_paths: Vec::new(),
-            override_config_path: None,
-            secrets_files: vec![],
-            redaction_config: RedactionConfig::default(),
-            secret_registry: SecretRegistry::new(),
-        };
-
-        let result = execute_read_configuration(args, None).await;
-        // This may fail if registry is not accessible, but should at least parse correctly
-        // We're mainly testing that the string value is accepted and parsed
-        let _ = result;
+        let ids: Vec<&str> = resolved
+            .feature_sets
+            .iter()
+            .flat_map(|set| set.features.iter().map(|f| f.id.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            ["lib", "app"],
+            "the `\"lts\"` shorthand must equal `{{\"version\": \"lts\"}}`, so the \
+             dependency dedups against it"
+        );
+        // The reported `value` stays the shorthand as authored.
+        assert_eq!(
+            resolved.feature_sets[0].features[0].value,
+            Some(serde_json::json!("lts"))
+        );
     }
 
     #[tokio::test]

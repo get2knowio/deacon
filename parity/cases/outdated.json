@@ -50,6 +50,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -92,6 +93,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -147,6 +149,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -188,6 +191,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -262,6 +266,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -444,6 +449,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -545,6 +551,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -588,6 +595,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -723,7 +731,11 @@
           ],
           "fixtures": [
             "fx-outdated-malformed-lockfile"
-          ]
+          ],
+          "env": {
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "https_proxy": "http://127.0.0.1:9"
+          }
         }
       ],
       "expected": [
@@ -745,7 +757,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "Default mode, gating every pull request from the hermetic lane (#916). The lockfile parses but fails validation; deacon reports as the reference does and says so ONCE on stderr, naming the file. The exit is 0 with no registry reachable as well: `latest` is then unknown, which is not an error. The stderr sentence is asserted because only the tolerance produces it. PERTURBED: with the tolerance removed, deacon exits 1 and both assertions fail."
+      "notes": "Default mode, gating every pull request from the hermetic lane (#916). The lockfile parses but fails validation; deacon reports as the reference does and says so ONCE on stderr, naming the file. The exit is 0 with no registry reachable as well: `latest` is then unknown, which is not an error. The stderr sentence is asserted because only the tolerance produces it. PERTURBED: with the tolerance removed, deacon exits 1 and both assertions fail. The registry is made unreachable BY CONSTRUCTION (#1052): the operation routes HTTPS through a closed loopback port, so the `latest` lookup that `outdated` makes for every Feature fails locally instead of reaching `ghcr.io`, in every lane and on every host. The case's subject is the lockfile tolerance, which needs no registry; declaring `needsRegistry` instead would have moved it off the pull-request gate this note describes."
     },
     {
       "id": "case-outdated-invalid-lockfile-tolerated-differential",
@@ -1014,6 +1026,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
@@ -1068,6 +1081,7 @@
       ],
       "context": [],
       "oracleType": "spec-expectation",
+      "needsRegistry": true,
       "operations": [
         {
           "id": "op-outdated",
