@@ -11,6 +11,24 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: create-time lifecycle hooks and the dotfiles install run again on a
+  new container** ([#944](https://github.com/get2knowio/deacon/issues/944)). After
+  `docker rm -f`, `down --remove` or `up --remove-existing-container`, the next `up` runs
+  `onCreateCommand`, `updateContentCommand` and `postCreateCommand` and installs the
+  dotfiles on the new container, as the reference CLI does. deacon used to skip them,
+  because it also gated on host-side records under
+  `~/.deacon/state/<workspace hash>/`, keyed by workspace, which outlived the container.
+  The only gate now is the reference's own markers inside the container (#895), so a
+  second `up` on the SAME container still skips them. The host records are still written
+  but nothing reads them; `down` and `--remove-existing-container` no longer touch them.
+  A create-time hook that is not idempotent against a persistent volume (seeding a
+  database, appending to a file) now runs again on every new container, as it does under
+  the reference. A hook interrupted midway is not retried by the next `up` on the same
+  container, also as in the reference (its marker is written before the hook). This
+  reverses three older deacon decisions: the CLAUDE.md "Verified Non-Bug" that markers
+  survive `down && up` for resume workflows, #280's rationale for keying markers by
+  workspace, and #117's clearing of them on `--remove-existing-container`.
+
 - **User-visible: the result document on stdout may now contain declared secret
   values, unless you run in strict mode**
   ([#1009](https://github.com/get2knowio/deacon/issues/1009), PR

@@ -2,7 +2,7 @@
 //!
 //! This module contains:
 //! - `resolve_force_pty` - Resolve PTY preference based on the resolved flag and JSON mode
-//! - `build_invocation_context` - Build InvocationContext from CLI args and prior state
+//! - `build_invocation_context` - Build InvocationContext from CLI args
 //! - `execute_lifecycle_commands` - Execute lifecycle phases in container
 //! - `execute_initialize_command` - Execute initializeCommand on host (with workspace-trust gate)
 //! - `HostTrustArgs` / `enforce_host_trust` - Workspace-trust gate primitives
@@ -16,8 +16,8 @@ use deacon_core::container_lifecycle::{
 };
 use deacon_core::features::ResolvedFeature;
 use deacon_core::lifecycle::{
-    InvocationContext, InvocationFlags, LifecyclePhase, LifecyclePhaseState,
-    should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for, wait_for_phase_with,
+    InvocationContext, InvocationFlags, LifecyclePhase, should_queue_phase_for_wait_for,
+    should_run_dotfiles_for_wait_for, wait_for_phase_with,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,61 +35,46 @@ pub(crate) fn resolve_force_pty(flag: bool, json_mode: bool) -> bool {
     json_mode && flag
 }
 
-/// Build an `InvocationContext` from CLI arguments and prior state markers.
+/// Build an `InvocationContext` from CLI arguments.
 ///
-/// This function determines the appropriate invocation mode based on:
-/// 1. CLI flags (`--skip-post-create`, `--prebuild`)
-/// 2. Prior phase markers (for resume detection per SC-002 and FR-004)
+/// The mode comes from the flags alone:
+/// 1. `--prebuild` -> `Prebuild` mode
+/// 2. `--skip-post-create` -> `SkipPostCreate` mode
+/// 3. otherwise -> `Fresh` mode
 ///
-/// Per spec (data-model.md):
-/// - **mode**: enum {fresh, resume, prebuild, skip_post_create}
-/// - **flags**: inputs affecting lifecycle (skip_post_create, prebuild booleans)
-/// - **workspace_root**: path to the devcontainer workspace
-/// - **prior_markers**: collection of LifecyclePhaseState loaded from disk
-///
-/// Mode determination precedence (per spec):
-/// 1. If `--prebuild` is set -> `Prebuild` mode
-/// 2. If `--skip-post-create` is set -> `SkipPostCreate` mode
-/// 3. If all non-runtime phases complete in markers -> `Resume` mode (SC-002)
-/// 4. If some markers exist but not all non-runtime complete -> `Fresh` mode with markers (FR-004)
-/// 5. No markers -> `Fresh` mode
+/// Whether a create-time hook (`onCreate`, `updateContent`, `postCreate`) or the
+/// dotfiles install has already run is NOT decided here. It is decided per container,
+/// by the reference CLI's own in-container markers (`core::container_markers`, #895),
+/// which record the container's `Created` time: a new container has none, so its
+/// create-time hooks run, and the same container keeps them, so a second `up` skips
+/// them. deacon used to feed this context the host-side phase markers under
+/// `~/.deacon/state/<workspace hash>/`, which are keyed by WORKSPACE and so outlived
+/// the container — a brand-new container after `docker rm -f` or `down --remove`
+/// skipped its create-time hooks and its dotfiles (#944). They are no longer read.
 ///
 /// # Arguments
 ///
 /// * `args` - The parsed CLI arguments for the up command
 /// * `workspace_folder` - Path to the workspace root directory
-/// * `prior_markers` - Previously completed phase states loaded from disk (if any)
-///
-/// # Returns
-///
-/// An `InvocationContext` configured with the appropriate mode, flags, and prior state.
 pub(crate) fn build_invocation_context(
     args: &UpArgs,
     workspace_folder: &Path,
-    prior_markers: Vec<LifecyclePhaseState>,
 ) -> InvocationContext {
-    // Build flags from CLI args
     let flags = InvocationFlags {
         skip_post_create: args.skip_post_create,
         prebuild: args.prebuild,
     };
 
-    // Use the new marker-aware mode determination from core library
-    // This properly handles:
-    // - SC-002: Resume mode when all non-runtime phases are complete
-    // - FR-004: Fresh mode with markers for partial resume (skip completed phases)
+    // No prior markers (#944): the in-container markers are the only completion gate.
     let ctx = InvocationContext::from_markers_with_flags(
         workspace_folder.to_path_buf(),
-        prior_markers,
+        Vec::new(),
         flags,
     );
 
     debug!(
-        "Built invocation context: mode={:?}, flags={{skip_post_create={}, prebuild={}}}, prior_markers={}",
-        ctx.mode,
-        ctx.flags.skip_post_create,
-        ctx.flags.prebuild,
-        ctx.prior_markers.len()
+        "Built invocation context: mode={:?}, flags={{skip_post_create={}, prebuild={}}}",
+        ctx.mode, ctx.flags.skip_post_create, ctx.flags.prebuild,
     );
 
     ctx
@@ -106,9 +91,10 @@ pub(crate) fn build_invocation_context(
 /// - Commands are aggregated in feature installation order, then config
 /// - Each command's source (feature ID or "config") is logged for tracing and debugging
 ///
-/// Per SC-002 and FR-004:
-/// - On resume with all non-runtime phases complete: skip onCreate, updateContent, postCreate, dotfiles; run postStart, postAttach
-/// - On partial resume: skip completed phases, run remaining phases from earliest incomplete
+/// Which hooks already ran on this container is decided by the in-container markers in
+/// the shared executor (`core::container_markers`, #895), the reference's own mechanism:
+/// create-time hooks and dotfiles once per container, `postStartCommand` once per start,
+/// `postAttachCommand` every time (#944).
 ///
 /// Parameters:
 /// - `container_id`: container identifier where commands will be executed.
@@ -116,7 +102,6 @@ pub(crate) fn build_invocation_context(
 /// - `workspace_folder`: host path used to build the substitution context and to derive the container workspace path when not explicitly set in `config`.
 /// - `args`: runtime flags that influence execution (e.g., skipping post-create, non-blocking behavior) and an optional progress tracker.
 /// - `resolved_features`: Features resolved during image build, containing lifecycle commands to execute before config commands.
-/// - `prior_markers`: Previously executed phase markers for resume detection.
 /// - `container_workspace_folder_override`: the lifecycle working directory, when the caller
 ///   has already resolved it against the RUNNING container. The single-container path passes
 ///   `None` and lets it be derived host-side, because `up` created that container's workspace
@@ -140,7 +125,6 @@ pub(crate) async fn execute_lifecycle_commands(
     effective_user: Option<String>,
     cache_folder: &Option<PathBuf>,
     resolved_features: &[ResolvedFeature],
-    prior_markers: Vec<LifecyclePhaseState>,
     config_hash: Option<&str>,
     runtime: &deacon_core::runtime::ContainerRuntimeImpl,
     container_workspace_folder_override: Option<String>,
@@ -187,16 +171,11 @@ pub(crate) async fn execute_lifecycle_commands(
     // The per-phase skipping is `InvocationContext::should_skip_phase()`, which returns
     // "--skip-post-create flag" as the reason.
 
-    // T014: Build invocation context with prior markers for resume decision logic
-    // Per SC-002: On resume, skip onCreate, updateContent, postCreate, dotfiles; run postStart, postAttach
-    // Per FR-004: On partial resume, skip completed phases, run remaining from earliest incomplete
-    let invocation_context = build_invocation_context(args, workspace_folder, prior_markers);
+    // The flags decide the mode; the in-container markers decide, per container, what
+    // has already run (#944).
+    let invocation_context = build_invocation_context(args, workspace_folder);
 
-    debug!(
-        "Lifecycle invocation mode: {:?}, prior_markers: {}",
-        invocation_context.mode,
-        invocation_context.prior_markers.len()
-    );
+    debug!("Lifecycle invocation mode: {:?}", invocation_context.mode);
 
     // Create substitution context
     let substitution_context = SubstitutionContext::new(workspace_folder)?;
@@ -239,13 +218,10 @@ pub(crate) async fn execute_lifecycle_commands(
     // Build dotfiles configuration from CLI args (T009: per SC-001 lifecycle ordering)
     //
     // The invocation context decides this phase exactly as it decides the five
-    // command phases below (#652). It was not asked before, so a resume `up`
-    // re-installed dotfiles that had already completed — `onCreate` and
-    // `postCreate` were skipped by their markers while dotfiles ran again, which
-    // contradicts both the reference (its container-side `.dotfilesMarker` short-
-    // circuits the whole script on a second run) and 008 SC-002, which names
-    // dotfiles in the list of phases a resume skips. A `dotfiles.json` completion
-    // marker was written after every run and read by nothing.
+    // command phases below (#652): `--prebuild` and `--skip-post-create` skip it.
+    // Whether the dotfiles already went into THIS container is the in-container
+    // `.dotfilesMarker`'s decision (#895), made by the install script itself — a new
+    // container installs them again, a second `up` on the same one does not (#944).
     let dotfiles_skip_reason = invocation_context.should_skip_phase(LifecyclePhase::Dotfiles);
     if let Some(reason) = dotfiles_skip_reason {
         debug!("Skipping dotfiles phase: {}", reason);
@@ -292,10 +268,10 @@ pub(crate) async fn execute_lifecycle_commands(
         config_hash: config_hash.map(String::from),
     };
 
-    // Build lifecycle commands from configuration, respecting resume decisions
-    // T014/T020: Use invocation context to determine which phases should be skipped
-    // The should_skip_phase method returns the reason for skipping (e.g., "--skip-post-create flag",
-    // "prior completion marker", "prebuild mode") which we use in debug logs.
+    // Build lifecycle commands from configuration, respecting the flags.
+    // `should_skip_phase` returns the reason for skipping ("--skip-post-create flag",
+    // "prebuild mode"), which we use in debug logs. Completion is the container's
+    // markers' decision, made in the executor (#895, #944).
     //
     // `--skip-post-create` defers every phase (#476); prebuild skips
     // postCreate/dotfiles/postStart/postAttach. The InvocationContext handles both via
@@ -669,7 +645,7 @@ pub(crate) async fn execute_initialize_command(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deacon_core::lifecycle::{InvocationMode, PhaseStatus, wait_for_phase};
+    use deacon_core::lifecycle::{InvocationMode, wait_for_phase};
 
     fn default_args() -> UpArgs {
         UpArgs::default()
@@ -743,9 +719,7 @@ mod tests {
     fn test_build_invocation_context_fresh_mode() {
         let args = default_args();
         let workspace = PathBuf::from("/workspace");
-        let prior_markers = Vec::new();
-
-        let ctx = build_invocation_context(&args, &workspace, prior_markers);
+        let ctx = build_invocation_context(&args, &workspace);
 
         assert_eq!(ctx.mode, InvocationMode::Fresh);
         assert!(!ctx.flags.skip_post_create);
@@ -760,7 +734,7 @@ mod tests {
         args.prebuild = true;
         let workspace = PathBuf::from("/workspace");
 
-        let ctx = build_invocation_context(&args, &workspace, Vec::new());
+        let ctx = build_invocation_context(&args, &workspace);
 
         assert_eq!(ctx.mode, InvocationMode::Prebuild);
         assert!(ctx.flags.prebuild);
@@ -772,7 +746,7 @@ mod tests {
         args.skip_post_create = true;
         let workspace = PathBuf::from("/workspace");
 
-        let ctx = build_invocation_context(&args, &workspace, Vec::new());
+        let ctx = build_invocation_context(&args, &workspace);
 
         assert_eq!(ctx.mode, InvocationMode::SkipPostCreate);
         assert!(ctx.flags.skip_post_create);
@@ -798,7 +772,7 @@ mod tests {
         args.skip_post_create = true;
         let workspace = PathBuf::from("/workspace");
 
-        let ctx = build_invocation_context(&args, &workspace, Vec::new());
+        let ctx = build_invocation_context(&args, &workspace);
 
         assert_eq!(ctx.mode, InvocationMode::Prebuild);
         // Both flags should still be set in the flags struct
@@ -806,80 +780,30 @@ mod tests {
         assert!(ctx.flags.skip_post_create);
     }
 
+    /// #944: `up` never skips a phase on completion grounds itself. Its context
+    /// carries no host-side markers, so without a flag every phase — create-time
+    /// hooks and dotfiles included — is left to the in-container markers, which
+    /// let a NEW container run them and the SAME container skip them. This
+    /// replaced three tests that fed host markers in and asserted `Resume` / partial
+    /// `Fresh` modes: `up` no longer has markers to feed in (the core
+    /// `InvocationContext` tests still cover those modes for its own API).
     #[test]
-    fn test_build_invocation_context_resume_mode() {
-        // SC-002: Resume mode requires ALL non-runtime phases to be complete
+    fn test_build_invocation_context_never_skips_on_completion() {
         let args = default_args();
         let workspace = PathBuf::from("/workspace");
 
-        // Create prior markers with all non-runtime phases complete
-        let prior_markers = vec![
-            LifecyclePhaseState::new_executed(
-                LifecyclePhase::OnCreate,
-                PathBuf::from("/tmp/markers/onCreate"),
-            ),
-            LifecyclePhaseState::new_executed(
-                LifecyclePhase::UpdateContent,
-                PathBuf::from("/tmp/markers/updateContent"),
-            ),
-            LifecyclePhaseState::new_executed(
-                LifecyclePhase::PostCreate,
-                PathBuf::from("/tmp/markers/postCreate"),
-            ),
-            LifecyclePhaseState::new_executed(
-                LifecyclePhase::Dotfiles,
-                PathBuf::from("/tmp/markers/dotfiles"),
-            ),
-        ];
+        let ctx = build_invocation_context(&args, &workspace);
 
-        let ctx = build_invocation_context(&args, &workspace, prior_markers);
-
-        assert_eq!(ctx.mode, InvocationMode::Resume);
-        assert_eq!(ctx.prior_markers.len(), 4);
-    }
-
-    #[test]
-    fn test_build_invocation_context_partial_resume_is_fresh_mode() {
-        // FR-004: Partial markers result in Fresh mode (with markers preserved for skipping)
-        let args = default_args();
-        let workspace = PathBuf::from("/workspace");
-
-        // Only onCreate complete - not all non-runtime phases
-        let prior_markers = vec![LifecyclePhaseState::new_executed(
-            LifecyclePhase::OnCreate,
-            PathBuf::from("/tmp/markers/onCreate"),
-        )];
-
-        let ctx = build_invocation_context(&args, &workspace, prior_markers);
-
-        // Should be Fresh mode (partial resume) not Resume mode
         assert_eq!(ctx.mode, InvocationMode::Fresh);
-        // But markers are preserved for FR-004 skip logic
-        assert_eq!(ctx.prior_markers.len(), 1);
-        assert_eq!(ctx.prior_markers[0].phase, LifecyclePhase::OnCreate);
-        assert_eq!(ctx.prior_markers[0].status, PhaseStatus::Executed);
-    }
-
-    #[test]
-    fn test_build_invocation_context_flags_override_resume() {
-        // Flags should take precedence over resume detection
-        let mut args = default_args();
-        args.prebuild = true;
-        let workspace = PathBuf::from("/workspace");
-
-        // Even with prior markers, prebuild flag should result in Prebuild mode
-        let marker_path = PathBuf::from("/tmp/markers/onCreate");
-        let prior_markers = vec![LifecyclePhaseState::new_executed(
-            LifecyclePhase::OnCreate,
-            marker_path,
-        )];
-
-        let ctx = build_invocation_context(&args, &workspace, prior_markers);
-
-        // Prebuild mode takes precedence over Resume
-        assert_eq!(ctx.mode, InvocationMode::Prebuild);
-        // But prior_markers are still stored for potential use
-        assert_eq!(ctx.prior_markers.len(), 1);
+        assert!(ctx.prior_markers.is_empty());
+        for phase in LifecyclePhase::spec_order() {
+            assert_eq!(
+                ctx.should_skip_phase(*phase),
+                None,
+                "{} must be left to the container's own markers (#944)",
+                phase.as_str()
+            );
+        }
     }
 
     #[test]
@@ -887,7 +811,7 @@ mod tests {
         let args = default_args();
         let workspace = PathBuf::from("/my/workspace/path");
 
-        let ctx = build_invocation_context(&args, &workspace, Vec::new());
+        let ctx = build_invocation_context(&args, &workspace);
 
         assert_eq!(ctx.workspace_root, workspace);
     }
