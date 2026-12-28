@@ -112,7 +112,12 @@ deacon-specific surface.
   only and never needs host root
   ([port forwarding](#dynamic-port-forwarding-up---auto-forward)).
 - **Secrets, from output.** Values deacon knows to be secret are redacted from
-  logs and JSON output (`crates/core/src/redaction.rs`).
+  logs, diagnostics and command output on stderr (`crates/core/src/redaction.rs`).
+  The result document on stdout (`up`, `build`, `read-configuration`) is masked only
+  in strict mode: by default it carries a secret as it is, as the reference CLI's
+  does ([#1009](https://github.com/get2knowio/deacon/issues/1009)). If you keep or
+  forward that document and it can contain a secret, for example under
+  `up --include-configuration`, use `--strict`.
 - **You, from a tampered download.** The installers verify the checksum and
   GitHub's build attestation by default
   ([verification](#release-artifacts-and-platform-trust)).
@@ -141,8 +146,9 @@ deacon-specific surface.
   helpers, deacon's `DEACON_REGISTRY_*` variables, the platform's default
   helper, and `GITHUB_TOKEN` for `ghcr.io` (`crates/core/src/oci/credentials.rs`).
 - **`--secrets-file`** values (`KEY=VALUE`) are used for substitution and
-  registered for redaction. `--no-redact` (or `DEACON_NO_REDACT`) turns
-  redaction off, for debugging only.
+  registered for redaction: masked in logs always, and in the stdout result
+  document only under `--strict` / `DEACON_STRICT`. `--no-redact` (or
+  `DEACON_NO_REDACT`) turns redaction off everywhere, for debugging only.
 - **The environment-probe cache**, written only when `--container-data-folder`
   is given, stores the container user's environment as JSON
   (`env_probe_<container>_<user>.json`). Treat that folder as holding whatever

@@ -1254,7 +1254,7 @@ async fn execute_build_inner(
             output_result(
                 &reconciled,
                 &args.output_format,
-                &args.redaction_config,
+                &args.redaction_config.for_stdout_document(args.strictness),
                 &args.secret_registry,
                 false,
                 None,
@@ -1456,7 +1456,9 @@ async fn execute_build_inner(
     output_result(
         &final_result,
         &args.output_format,
-        &args.redaction_config,
+        // The result document is masked only in strict mode, as the
+        // reference masks its log stream alone (#1009).
+        &args.redaction_config.for_stdout_document(args.strictness),
         &args.secret_registry,
         args.push,
         args.output.as_deref(),

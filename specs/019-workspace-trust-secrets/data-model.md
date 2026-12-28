@@ -41,7 +41,7 @@
 
 ## SecretRegistry (process memory)
 
-Exact substring (+ hash) redaction; min length 8; placeholder `****`. Global registry used by tracing writer when redaction enabled. Secrets-file / registry password/token / build-secret values registered at ingress.
+Exact substring (+ hash) redaction; any non-empty length, longest first (#1009); placeholder `********`. Global registry used by tracing writer when redaction enabled. Secrets-file / registry password/token / build-secret values registered at ingress.
 
 ## Host CA activation (unchanged shape)
 

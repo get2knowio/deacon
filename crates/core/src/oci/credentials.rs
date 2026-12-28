@@ -710,7 +710,7 @@ mod tests {
                 token: token.to_string()
             })
         );
-        assert_eq!(global_registry().redact_text(token), "****");
+        assert_eq!(global_registry().redact_text(token), "********");
     }
 
     /// Replaces `auth.rs`'s `load_from_docker_config_registers_password_for_redaction`:
@@ -725,7 +725,7 @@ mod tests {
             resolver.resolve_configured("example.test").await,
             Some(basic("user", password))
         );
-        assert_eq!(global_registry().redact_text(password), "****");
+        assert_eq!(global_registry().redact_text(password), "********");
         assert!(!global_registry().redact_text(&encoded).contains(&encoded));
     }
 
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(resolver.resolve_configured("c.test").await, None);
         assert_eq!(
             global_registry().redact_text("synthetic-oci-auth-token-a"),
-            "****"
+            "********"
         );
     }
 

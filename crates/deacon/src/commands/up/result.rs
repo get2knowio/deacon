@@ -632,7 +632,7 @@ mod redacted_json_tests {
             "secret recovered from a parsed JSON string: {leaves:?}\n{json}"
         );
         assert!(
-            leaves.iter().any(|s| s.contains("****")),
+            leaves.iter().any(|s| s.contains("********")),
             "redaction placeholder missing: {leaves:?}"
         );
     }

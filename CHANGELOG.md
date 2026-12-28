@@ -11,6 +11,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: the result document on stdout may now contain declared secret
+  values, unless you run in strict mode**
+  ([#1009](https://github.com/get2knowio/deacon/issues/1009), PR
+  [#1011](https://github.com/get2knowio/deacon/pull/1011)). The reference CLI masks
+  `--secrets-file` values only in its log stream; its `up` result on stdout (for
+  example `configuration` and `mergedConfiguration` under `--include-configuration`)
+  prints them as they are. deacon used to mask that document too. It now matches the
+  reference by default for `up`, `build` and `read-configuration`. Logs, diagnostics
+  and hook output on stderr are masked exactly as before. `--strict` /
+  `DEACON_STRICT` keeps masking the stdout document; `--no-redact` still turns every
+  surface off. If you store or forward the stdout of `deacon up` and your
+  configuration or image names contain secret values, use `--strict`.
+
 - **Breaking: a Compose devcontainer's project name now matches the reference CLI's**
   ([#997](https://github.com/get2knowio/deacon/issues/997)). A configuration that names no
   project used to get `deacon_<folder>_<workspaceHash>_<configHash>`; it now gets what
@@ -317,7 +330,7 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `{ ...remoteEnv, ...secrets }` (measured at 0.93.0). `up` used to let an explicit
   `remoteEnv` or `--remote-env` value win. `set-up` passes no secrets to the hooks, as
   in the reference, whose `set-up` has no `--secrets-file` option. A hook that echoes
-  a secret prints `****`, as the reference masks it (`--no-redact` prints it raw):
+  a secret prints `********`, as the reference masks it (`--no-redact` prints it raw):
   `--secrets-file` values were already registered for redaction before the
   subcommand runs, so only the values themselves were missing.
 - **An OCI Feature reference is case-insensitive, as in the reference CLI.** The
@@ -442,6 +455,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **Short secrets are masked too, as `********`**
+  ([#1009](https://github.com/get2knowio/deacon/issues/1009)). deacon's redaction
+  skipped any registered secret shorter than 8 characters, so a short
+  `--secrets-file` value (or `build --secret`, or registry password) echoed by a
+  hook or written to a log was printed in the clear. Every non-empty value is now
+  masked whatever its length, longer values first so a secret that contains another
+  is masked whole, matching the reference CLI's `maskSecrets`. As in the reference, a
+  one-character secret masks that character everywhere in the output. The
+  placeholder changes from `****` to the reference's `********`, for every redaction
+  deacon performs, the `doctor` bundle's key-name sanitizer and the debug form of
+  registry credentials included; a script that matched on `****` must match on
+  `********`.
 - **Debug and trace logs no longer contain the developer's host environment**
   ([#999](https://github.com/get2knowio/deacon/issues/999)). `run-user-commands`
   recorded its variable-substitution context as a tracing span field, and that
