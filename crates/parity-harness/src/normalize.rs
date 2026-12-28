@@ -967,9 +967,8 @@ pub struct StateSnapshot {
     /// The container command — see [`StateSnapshot::entrypoint`] (#290): emitted and
     /// compared, with any characterized difference declared on the case.
     pub cmd: Vec<String>,
-    /// Network names (compose-project prefix normalized) — emitted and compared, with the
-    /// project-naming difference characterized on the case
-    /// (`bhv-compose-project-name-robust`) rather than silently not diffed.
+    /// Network names (compose-project prefix normalized) — emitted and compared; the
+    /// project name itself is compared through `composeProjectResources.project`.
     pub networks: BTreeSet<String>,
 }
 

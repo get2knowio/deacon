@@ -120,7 +120,6 @@ Rows 2–6 use `.devcontainer/devcontainer.json`, like row 1. So do rows 7, 9 an
 - The container `Cmd` keep-alive: `bhv-container-keepalive-command`.
 - deacon's extra container labels (`devcontainer.configHash`, `devcontainer.source`, …): `ext-container-identity-labels`.
 - `org.deacon.configHash` on built images: `ext-build-image-bookkeeping-label`.
-- The Compose project name: `bhv-compose-project-name-robust`.
 
 **One difference was observed and is NOT adjudicated.** For a non-root `remoteUser` on Linux, the reference always builds a `vsc-<name>-<hash>-uid` image and runs the container from it. deacon runs the base image and remaps the user inside the running container. Across the rows that ran:
 

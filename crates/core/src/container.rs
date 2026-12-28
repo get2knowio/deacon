@@ -1915,10 +1915,9 @@ pub struct CurrentContainer<'a> {
 ///
 /// # Compose
 ///
-/// deacon's compose project name is `deacon_<stem>_<workspace_hash>_<config_hash>`
-/// (#564; hash-only when the workspace-folder stem sanitizes to empty), so
-/// a changed configuration produces a whole new project and leaks the old one
-/// the same way. deacon stamps its identity labels on the primary service and
+/// A compose project under another name — one an older deacon derived, or one
+/// a different `COMPOSE_PROJECT_NAME` or authored `name:` chose — leaks the same
+/// way when this `up` brings a new project up beside it. deacon stamps its identity labels on the primary service and
 /// every `runServices` entry, but NOT on dependency services compose starts on
 /// its own — a label-only sweep would stop the primary and leave sidecars
 /// running with the network still referenced. So when a candidate turns out to
@@ -2017,16 +2016,17 @@ pub struct ComposeProjectMatch {
     pub config_hash: Option<String>,
 }
 
-/// Find the Compose project this identity's dev container already belongs to, by the
-/// id labels its primary service container carries (#883).
+/// Find this identity's dev container in the Compose project `project`, by the id labels
+/// its primary service container carries (#883).
 ///
-/// The reference CLI finds an existing Compose dev container without any configuration
-/// hash. deacon's derived project name embeds one (`deacon_<stem>_<wsHash>_<cfgHash>`),
-/// so after an edit the derived name no longer names the project the workspace already
-/// has. Reading the project name back off the container instead means an edit reattaches
-/// and nothing is renamed, and a project created by an older naming scheme is still
-/// found. Only containers created for `service` count: deacon stamps the same id labels
-/// on every `runServices` entry, and those must not be mistaken for the primary.
+/// The id labels involve no configuration hash, so an edited configuration still finds
+/// the container it already has and reattaches. Only containers in `project` count: the
+/// reference looks a Compose dev container up by project name and service
+/// (`findComposeContainer`), and since #997 deacon resolves the same name, so a container
+/// this workspace left under another project name (an older deacon's, or one a different
+/// `COMPOSE_PROJECT_NAME` chose) is not this project's. Only containers created for
+/// `service` count: deacon stamps the same id labels on every `runServices` entry, and
+/// those must not be mistaken for the primary.
 ///
 /// Containers in any state but `removing` count, as for `up`'s single-container lookup;
 /// among several, a running one wins, then one created from the current configuration,
@@ -2034,6 +2034,7 @@ pub struct ComposeProjectMatch {
 pub async fn find_compose_project_by_id_labels<D>(
     docker: &D,
     identity: &ContainerIdentity,
+    project: &str,
     service: &str,
 ) -> Result<Option<ComposeProjectMatch>>
 where
@@ -2043,19 +2044,25 @@ where
     else {
         return Ok(None);
     };
-    Ok(pick_compose_project(found, service, &identity.config_hash))
+    Ok(pick_compose_project(
+        found,
+        project,
+        service,
+        &identity.config_hash,
+    ))
 }
 
 /// The selection rule of [`find_compose_project_by_id_labels`], separated for testing.
 pub fn pick_compose_project(
     found: Vec<IdLabelMatch>,
+    project: &str,
     service: &str,
     current_config_hash: &str,
 ) -> Option<ComposeProjectMatch> {
     found
         .into_iter()
         .filter(|m| m.compose_service.as_deref() == Some(service))
-        .filter(|m| m.compose_project.is_some())
+        .filter(|m| m.compose_project.as_deref() == Some(project))
         .rev()
         .max_by_key(|m| {
             (
@@ -2580,14 +2587,15 @@ mod supersede_tests {
         }
     }
 
-    /// #883: the project is read off the PRIMARY service's container. A `runServices`
-    /// sidecar carries the same id labels and must not decide it, a container Compose did
-    /// not create has no project to adopt, and among the primaries a running one wins,
-    /// then the current configuration's, then the newest (listed first).
+    /// #883 + #997: the container is read off the PRIMARY service, in the project the
+    /// name was resolved to. A `runServices` sidecar carries the same id labels and must
+    /// not decide it, a container Compose did not create or one in another project is not
+    /// this project's, and among the primaries a running one wins, then the current
+    /// configuration's, then the newest (listed first).
     #[test]
     fn compose_project_lookup_reads_the_primary_service() {
         let picked = |found: Vec<IdLabelMatch>| {
-            pick_compose_project(found, "app", "cur").map(|m| (m.project, m.container_id))
+            pick_compose_project(found, "p1", "app", "cur").map(|m| (m.project, m.container_id))
         };
         // A sidecar alone is not the dev container.
         assert_eq!(
@@ -2600,32 +2608,43 @@ mod supersede_tests {
             )]),
             None
         );
-        // No Compose label: nothing to adopt.
+        // No Compose label: not in the project.
         assert_eq!(
             picked(vec![compose_match("x", None, Some("app"), "cur", true)]),
             None
         );
-        // An edited configuration still finds the project, under its old name.
+        // A container under another project name is not adopted, even running (#997).
+        assert_eq!(
+            picked(vec![compose_match(
+                "old",
+                Some("deacon_ws_1234_5678"),
+                Some("app"),
+                "cur",
+                true
+            )]),
+            None
+        );
+        // An edited configuration still finds the container in the project.
         assert_eq!(
             picked(vec![
-                compose_match("db", Some("new"), Some("db"), "cur", true),
-                compose_match("a", Some("old"), Some("app"), "stale", false),
+                compose_match("db", Some("p1"), Some("db"), "cur", true),
+                compose_match("a", Some("p1"), Some("app"), "stale", false),
             ]),
-            Some(("old".to_string(), "a".to_string()))
+            Some(("p1".to_string(), "a".to_string()))
         );
         // Running beats current configuration.
         assert_eq!(
             picked(vec![
                 compose_match("a1", Some("p1"), Some("app"), "cur", false),
-                compose_match("a2", Some("p2"), Some("app"), "stale", true),
+                compose_match("a2", Some("p1"), Some("app"), "stale", true),
             ]),
-            Some(("p2".to_string(), "a2".to_string()))
+            Some(("p1".to_string(), "a2".to_string()))
         );
         // Ties go to the newest, which the daemon lists first.
         assert_eq!(
             picked(vec![
                 compose_match("newest", Some("p1"), Some("app"), "cur", false),
-                compose_match("older", Some("p2"), Some("app"), "cur", false),
+                compose_match("older", Some("p1"), Some("app"), "cur", false),
             ]),
             Some(("p1".to_string(), "newest".to_string()))
         );
