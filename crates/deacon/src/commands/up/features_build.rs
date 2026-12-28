@@ -96,6 +96,9 @@ async fn compute_metadata_label(
         base_image_ref,
         raw_config,
         features,
+        // Only `build` asks for an image label here (`up` stamps its container
+        // instead), and `build` never omits a config property (#987).
+        &[],
     )
     .await;
     if entries.is_empty() {
