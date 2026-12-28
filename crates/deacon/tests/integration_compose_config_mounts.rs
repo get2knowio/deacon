@@ -38,10 +38,15 @@ fn is_docker_available() -> bool {
 }
 
 /// Best-effort cleanup; ignore failures since the project may already be torn down.
+/// `down --remove`: a plain `down` only stops the project, as the reference's does, and
+/// would leave every test's containers and network behind — enough runs of this binary
+/// exhaust the daemon's address pools (`all predefined address pools have been fully
+/// subnetted`).
 fn deacon_down(workspace: &Path) {
     let _ = support::deacon_command()
         .current_dir(workspace)
         .arg("down")
+        .arg("--remove")
         .arg("--workspace-folder")
         .arg(workspace)
         .output();
