@@ -12,7 +12,7 @@ use super::features_build::{
     build_image_with_features, buildkit_disabled, classic_feature_build_option_args,
     prepare_dockerfile_feature_build, resolve_feature_builder,
 };
-use super::helpers::{apply_user_mapping, handle_lockfile_post_build};
+use super::helpers::handle_lockfile_post_build;
 use super::lifecycle::{HostTrustArgs, execute_initialize_command};
 use super::merged_config::{
     build_merged_configuration_with_options, inspect_for_merged_configuration,
@@ -550,7 +550,8 @@ pub(crate) async fn execute_compose_up(
         // reference inspects its base image first, as for every build, and fails the
         // run when that base cannot be inspected or pulled (#929) — before it creates
         // anything. With Features, `prepare_dockerfile_feature_build` does the same. An
-        // `image:` service is obtained by `merge_image_metadata_after_image_ready` below.
+        // `image:` service is obtained by `merge_image_metadata_and_inspect` below.
+        let mut built_service_image: Option<String> = None;
         if !config
             .features()
             .as_object()
@@ -571,26 +572,25 @@ pub(crate) async fn execute_compose_up(
                 .await?;
                 super::merged_config::require_base_image(&runtime.cli_docker(), base.as_deref())
                     .await?;
-                // `compose up` builds a missing image itself, but reuses one that
-                // exists, so `--build-no-cache` would never reach the builder. The
-                // reference runs `docker compose build --no-cache` first (#933).
-                if args.build_no_cache {
-                    compose_manager
-                        .build_service_with_override(
-                            &project,
-                            &project.service,
-                            None,
-                            &["--no-cache".to_string()],
-                            None,
-                        )
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "Failed to rebuild Compose service '{}' without cache",
-                                project.service
-                            )
-                        })?;
-                }
+                // Build the service BEFORE `compose up`, as the reference does for every
+                // service (`buildAndExtendDockerCompose` runs `docker compose build` unless it
+                // is reattaching). `compose up` would build a missing image itself, but the
+                // image has to exist beforehand: `updateRemoteUserUID` builds its `-uid` image
+                // FROM it (#1044), and its metadata is merged below like an `image:`
+                // service's. It also means `--build-no-cache` reaches the builder (#933) and
+                // an edited Dockerfile is rebuilt rather than an existing image reused.
+                let no_cache = if args.build_no_cache {
+                    vec!["--no-cache".to_string()]
+                } else {
+                    Vec::new()
+                };
+                compose_manager
+                    .build_service_with_override(&project, &project.service, None, &no_cache, None)
+                    .await
+                    .with_context(|| {
+                        format!("Failed to build Compose service '{}'", project.service)
+                    })?;
+                built_service_image = Some(plan.built_image_name(&project.name, &project.service));
             }
         }
 
@@ -655,8 +655,12 @@ pub(crate) async fn execute_compose_up(
         // `image:`. Two things below need it — the `devcontainer.metadata` label
         // deacon stamps (#322) and the image-metadata merge (#448) — so it is
         // resolved once here rather than probed twice.
-        let effective_image = match &project.service_image_override {
-            Some(img) => Some(img.clone()),
+        let effective_image = match project
+            .service_image_override
+            .clone()
+            .or(built_service_image)
+        {
+            Some(img) => Some(img),
             None => match compose_manager
                 .get_command(&project)
                 .extract_service_shape(&project.service)
@@ -671,7 +675,7 @@ pub(crate) async fn execute_compose_up(
         // into the configuration, at lower precedence than the user's
         // devcontainer.json — the SAME merge, at the same point in the flow (image
         // ready, before lifecycle and env resolution), that the single-container
-        // path performs at `up/container.rs`. `merge_image_metadata_after_image_ready`
+        // path performs at `up/container.rs`. `merge_image_metadata_and_inspect`
         // stays the one implementation; there is no compose-specific re-reader.
         //
         // Without this a `remoteUser`, `remoteEnv` or lifecycle hook contributed
@@ -688,16 +692,17 @@ pub(crate) async fn execute_compose_up(
         // `raw_config` — the pre-substitution config the stamped LABEL is built from
         // (#437) — is deliberately NOT merged into: the label records what the author
         // wrote, not what the image contributed.
-        let merged_config = match effective_image.as_deref() {
+        let (merged_config, effective_image_info) = match effective_image.as_deref() {
             Some(img) => {
-                super::merged_config::merge_image_metadata_after_image_ready(
+                let (merged, info) = super::merged_config::merge_image_metadata_and_inspect(
                     &runtime.cli_docker(),
                     img,
                     config.clone(),
                 )
-                .await?
+                .await?;
+                (merged, Some(info))
             }
-            None => config.clone(),
+            None => (config.clone(), None),
         };
         let config = &merged_config;
 
@@ -725,6 +730,37 @@ pub(crate) async fn execute_compose_up(
                     deacon_core::container::LABEL_DEVCONTAINER_METADATA.to_string(),
                     json,
                 );
+            }
+        }
+
+        // `updateRemoteUserUID` (#1044): build the `-uid` image and point the service at it
+        // through the injection override's `image:`, as the reference does
+        // (`dockerCompose.ts:413`). Only here, on the path that creates the project: a
+        // reattach (above) builds nothing, as the reference's `noBuild` skips it. The
+        // run user it falls back to is the service's own `user:`.
+        if let Some(img) = effective_image.as_deref() {
+            let service_user = compose_manager
+                .get_command(&project)
+                .extract_service_user(&project.service)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to read the `user` of Compose service '{}'",
+                        project.service
+                    )
+                })?;
+            if let Some(uid_image) = super::helpers::update_remote_user_uid(
+                &runtime.cli_docker(),
+                config,
+                args,
+                img,
+                effective_image_info.as_ref(),
+                service_user.as_deref(),
+                workspace_folder,
+            )
+            .await?
+            {
+                project.service_image_override = Some(uid_image);
             }
         }
 
@@ -840,54 +876,22 @@ pub(crate) async fn execute_compose_up(
 
         info!("Compose project {} started successfully", project.name);
 
-        // Two things must happen against the primary service container after the
-        // project is up and BEFORE the compose post-create lifecycle hook runs. Both
-        // need its id, so it is resolved once here rather than probed twice.
+        // The primary service container's id, resolved once here and reused by
+        // everything downstream that needs it — the host-CA injection (016, T027), the
+        // lifecycle run below, and the result assembly. The retry absorbs the window
+        // between `docker compose up` returning and the container appearing in
+        // `docker compose ps`.
         //
-        // 1. Host-CA runtime injection (016, T027): install the corporate CA.
+        // The `updateRemoteUserUID` remap (#462) no longer happens here: since #1044 it is
+        // the `-uid` image the service was created from, built above.
         //
-        // 2. Spec parity (#462): apply the `updateRemoteUserUID` user mapping —
-        //    create the remote user if absent, remap its uid/gid to the host user's,
-        //    and adjust workspace ownership. `up`'s single-container path
-        //    (`up/container.rs`) has always done this; the compose path never did, so
-        //    a non-root `remoteUser` kept the IMAGE's uid and any hook writing into
-        //    the bind-mounted workspace died with `Permission denied` unless the
-        //    host's uid happened to match. Measured against the pinned reference CLI
-        //    0.87.0 on a compose service whose image pins its user to uid 1234 and a
-        //    host at uid 1000: the reference's hook reported `uid=1000` and wrote;
-        //    deacon's wrote nothing.
-        //
-        //    The reference reaches the same observable a different way — it builds a
-        //    derived `<image>-uid` image whose final `RUN` layer rewrites
-        //    `/etc/passwd`/`/etc/group`, then points the service at it through its
-        //    generated `docker-compose.devcontainer.containerFeatures-*.yml`
-        //    override. deacon instead remaps in the running container, which is the
-        //    mechanism `apply_user_mapping` already implements and the
-        //    single-container path already ships; reusing it keeps ONE uid-remap
-        //    implementation, and the observable — the remote user's uid inside the
-        //    container, and its ability to write the bind mount — is identical.
-        //
-        //    The condition, the helper and therefore every spec rule it encodes
-        //    (`updateRemoteUserUID` defaults true on Linux, is a no-op for a root
-        //    `remoteUser` (#90) or a root host user, and honors an explicit
-        //    `false`) are the single-container path's, not a compose-specific copy.
-        //
-        //    Order matches `up/container.rs`: CA first, then the user mapping.
-        //
-        //    Resolved ONCE here and reused by everything downstream that needs the
-        //    primary service container — the CA injection, the user mapping, the
-        //    lifecycle run below, and the result assembly. The retry absorbs the
-        //    window between `docker compose up` returning and the container appearing
-        //    in `docker compose ps`, so paying for it once rather than per consumer
-        //    also removes a `docker compose ps` round-trip from every compose `up`.
-        //
-        //    `compose ps` reports the 12-character short id. It is canonicalized to the
-        //    full id here, once, so the result document names the container the way
-        //    the single-container path and the reference both do (#842).
-        //    The inspect that canonicalizes it is kept too, for everything read about the
-        //    container below (its labels, `Config.Env`, `Config.User`, mounts and the
-        //    `postStartCommand` marker's `State.StartedAt`): nothing below starts the
-        //    container again, so one inspect taken after `compose up` describes it.
+        // `compose ps` reports the 12-character short id. It is canonicalized to the
+        // full id here, once, so the result document names the container the way
+        // the single-container path and the reference both do (#842).
+        // The inspect that canonicalizes it is kept too, for everything read about the
+        // container below (its labels, `Config.Env`, `Config.User`, mounts and the
+        // `postStartCommand` marker's `State.StartedAt`): nothing below starts the
+        // container again, so one inspect taken after `compose up` describes it.
         let primary_inspect = super::helpers::inspect_full_container(
             runtime,
             &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
@@ -948,10 +952,6 @@ pub(crate) async fn execute_compose_up(
     if !reattached {
         if let Some(set) = host_ca_set {
             let _ = inject_runtime(runtime, &primary_container_id, set).await?;
-        }
-
-        if config.remote_user.is_some() || config.container_user.is_some() {
-            apply_user_mapping(runtime, &primary_container_id, config).await?;
         }
     }
 

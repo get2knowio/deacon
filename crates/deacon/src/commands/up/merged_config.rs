@@ -202,7 +202,7 @@ pub(crate) fn extract_feature_metadata_from_resolved(
 ///
 /// This is the call-site invoked during configuration resolution, before the
 /// image is built or pulled. The image isn't locally available yet, so the
-/// real merge happens later in [`merge_image_metadata_after_image_ready`]
+/// real merge happens later in [`merge_image_metadata_and_inspect`]
 /// once the image has materialized. We keep this thin stub at the resolution
 /// stage so future enhancements (e.g. pre-pull) have a hook.
 pub(crate) async fn merge_image_metadata_into_config(
@@ -327,6 +327,20 @@ pub(crate) async fn require_base_image(
         })
 }
 
+/// [`merge_image_metadata_and_inspect`] without the inspect; the tests' entry point.
+#[cfg(test)]
+pub(crate) async fn merge_image_metadata_after_image_ready(
+    docker: &impl Docker,
+    image_ref: &str,
+    user_config: DevContainerConfig,
+) -> Result<DevContainerConfig> {
+    Ok(
+        merge_image_metadata_and_inspect(docker, image_ref, user_config)
+            .await?
+            .0,
+    )
+}
+
 /// Merge the image's `devcontainer.metadata` LABEL into the user config.
 ///
 /// Per the upstream spec (`docs/specs/devcontainer-reference.md` § Image
@@ -354,18 +368,23 @@ pub(crate) async fn require_base_image(
 ///   *lower-precedence* layer, so a broken label simply contributes nothing.
 /// - On success, each entry is folded into the resolved config via the
 ///   existing `ConfigMerger`, with the user's config winning on conflict.
-pub(crate) async fn merge_image_metadata_after_image_ready(
+///
+/// The image's inspect is handed back too, so a later step that needs it
+/// (`updateRemoteUserUID` reads the image's `USER` and platform) does not ask the engine
+/// again.
+pub(crate) async fn merge_image_metadata_and_inspect(
     docker: &impl Docker,
     image_ref: &str,
     user_config: DevContainerConfig,
-) -> Result<DevContainerConfig> {
+) -> Result<(DevContainerConfig, deacon_core::docker::ImageInfo)> {
     let info = inspect_or_pull_image(docker, image_ref).await?;
 
-    Ok(apply_metadata_label(
+    let config = apply_metadata_label(
         &format!("Image '{}'", image_ref),
         info.labels.get("devcontainer.metadata"),
         user_config,
-    ))
+    );
+    Ok((config, info))
 }
 
 /// Fold the `devcontainer.metadata` label a CREATED container carries into
@@ -373,7 +392,7 @@ pub(crate) async fn merge_image_metadata_after_image_ready(
 ///
 /// For a Compose `build:` service that declares no Features, the image the
 /// service runs does not exist until `docker compose up` has built it, so
-/// [`merge_image_metadata_after_image_ready`] has nothing to read beforehand.
+/// [`merge_image_metadata_and_inspect`] has nothing to read beforehand.
 /// The container inherits its image's labels, and the reference reads the
 /// metadata from the container at exactly this point (`getContainerProperties`
 /// after `startContainer`). Only call this where nothing was merged before the
@@ -403,7 +422,7 @@ pub(crate) fn merge_inspected_container_metadata(
 /// `remoteUser` frequently comes from the base image's `devcontainer.metadata`
 /// LABEL rather than the user's devcontainer.json — e.g.
 /// `mcr.microsoft.com/devcontainers/base` declares `{"remoteUser": "vscode"}` —
-/// and [`merge_image_metadata_after_image_ready`] only folds that in *after*
+/// and [`merge_image_metadata_and_inspect`] only folds that in *after*
 /// the build. Resolving from the user config alone therefore emitted
 /// `_REMOTE_USER=""`, which silently breaks any feature that does
 /// `su - "$_REMOTE_USER" -c ...`.
@@ -510,7 +529,7 @@ fn resolve_feature_install_env_from_image(
 }
 
 /// Pure helper: merge the given `devcontainer.metadata` label (raw JSON string)
-/// into `user_config`. Extracted from [`merge_image_metadata_after_image_ready`]
+/// into `user_config`. Extracted from [`merge_image_metadata_and_inspect`]
 /// so the parse + merge logic can be unit-tested without a Docker mock (#70).
 ///
 /// `source` is a human-readable descriptor of where the label came from (e.g.
@@ -1791,6 +1810,7 @@ mod cold_store_tests {
                 labels: HashMap::from([("devcontainer.metadata".to_string(), LABEL.to_string())]),
                 user: None,
                 env: HashMap::new(),
+                platform: None,
             }))
         }
 

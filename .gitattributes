@@ -109,3 +109,9 @@ docs/CLI_REFERENCE.md -text
 # `spec_manifest_fingerprints_match_the_vendored_files` verifies (#921). A CRLF
 # checkout would change every fingerprinted byte.
 parity/spec/** -text
+
+# The reference CLI's `scripts/updateUID.Dockerfile`, embedded unchanged as the
+# `updateRemoteUserUID` build (#1044) and pinned by `sha256` in `user_mapping`'s
+# tests. A CRLF checkout would change the pinned bytes and put `\r` into every
+# shell line the build runs.
+crates/core/assets/updateUID.Dockerfile -text

@@ -534,6 +534,55 @@ The 1.0 release is being assembled across a series of PRs tracked in
   every user-mapping failure) instead of being silently skipped. If an earlier `deacon up`
   re-owned a project directory, `chown` it back to your account.
 
+- **`updateRemoteUserUID` remaps in a derived `-uid` image built before the container is
+  created, as in the reference CLI and the spec; `up` no longer edits the running
+  container** ([#1044](https://github.com/get2knowio/deacon/issues/1044)). deacon used to
+  `docker exec` `usermod`/`groupmod` (or `/etc/passwd` rewrites) and a `chown -R` of the
+  remote user's home folder into the container after creating it, with its mounts in
+  place. `chown -R` crosses mount points, so a host directory bind-mounted under the home
+  folder (`~/.ssh`, `~/.aws`, `~/.gitconfig` mounts) was re-owned **on the host** to the
+  container user's new uid. `up` now builds `vsc-<folder>-<hash>-uid` (the reference's
+  name; an image already named after the workspace keeps its name with `-uid` appended)
+  from the reference's own `updateUID.Dockerfile`, embedded unchanged, with `BASE_IMAGE`,
+  `REMOTE_USER`, `NEW_UID`, `NEW_GID` and `IMAGE_USER`, and creates the container — or, on
+  Compose, points the service at it — from that image. The edit sees only image content;
+  the entrypoint and the Compose service command now run with the remapped ids too. A
+  reattach builds nothing. If an earlier `deacon up` re-owned a directory you mount under
+  the container user's home, `chown` it back to your account. Behaviour that changes with
+  it, all matching the reference:
+  - **A missing `remoteUser` is no longer created**
+    ([#1040](https://github.com/get2knowio/deacon/issues/1040)). The build prints
+    `Remote user not found in /etc/passwd (<user>).` (as a warning) and changes nothing;
+    the user is never created, whether `updateRemoteUserUID` is on or off. A configuration
+    that relied on deacon's `useradd` now fails where it first runs something as that user.
+  - **A failed remap fails `up`** ([#1041](https://github.com/get2knowio/deacon/issues/1041)),
+    before any container exists, with `updateRemoteUserUID failed for '<user>'`. It used to
+    be a warning. The script's own refusals ("User with UID exists…", "Group with GID
+    exists…") are warnings, not failures.
+  - **A numeric `remoteUser` (`"1000"`, `"0"`) is never remapped**
+    ([#1042](https://github.com/get2knowio/deacon/issues/1042)).
+  - **The remap targets `remoteUser`, else the run user, else the image's `USER`**
+    ([#1045](https://github.com/get2knowio/deacon/issues/1045)): for a single container
+    the last `--user` in `runArgs`, else `containerUser`; for Compose the service's
+    `user:`. A `containerUser`-only configuration, or an image whose `USER` is non-root,
+    is now remapped where deacon left it alone.
+  - **`--update-remote-user-uid-default never` overrides `updateRemoteUserUID: true`**
+    ([#1046](https://github.com/get2knowio/deacon/issues/1046)); `on` (now the explicit
+    default) and `off` stay defaults that the configuration overrides. Only `never`, `on`
+    and `off` are accepted.
+  - **macOS and Windows hosts never remap**
+    ([#1047](https://github.com/get2knowio/deacon/issues/1047)), whatever the
+    configuration or the flag says.
+  - A Compose `build:` service is now built with `docker compose build` before
+    `compose up`, as the reference does, so the remap has an image to build on.
+  - **A root host user builds the `-uid` image too**, with `NEW_UID=0`, as the reference
+    does; deacon used to skip the remap when run as root. On a Debian-style image the
+    script refuses uid 0 ("User with UID exists (root=0)") and nothing changes. On an
+    Alpine-style `/etc/passwd` the reference script's uid lookup misfires and the remote
+    user is rewritten to uid 0, so **`up` run as root on such an image can make the
+    remote user root (uid 0) inside the container**. Set `"updateRemoteUserUID": false`
+    to keep it non-root.
+
 - **Short secrets are masked too, as `********`**
   ([#1009](https://github.com/get2knowio/deacon/issues/1009)). deacon's redaction
   skipped any registered secret shorter than 8 characters, so a short

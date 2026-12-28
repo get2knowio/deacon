@@ -379,6 +379,10 @@ pub struct ImageInfo {
     /// base image, and the reference resolves that through this map
     /// (`findUserStatement`'s `baseImageEnv`) — see #686.
     pub env: HashMap<String, String>,
+    /// The image's platform, `Os/Architecture/Variant` with the parts it reports
+    /// (`linux/amd64`, `linux/arm64/v8`); `None` when it reports none. What
+    /// `updateRemoteUserUID` builds its `-uid` image for.
+    pub platform: Option<String>,
 }
 
 /// Represents an exposed port from a container
@@ -1251,6 +1255,75 @@ impl CliRuntime {
         Ok(tag)
     }
 
+    /// Build the `updateRemoteUserUID` image `plan` describes (#1044).
+    ///
+    /// The reference's `updateRemoteUserUID` (`containerFeatures.ts:456-496`): its own
+    /// `updateUID.Dockerfile` ([`crate::user_mapping::UPDATE_UID_DOCKERFILE`]) built over
+    /// an empty context with `<runtime> build`, before the container is created. The
+    /// Dockerfile and the empty context live in a private temp directory, removed when
+    /// the build returns, so concurrent `up`s never share either.
+    ///
+    /// Under Podman `BASE_IMAGE` is qualified the way `create` qualifies an image
+    /// ([`Self::qualify_image_ref`]): a locally-built image is `localhost/<name>`, as the
+    /// reference's own Podman rule writes it (`containerFeatures.ts:484`), and a short
+    /// remote name is `docker.io/library/<name>`, which Podman can resolve where the
+    /// reference's `localhost/` prefix on it could not.
+    ///
+    /// A failed build is an error: the caller fails `up` before anything is created
+    /// (#1041). The script's own refusals ("Remote user not found…", "User with UID
+    /// exists…") exit 0 and are not failures; the lines it printed are returned (see
+    /// [`crate::user_mapping::script_messages`]) so the caller can report them.
+    pub async fn build_update_uid_image(
+        &self,
+        plan: &crate::user_mapping::UidImageBuild,
+        io: crate::docker_retry::BuildIo<'_>,
+    ) -> Result<Vec<String>> {
+        let dir = tempfile::Builder::new()
+            .prefix("deacon-update-uid-")
+            .tempdir()
+            .map_err(|e| {
+                DockerError::CLIError(format!(
+                    "Failed to create a temp directory for the updateRemoteUserUID build: {e}"
+                ))
+            })?;
+        let dockerfile = dir
+            .path()
+            .join(crate::user_mapping::UPDATE_UID_DOCKERFILE_NAME);
+        let context = dir.path().join("empty-folder");
+        tokio::fs::create_dir_all(&context).await.map_err(|e| {
+            DockerError::CLIError(format!(
+                "Failed to create the empty build context {}: {e}",
+                context.display()
+            ))
+        })?;
+        tokio::fs::write(&dockerfile, crate::user_mapping::UPDATE_UID_DOCKERFILE)
+            .await
+            .map_err(|e| {
+                DockerError::CLIError(format!("Failed to write {}: {e}", dockerfile.display()))
+            })?;
+
+        let mut plan = plan.clone();
+        plan.base_image = self.qualify_image_ref(&plan.base_image).await;
+        let args = plan.build_args(&dockerfile, &context);
+        debug!(
+            "updateRemoteUserUID build: {} {}",
+            self.runtime_path,
+            args.join(" ")
+        );
+
+        let output = crate::docker_retry::run_build_with_retry(
+            Path::new(&self.runtime_path),
+            &self.global_args,
+            &args,
+            io,
+        )
+        .await?;
+        let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&output.stdout));
+        Ok(crate::user_mapping::script_messages(&text))
+    }
+
     pub fn runtime_path(&self) -> &str {
         &self.runtime_path
     }
@@ -1412,26 +1485,13 @@ impl CliRuntime {
         }
     }
 
-    /// Extract the user named by a `--user`/`-u` flag in `run_args`, if any.
+    /// Extract the user named by the last `--user`/`-u` flag in `run_args`, if any.
     ///
     /// Accepts both the split form (`--user`, `<value>`) and the joined form
-    /// (`--user=<value>` / `-u=<value>`). Mirrors upstream `findUserArg`.
+    /// (`--user=<value>` / `-u=<value>`). Mirrors upstream `findUserArg`, which scans
+    /// from the end ([`crate::user_mapping::find_user_arg`]).
     fn find_user_arg(run_args: &[String]) -> Option<String> {
-        let mut iter = run_args.iter();
-        while let Some(arg) = iter.next() {
-            if let Some(value) = arg
-                .strip_prefix("--user=")
-                .or_else(|| arg.strip_prefix("-u="))
-            {
-                return Some(value.to_string());
-            }
-            if arg == "--user" || arg == "-u" {
-                if let Some(value) = iter.next() {
-                    return Some(value.to_string());
-                }
-            }
-        }
-        None
+        crate::user_mapping::find_user_arg(run_args)
     }
 
     /// Podman-specific `create` arguments for rootless/SELinux Linux hosts,
@@ -2455,11 +2515,19 @@ impl Docker for CliRuntime {
             })
             .unwrap_or_default();
 
+        let field = |name: &str| image.get(name).and_then(|v| v.as_str());
+        let platform = crate::user_mapping::image_platform(
+            field("Os"),
+            field("Architecture"),
+            field("Variant"),
+        );
+
         Ok(Some(ImageInfo {
             id,
             labels,
             user,
             env,
+            platform,
         }))
     }
 
@@ -3857,6 +3925,7 @@ pub mod mock {
                 labels: HashMap::new(),
                 user: None,
                 env: HashMap::new(),
+                platform: None,
             }))
         }
 

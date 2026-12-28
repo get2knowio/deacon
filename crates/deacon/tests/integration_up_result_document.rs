@@ -17,7 +17,8 @@
 //!   `ociAuthDiagnostics`.
 //!
 //! Measured against the reference CLI 0.92.0, run as a non-root host user, on
-//! the same shapes: it reports exactly these values.
+//! the same shapes: it reports exactly these values. On a root runner `up` is told
+//! the host user is non-root (see [`up`]), so the measured substrate holds there too.
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable.
 
@@ -133,13 +134,29 @@ fn write(workspace: &Path, rel: &str, body: &str) {
     fs::write(path, body).unwrap();
 }
 
+/// `deacon up`, told the host user is non-root when the runner is root.
+///
+/// The expectations below were measured with a NON-ROOT host user. As root, deacon
+/// builds the `-uid` image with `NEW_UID=0`, as the reference does, and on this Alpine
+/// fixture the reference script then rewrites the metadata's `metauser` to uid 0, so
+/// `id -un` in the hook prints `root` on both CLIs. Forcing a non-root host identity
+/// through deacon's `UID`/`GID` override keeps the measured substrate on every runner.
 fn up(workspace: &Path) -> Output {
-    support::deacon_command()
-        .arg("up")
-        .arg("--workspace-folder")
-        .arg(workspace)
+    let mut up = support::deacon_command();
+    up.arg("up").arg("--workspace-folder").arg(workspace);
+    if runner_is_root() {
+        up.env("UID", "4321").env("GID", "4321");
+    }
+    up.output().expect("spawn deacon up")
+}
+
+/// Whether the test runs as uid 0.
+fn runner_is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
         .output()
-        .expect("spawn deacon up")
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false)
 }
 
 /// The single JSON document on stdout.

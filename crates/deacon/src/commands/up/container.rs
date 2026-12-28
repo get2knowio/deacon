@@ -6,11 +6,10 @@
 
 use super::args::UpArgs;
 use super::features_build::{build_image_with_features, build_image_with_features_from_dockerfile};
-use super::helpers::{apply_user_mapping, handle_lockfile_post_build};
+use super::helpers::handle_lockfile_post_build;
 use super::lifecycle::{HostTrustArgs, execute_initialize_command, execute_lifecycle_commands};
 use super::merged_config::{
     build_merged_configuration_with_options, inspect_for_merged_configuration,
-    merge_image_metadata_after_image_ready,
 };
 use super::ports::handle_container_port_events;
 use super::result::UpContainerInfo;
@@ -582,8 +581,14 @@ pub(crate) async fn execute_container_up(
             // to the final configuration. For plain `image:` configs without features
             // the image may not be local yet; the helper pulls it first (#840), so the
             // first `up` on a cold image store merges exactly what the second would.
+            let mut image_info = None;
             if let Some(image_ref) = config.image.clone() {
-                config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await?;
+                let (merged, info) = super::merged_config::merge_image_metadata_and_inspect(
+                    docker, &image_ref, config,
+                )
+                .await?;
+                config = merged;
+                image_info = Some(info);
             }
 
             // Merge security options from config and features
@@ -882,6 +887,40 @@ pub(crate) async fn execute_container_up(
                 None => identity,
             };
 
+            // `updateRemoteUserUID` (#1044): build the `-uid` image and create the container
+            // from it, as the reference does right before `spawnDevContainer`
+            // (`singleContainer.ts:42`). The image is final here and the configuration has
+            // its metadata merged; the label above was read from the image the remap builds
+            // ON, which the `-uid` image inherits unchanged. A failed build fails `up` before
+            // anything is created.
+            let uid_config;
+            let config_for_create: &DevContainerConfig = match config.image.as_deref() {
+                Some(image_ref) => {
+                    let run_args_user = deacon_core::user_mapping::find_user_arg(config.run_args())
+                        .or_else(|| config.container_user.clone());
+                    match super::helpers::update_remote_user_uid(
+                        &runtime.cli_docker(),
+                        &config,
+                        args,
+                        image_ref,
+                        image_info.as_ref(),
+                        run_args_user.as_deref(),
+                        workspace_folder,
+                    )
+                    .await?
+                    {
+                        Some(uid_image) => {
+                            let mut c = config_for_create.clone();
+                            c.image = Some(uid_image);
+                            uid_config = c;
+                            &uid_config
+                        }
+                        None => config_for_create,
+                    }
+                }
+                None => config_for_create,
+            };
+
             // Create container using DockerLifecycle trait.
             //
             // We pass `workspace_mount_source` (#67), not the raw workspace folder,
@@ -1027,13 +1066,6 @@ pub(crate) async fn execute_container_up(
         "Saved container state for workspace hash: {}",
         workspace_hash
     );
-
-    // Apply user mapping: create remote user, update UID/GID to match host (never chowns the workspace, #1014)
-    // Security options (privileged, capAdd, securityOpt, init) are already applied during
-    // container creation via merged_security (see above).
-    if config.remote_user.is_some() || config.container_user.is_some() {
-        apply_user_mapping(runtime, &container_result.container_id, &config).await?;
-    }
 
     // The reference's two one-time root patches, at the same point it applies them: after
     // the container is up, before the probe and before any lifecycle hook. First
