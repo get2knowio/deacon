@@ -1,0 +1,8 @@
+{
+	"name": "ParityUpOmitConfigRemoteEnv",
+	"image": "alpine:3.20",
+	"workspaceFolder": "/workspace",
+	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+	"remoteEnv": { "TEST": "ENV" },
+	"postCreateCommand": "echo \"Val: $TEST\" > /workspace/hook.txt"
+}
