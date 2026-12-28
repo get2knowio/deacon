@@ -234,6 +234,29 @@ impl Drop for ImageGuard {
     }
 }
 
+/// On a ROOT test runner, give the remap a non-root target and hand the
+/// workspace to it; on any other runner (and off Unix) nothing changes.
+///
+/// deacon (like the reference) does not remap for a root host user, so as root
+/// the hook's write into a root-owned workspace could only ever succeed if
+/// something chowned the workspace — which `up` used to do and no longer does
+/// (#1014). Forcing the host identity through deacon's `UID`/`GID` override and
+/// owning the workspace as that uid keeps the claim this test makes — the write
+/// succeeds only through the remap — true on every substrate.
+fn force_a_remap_on_a_root_runner(up: &mut assert_cmd::Command, workspace: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        const ID: u32 = 4321;
+        if fs::metadata(workspace).expect("stat workspace").uid() == 0 {
+            std::os::unix::fs::chown(workspace, Some(ID), Some(ID)).expect("chown workspace");
+            up.env("UID", ID.to_string()).env("GID", ID.to_string());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (up, workspace);
+}
+
 /// #448: a compose service image's `devcontainer.metadata` label contributes to
 /// the configuration the post-create hook runs with.
 ///
@@ -342,7 +365,9 @@ fn test_compose_up_merges_service_image_metadata() {
     )
     .unwrap();
 
-    let up_output = support::deacon_command()
+    let mut up = support::deacon_command();
+    force_a_remap_on_a_root_runner(&mut up, workspace);
+    let up_output = up
         .current_dir(workspace)
         .arg("up")
         .arg("--workspace-folder")
