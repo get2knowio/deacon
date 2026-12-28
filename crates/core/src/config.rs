@@ -7979,7 +7979,7 @@ pub mod merge {
                 container_env: if metadata.container_env.is_empty() {
                     None
                 } else {
-                    Some(metadata.container_env.clone())
+                    Some(metadata.container_env.clone().into_iter().collect())
                 },
                 customizations: metadata.customizations.clone(),
                 provenance: Some(Provenance {

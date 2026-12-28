@@ -143,7 +143,7 @@ pub struct Feature {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub container_env: Option<HashMap<String, String>>,
+    pub container_env: Option<deacon_core::IndexMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub customizations: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -895,7 +895,9 @@ fn non_empty_vec<T: Clone>(items: &[T]) -> Option<Vec<T>> {
 }
 
 /// [`non_empty_vec`] for `containerEnv`.
-fn non_empty_map(map: &HashMap<String, String>) -> Option<HashMap<String, String>> {
+fn non_empty_map(
+    map: &deacon_core::IndexMap<String, String>,
+) -> Option<deacon_core::IndexMap<String, String>> {
     (!map.is_empty()).then(|| map.clone())
 }
 

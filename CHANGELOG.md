@@ -332,6 +332,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **A Feature's `containerEnv` is set while its own `install.sh` runs**
+  ([#1013](https://github.com/get2knowio/deacon/issues/1013)). deacon wrote a Feature's
+  `containerEnv` as `ENV` lines after that Feature's install step, so an installer reading its
+  own variable saw it unset — `ghcr.io/devcontainers/features/dotnet` installs into
+  `"$DOTNET_ROOT"` and failed with `mkdir: cannot create directory ''`. The `ENV` lines now come
+  before the install step, as in the reference CLI, on `build` and `up` and every configuration
+  shape, and keep the Feature's declaration order instead of being sorted by key. The
+  configuration's own `containerEnv` still comes after every Feature's.
 - **`upgrade -v` is `--target-version`, as in the reference CLI**
   ([#986](https://github.com/get2knowio/deacon/issues/986)). `deacon upgrade --feature X -v 2`
   now pins `X` to version 2, as `devcontainer upgrade` does; it used to raise the log level and

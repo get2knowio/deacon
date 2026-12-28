@@ -65,7 +65,7 @@ fn test_security_options_merge_with_features() -> anyhow::Result<()> {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: Vec::new(),
             init: None,

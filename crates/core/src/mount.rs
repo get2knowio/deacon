@@ -1679,7 +1679,7 @@ mod merge_mounts_tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: mounts.into_iter().map(serde_json::Value::String).collect(),
             init: None,
