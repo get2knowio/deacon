@@ -995,7 +995,7 @@ mod tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: Vec::new(),
             init: None,
@@ -1155,7 +1155,7 @@ mod tests {
                     description: Some("A description".to_string()),
                     documentation_url: Some("https://example.com".to_string()),
                     container_env: {
-                        let mut env = HashMap::new();
+                        let mut env = deacon_core::IndexMap::new();
                         env.insert("KEY".to_string(), "value".to_string());
                         env
                     },
