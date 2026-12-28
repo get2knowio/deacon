@@ -64,7 +64,10 @@ parity-cli = { max-threads = 8 }
 #                          data now pins claims deacon can satisfy anywhere). Its own
 #                          `hermetic_lane_runs_without_a_network` test re-runs the lane
 #                          inside a network namespace, so "nothing at all" is enforced
-#                          rather than promised (#544).
+#                          rather than promised (#544), and
+#                          `hermetic_lane_requests_no_real_host` re-runs it under a
+#                          recording proxy so a request to a real host fails even when
+#                          the case ignores the answer (#1052).
 #   `parity_registry`    — a registry, no Docker, no oracle → must be selected only by
 #                          profiles whose JOB is provisioned for `ghcr.io`. That is
 #                          `mvp-integration` (a required PR check that acquires a

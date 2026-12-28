@@ -488,6 +488,11 @@ network namespace (`unshare --map-root-user --net`). Reproduce a suspected leak 
 guard is `#[cfg(target_os = "linux")]` — a visible non-selection off Linux, never a runtime
 skip — and FAILS with a cause-specific message when the host cannot create a namespace. If
 it goes red, move the case with `needsRegistry`; do NOT weaken what the case asserts.
+Its sibling `hermetic_lane_requests_no_real_host` catches what the namespace cannot: a case
+that reaches out and IGNORES the answer (#1052). It re-runs the drivers under a recording proxy
+and fails on any request to a non-reserved host; to find the case, drive the group one case at
+a time under a logging proxy. If the request is incidental to the case's subject, point it at
+a reserved host or a closed loopback proxy (the case's own `env`) instead of re-laning it.
 
 **`.config/nextest.toml` gotcha, learned the hard way.** Editing the profiles once silently
 dropped the `default-filter` from four of them, so `dev-fast` selected every Docker binary.
