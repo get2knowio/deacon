@@ -132,6 +132,15 @@ deacon-specific surface.
   without any host hook.
 - **Third-party Features**, and anything their install scripts do inside the
   container.
+- **A GitHub Releases Feature's content** ([#1012](https://github.com/get2knowio/deacon/issues/1012)).
+  A `features` key of the deprecated form `owner/repo/feature[@tag]` is downloaded,
+  as the reference CLI downloads it, from the repository's GitHub Releases. The
+  asset has no digest, the lockfile does not record it, and the release can be
+  replaced under the same tag, so nothing pins or verifies what is installed.
+  deacon fetches it over HTTPS only, from `github.com` and `api.github.com` and
+  the HTTPS hosts GitHub redirects a download to, sends `GITHUB_TOKEN` only to
+  those two GitHub hosts, and warns on every run. To refuse these Features, use
+  `--strict` / `DEACON_STRICT`.
 - **Vulnerabilities in Docker, Podman or BuildKit.** Report those upstream.
 - **Denial of service** against the local CLI, such as a crafted
   `devcontainer.json` that exhausts memory.

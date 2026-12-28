@@ -27,6 +27,8 @@ once_cell.workspace = true
 # Use rustls for a pure-Rust TLS stack to simplify cross-compilation (musl, aarch64) and avoid OpenSSL toolchain requirements.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tar.workspace = true
+# Release archives of deprecated GitHub Releases Features may be gzip-compressed (#1012).
+flate2 = "1"
 sha2.workspace = true
 bytes = "1.0"
 async-trait = "0.1"

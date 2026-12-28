@@ -148,6 +148,8 @@ JSON commands print one JSON document on stdout. Logs go to stderr. The contract
 
 Deacon's default is to match the reference CLI, so a migrating job needs no flag. Where the reference quietly accepts or drops a mistake in a configuration, Deacon does the same and adds one warning line on stderr naming it ([#916](https://github.com/get2knowio/deacon/issues/916)). To make those mistakes fail the run instead, turn on strict mode: `--strict`, `DEACON_STRICT=1`, or `deacon settings set strict true` for every run on the machine (`DEACON_STRICT=false` opts one run back out). The workspace cannot set it. `deacon doctor` reports which mode applies. The per-site changes from strict-by-default to reference-by-default are landing in separate releases; until a site has moved, the difference below still applies to it.
 
+GitHub Releases Features follow it too ([#1012](https://github.com/get2knowio/deacon/issues/1012)). A `features` key such as `codspace/myfeatures/helloworld` (three segments, the first not a registry host) is downloaded from the repository's GitHub Releases, as the reference does, with a warning that its content cannot be pinned. Strict mode refuses it. A key that used to reach `ghcr.io` without naming it, such as `devcontainers/features/node`, is now read this way; write `ghcr.io/devcontainers/features/node` instead.
+
 Secrets follow the same rule ([#1009](https://github.com/get2knowio/deacon/issues/1009)). As in the reference, `--secrets-file` values are masked as `********` in logs and hook output, but the result document on stdout (for example `up --include-configuration`) carries them as they are. Strict mode masks that document too.
 
 ## Intentional differences

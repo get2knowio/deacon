@@ -11,6 +11,33 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a three-part Feature id with no registry host is now a GitHub Releases
+  Feature, as in the reference CLI** ([#1012](https://github.com/get2knowio/deacon/issues/1012)).
+  A `features` key such as `codspace/myfeatures/helloworld` or
+  `codspace/myfeatures/helloworld@v0.0.8` — three segments, the first with no `.`, no `:`
+  and not `localhost` — is the deprecated GitHub Releases form. deacon used to fetch it
+  from `ghcr.io`, which failed with an authentication error for every such Feature. It now
+  does what the reference does: it warns `Could not resolve Feature manifest for '…'`,
+  then downloads `https://github.com/<owner>/<repo>/releases/latest/download/<feature>.tgz`
+  (or `…/releases/download/<tag>/…` for `@tag`), then the v1 collection
+  `devcontainer-features.tgz`, and installs it — a v1 collection through its own
+  `install.sh` with the `_BUILD_ARG_*` options in `devcontainer-features.env`. With
+  `GITHUB_TOKEN` set it asks the GitHub API for the asset first, as the reference does.
+  A failure reads `Failed to fetch tarball for '…' after attempting 2 possibilities.`
+  This applies to `up`, `build`, `read-configuration`, `upgrade` and
+  `features resolve-dependencies` (which, like the reference, classifies the id without
+  downloading it). A key that relied on the old implicit `ghcr.io` (for example
+  `devcontainers/features/node`) must now name the registry
+  (`ghcr.io/devcontainers/features/node`).
+  **Security:** these downloads cannot be integrity-pinned. A release asset has no digest,
+  the lockfile does not record the Feature (the reference's does not either), and its
+  content can change under the same tag. The download is HTTPS-only, goes only to
+  `github.com` / `api.github.com` and the HTTPS hosts GitHub redirects to, and sends
+  `GITHUB_TOKEN` only to the two GitHub hosts. deacon prints a second warning saying the
+  Feature came from this deprecated, unpinnable source. `--strict` / `DEACON_STRICT`
+  refuses these ids, citing the spec (`devcontainer-features.md:53`,
+  `devcontainer-lockfile.md:32`).
+
 - **User-visible: the result document on stdout may now contain declared secret
   values, unless you run in strict mode**
   ([#1009](https://github.com/get2knowio/deacon/issues/1009), PR

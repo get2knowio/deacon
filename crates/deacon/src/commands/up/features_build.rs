@@ -11,6 +11,9 @@
 //!   (`deacon build`'s single-invocation path)
 //! - `copy_dir_all` - Recursive directory copy helper
 
+use crate::commands::shared::feature_resolver::{
+    github_release_install_key, github_release_placeholder_ref, is_github_release_install_key,
+};
 use crate::commands::shared::lockfile::{LockfilePolicy, resolve_lockfile_pins};
 use anyhow::{Context, Result};
 use deacon_core::build::BuildOptions;
@@ -22,7 +25,9 @@ use deacon_core::dockerfile_generator::{
     HOST_CA_MOUNT_TARGET, cache_to_values_from_argv, push_inline_cache_build_arg,
 };
 use deacon_core::errors::DeaconError;
-use deacon_core::feature_ref::canonicalize_user_feature_id;
+use deacon_core::feature_ref::{
+    RemoteFeatureSource, canonicalize_user_feature_id, classify_remote_feature_id,
+};
 use deacon_core::features::{
     FeatureDependencyResolver, InstallationPlan, OptionSetKey, OptionValue, ResolvedFeature,
 };
@@ -1331,6 +1336,9 @@ async fn prefetch_dependencies<C: deacon_core::oci::HttpClient>(
         if dep_key.starts_with("./") || dep_key.starts_with("../") || dep_key.starts_with('/') {
             continue; // local: nothing to fetch
         }
+        if deacon_core::feature_ref::is_github_release_feature_id(dep_key) {
+            continue; // GitHub Releases: fetched by the caller (#1012)
+        }
         let Ok(canonical_dep) = canonicalize_user_feature_id(dep_key) else {
             continue;
         };
@@ -1563,6 +1571,22 @@ async fn resolve_and_stage_features(
                 None,
             );
             (canonical_id, feature_ref)
+        } else if let RemoteFeatureSource::GithubRelease(release) =
+            classify_remote_feature_id(feature_id).map_err(|e| {
+                DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
+            })?
+        {
+            // The deprecated GitHub Releases form (#1012): fetched here, like a local
+            // Feature is read here, so the concurrent OCI fetch below skips it.
+            let canonical_id = github_release_install_key(&release);
+            if !downloaded_features.contains_key(&canonical_id) {
+                let downloaded = fetcher
+                    .fetch_github_release(&release)
+                    .await
+                    .with_context(|| format!("Failed to fetch feature '{}'", feature_id))?;
+                downloaded_features.insert(canonical_id.clone(), downloaded);
+            }
+            (canonical_id, github_release_placeholder_ref(&release))
         } else {
             let canonical_ref = canonicalize_user_feature_id(feature_id).map_err(|e| {
                 DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
@@ -1718,6 +1742,23 @@ async fn resolve_and_stage_features(
                     None,
                 );
                 (dep_canonical, dep_ref)
+            } else if let Ok(RemoteFeatureSource::GithubRelease(release)) =
+                classify_remote_feature_id(&dep_key)
+            {
+                let dep_canonical = github_release_install_key(&release);
+                if already_installed(&requested, &dep_canonical, &dep_options) {
+                    continue;
+                }
+                if !downloaded_features.contains_key(&dep_canonical) {
+                    let downloaded = fetcher.fetch_github_release(&release).await.map_err(|e| {
+                        DeaconError::Runtime(format!(
+                            "dependsOn feature '{}' (of '{}'): {}",
+                            dep_key, scan_id, e
+                        ))
+                    })?;
+                    downloaded_features.insert(dep_canonical.clone(), downloaded);
+                }
+                (dep_canonical, github_release_placeholder_ref(&release))
             } else {
                 let canonical_dep = canonicalize_user_feature_id(&dep_key).map_err(|e| {
                     DeaconError::Runtime(format!(
@@ -1907,9 +1948,32 @@ async fn resolve_and_stage_features(
             let src = downloaded.path.clone();
             // copy_dir_all is sync std::fs; offload to the blocking pool so we
             // don't stall the runtime on a recursive file copy.
-            tokio::task::spawn_blocking(move || copy_dir_all(&src, &feature_dest))
+            let dest = feature_dest.clone();
+            tokio::task::spawn_blocking(move || copy_dir_all(&src, &dest))
                 .await
                 .map_err(|e| DeaconError::Runtime(format!("copy_dir_all join error: {}", e)))??;
+            // A v1 GitHub Releases collection runs its own `install.sh`, which sources
+            // `devcontainer-features.env` for its `_BUILD_ARG_*` options (#1012).
+            if is_github_release_install_key(&feature.id) {
+                let authored = features_obj
+                    .get(feature.source.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        // An auto-installed `dependsOn` target: its options as given there.
+                        if feature.options.is_empty() {
+                            serde_json::Value::Bool(true)
+                        } else {
+                            serde_json::to_value(&feature.options)
+                                .unwrap_or(serde_json::Value::Bool(true))
+                        }
+                    });
+                let metadata_id = feature.metadata.id.clone();
+                tokio::task::spawn_blocking(move || {
+                    deacon_core::oci::write_v1_feature_env(&feature_dest, &metadata_id, &authored)
+                })
+                .await
+                .map_err(|e| DeaconError::Runtime(format!("feature env join error: {}", e)))??;
+            }
         }
     }
 
@@ -2037,6 +2101,15 @@ fn build_lockfile_from_features(
             debug!(
                 feature = %canonical_id,
                 "Skipping lockfile entry for local feature (no OCI identity to record)"
+            );
+            continue;
+        }
+        // GitHub Releases Features have no digest to record; the reference's
+        // `generateLockfile` keeps only `oci` and `direct-tarball` sources (#1012).
+        if is_github_release_install_key(canonical_id) {
+            debug!(
+                feature = %canonical_id,
+                "Skipping lockfile entry for GitHub Releases feature (no digest to record)"
             );
             continue;
         }
@@ -2598,6 +2671,36 @@ mod lockfile_assembly_tests {
 
         let entry = lockfile.features.get(&user_id).unwrap();
         assert!(entry.depends_on.is_none());
+    }
+
+    /// The reference's `generateLockfile` keeps only `oci` and `direct-tarball`
+    /// sources, so a GitHub Releases Feature — which has no digest to pin — is never
+    /// recorded (#1012).
+    #[test]
+    fn build_lockfile_omits_github_releases_features() {
+        let release = deacon_core::feature_ref::parse_github_release_feature_id(
+            "codspace/myfeatures/helloworld",
+        )
+        .unwrap();
+        let canonical = github_release_install_key(&release);
+        let mut downloaded_features = HashMap::new();
+        let mut downloaded = make_downloaded(None, "");
+        downloaded.digest =
+            "sha256:5555555555555555555555555555555555555555555555555555555555555555".to_string();
+        downloaded_features.insert(canonical.clone(), downloaded);
+        let mut user_id_by_canonical = HashMap::new();
+        user_id_by_canonical.insert(canonical.clone(), release.user_feature_id.clone());
+
+        let lockfile = build_lockfile_from_features(
+            &[RequestedFeature {
+                canonical_id: canonical,
+                feature_ref: github_release_placeholder_ref(&release),
+                options: HashMap::new(),
+            }],
+            &downloaded_features,
+            &user_id_by_canonical,
+        );
+        assert!(lockfile.features.is_empty(), "{:?}", lockfile.features);
     }
 }
 

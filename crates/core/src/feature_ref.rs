@@ -60,6 +60,236 @@ pub enum FeatureRefError {
          Please check https://containers.dev/implementors/features-distribution/#addendum-locally-referenced for more information."
     )]
     LegacyFeatureNotSupported(String),
+
+    /// A GitHub Releases id (`owner/repo/feature[@tag]`) carrying more than one
+    /// `@`. Wording is the reference's (`processFeatureIdentifier`).
+    #[error("Parse error. Use the '@' symbol only to designate a version tag.")]
+    GithubReleaseVersionParse(String),
+
+    /// A registry-less id that is not a well-formed `owner/repo/feature` triple.
+    /// Wording is the reference's final fallback in `processFeatureIdentifier`.
+    #[error(
+        "Could not resolve Feature '{0}'.  Ensure the Feature is published and accessible from your current environment."
+    )]
+    UnresolvableFeature(String),
+}
+
+/// The base of the GitHub web host the reference downloads release assets from.
+const GITHUB_WEB_BASE: &str = "https://github.com";
+
+/// The base of the GitHub REST API the reference asks for release assets when a
+/// `GITHUB_TOKEN` is set.
+const GITHUB_API_BASE: &str = "https://api.github.com";
+
+/// A deprecated GitHub Releases Feature: `<owner>/<repo>/<feature>[@<tag>]`.
+///
+/// The reference CLI resolves a `features` key to this source when no OCI
+/// manifest can be found for it (`getFeatureIdType` in
+/// `containerFeaturesConfiguration.ts`, 0.93.0), which for a key whose first
+/// segment is not a registry host happens without a single request: its
+/// `fetchOCIManifestIfExists` refuses a registry that contains no `.` and does
+/// not start with `localhost`. The specification calls this form deprecated and
+/// unsupported (`devcontainer-features.md:53`, `devcontainer-lockfile.md:32`).
+///
+/// The parts keep the case they were written in: the reference lowercases only
+/// its OCI parse, never this one, and GitHub asset names are case-sensitive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubReleaseFeatureRef {
+    /// Repository owner (`codspace`).
+    pub owner: String,
+    /// Repository name (`myfeatures`).
+    pub repo: String,
+    /// The Feature's id inside the release (`helloworld`).
+    pub id: String,
+    /// The release tag after `@`, or `None` for the latest release.
+    pub tag: Option<String>,
+    /// The `features` key exactly as written.
+    pub user_feature_id: String,
+}
+
+impl GithubReleaseFeatureRef {
+    /// The release API URL the reference asks when a `GITHUB_TOKEN` is set
+    /// (`apiUri`).
+    pub fn api_uri(&self) -> String {
+        match &self.tag {
+            None => format!(
+                "{GITHUB_API_BASE}/repos/{}/{}/releases/latest",
+                self.owner, self.repo
+            ),
+            Some(tag) => format!(
+                "{GITHUB_API_BASE}/repos/{}/{}/releases/tags/{tag}",
+                self.owner, self.repo
+            ),
+        }
+    }
+
+    /// The release download base the reference appends asset names to
+    /// (`unauthenticatedUri`).
+    pub fn unauthenticated_uri(&self) -> String {
+        match &self.tag {
+            None => format!(
+                "{GITHUB_WEB_BASE}/{}/{}/releases/latest/download",
+                self.owner, self.repo
+            ),
+            Some(tag) => format!(
+                "{GITHUB_WEB_BASE}/{}/{}/releases/download/{tag}",
+                self.owner, self.repo
+            ),
+        }
+    }
+
+    /// The unauthenticated asset URLs, in the order the reference tries them:
+    /// the per-Feature v2 asset `<feature>.tgz`, then the v1 collection
+    /// `devcontainer-features.tgz`.
+    pub fn unauthenticated_asset_uris(&self) -> [String; 2] {
+        let base = self.unauthenticated_uri();
+        [
+            format!("{base}/{}", self.v2_asset_name()),
+            format!("{base}/{V1_RELEASE_ASSET_NAME}"),
+        ]
+    }
+
+    /// The per-Feature (v2) release asset name: `<feature>.tgz`.
+    pub fn v2_asset_name(&self) -> String {
+        format!("{}.tgz", self.id)
+    }
+
+    /// The key without its version, as the reference's
+    /// `userFeatureIdWithoutVersion` (`split('@')[0]`).
+    pub fn user_feature_id_without_version(&self) -> &str {
+        self.user_feature_id
+            .split('@')
+            .next()
+            .unwrap_or(&self.user_feature_id)
+    }
+}
+
+/// The v1 collection release asset (`V1_ASSET_NAME` in the reference).
+pub const V1_RELEASE_ASSET_NAME: &str = "devcontainer-features.tgz";
+
+/// Where a non-local, non-tarball `features` key is resolved from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteFeatureSource {
+    /// An OCI reference, canonicalized (`ghcr.io/devcontainers/features/node:1`).
+    Oci(String),
+    /// A deprecated GitHub Releases Feature.
+    GithubRelease(GithubReleaseFeatureRef),
+}
+
+/// The registry the reference's `getRef` would read from `user_feature_id`, or
+/// `None` when the key has no `/` at all.
+///
+/// Mirrors `getRef`: lowercase the whole input, drop a digest after the last
+/// `@` and a tag after a `:` that follows the last `/`, then take the first
+/// path segment.
+fn reference_registry_segment(user_feature_id: &str) -> Option<(String, usize)> {
+    let input = user_feature_id.to_lowercase();
+    let mut resource = match input.rfind('@') {
+        Some(at) => input[..at].to_string(),
+        None => input.clone(),
+    };
+    let last_slash = resource.rfind('/')?;
+    if let Some(colon) = resource.rfind(':') {
+        if colon > last_slash {
+            resource.truncate(colon);
+        }
+    }
+    let segments = resource.split('/').count();
+    resource
+        .split('/')
+        .next()
+        .map(|registry| (registry.to_string(), segments))
+}
+
+/// Is `user_feature_id` the deprecated GitHub Releases form — three path
+/// segments whose first one is not a registry host?
+///
+/// "Not a registry host" is the reference's own test in
+/// `fetchOCIManifestIfExists` (no `.`, does not start with `localhost`), so
+/// for such a key the reference never makes an OCI request and goes straight to
+/// GitHub Releases. deacon also keeps a first segment carrying a `:` (a
+/// `host:port` registry with no dot) on the OCI path, where the reference would
+/// try GitHub Releases for it too. Local paths and URLs are never this form.
+pub fn is_github_release_feature_id(user_feature_id: &str) -> bool {
+    if user_feature_id.starts_with("./")
+        || user_feature_id.starts_with("../")
+        || user_feature_id.starts_with('/')
+        || user_feature_id.starts_with("https://")
+        || user_feature_id.starts_with("http://")
+        || user_feature_id.contains('\\')
+    {
+        return false;
+    }
+    match reference_registry_segment(user_feature_id) {
+        Some((registry, 3)) => {
+            !registry.contains('.') && !registry.contains(':') && !registry.starts_with("localhost")
+        }
+        _ => false,
+    }
+}
+
+/// Parse a GitHub Releases `features` key the way the reference's
+/// `processFeatureIdentifier` does once it has given up on OCI: at most one
+/// `@` (the tag), then exactly three non-empty `/` segments, the last of which
+/// must match `^[a-zA-Z0-9_-]*$`.
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::feature_ref::parse_github_release_feature_id;
+///
+/// let r = parse_github_release_feature_id("codspace/myfeatures/helloworld").unwrap();
+/// assert_eq!(r.tag, None);
+/// assert_eq!(
+///     r.unauthenticated_uri(),
+///     "https://github.com/codspace/myfeatures/releases/latest/download"
+/// );
+/// let r = parse_github_release_feature_id("codspace/myfeatures/helloworld@v0.0.8").unwrap();
+/// assert_eq!(r.tag.as_deref(), Some("v0.0.8"));
+/// // A `:tag` is not a GitHub Releases version: the id fails the reference's check.
+/// assert!(parse_github_release_feature_id("codspace/myfeatures/helloworld:1").is_err());
+/// ```
+pub fn parse_github_release_feature_id(user_feature_id: &str) -> Result<GithubReleaseFeatureRef> {
+    let split_on_at: Vec<&str> = user_feature_id.split('@').collect();
+    if split_on_at.len() > 2 {
+        return Err(FeatureRefError::GithubReleaseVersionParse(
+            user_feature_id.to_string(),
+        ));
+    }
+    let tag = split_on_at.get(1).map(|tag| tag.to_string());
+    let segments: Vec<&str> = split_on_at[0].split('/').collect();
+    let id_is_allowed = |id: &str| {
+        id.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    if segments.len() != 3 || segments.iter().any(|s| s.is_empty()) || !id_is_allowed(segments[2]) {
+        return Err(FeatureRefError::UnresolvableFeature(
+            user_feature_id.to_string(),
+        ));
+    }
+    Ok(GithubReleaseFeatureRef {
+        owner: segments[0].to_string(),
+        repo: segments[1].to_string(),
+        id: segments[2].to_string(),
+        tag,
+        user_feature_id: user_feature_id.to_string(),
+    })
+}
+
+/// Classify a non-local, non-URL `features` key: a deprecated GitHub Releases
+/// Feature (see [`is_github_release_feature_id`]), or an OCI reference
+/// canonicalized by [`canonicalize_user_feature_id`].
+///
+/// This is the one place every Feature-resolving path decides between the two,
+/// so `up`, `build`, `read-configuration`, `features resolve-dependencies` and
+/// `run-user-commands` cannot disagree about a key.
+pub fn classify_remote_feature_id(user_feature_id: &str) -> Result<RemoteFeatureSource> {
+    if is_github_release_feature_id(user_feature_id) {
+        return parse_github_release_feature_id(user_feature_id)
+            .map(RemoteFeatureSource::GithubRelease);
+    }
+    canonicalize_user_feature_id(user_feature_id)
+        .map(|canonical| RemoteFeatureSource::Oci(canonical.into_owned()))
 }
 
 /// The v2 collection the deprecated v1 (GitHub Release era) Feature ids live in.
@@ -269,6 +499,8 @@ pub enum FeatureRefType {
     LocalPath(PathBuf),
     /// HTTPS tarball URL
     HttpsTarball(String),
+    /// Deprecated GitHub Releases Feature (`owner/repo/feature[@tag]`)
+    GithubRelease(GithubReleaseFeatureRef),
 }
 
 /// Parsed components of an OCI feature reference
@@ -314,7 +546,9 @@ pub struct OciFeatureRef {
 ///
 /// 1. **Local Path**: References starting with `./` or `../` are treated as local paths
 /// 2. **HTTPS URL**: References starting with `https://` are treated as tarball URLs
-/// 3. **OCI Reference**: All other references are treated as OCI registry references
+/// 3. **GitHub Releases**: `owner/repo/feature[@tag]` whose first segment is not a
+///    registry host is the deprecated GitHub Releases form (#1012)
+/// 4. **OCI Reference**: All other references are treated as OCI registry references
 ///
 /// # Arguments
 ///
@@ -390,7 +624,13 @@ pub fn parse_feature_reference(reference: &str) -> Result<FeatureRefType> {
         return Err(FeatureRefError::HttpNotSupported(reference.to_string()));
     }
 
-    // Rule 3: OCI reference (default for everything else). A bare id is the
+    // Rule 3: a registry-less `owner/repo/feature` key is the deprecated GitHub
+    // Releases form (#1012).
+    if is_github_release_feature_id(reference) {
+        return parse_github_release_feature_id(reference).map(FeatureRefType::GithubRelease);
+    }
+
+    // Rule 4: OCI reference (default for everything else). A bare id is the
     // deprecated v1 form and is mapped (or rejected) before parsing.
     let canonical = canonicalize_user_feature_id(reference)?;
     let (registry, namespace, name, tag) = parse_registry_reference(&canonical)
@@ -590,6 +830,122 @@ mod tests {
             _ => panic!("Expected OCI reference"),
         }
         assert!(parse_feature_reference("common-utils").is_err());
+    }
+
+    #[test]
+    fn github_release_ids_are_registry_less_triples() {
+        for id in [
+            "codspace/myfeatures/helloworld",
+            "codspace/myfeatures/helloworld@v0.0.8",
+            "codspace/myfeatures/helloworld@latest",
+            "Owner/Repo/Feature",
+            // A `:tag` still leaves a registry-less triple; the reference then fails
+            // the id in its GitHub parse rather than asking a registry.
+            "codspace/myfeatures/helloworld:1",
+        ] {
+            assert!(is_github_release_feature_id(id), "{id}");
+        }
+        for id in [
+            // Registry hosts: a dot, `localhost`, or (deacon) a port.
+            "ghcr.io/devcontainers/features/node",
+            "ghcr.io/owner/feature",
+            "localhost/owner/feature",
+            "localhost:5000/owner/feature",
+            "myregistry:5000/owner/feature",
+            // Not three segments.
+            "myteam/myfeature",
+            "a/b/c/d",
+            // Local paths and URLs.
+            "./owner/repo/feature",
+            "../owner/repo/feature",
+            "/owner/repo/feature",
+            "https://example.com/a/b/c",
+            // Bare ids.
+            "node",
+        ] {
+            assert!(!is_github_release_feature_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn github_release_urls_follow_the_reference() {
+        let latest = parse_github_release_feature_id("codspace/myfeatures/helloworld").unwrap();
+        assert_eq!(latest.owner, "codspace");
+        assert_eq!(latest.repo, "myfeatures");
+        assert_eq!(latest.id, "helloworld");
+        assert_eq!(latest.tag, None);
+        assert_eq!(
+            latest.api_uri(),
+            "https://api.github.com/repos/codspace/myfeatures/releases/latest"
+        );
+        assert_eq!(
+            latest.unauthenticated_asset_uris(),
+            [
+                "https://github.com/codspace/myfeatures/releases/latest/download/helloworld.tgz"
+                    .to_string(),
+                "https://github.com/codspace/myfeatures/releases/latest/download/devcontainer-features.tgz"
+                    .to_string(),
+            ]
+        );
+        assert_eq!(
+            latest.user_feature_id_without_version(),
+            "codspace/myfeatures/helloworld"
+        );
+
+        let tagged =
+            parse_github_release_feature_id("codspace/myfeatures/helloworld@v0.0.8").unwrap();
+        assert_eq!(tagged.tag.as_deref(), Some("v0.0.8"));
+        assert_eq!(
+            tagged.api_uri(),
+            "https://api.github.com/repos/codspace/myfeatures/releases/tags/v0.0.8"
+        );
+        assert_eq!(
+            tagged.unauthenticated_uri(),
+            "https://github.com/codspace/myfeatures/releases/download/v0.0.8"
+        );
+        assert_eq!(
+            tagged.user_feature_id_without_version(),
+            "codspace/myfeatures/helloworld"
+        );
+    }
+
+    #[test]
+    fn github_release_parse_errors_use_the_reference_wording() {
+        let err = parse_github_release_feature_id("a/b/c@1@2").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Parse error. Use the '@' symbol only to designate a version tag."
+        );
+        for id in ["a/b/c:1", "a//c", "a/b/c.d"] {
+            let err = parse_github_release_feature_id(id).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "Could not resolve Feature '{id}'.  Ensure the Feature is published and accessible from your current environment."
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn classification_routes_every_remote_key() {
+        assert!(matches!(
+            classify_remote_feature_id("codspace/myfeatures/helloworld").unwrap(),
+            RemoteFeatureSource::GithubRelease(ref r) if r.id == "helloworld"
+        ));
+        assert_eq!(
+            classify_remote_feature_id("ghcr.io/devcontainers/features/node:1").unwrap(),
+            RemoteFeatureSource::Oci("ghcr.io/devcontainers/features/node:1".to_string())
+        );
+        assert_eq!(
+            classify_remote_feature_id("node").unwrap(),
+            RemoteFeatureSource::Oci("ghcr.io/devcontainers/features/node:1".to_string())
+        );
+        assert!(classify_remote_feature_id("codspace/myfeatures/helloworld:1").is_err());
+        assert!(matches!(
+            parse_feature_reference("codspace/myfeatures/helloworld@v1").unwrap(),
+            FeatureRefType::GithubRelease(ref r) if r.tag.as_deref() == Some("v1")
+        ));
     }
 
     #[test]
@@ -875,13 +1231,15 @@ mod tests {
     fn test_mixed_slashes_not_local_path() {
         // Path that doesn't start with ./ or ../
         let result = parse_feature_reference("some/path/feature").unwrap();
-        // Should be parsed as OCI reference (namespace/name format)
+        // Not local: a registry-less triple is the deprecated GitHub Releases form,
+        // as the reference classifies it (#1012).
         match result {
-            FeatureRefType::Oci(ref_info) => {
-                assert_eq!(ref_info.namespace, "some/path");
-                assert_eq!(ref_info.name, "feature");
+            FeatureRefType::GithubRelease(release) => {
+                assert_eq!(release.owner, "some");
+                assert_eq!(release.repo, "path");
+                assert_eq!(release.id, "feature");
             }
-            _ => panic!("Expected OCI reference"),
+            other => panic!("Expected GitHub Releases reference, got {other:?}"),
         }
     }
 

@@ -17,10 +17,12 @@ use crate::retry::{RetryConfig, retry_async};
 
 use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthLookupKind};
 use super::client::{HttpClient, ReqwestClient};
+use super::github_release::{ReleaseHttp, ReqwestReleaseHttp, fetch_github_release_feature};
 use super::types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, Manifest, TagList, TemplateRef,
 };
 use super::utils::{classify_network_error, get_features_cache_dir, verify_content_digest};
+use crate::feature_ref::{GithubReleaseFeatureRef, RemoteFeatureSource};
 
 /// The metadata file that makes a cached FEATURE entry complete.
 pub(crate) const FEATURE_METADATA_FILE: &str = "devcontainer-feature.json";
@@ -57,7 +59,8 @@ fn unpack_template_layer(layer_data: &[u8], staging: &Path) -> Result<()> {
 }
 
 /// Disambiguates staging directories created by the same process.
-static EXTRACTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static EXTRACTION_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Is `dir` a COMPLETE cache entry?
 ///
@@ -77,7 +80,12 @@ pub(crate) fn is_complete_cache_entry(dir: &Path, marker: &str) -> bool {
 /// everyone else discovers a destination that is already complete — a benign
 /// outcome, since the entry is content-addressed by layer digest and every
 /// racer extracted identical bytes.
-fn publish_cache_entry(staging: &Path, dest: &Path, marker: &str, cache_dir: &Path) -> Result<()> {
+pub(crate) fn publish_cache_entry(
+    staging: &Path,
+    dest: &Path,
+    marker: &str,
+    cache_dir: &Path,
+) -> Result<()> {
     if std::fs::rename(staging, dest).is_ok() {
         return Ok(());
     }
@@ -237,6 +245,17 @@ fn unpack_member(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path) ->
 /// a directory mode such as `0555` at the moment the directory header is seen
 /// makes a later file create inside it fail for a non-root extractor.
 fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
+    unpack_tar_filtered(layer_data, dest, |_| false)
+}
+
+/// [`unpack_oci_layer`] with a filter: a member whose RAW archive path (as
+/// written in the header, `./` prefix and all) makes `skip` return `true` is
+/// left out. Every member that is kept gets the same escape checks.
+pub(crate) fn unpack_tar_filtered(
+    layer_data: &[u8],
+    dest: &Path,
+    skip: impl Fn(&[u8]) -> bool,
+) -> Result<()> {
     std::fs::create_dir_all(dest).map_err(|e| FeatureError::Extraction {
         message: format!("Failed to create extraction directory: {}", e),
     })?;
@@ -273,6 +292,9 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
                 .into());
             }
         };
+        if skip(&entry.path_bytes()) {
+            continue;
+        }
         let kind = entry.header().entry_type();
         if entry_path_escapes(&path) {
             return Err(FeatureError::Extraction {
@@ -329,13 +351,48 @@ pub fn fallback_features_cache_dir() -> PathBuf {
     crate::state::user_scoped_temp_dir("deacon-features-cache")
 }
 
+/// The note deacon prints (default mode) or the error it fails with
+/// (`--strict`) for a deprecated GitHub Releases Feature (#1012).
+pub fn github_release_deprecation(user_feature_id: &str) -> String {
+    format!(
+        "Feature '{user_feature_id}' is resolved from GitHub Releases, a Feature source the \
+         specification deprecates and no longer supports (devcontainer-features.md:53, \
+         devcontainer-lockfile.md:32). Its tarball has no digest, so its content cannot be \
+         verified or pinned, and it is not recorded in the lockfile. Publish the Feature to an \
+         OCI registry and reference it there instead."
+    )
+}
+
+/// Parse a canonical OCI reference into a [`FeatureRef`].
+fn oci_feature_ref(canonical: &str) -> Result<FeatureRef> {
+    let (registry, namespace, name, tag) =
+        crate::registry_parser::parse_registry_reference(canonical).map_err(|e| {
+            FeatureError::Oci {
+                message: format!("Invalid feature reference '{canonical}': {e}"),
+            }
+        })?;
+    Ok(FeatureRef::new(registry, namespace, name, tag))
+}
+
 /// Feature fetcher for OCI registries
 pub struct FeatureFetcher<C: HttpClient> {
     client: C,
     pub cache_dir: PathBuf,
     retry_config: RetryConfig,
     progress_tracker: Arc<Mutex<Option<ProgressTracker>>>,
+    /// GitHub Releases transport (#1012); `None` builds the HTTPS client on demand.
+    release_http: Option<Arc<dyn ReleaseHttp>>,
+    /// `GITHUB_TOKEN`, read when the fetcher is built, as the reference reads it.
+    github_token: Option<String>,
+    /// Whether a deprecated GitHub Releases Feature is refused (`--strict`).
+    strictness: crate::strict::Strictness,
 }
+
+/// `GITHUB_TOKEN` from the environment — an env-only knob the reference reads too.
+fn github_token_from_env() -> Option<String> {
+    std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
+}
+
 impl<C: HttpClient> FeatureFetcher<C> {
     /// Create a new FeatureFetcher with custom HTTP client
     /// What OCI auth hardening would have blocked, as observed by this fetcher's
@@ -370,6 +427,9 @@ impl<C: HttpClient> FeatureFetcher<C> {
             cache_dir,
             retry_config: RetryConfig::network(),
             progress_tracker: Arc::new(Mutex::new(None)),
+            release_http: None,
+            github_token: github_token_from_env(),
+            strictness: crate::strict::Strictness::invocation(),
         })
     }
 
@@ -380,6 +440,9 @@ impl<C: HttpClient> FeatureFetcher<C> {
             cache_dir,
             retry_config: RetryConfig::network(),
             progress_tracker: Arc::new(Mutex::new(None)),
+            release_http: None,
+            github_token: github_token_from_env(),
+            strictness: crate::strict::Strictness::invocation(),
         }
     }
 
@@ -390,7 +453,91 @@ impl<C: HttpClient> FeatureFetcher<C> {
             cache_dir,
             retry_config,
             progress_tracker: Arc::new(Mutex::new(None)),
+            release_http: None,
+            github_token: github_token_from_env(),
+            strictness: crate::strict::Strictness::invocation(),
         }
+    }
+
+    /// Use `http` and `github_token` for GitHub Releases Features instead of the
+    /// HTTPS client and the environment's `GITHUB_TOKEN` (tests).
+    pub fn with_github_releases(
+        mut self,
+        http: Arc<dyn ReleaseHttp>,
+        github_token: Option<String>,
+    ) -> Self {
+        self.release_http = Some(http);
+        self.github_token = github_token;
+        self
+    }
+
+    /// Override the strict mode read from the invocation.
+    pub fn with_strictness(mut self, strictness: crate::strict::Strictness) -> Self {
+        self.strictness = strictness;
+        self
+    }
+
+    /// Fetch a non-local `features` key from wherever it lives: an OCI registry
+    /// (optionally pinned to a lockfile digest), or — for the deprecated
+    /// `owner/repo/feature[@tag]` form — GitHub Releases (#1012).
+    ///
+    /// Every Feature-resolving command goes through here, so they agree on the
+    /// source, the warning and the `--strict` refusal.
+    pub async fn fetch_remote_feature(
+        &self,
+        source: &RemoteFeatureSource,
+        pin: Option<&str>,
+    ) -> Result<DownloadedFeature> {
+        match source {
+            RemoteFeatureSource::Oci(canonical) => {
+                let feature_ref = oci_feature_ref(canonical)?;
+                self.fetch_feature_pinned(&feature_ref, pin).await
+            }
+            RemoteFeatureSource::GithubRelease(feature) => self.fetch_github_release(feature).await,
+        }
+    }
+
+    /// Fetch a deprecated GitHub Releases Feature, after the reference's warning
+    /// and deacon's deprecation note — or refuse it under `--strict`.
+    pub async fn fetch_github_release(
+        &self,
+        feature: &GithubReleaseFeatureRef,
+    ) -> Result<DownloadedFeature> {
+        self.acknowledge_github_release(feature)?;
+        let http: Arc<dyn ReleaseHttp> = match &self.release_http {
+            Some(http) => http.clone(),
+            None => Arc::new(ReqwestReleaseHttp::new()?),
+        };
+        fetch_github_release_feature(
+            http.as_ref(),
+            feature,
+            self.github_token.as_deref(),
+            &self.cache_dir,
+        )
+        .await
+    }
+
+    /// The reference's warning and deacon's deprecation note for a GitHub
+    /// Releases Feature, or the `--strict` refusal — without downloading it.
+    ///
+    /// For the paths where the reference classifies such a Feature but never
+    /// fetches it (`features resolve-dependencies`, whose `Legacy` arm reads no
+    /// metadata).
+    pub fn acknowledge_github_release(&self, feature: &GithubReleaseFeatureRef) -> Result<()> {
+        if !self.strictness.is_strict() {
+            // The reference's own warning (`getFeatureIdType`), verbatim.
+            warn!(
+                "Could not resolve Feature manifest for '{}'.  If necessary, provide registry credentials with 'docker login <registry>'.",
+                feature.user_feature_id
+            );
+        }
+        self.strictness
+            .tolerate(github_release_deprecation(&feature.user_feature_id))
+            .map_err(|violation| FeatureError::Validation {
+                message: violation.to_string(),
+            })?;
+        debug!("Falling back to legacy GitHub Releases mode to acquire Feature.");
+        Ok(())
     }
 
     /// Set progress tracker for emitting events

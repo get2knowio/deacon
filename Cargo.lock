@@ -719,6 +719,7 @@ dependencies = [
  "bytesize",
  "directories-next",
  "fastrand",
+ "flate2",
  "fs2",
  "futures",
  "indexmap 2.15.0",
