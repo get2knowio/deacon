@@ -34,7 +34,7 @@ fn make_feature(id: &str, entrypoint: Option<&str>) -> ResolvedFeature {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init: None,
