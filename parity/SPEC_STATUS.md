@@ -26,9 +26,9 @@ alone. Where a row has no scenario yet, it says so.
 
 ## Summary
 
-Of **346 recorded behaviors**:
+Of **347 recorded behaviors**:
 
-- **40** — open nonconformance
+- **41** — open nonconformance
 - **8** — deacon follows the spec where the CLI does not
 - **10** — documented choice
 - **34** — deacon extension
@@ -926,6 +926,7 @@ oversight nobody noticed.
 | An OCI Feature id with uppercase letters is lowercased before it is fetched and in the lockfile. | open nonconformance | reference-suite harness ([#982](https://github.com/get2knowio/deacon/issues/982)); no scenario yet | [#993](https://github.com/get2knowio/deacon/issues/993). MEASURED with the reference CLI's own test suite at oracle 0.93.0 against deacon `main` `6e25e76`. 2 tests in `lockfile.test.ts` (`ghcr.io/codspace/dependson/A:2` → deacon requests `/v2/codspace/dependson/A/manifests/2`, 404). `parse_registry_reference` (`core/src/registry_parser.rs:15`) keeps case. Spec-defined (`devcontainer-features.md:222`, `devcontainer-lockfile.md:30`), so non-conformant in strict mode too. |
 | A Compose `containerEnv` value with a newline reaches the container as the two characters `\n`. | open nonconformance | reference-suite harness ([#982](https://github.com/get2knowio/deacon/issues/982)); no scenario yet | [#996](https://github.com/get2knowio/deacon/issues/996). MEASURED with the reference CLI's own test suite at oracle 0.93.0 against deacon `main` `6e25e76`. `cli.up.test.ts` "should follow the correct merge logic for containerEnv using docker compose". deacon writes a double-quoted YAML scalar (`core/src/compose.rs:2323/2353`), so the container gets a real newline; the reference single-quotes and replaces `\n` (`dockerCompose.ts:566-567`). Same in strict mode. |
 | Each lifecycle command is preceded on stderr by `Running the <hook> from <origin>...` (or `Running <key> of <hook> from <origin>...` for an object entry). | open nonconformance | reference-suite harness ([#982](https://github.com/get2knowio/deacon/issues/982)); no scenario yet | [#998](https://github.com/get2knowio/deacon/issues/998). MEASURED with the reference CLI's own test suite at oracle 0.93.0 against deacon `main` `6e25e76`. `lifecycleHooks.test.ts` "lifecycle-hooks-advanced … executes lifecycle hooks in advanced cases" (fails at line 403; the hooks themselves run). deacon prints no header except for `initializeCommand` (`up/lifecycle.rs:471`). Reference: `injectHeadless.ts:524/544`. Shared runner, so `run-user-commands` and `set-up` too. Same in strict mode. |
+| User mapping leaves the container's workspace folder unowned by the remapped user: a UID remap chowns only the user's home. | open nonconformance | diagnosed from reference-suite CI run 52165053249 (dotfiles.test.ts log); no scenario yet | [#1014](https://github.com/get2knowio/deacon/issues/1014). deacon chowns the container workspace after a UID remap (`crates/core/src/user_mapping.rs:552-579`), at a path built by `crates/deacon/src/commands/up/helpers.rs:246-256` (the authored `workspaceFolder`, else `/workspaces/<basename>`), which ignores the git-root mount. The reference never chowns the workspace: `scripts/updateUID.Dockerfile` chowns only `$HOME_FOLDER`. |
 
 ### `upgrade`
 
