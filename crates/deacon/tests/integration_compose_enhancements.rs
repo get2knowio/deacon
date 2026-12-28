@@ -12,8 +12,8 @@ use serde_json::json;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
-#[tokio::test]
-async fn test_compose_multiservice_project_creation() {
+#[test]
+fn test_compose_multiservice_project_creation() {
     // Test creating a project with multiple services
     let config = DevContainerConfig {
         name: Some("Multi-service Test".to_string()),
@@ -25,12 +25,16 @@ async fn test_compose_multiservice_project_creation() {
     };
 
     let temp_dir = TempDir::new().unwrap();
-    let compose_manager = ComposeManager::new();
 
-    let project = compose_manager
-        .create_project(&config, temp_dir.path(), temp_dir.path(), &[])
-        .await
-        .expect("Should create compose project");
+    // The project name is resolved through Compose (#997); this checks the services.
+    let project = ComposeManager::create_project_with_name(
+        &config,
+        temp_dir.path(),
+        temp_dir.path(),
+        &[],
+        "p".to_string(),
+    )
+    .expect("Should create compose project");
 
     assert_eq!(project.service, "app");
     assert_eq!(project.run_services, ["db", "redis"]);

@@ -522,7 +522,7 @@
     {
       "id": "case-up-compose-project-resources",
       "behaviors": [
-        "bhv-compose-project-name-robust"
+        "bhv-compose-project-name"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -554,6 +554,7 @@
           "assertion": {
             "jsonSubset": {
               "composeProjectResources": {
+                "project": "<WORKSPACE_NAME>_devcontainer",
                 "networks": [
                   "default"
                 ],
@@ -572,13 +573,13 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The Compose half of FR-054. The project-RELATIVE names are what the two CLIs must agree on; the project NAME itself is a characterized divergence (deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>`, the reference `<dir>_devcontainer`). Until 024 US5 the `compose_project_prefix` rewrite that produces these relative names was applied but never registered, and it discarded the project name leaving no trace — `composeProjectResources.project` now records what was stripped."
+      "notes": "The Compose half of FR-054. The project-RELATIVE names are what the two CLIs must agree on, and since [#997](https://github.com/get2knowio/deacon/issues/997) the project NAME is too: a fixture that names nothing gets the reference's `<workspace basename>_devcontainer`, which the normalizer's `workspace_basename_token` renders `<WORKSPACE_NAME>_devcontainer`, and the assertion pins it on this no-oracle lane. Until #997 deacon derived `deacon_<folderStem>_<workspaceHash>_<configHash>` and the name was a documented choice. Until 024 US5 the `compose_project_prefix` rewrite that produces these relative names was applied but never registered, and it discarded the project name leaving no trace — `composeProjectResources.project` now records what was stripped."
     },
     {
       "id": "case-up-compose-project-resources-differential",
       "behaviors": [
         "bhv-compose-project-file-set",
-        "bhv-compose-project-name-robust",
+        "bhv-compose-project-name",
         "bhv-container-keepalive-command"
       ],
       "context": [],
@@ -609,53 +610,46 @@
       ],
       "allowedDifferences": [
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
           "rationale": "deacon stamps five identity labels the reference does not set, so the `devcontainer` namespace's key SET differs. Scoped to that one namespace — the derived grouping is what makes a one-sided label visible (FR-052), and the per-key paths below stay named individually.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.configHash",
           "rationale": "deacon sets `devcontainer.configHash`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.config_name",
           "rationale": "deacon sets `devcontainer.config_name`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.name",
           "rationale": "deacon sets `devcontainer.name`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.source",
           "rationale": "deacon sets `devcontainer.source`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.workspaceHash",
           "rationale": "deacon sets `devcontainer.workspaceHash`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.composeProjectResources.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. Scoped to the project NAME — the project-relative `networks` and `volumes` alongside it stay compared, which is the whole reason the prefix rewrite exists.",
-          "divergenceId": "bhv-compose-project-name-robust"
         },
         {
           "behavior": "bhv-container-keepalive-command",
@@ -677,20 +671,6 @@
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
           "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
           "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. The same difference the `composeProjectResources.project` tolerance names, reported by Compose's own label.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.mountSources./data",
-          "rationale": "A Compose named volume's real name carries the project prefix, so the raw mount SOURCE inherits the project-name difference. Scoped to this one destination — every other mount source, and the project-relative volume name in `composeProjectResources.volumes`, stay compared.",
-          "divergenceId": "bhv-compose-project-name-robust"
         }
       ],
       "cleanup": {
@@ -700,7 +680,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The cross-CLI half of FR-054: the same Compose project must yield the same relative network and volume, and the project NAME difference is declared rather than normalized out of sight."
+      "notes": "The cross-CLI half of FR-054: the same Compose project must yield the same relative network and volume — and, since [#997](https://github.com/get2knowio/deacon/issues/997), the same project NAME, compared with no tolerance (`composeProjectResources.project`, Compose's `com.docker.compose.project` label, and the named volume's real name under `mountSources./data`)."
     },
     {
       "id": "case-up-compose-service-graph",
@@ -2618,7 +2598,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The differential half of `case-up-compose-stale-config-reentry` (#883): both CLIs reattach to the Compose project the first `up` created, so with the registry stopped the changed `up` still succeeds and `generations.txt` reads `first` on both sides. The reference never had a configuration hash in its project name (`<folder>_devcontainer`); deacon still derives one for a NEW project, but finds an existing one by its id labels first. Observed only through the exit code and the host-side file, so it does not depend on the two sides' project names, which differ by design (`bhv-compose-project-name-robust`)."
+      "notes": "The differential half of `case-up-compose-stale-config-reentry` (#883): both CLIs reattach to the Compose project the first `up` created, so with the registry stopped the changed `up` still succeeds and `generations.txt` reads `first` on both sides. Neither CLI has a configuration hash in its project name (`<folder>_devcontainer`; deacon since [#997](https://github.com/get2knowio/deacon/issues/997)), so an edit names the same project. Observed only through the exit code and the host-side file."
     },
     {
       "id": "case-up-sibling-config-both-running",
@@ -3074,7 +3054,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The GATING record of [#580](https://github.com/get2knowio/deacon/issues/580). `COMPOSE_PROJECT_NAME` lives in `.devcontainer/.env`, beside the compose file — which is Compose's OWN default `.env` discovery location, because deacon passes `-f <configdir>/docker-compose.yml` and no `--project-directory`, making the compose file's directory the project directory. deacon read only the workspace folder's `.env`, so it never saw this one and fell through to its derived `deacon_<stem>_<hash>_<hash>` default.\n\nMEASURED at oracle 0.87.0 against deacon at `f6b7c10`, on a compose document authoring NO top-level `name:`, one source at a time:\n\n| where `COMPOSE_PROJECT_NAME` is set | reference | deacon |\n|---|---|---|\n| process environment | `env-wins` | derived `deacon_proc_*` |\n| workspace-folder `.env` | `from-workspace` | `from-workspace` |\n| `.devcontainer/.env` (beside the compose file) | `from-configdir` | derived `deacon_cfg_*` |\n| both `.env` files | `from-workspace` | `from-workspace` |\n| process env AND workspace `.env` | `env-wins` | `from-workspace` |\n\nThis case needs no oracle, so it runs on `parity_docker` — a required PR check and part of the release verify job. `from-configdir` is reachable only by reading that file: the derived default looks nothing like it, so the assertion cannot be satisfied by accident. Watched RED by temporarily reverting the fix in `compose.rs` and re-running the lane, where it failed on the project name and not on the exit code — the pre-fix run comes up fine, just under the wrong name. **The revert is the mechanism on purpose**: `DEACON_PARITY_DEACON_BIN` does NOT reach this lane. That override is read by `prereq::deacon_binary`, which serves the harness BINS; every parity TEST binary resolves the CLI through `env!(\"CARGO_BIN_EXE_deacon\")`, so pointing the variable at a saved pre-fix build silently exercises the freshly-built one and the case passes — which is exactly what it did on the first attempt here.\n\n**One of the three symptoms is not expressible on this lane and is deliberately not claimed here.** An `Operation` declares `argv`, `fixtures` and `stdin` and has no field for process environment variables, so the process-env row of the matrix above — both that it is honored at all and that it OUTRANKS a workspace `.env` — cannot be asserted by a case without extending the harness model. It is pinned in Rust instead, by `compose.rs`'s `derive_project_name` unit tests, which take the process-env value as a parameter for exactly this reason (`unsafe_code = \"deny\"` rules out `set_var`, so an injected parameter is the only testable shape). Saying so is the point: a lane that silently covered two thirds of an issue would read as covering it."
+      "notes": "The GATING record of [#580](https://github.com/get2knowio/deacon/issues/580). `COMPOSE_PROJECT_NAME` lives in `.devcontainer/.env`, beside the compose file — which is Compose's OWN default `.env` discovery location, because deacon passes `-f <configdir>/docker-compose.yml` and no `--project-directory`, making the compose file's directory the project directory. deacon read only the workspace folder's `.env`, so it never saw this one and fell through to its derived default (then `deacon_<stem>_<hash>_<hash>`; since [#997](https://github.com/get2knowio/deacon/issues/997) the reference's `<folder>_devcontainer`, and the name comes from `docker compose config`, as the reference's does).\n\nMEASURED at oracle 0.87.0 against deacon at `f6b7c10`, on a compose document authoring NO top-level `name:`, one source at a time:\n\n| where `COMPOSE_PROJECT_NAME` is set | reference | deacon |\n|---|---|---|\n| process environment | `env-wins` | derived `deacon_proc_*` |\n| workspace-folder `.env` | `from-workspace` | `from-workspace` |\n| `.devcontainer/.env` (beside the compose file) | `from-configdir` | derived `deacon_cfg_*` |\n| both `.env` files | `from-workspace` | `from-workspace` |\n| process env AND workspace `.env` | `env-wins` | `from-workspace` |\n\nThis case needs no oracle, so it runs on `parity_docker` — a required PR check and part of the release verify job. `from-configdir` is reachable only by reading that file: the derived default looks nothing like it, so the assertion cannot be satisfied by accident. Watched RED by temporarily reverting the fix in `compose.rs` and re-running the lane, where it failed on the project name and not on the exit code — the pre-fix run comes up fine, just under the wrong name. **The revert is the mechanism on purpose**: `DEACON_PARITY_DEACON_BIN` does NOT reach this lane. That override is read by `prereq::deacon_binary`, which serves the harness BINS; every parity TEST binary resolves the CLI through `env!(\"CARGO_BIN_EXE_deacon\")`, so pointing the variable at a saved pre-fix build silently exercises the freshly-built one and the case passes — which is exactly what it did on the first attempt here.\n\n**One of the three symptoms is not expressible on this lane and is deliberately not claimed here.** An `Operation` declares `argv`, `fixtures` and `stdin` and has no field for process environment variables, so the process-env row of the matrix above — both that it is honored at all and that it OUTRANKS a workspace `.env` — cannot be asserted by a case without extending the harness model. It is pinned in Rust instead, by `compose.rs`'s `project_name_from_sources` unit tests, which take the process-env value as a parameter for exactly this reason (`unsafe_code = \"deny\"` rules out `set_var`, so an injected parameter is the only testable shape). Saying so is the point: a lane that silently covered two thirds of an issue would read as covering it."
     },
     {
       "id": "case-up-compose-project-name-env-workspace-wins-spec",
@@ -3804,7 +3784,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "GREEN, and the case that shows deacon's namespaced Compose project name is a DEFAULT rather than an override. `bhv-compose-project-name-robust` (#265, refined by #564) is a documented choice about what deacon derives when nobody said; it never claimed the right to overrule an authored name, and this case is what keeps that distinction observable — `case-up-compose-project-resources-differential` tolerates `composeProjectResources.project` because its fixture authors no name, and a reader could reasonably have concluded deacon always wins there.\n\nMEASURED at oracle 0.87.0 on this fixture, both CLIs: `composeProjectName: \"custom-project-name\"`, taken verbatim from the compose file's top-level `name:`. deacon reaches it in `compose.rs::derive_project_name`, which consults an explicit `COMPOSE_PROJECT_NAME` in a sibling `.env` and then the compose file's `name:` BEFORE any derivation; the reference reaches it through its `Rp` resolver, which reads the name off `docker compose config`'s output. Since [#572](https://github.com/get2knowio/deacon/issues/572) the two mechanisms have converged on that last step — deacon detects that a `name:` was authored by reading the line, then takes the VALUE from `docker compose config`, because the authored text is a template. This case is unaffected either way: nothing in this document interpolates, so the line and Compose's answer are the same string, which is exactly why it stayed green across the change.\n\nThe project name is pinned twice on purpose. The differential compares `chan-container-state` whole, so both `composeProjectResources.project` and Compose's own `com.docker.compose.project` label must agree; the `jsonSubset` assertion additionally pins deacon's side to the literal `custom-project-name`, because a differential alone would pass if BOTH CLIs regressed to deriving a name and happened to derive the same one. Neither project path appears in the tolerance list below — that omission is the claim.\n\nThe tolerances that ARE declared are the ones every Compose differential in this suite carries, and none of them touch the name: the keep-alive `cmd`/`entrypoint` split, deacon's identity labels, and Compose's `config_files`/`config-hash` pair, which record and hash the merged file set and therefore inherit the override-delivery difference `wvr-compose-project-file-set` characterizes. Only THREE identity labels are tolerated, not the five `ext-container-identity-labels` names: `devcontainer.name` and `devcontainer.config_name` are derived from an authored `\"name\"` property and this configuration declares none, so tolerating them would be stale bookkeeping rather than defensive breadth — measured, not assumed.\n\nMined from the reference CLI's own e2e fixtures at `v0.87.0` ([#480](https://github.com/get2knowio/deacon/issues/480), batch 3). The group was carried in the batch-2 inventory as \"blocked on a maintainer ruling\" on the assumption that it collided with the namespaced-name choice; it does not, and the reclassification is what unblocked it. Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md."
+      "notes": "GREEN. An authored `name:` overrules either CLI's default. (Until [#997](https://github.com/get2knowio/deacon/issues/997) deacon's default was a namespaced `deacon_<folderStem>_<workspaceHash>_<configHash>` and this case kept the default/override distinction observable; both CLIs now share the reference's `<folder>_devcontainer` default.)\n\nMEASURED at oracle 0.87.0 on this fixture, both CLIs: `composeProjectName: \"custom-project-name\"`, taken verbatim from the compose file's top-level `name:`. Both CLIs read it off `docker compose config`'s output: the reference through its `getProjectName`, deacon through `compose.rs::project_name_from_sources`, a port of it since #997 (since [#572](https://github.com/get2knowio/deacon/issues/572) deacon already took an authored name's VALUE from Compose, because the authored text is a template). This case is unaffected either way: nothing in this document interpolates, so the line and Compose's answer are the same string, which is exactly why it stayed green across the change.\n\nThe project name is pinned twice on purpose. The differential compares `chan-container-state` whole, so both `composeProjectResources.project` and Compose's own `com.docker.compose.project` label must agree; the `jsonSubset` assertion additionally pins deacon's side to the literal `custom-project-name`, because a differential alone would pass if BOTH CLIs regressed to deriving a name and happened to derive the same one. Neither project path appears in the tolerance list below — that omission is the claim.\n\nThe tolerances that ARE declared are the ones every Compose differential in this suite carries, and none of them touch the name: the keep-alive `cmd`/`entrypoint` split, deacon's identity labels, and Compose's `config_files`/`config-hash` pair, which record and hash the merged file set and therefore inherit the override-delivery difference `wvr-compose-project-file-set` characterizes. Only THREE identity labels are tolerated, not the five `ext-container-identity-labels` names: `devcontainer.name` and `devcontainer.config_name` are derived from an authored `\"name\"` property and this configuration declares none, so tolerating them would be stale bookkeeping rather than defensive breadth — measured, not assumed.\n\nMined from the reference CLI's own e2e fixtures at `v0.87.0` ([#480](https://github.com/get2knowio/deacon/issues/480), batch 3). The group was carried in the batch-2 inventory as \"blocked on a maintainer ruling\" on the assumption that it collided with the namespaced-name choice; it does not, and the reclassification is what unblocked it. Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md."
     },
     {
       "id": "case-up-upstream-compose-with-name-custom-yaml",

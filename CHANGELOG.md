@@ -11,6 +11,24 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **Breaking: a Compose devcontainer's project name now matches the reference CLI's**
+  ([#997](https://github.com/get2knowio/deacon/issues/997)). A configuration that names no
+  project used to get `deacon_<folder>_<workspaceHash>_<configHash>`; it now gets what
+  `devcontainer up` and the VS Code Dev Containers extension give it —
+  `<workspace folder>_devcontainer` for the usual `.devcontainer/docker-compose.yml` layout
+  (the folder name lowercased and stripped to `a-z`, `0-9`, `-` and `_`), else the compose
+  file's directory name — after `COMPOSE_PROJECT_NAME` from the environment, from the
+  workspace folder's `.env`, and an authored `name:` in the compose files, in the
+  reference's order. Those values now go through the same lowercase-and-strip step, as in
+  the reference. Compose prefixes containers, networks and named volumes with the project
+  name, so **an existing deacon Compose devcontainer comes up as a new project, and its old
+  named volumes (a database, say) are not reused**. Nothing is deleted: the old project and
+  its volumes stay as they were, and `up` no longer looks for them or warns about them.
+  To clean up, `docker compose -p <old name> down` (add `-v` to delete its volumes); to
+  carry data over, copy each volume, e.g.
+  `docker run --rm -v <old name>_db-data:/from -v <new name>_db-data:/to alpine cp -a /from/. /to/`.
+  `docker compose ls -a` lists the old `deacon_*` names. As a result, deacon and the
+  reference CLI now share one project for the same workspace.
 - **User-visible: `up` gives a container a GPU only when its configuration asks for
   one.** Until now `up` ran `docker info` on every invocation and, on a host with the
   NVIDIA container runtime, created EVERY container with `--gpus all`, including

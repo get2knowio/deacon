@@ -160,28 +160,21 @@ pub(crate) async fn execute_compose_up(
         .create_project(config, workspace_folder, config_dir, &args.env_file)
         .await?;
 
-    // #883: the project this workspace's dev container already belongs to, found by the
-    // id labels its primary service container carries — the reference's lookup, which
-    // involves no configuration hash. The derived name embeds `configHash`, so after an
-    // edit it names a project that does not exist; adopting the existing project's own
-    // name instead means an edit reattaches and nothing is renamed, and a project an
-    // older naming scheme created is still found. Adopted under
-    // `--remove-existing-container` too, so the fresh project keeps its named volumes.
+    // #883: does this workspace's dev container already exist in that project? Found by
+    // the id labels its primary service container carries, and counted only when it
+    // belongs to the project just resolved — the reference looks a project up by name
+    // (`findComposeContainer`), so a container left in a project under another name (an
+    // older deacon's, or one a different `COMPOSE_PROJECT_NAME` chose) is not this
+    // project's and is neither adopted nor reattached (#997). Such a container is a
+    // superseded generation, which `stop_superseded_containers` below deals with.
     let existing_project = deacon_core::container::find_compose_project_by_id_labels(
         runtime,
         identity,
+        &project.name,
         &project.service,
     )
     .await?;
     if let Some(existing) = &existing_project {
-        if existing.project != project.name {
-            debug!(
-                existing = %existing.project,
-                derived = %project.name,
-                "Adopting the workspace's existing Compose project"
-            );
-            project.name = existing.project.clone();
-        }
         if !args.remove_existing_container
             && existing.config_hash.as_deref() != Some(identity.config_hash.as_str())
         {
@@ -192,35 +185,6 @@ pub(crate) async fn execute_compose_up(
                  with the changes"
             );
         }
-    }
-
-    // #564. Compose prefixes every named volume with the project name, so any change to
-    // the project name leaves the previous project's volumes intact but INVISIBLE to the
-    // new project. Two transitions produce that silently: an older deacon's
-    // `deacon_<wsHash>_<cfgHash>` (the format before the workspace stem was prepended),
-    // and a `<folder>_devcontainer` project someone arrived with from the reference CLI.
-    // The container side is already covered by `stop_superseded_containers`; volumes are
-    // deliberately never swept because they hold data, which is precisely why the
-    // situation has to be said out loud rather than left for an unexplained empty
-    // database to explain later.
-    //
-    // Emitted here — before `docker compose up` and before the reconnect branch below —
-    // so it is reported on every shape of this call exactly once, and reported even if
-    // the provisioning that follows fails. Detection is a daemon query with no
-    // suppression state: the condition clears itself the moment the old volumes are gone,
-    // and persisting a "already told you" marker would risk the single emission landing
-    // in a run whose output the user never read.
-    let superseded_projects = compose_manager
-        .detect_superseded_volume_projects(
-            &project.name,
-            &identity.workspace_hash,
-            workspace_folder,
-        )
-        .await;
-    if let Some(advice) =
-        deacon_core::compose::superseded_project_advice(&superseded_projects, &project.name)
-    {
-        warn!("{advice}");
     }
 
     // Spec parity (#100): stamp the same deacon identity labels the
@@ -525,8 +489,8 @@ pub(crate) async fn execute_compose_up(
     }
 
     // Remove the existing project's containers if requested, so the `up` below creates
-    // fresh ones. Named volumes are kept: they hold data, and the project name — adopted
-    // above — is unchanged, so the fresh project sees them. This used to STOP the
+    // fresh ones. Named volumes are kept: they hold data, and the project name is
+    // unchanged, so the fresh project sees them. This used to STOP the
     // project, which `compose up` then simply started again whenever the rendered
     // project had not changed (#883).
     if args.remove_existing_container {
@@ -970,10 +934,10 @@ pub(crate) async fn execute_compose_up(
         config
     };
 
-    // #371, compose half. Since #883 an edited configuration reattaches to the project
-    // the workspace already has (its name is adopted above), so a second generation
-    // arises only from a project created before that, or one another document brought
-    // up. Reaching here means we started a project rather than reconnecting to one
+    // #371, compose half. The project name carries no configuration hash (#997), so an
+    // edited configuration reattaches to the project the workspace already has, and a
+    // second generation arises only from a project under another name (an older
+    // deacon's, a different `COMPOSE_PROJECT_NAME`) or one another document brought up. Reaching here means we started a project rather than reconnecting to one
     // already running (that branch returned above), so anything else this workspace
     // still has live belongs to a superseded generation.
     // Sweeping by project — not by deacon's own labels — is what reaches compose's

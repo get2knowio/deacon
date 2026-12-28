@@ -2,43 +2,12 @@
 //!
 //! These tests verify Docker Compose integration with minimal alpine services.
 
-use deacon_core::compose::{ComposeManager, sanitize_project_stem};
+use deacon_core::compose::ComposeManager;
 use deacon_core::config::{ConfigLoader, DevContainerConfig};
-use deacon_core::container::ContainerIdentity;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
-
-/// Helper to compute the expected compose project name:
-/// `deacon_<stem>_<workspace_hash>_<config_hash>` (#265 for the namespacing, #564 for the
-/// readable stem) — the sanitized workspace-folder basename in front of the same two
-/// hashes `ContainerIdentity` computes (mirroring `container_name`), so sibling
-/// devcontainers under one git root never collide and `docker compose ps` still says
-/// which folder a project belongs to. Computed via the same public constructor and the
-/// same public sanitizer so this test duplicates neither the hash algorithm nor the
-/// stem rules; the config must be the SAME one passed to `create_project`, since the
-/// config_hash participates.
-fn expected_project_name_for_config(
-    base_path: &std::path::Path,
-    config: &DevContainerConfig,
-) -> String {
-    let identity = ContainerIdentity::new(base_path, config);
-    let stem = base_path
-        .file_name()
-        .map(|n| sanitize_project_stem(&n.to_string_lossy()))
-        .unwrap_or_default();
-    if stem.is_empty() {
-        return format!(
-            "deacon_{}_{}",
-            identity.workspace_hash, identity.config_hash
-        );
-    }
-    format!(
-        "deacon_{}_{}_{}",
-        stem, identity.workspace_hash, identity.config_hash
-    )
-}
 
 /// Create a minimal docker-compose.yml file for testing
 fn create_test_compose_file(dir: &std::path::Path) -> PathBuf {
@@ -92,11 +61,16 @@ async fn test_compose_project_creation() {
     let _compose_file = create_test_compose_file(&base_path);
     let config = create_test_devcontainer_config("docker-compose.yml", "app");
 
-    let manager = ComposeManager::new();
-    let project = manager
-        .create_project(&config, &base_path, &base_path, &[])
-        .await
-        .expect("Failed to create compose project");
+    // The project name is resolved through Compose (#997) and covered by the Docker
+    // integration tests; these check the rest of the project, hermetically.
+    let project = ComposeManager::create_project_with_name(
+        &config,
+        &base_path,
+        &base_path,
+        &[],
+        "p".to_string(),
+    )
+    .expect("Failed to create compose project");
 
     assert_eq!(project.service, "app");
     assert_eq!(project.run_services, ["db"]);
@@ -131,11 +105,16 @@ services:
         ..Default::default()
     };
 
-    let manager = ComposeManager::new();
-    let project = manager
-        .create_project(&config, &base_path, &base_path, &[])
-        .await
-        .expect("Failed to create compose project");
+    // The project name is resolved through Compose (#997) and covered by the Docker
+    // integration tests; these check the rest of the project, hermetically.
+    let project = ComposeManager::create_project_with_name(
+        &config,
+        &base_path,
+        &base_path,
+        &[],
+        "p".to_string(),
+    )
+    .expect("Failed to create compose project");
 
     assert_eq!(project.compose_files.len(), 2);
     assert!(project.compose_files[0].ends_with("docker-compose.yml"));
@@ -151,13 +130,18 @@ async fn test_compose_command_building() {
     let _compose_file = create_test_compose_file(&base_path);
     let config = create_test_devcontainer_config("docker-compose.yml", "app");
 
-    let manager = ComposeManager::new();
-    let project = manager
-        .create_project(&config, &base_path, &base_path, &[])
-        .await
-        .expect("Failed to create compose project");
+    // The project name is resolved through Compose (#997) and covered by the Docker
+    // integration tests; these check the rest of the project, hermetically.
+    let project = ComposeManager::create_project_with_name(
+        &config,
+        &base_path,
+        &base_path,
+        &[],
+        "p".to_string(),
+    )
+    .expect("Failed to create compose project");
 
-    let command_builder = manager.get_command(&project);
+    let command_builder = ComposeManager::new().get_command(&project);
     let command = command_builder.build_command(&["ps", "--format", "json"]);
 
     let args: Vec<String> = command
@@ -283,25 +267,6 @@ async fn test_config_loading_from_file() {
     );
 }
 
-#[tokio::test]
-async fn test_compose_project_name_generation() {
-    let temp_dir = TempDir::new().expect("Failed to create temp dir");
-    let base_path = temp_dir.path().to_path_buf();
-
-    let _compose_file = create_test_compose_file(&base_path);
-    let config = create_test_devcontainer_config("docker-compose.yml", "app");
-
-    let manager = ComposeManager::new();
-    let project = manager
-        .create_project(&config, &base_path, &base_path, &[])
-        .await
-        .expect("Failed to create compose project");
-
-    // Project name is deacon-namespaced and unique per workspace+config.
-    let expected_name = expected_project_name_for_config(&base_path, &config);
-    assert_eq!(project.name, expected_name);
-}
-
 /// Integration test that validates Docker Compose configuration parsing
 /// and project setup without actually running Docker commands.
 #[tokio::test]
@@ -371,17 +336,17 @@ services:
     assert!(compose_files[1].contains("docker-compose.override.yml"));
 
     // Create compose project
-    let manager = ComposeManager::new();
-    let project = manager
-        .create_project(&config, &devcontainer_dir, &devcontainer_dir, &[])
-        .await
-        .expect("Failed to create compose project");
+    // The project name is resolved through Compose (#997) and covered by the Docker
+    // integration tests; these check the rest of the project, hermetically.
+    let project = ComposeManager::create_project_with_name(
+        &config,
+        &devcontainer_dir,
+        &devcontainer_dir,
+        &[],
+        "p".to_string(),
+    )
+    .expect("Failed to create compose project");
 
-    // Project name is deacon-namespaced and unique per workspace+config.
-    assert_eq!(
-        project.name,
-        expected_project_name_for_config(&devcontainer_dir, &config)
-    );
     assert_eq!(project.service, "app");
     assert_eq!(project.run_services, ["db", "redis"]);
     assert_eq!(project.get_all_services(), vec!["app", "db", "redis"]);
