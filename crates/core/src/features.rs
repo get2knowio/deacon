@@ -336,7 +336,7 @@ pub struct FeatureMetadata {
 
     /// Container environment variables
     #[serde(default)]
-    pub container_env: HashMap<String, String>,
+    pub container_env: indexmap::IndexMap<String, String>,
 
     /// Product-specific customizations contributed by the feature.
     #[serde(default)]
@@ -3919,7 +3919,7 @@ mod tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init: None,
@@ -4176,7 +4176,7 @@ mod tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init: None,
@@ -4507,7 +4507,7 @@ mod security_merge_tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init,
