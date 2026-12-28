@@ -1622,6 +1622,10 @@ pub struct Cli {
     /// (`up`, `build`, `read-configuration`), which by default carries them
     /// unmasked as the reference's does; logs on stderr are masked in both modes
     /// (#1009).
+    /// `--strict` also refuses a deprecated GitHub Releases Feature id
+    /// (`owner/repo/feature[@tag]`), which by default is downloaded from the
+    /// repository's releases as the reference does, with a warning: its tarball
+    /// has no digest and cannot be pinned (#1012).
     /// Below this flag and its env var comes the `strict` setting
     /// (`deacon settings set strict true`). Machine-owner controlled: nothing
     /// in the workspace can turn it on or off. Accepts `true`/`false`,
@@ -2248,6 +2252,11 @@ impl Cli {
         // settings reset` is how one repairs that file). A subcommand that
         // needs the mode takes it with `let strictness = strictness?;`.
         let strictness = self.strictness();
+        // The Feature fetcher, which every Feature-resolving subcommand builds,
+        // reads the mode from here to refuse GitHub Releases Features (#1012).
+        if let Ok(mode) = &strictness {
+            mode.install_for_invocation();
+        }
 
         match self.command {
             Some(Commands::Up {

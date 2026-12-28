@@ -351,8 +351,22 @@ async fn resolve_lockfile_from_config(config: &DevContainerConfig) -> Result<Loc
             continue;
         }
 
-        let canonical_ref = deacon_core::feature_ref::canonicalize_user_feature_id(user_id)
-            .with_context(|| format!("Invalid feature ID '{}'", user_id))?;
+        // A GitHub Releases Feature is resolved — the reference's `upgrade` runs the
+        // full Features configuration, download included — and then left out: its
+        // `generateLockfile` records only `oci` and `direct-tarball` sources (#1012).
+        let canonical_ref = match deacon_core::feature_ref::classify_remote_feature_id(user_id)
+            .with_context(|| format!("Invalid feature ID '{}'", user_id))?
+        {
+            deacon_core::feature_ref::RemoteFeatureSource::GithubRelease(release) => {
+                fetcher
+                    .fetch_github_release(&release)
+                    .await
+                    .with_context(|| format!("Failed to fetch feature '{}'", user_id))?;
+                debug!(feature = %user_id, "Skipping GitHub Releases feature (no digest to lock)");
+                continue;
+            }
+            deacon_core::feature_ref::RemoteFeatureSource::Oci(canonical) => canonical,
+        };
         let (registry, namespace, name, tag) = parse_registry_reference(&canonical_ref)
             .with_context(|| format!("Invalid feature ID '{}'", user_id))?;
         let feature_ref = FeatureRef::new(registry, namespace, name, tag);

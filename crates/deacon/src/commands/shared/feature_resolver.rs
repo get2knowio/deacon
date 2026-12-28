@@ -13,7 +13,10 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 use deacon_core::config::DevContainerConfig;
-use deacon_core::feature_ref::canonicalize_user_feature_id;
+use deacon_core::feature_ref::{
+    GithubReleaseFeatureRef, RemoteFeatureSource, canonicalize_user_feature_id,
+    classify_remote_feature_id,
+};
 use deacon_core::features::{
     FeatureDependencyResolver, ResolvedFeature, canonical_feature_id, options_from_json,
     parse_feature_metadata, resolve_local_feature_dir,
@@ -61,6 +64,23 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
         })?;
         let canonical_id = format!("local:{}", canonical_path.display());
         (canonical_id, feature_id.to_string(), metadata)
+    } else if let RemoteFeatureSource::GithubRelease(release) =
+        classify_remote_feature_id(feature_id)?
+    {
+        // The deprecated GitHub Releases form (#1012). Classified, warned about (or
+        // refused under `--strict`), and NOT downloaded: the reference's
+        // dependency pass reads no metadata for it (the `Legacy` arm of
+        // `containerFeaturesOrder.ts`), so `features resolve-dependencies` succeeds
+        // for one whose release does not exist. `up`/`build` download it in their
+        // own staging pass.
+        fetcher.acknowledge_github_release(&release)?;
+        (
+            github_release_install_key(&release),
+            feature_id.to_string(),
+            // No metadata at all, as the reference has none here: no `aliases` in the
+            // `resolve-dependencies` graph node, no dependencies to follow.
+            deacon_core::features::FeatureMetadata::default(),
+        )
     } else {
         let canonical_ref = canonicalize_user_feature_id(feature_id)?;
         let (registry_url, namespace, name, tag) = parse_registry_reference(&canonical_ref)?;
@@ -89,6 +109,34 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
         options: options_from_json(feature_value),
         metadata,
     })
+}
+
+/// Install-key prefix for a deprecated GitHub Releases Feature (#1012), the
+/// counterpart of `local:` for a local one. What follows it is the `features`
+/// key as written, so `canonical_feature_id` reduces it to the key without its
+/// `@tag` — the reference's `userFeatureIdWithoutVersion`, which is how it
+/// compares two such Features.
+pub(crate) const GITHUB_RELEASE_KEY_PREFIX: &str = "github-release:";
+
+/// The install key of a GitHub Releases Feature.
+pub(crate) fn github_release_install_key(release: &GithubReleaseFeatureRef) -> String {
+    format!("{GITHUB_RELEASE_KEY_PREFIX}{}", release.user_feature_id)
+}
+
+/// Is `install_key` a GitHub Releases Feature's?
+pub(crate) fn is_github_release_install_key(install_key: &str) -> bool {
+    install_key.starts_with(GITHUB_RELEASE_KEY_PREFIX)
+}
+
+/// A placeholder [`FeatureRef`] for a GitHub Releases Feature, for the APIs that
+/// key on one. Never fetched from: it names no registry.
+pub(crate) fn github_release_placeholder_ref(release: &GithubReleaseFeatureRef) -> FeatureRef {
+    FeatureRef::new(
+        "github.com".to_string(),
+        format!("{}/{}", release.owner, release.repo),
+        release.id.clone(),
+        release.tag.clone(),
+    )
 }
 
 /// Is this exact Feature — same resource AND same option set — already in the set?
@@ -354,6 +402,46 @@ mod tests {
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].metadata.name.as_deref(), Some("Hi"));
         assert!(resolved[0].metadata.post_create_command.is_some());
+    }
+
+    /// A GitHub Releases id is classified and reported as written, and not
+    /// downloaded — the reference's dependency pass reads no metadata for it — so
+    /// this resolves with no network at all (#1012). `--strict` refuses it.
+    #[tokio::test]
+    async fn a_github_releases_feature_resolves_without_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "features": { "codspace/myfeatures/helloworld@v0.0.8": { "greeting": "howdy" } }
+        }))
+        .unwrap();
+
+        let fetcher = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Reference);
+        let resolved =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                .await
+                .expect("a GitHub Releases id resolves without network");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].source, "codspace/myfeatures/helloworld@v0.0.8");
+        assert_eq!(
+            resolved[0].id,
+            "github-release:codspace/myfeatures/helloworld@v0.0.8"
+        );
+        assert!(is_github_release_install_key(&resolved[0].id));
+        assert!(resolved[0].metadata.id.is_empty(), "nothing downloaded");
+
+        let strict = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Strict);
+        let err =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &strict)
+                .await
+                .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("devcontainer-features.md:53"),
+            "{err:#}"
+        );
     }
 
     #[tokio::test]

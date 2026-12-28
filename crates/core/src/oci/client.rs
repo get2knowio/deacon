@@ -30,7 +30,7 @@ use crate::host_ca::enumerate_host_roots;
 /// enumeration failure is logged and tolerated (the webpki base still works for
 /// public registries) rather than failing every pull; individual host certs
 /// reqwest cannot parse are skipped.
-fn extra_root_certificates()
+pub(crate) fn extra_root_certificates()
 -> std::result::Result<Vec<reqwest::Certificate>, Box<dyn std::error::Error + Send + Sync>> {
     let mut roots = Vec::new();
     // Host OS trust store (union with the webpki base). Best-effort: a store
@@ -183,11 +183,11 @@ pub struct ReqwestClient {
 /// stalled connection, which is precisely the failure mode CI is supposed
 /// to surface quickly. Callers needing a different bound should construct
 /// via [`ReqwestClient::with_timeout`].
-const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const DEFAULT_TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Default connect-phase timeout. Connect should be fast on a healthy
 /// network — 10s is generous but bounds DNS + TCP handshake hangs.
-const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The registry authority a request URL names — `host[:port]`.
 ///

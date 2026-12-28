@@ -85,6 +85,25 @@ impl Strictness {
     }
 }
 
+/// The mode installed for this process by [`Strictness::install_for_invocation`].
+static INVOCATION: std::sync::OnceLock<Strictness> = std::sync::OnceLock::new();
+
+impl Strictness {
+    /// Make this the mode that deep, shared machinery reads when the value was
+    /// not threaded to it — today the Feature fetcher, which every
+    /// Feature-resolving command builds (#1012). Set once, by the CLI, right
+    /// after it resolves the mode; a second call is ignored. The same pattern as
+    /// `OciAuthPolicy::install_for_invocation`.
+    pub fn install_for_invocation(self) {
+        let _ = INVOCATION.set(self);
+    }
+
+    /// The installed mode, or [`Strictness::Reference`] when none was.
+    pub fn invocation() -> Self {
+        INVOCATION.get().copied().unwrap_or_default()
+    }
+}
+
 /// Resolve the mode for one invocation from its machine-owner sources (#916).
 ///
 /// `explicit` is the CLI-tier value — `--strict` or `DEACON_STRICT`, already

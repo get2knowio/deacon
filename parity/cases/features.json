@@ -59,6 +59,120 @@
         "tempdir": true
       },
       "notes": "#1000. `features resolve-dependencies` on local Features: `app` hard-depends on `lib` (auto-added with `{}`), `soft` installs after `app`. MEASURED 2026-12-27 at oracle 0.93.0 on this exact layout: the reference prints the flowchart, a blank line and this install-order document, exits 0, and writes no lockfile; deacon prints the same bytes apart from the six-hex Mermaid node hashes, which the reference derives from a SHA-256 of its in-memory graph node (deacon hashes its own node description), so the hashes are matched as `[0-9a-f]{6}`. Hermetic: local Features need no registry. The two stdout regexes pin the whole output (the first anchored at the start, the second at the end), so the install order, the `options` echoed as authored (`{}`, an object, `true`) and both edge kinds are asserted; the filesystem claim is the read-only contract the reference suite's `lockfile.test.ts` checks. PERTURBED: with the `installOrder` entries reordered, the `options` taken from the resolver's option map instead of the authored value, or the lockfile written, the case fails. A spec-expectation rather than a live differential: a differential compares stdout whole, and the node hashes differ by construction; the exit code and the absent lockfile, the only channels a differential could compare cleanly, are asserted here as well."
+    },
+    {
+      "id": "case-features-resolve-dependencies-github-release",
+      "behaviors": [
+        "bhv-features-resolve-dependencies"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-resolve-dependencies-github-release"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-resolve",
+          "assertion": {
+            "matches": "\\Aflowchart\\n[0-9a-f]{6}\\[codspace/myfeatures/helloworld<br/><0>\\]\\n\\n\\{\\n  \"installOrder\": \\[\\n    \\{\\n      \"id\": \"codspace/myfeatures/helloworld\",\\n      \"options\": \\{\\n        \"greeting\": \"howdy\"\\n      \\}\\n    \\}\\n  \\]\\n\\}\\n\\z"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-resolve",
+          "assertion": {
+            "absent": ".devcontainer/devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer/devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1012. A registry-less three-part id is the deprecated GitHub Releases form. MEASURED 2026-12-28 at oracle 0.93.0 on this exact fixture: the reference's `getRef` gives no manifest for a registry segment with no `.` WITHOUT a request, its dependency pass reads no metadata for a `Legacy` Feature (no download, no `aliases` in the node), and it prints this flowchart and install order (the id as written, options as authored), exits 0 and writes no lockfile. deacon prints the same bytes apart from the six-hex node hash. Hermetic on both sides: nothing is downloaded, so the case runs in `parity_hermetic`'s network namespace — which is also the proof that classification makes no request. PERTURBED: with the id routed to the OCI fetcher (deacon before #1012), the run exits 1 with a registry error and the case fails."
+    },
+    {
+      "id": "case-features-resolve-dependencies-github-release-strict",
+      "behaviors": [
+        "bhv-features-resolve-dependencies"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-resolve-dependencies-github-release"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "devcontainer-features.md:53, devcontainer-lockfile.md:32"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "rejected because strict mode is on"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-resolve",
+          "assertion": {
+            "absent": ".devcontainer/devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer/devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1012. The same fixture under `DEACON_STRICT=1`: deacon refuses the GitHub Releases id before any request, citing the spec text that deprecates the source (`devcontainer-features.md:53`) and the lockfile text that cannot pin it (`devcontainer-lockfile.md:32`). Deacon-only (the reference has no strict mode), so a spec-expectation. PERTURBED: without `DEACON_STRICT` the run exits 0 (the case above)."
     }
   ]
 }

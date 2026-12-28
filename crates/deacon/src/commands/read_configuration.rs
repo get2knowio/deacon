@@ -252,6 +252,28 @@ pub enum SourceInformation {
         /// The id as written, minus the `:tag`.
         user_feature_id_without_version: String,
     },
+    /// A deprecated GitHub Releases feature (#1012), in the reference's
+    /// `GithubSourceInformation` shape.
+    #[serde(rename = "github-repo", rename_all = "camelCase")]
+    GithubRepo {
+        /// The release API URL asked when `GITHUB_TOKEN` is set.
+        api_uri: String,
+        /// The release download base asset names are appended to.
+        unauthenticated_uri: String,
+        /// Repository owner.
+        owner: String,
+        /// Repository name.
+        repo: String,
+        /// The release tag, when the id named one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tag: Option<String>,
+        /// `true` when no tag was written.
+        is_latest: bool,
+        /// The id as written in `devcontainer.json`.
+        user_feature_id: String,
+        /// The id as written, minus the `@tag`.
+        user_feature_id_without_version: String,
+    },
     /// A local (on-disk) feature.
     #[serde(rename = "file-path", rename_all = "camelCase")]
     FilePath {
@@ -553,6 +575,13 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
     // one per requested option set (#489) — each report their own.
     let mut authored_user_ids: HashMap<String, String> = HashMap::new();
 
+    // GitHub Releases Features (#1012): canonical id -> (layout, archive digest),
+    // for their `internalVersion` and `computedDigest`.
+    let mut github_release_sets: HashMap<
+        String,
+        (Option<deacon_core::oci::ReleaseFeatureLayout>, String),
+    > = HashMap::new();
+
     for (feature_id, feature_value) in features_map {
         let is_local = feature_id.starts_with("./")
             || feature_id.starts_with("../")
@@ -583,6 +612,24 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
                 })?;
             let canonical_id = format!("local:{}", canonical_path.display());
             (canonical_id, feature_id.clone(), metadata)
+        } else if let deacon_core::feature_ref::RemoteFeatureSource::GithubRelease(release) =
+            deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
+        {
+            // The deprecated GitHub Releases form (#1012).
+            let downloaded = fetcher
+                .fetch_github_release(&release)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
+            let canonical_id =
+                crate::commands::shared::feature_resolver::github_release_install_key(&release);
+            github_release_sets.insert(
+                canonical_id.clone(),
+                (
+                    deacon_core::oci::ReleaseFeatureLayout::of(&downloaded.path),
+                    downloaded.digest.clone(),
+                ),
+            );
+            (canonical_id, feature_id.clone(), downloaded.metadata)
         } else {
             // A bare id is the deprecated v1 form: map it onto the v2 collection
             // (or reject it) before deriving a registry path (#491).
@@ -727,7 +774,16 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
                 metadata.id.clone()
             },
             version: metadata.version.clone(),
-            name: metadata.name.clone(),
+            // A GitHub Releases Feature reports the id as written: the reference
+            // spreads its own `{ id, name: userFeatureId, … }` over the metadata
+            // (`applyFeatureConfigToFeature`, v1 and v2 alike), so it wins (#1012).
+            name: if crate::commands::shared::feature_resolver::is_github_release_install_key(
+                &resolved.id,
+            ) {
+                Some(resolved.source.clone())
+            } else {
+                metadata.name.clone()
+            },
             documentation_url: metadata.documentation_url.clone(),
             license_url: metadata.license_url.clone(),
             description: metadata.description.clone(),
@@ -763,6 +819,23 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
             SourceInformation::FilePath {
                 resolved_file_path: path.to_string(),
                 user_feature_id: resolved.source.clone(),
+            }
+        } else if crate::commands::shared::feature_resolver::is_github_release_install_key(
+            &resolved.id,
+        ) {
+            let release =
+                deacon_core::feature_ref::parse_github_release_feature_id(&resolved.source)?;
+            SourceInformation::GithubRepo {
+                api_uri: release.api_uri(),
+                unauthenticated_uri: release.unauthenticated_uri(),
+                owner: release.owner.clone(),
+                repo: release.repo.clone(),
+                tag: release.tag.clone(),
+                is_latest: release.tag.is_none(),
+                user_feature_id: release.user_feature_id.clone(),
+                user_feature_id_without_version: release
+                    .user_feature_id_without_version()
+                    .to_string(),
             }
         } else {
             // OCI: parse the reference form back out, fetch the manifest + its
@@ -834,18 +907,33 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
 
         // `computedDigest` is the manifest digest, and the reference emits it only
         // for a registry-sourced set — a `file-path` set has no manifest to digest.
+        // A GitHub Releases set reports the archive digest as a v2 Feature only; a
+        // v1 collection is `internalVersion: "1"` with no digest, as the reference's
+        // `parseDevContainerFeature_v1Impl` leaves it (#1012).
+        let release_set = github_release_sets.get(&resolved.id);
+        let is_v1 = matches!(
+            release_set,
+            Some((Some(deacon_core::oci::ReleaseFeatureLayout::V1), _))
+        );
         let computed_digest = match &source_information {
             SourceInformation::Oci {
                 manifest_digest, ..
             } => Some(manifest_digest.clone()),
-            SourceInformation::FilePath { .. } => None,
+            SourceInformation::GithubRepo { .. } if !is_v1 => {
+                release_set.map(|(_, digest)| digest.clone())
+            }
+            SourceInformation::GithubRepo { .. } | SourceInformation::FilePath { .. } => None,
         };
 
         // One featureSet per feature, in install order (reference parity).
         feature_sets.push(FeatureSet {
             features: vec![feature],
             source_information,
-            internal_version: Some(FEATURE_SET_INTERNAL_VERSION.to_string()),
+            internal_version: Some(if is_v1 {
+                "1".to_string()
+            } else {
+                FEATURE_SET_INTERNAL_VERSION.to_string()
+            }),
             computed_digest,
         });
     }
@@ -1730,6 +1818,24 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
                                 )
                                 },
                             )?
+                    }
+                    SourceInformation::GithubRepo {
+                        user_feature_id, ..
+                    } => {
+                        let release = deacon_core::feature_ref::parse_github_release_feature_id(
+                            user_feature_id,
+                        )?;
+                        fetcher
+                            .fetch_github_release(&release)
+                            .await
+                            .map_err(|e| {
+                                anyhow::anyhow!(
+                                    "Failed to fetch feature '{}' for merged config: {}",
+                                    feature.id,
+                                    e
+                                )
+                            })?
+                            .metadata
                     }
                     SourceInformation::Oci {
                         user_feature_id, ..
