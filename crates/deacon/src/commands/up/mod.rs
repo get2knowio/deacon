@@ -367,20 +367,10 @@ pub(crate) async fn execute_up_with_runtime(
             .insert(key.clone(), Some(value.clone()));
     }
 
-    // Apply updateRemoteUserUID default when not specified in config
-    if config.update_remote_user_uid.is_none() {
-        if let Some(mode) = &args.update_remote_user_uid_default {
-            let normalized = mode.to_ascii_lowercase();
-            let value = match normalized.as_str() {
-                "on" => Some(true),
-                "off" | "never" => Some(false),
-                _ => None,
-            };
-            if let Some(v) = value {
-                config.update_remote_user_uid = Some(v);
-            }
-        }
-    }
+    // `--update-remote-user-uid-default` is NOT folded into the configuration here: it is a
+    // default under the MERGED configuration (devcontainer.json over the image's
+    // metadata), and `never` overrides both, so it is read where the remap is decided
+    // (`helpers::update_remote_user_uid`, #1046).
 
     // Apply data folders to config metadata
     if let Some(ref container_data) = args.container_data_folder {

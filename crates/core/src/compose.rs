@@ -676,6 +676,14 @@ impl ComposeCommand {
         parse_service_build_plan(&output, service_name)
     }
 
+    /// The service's `user:`, as the rendered compose config reports it (`Ok(None)` when
+    /// it declares none, or when the service is absent). The reference's `service.user`,
+    /// which `updateRemoteUserUID` falls back to after `remoteUser` (`dockerCompose.ts:413`).
+    pub async fn extract_service_user(&self, service_name: &str) -> Result<Option<String>> {
+        let output = self.execute(&["config", "--format", "json"]).await?;
+        parse_service_user_from_config(&output, service_name)
+    }
+
     /// The primary service's **declared** entrypoint, as the rendered compose config
     /// reports it (`Ok(None)` when it declares none, or when the service is absent).
     ///
@@ -691,6 +699,28 @@ impl ComposeCommand {
         let output = self.execute(&["config", "--format", "json"]).await?;
         parse_service_entrypoint_from_config(&output, service_name)
     }
+}
+
+/// Parse the `user:` of `service_name` out of `docker compose config --format json` output.
+/// A number (`user: 1000`, which YAML reads as an integer) is reported as its digits.
+fn parse_service_user_from_config(json_output: &str, service_name: &str) -> Result<Option<String>> {
+    if json_output.trim().is_empty() {
+        return Ok(None);
+    }
+    let config: serde_json::Value = serde_json::from_str(json_output).map_err(|e| {
+        DockerError::CLIError(format!("Failed to parse compose config JSON: {}", e))
+    })?;
+    Ok(
+        match config
+            .get("services")
+            .and_then(|s| s.get(service_name))
+            .and_then(|s| s.get("user"))
+        {
+            Some(serde_json::Value::String(user)) => Some(user.clone()),
+            Some(serde_json::Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        },
+    )
 }
 
 /// Parse the declared `entrypoint` of `service_name` out of `docker compose config --format
@@ -2558,6 +2588,26 @@ async fn derive_project_name(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_service_user_is_read_as_written_and_a_number_as_its_digits() {
+        let json = r#"{"services":{"app":{"user":"vscode"},"db":{"user":1000},"web":{}}}"#;
+        assert_eq!(
+            parse_service_user_from_config(json, "app")
+                .unwrap()
+                .as_deref(),
+            Some("vscode")
+        );
+        assert_eq!(
+            parse_service_user_from_config(json, "db")
+                .unwrap()
+                .as_deref(),
+            Some("1000")
+        );
+        assert_eq!(parse_service_user_from_config(json, "web").unwrap(), None);
+        assert_eq!(parse_service_user_from_config(json, "nope").unwrap(), None);
+        assert_eq!(parse_service_user_from_config("", "app").unwrap(), None);
+    }
+
     use super::*;
     use std::path::Path;
     use tempfile::TempDir;

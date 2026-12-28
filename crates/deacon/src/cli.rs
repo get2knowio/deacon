@@ -419,9 +419,17 @@ pub enum Commands {
             value_enum
         )]
         gpu_mode: deacon_core::gpu::GpuMode,
-        /// Update remote user UID default behavior (never, on, off)
-        #[arg(long)]
-        update_remote_user_uid_default: Option<String>,
+        /// Default for updating the remote user's UID and GID to the local user's one.
+        /// `on`/`off` apply when the configuration sets no `updateRemoteUserUID`; `never`
+        /// disables the update whatever the configuration says. Linux hosts only.
+        #[arg(
+            long,
+            default_value = "on",
+            value_parser = clap::builder::TypedValueParser::try_map(clap::builder::PossibleValuesParser::new(
+                deacon_core::user_mapping::UpdateRemoteUserUidDefault::VALUES
+            ), |v| v.parse::<deacon_core::user_mapping::UpdateRemoteUserUidDefault>())
+        )]
+        update_remote_user_uid_default: deacon_core::user_mapping::UpdateRemoteUserUidDefault,
 
         // Port handling
         /// Emit machine-readable port events to stdout with PORT_EVENT prefix

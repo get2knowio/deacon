@@ -105,13 +105,15 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
         return;
     }
 
-    let uid = host_uid();
-    if uid == 0 {
-        // deacon skips UID mapping entirely for a root host user, so there is
-        // no remap to refuse and the case would pass vacuously.
-        eprintln!("skipping: host user is root, updateRemoteUserUID is a no-op");
-        return;
-    }
+    // The runner's own uid, which owns the workspace.
+    let runner_uid = host_uid();
+    // On a root runner the host uid 0 is root's in every image, so the collision would
+    // be with `root`, not with a decoy the case controls; and on Alpine the reference
+    // script's uid-0 lookup is broken (it rewrites the remote user to uid 0). Force a
+    // non-root host identity through deacon's `UID`/`GID` override instead, so the
+    // case pins the #618 guard on every runner.
+    let forced = (runner_uid == 0).then_some(4321u32);
+    let uid = forced.unwrap_or(runner_uid);
     // Well clear of the decoy and of anything the base image assigns.
     let target_uid = uid + 4000;
 
@@ -137,14 +139,18 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
 "#,
     );
 
-    let out = deacon()
-        .args([
-            "up",
-            "--workspace-folder",
-            ws.path().to_str().unwrap(),
-            "--mount-workspace-git-root",
-            "false",
-        ])
+    let mut up = deacon();
+    up.args([
+        "up",
+        "--workspace-folder",
+        ws.path().to_str().unwrap(),
+        "--mount-workspace-git-root",
+        "false",
+    ]);
+    if let Some(id) = forced {
+        up.env("UID", id.to_string()).env("GID", id.to_string());
+    }
+    let out = up
         .stderr(Stdio::inherit())
         .output()
         .expect("spawn deacon up");
@@ -200,7 +206,7 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
         use std::os::unix::fs::MetadataExt;
         assert_eq!(
             meta.uid(),
-            uid,
+            runner_uid,
             "the workspace was chowned to a uid the host user does not own"
         );
     }

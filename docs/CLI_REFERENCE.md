@@ -610,7 +610,10 @@ Options:
           [alias: --gpu-mode]
 
       --update-remote-user-uid-default <UPDATE_REMOTE_USER_UID_DEFAULT>
-          Update remote user UID default behavior (never, on, off)
+          Default for updating the remote user's UID and GID to the local user's one. `on`/`off` apply when the configuration sets no `updateRemoteUserUID`; `never` disables the update whatever the configuration says. Linux hosts only
+          
+          [default: on]
+          [possible values: never, on, off]
 
       --ports-events
           Emit machine-readable port events to stdout with PORT_EVENT prefix

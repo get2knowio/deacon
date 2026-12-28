@@ -472,7 +472,7 @@ pub struct UpArgs {
 
     // GPU and advanced options
     pub gpu_mode: deacon_core::gpu::GpuMode,
-    pub update_remote_user_uid_default: Option<String>,
+    pub update_remote_user_uid_default: deacon_core::user_mapping::UpdateRemoteUserUidDefault,
 
     // Port handling
     pub ports_events: bool,
@@ -608,7 +608,7 @@ impl Default for UpArgs {
             include_configuration: false,
             include_merged_configuration: false,
             gpu_mode: deacon_core::gpu::GpuMode::Detect,
-            update_remote_user_uid_default: None,
+            update_remote_user_uid_default: Default::default(),
             ports_events: false,
             forward_ports: Vec::new(),
             auto_forward: false,

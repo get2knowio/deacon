@@ -60,11 +60,13 @@ host_gid="$(id -g)"
 
 cd "$SCRIPT_DIR"
 
-# deacon skips UID mapping when the host user is root (UID 0), as the reference
-# CLI does, so as root Scenario 1 has nothing to sync to. Report that instead of
-# a false failure.
+# As root the remap target is UID 0. deacon then builds the -uid image with
+# NEW_UID=0, as the reference CLI does, and on this Alpine base the reference
+# script's UID lookup misfires and rewrites devuser to UID 0 — so a "match" with
+# the host UID would come from that script bug, not from a sync. Report NOT-RUN
+# instead of a result that proves nothing.
 if [ "$host_uid" = "0" ]; then
-	echo "NOT-RUN: host user is root (UID 0); updateRemoteUserUID does not map to UID 0, so the sync cannot be observed" >&2
+	echo "NOT-RUN: host user is root (UID 0); a sync to UID 0 cannot be told apart from the reference script's Alpine UID-0 rewrite" >&2
 	exit 2
 fi
 
