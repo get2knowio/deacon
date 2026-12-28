@@ -166,13 +166,14 @@ pub(crate) fn discover_id_labels_from_config(
 /// 1. Creates the remote user if it doesn't exist
 /// 2. Updates UID/GID to match the host user
 /// 3. Sets up the home directory
-/// 4. Adjusts workspace ownership
+///
+/// The workspace is never chowned (#1014): it is a bind mount of the host
+/// project, and the reference CLI only re-owns the remote user's home folder.
 #[instrument(skip(runtime, config))]
 pub(crate) async fn apply_user_mapping<R: deacon_core::docker::Docker + Send + Sync>(
     runtime: &R,
     container_id: &str,
     config: &DevContainerConfig,
-    workspace_folder: &Path,
 ) -> Result<()> {
     use deacon_core::user_mapping::{
         DockerUserMapper, UserMappingConfig, UserMappingService, get_host_user_info,
@@ -243,28 +244,11 @@ pub(crate) async fn apply_user_mapping<R: deacon_core::docker::Docker + Send + S
         }
     }
 
-    // Set workspace path for ownership adjustments
-    if let Some(container_workspace_folder) = &config.workspace_folder {
-        user_config = user_config.with_workspace_path(container_workspace_folder.clone());
-    } else {
-        // Default container workspace folder
-        let workspace_name = workspace_folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("workspace");
-        user_config = user_config.with_workspace_path(format!("/workspaces/{}", workspace_name));
-    }
-
     // Execute user mapping via UserMappingService
     if user_config.needs_user_mapping() {
         debug!(
-            "User mapping required: remote_user={:?}, update_uid={}, workspace={}",
-            user_config.remote_user,
-            user_config.update_remote_user_uid,
-            user_config
-                .workspace_path
-                .as_ref()
-                .unwrap_or(&"<none>".to_string())
+            "User mapping required: remote_user={:?}, update_uid={}",
+            user_config.remote_user, user_config.update_remote_user_uid
         );
 
         let mapper = DockerUserMapper::new(runtime);
@@ -274,14 +258,13 @@ pub(crate) async fn apply_user_mapping<R: deacon_core::docker::Docker + Send + S
         match result {
             Ok(mapping_result) => {
                 debug!(
-                    "User mapping applied: user={}, uid={}, gid={}, created={}, uid_updated={}, home_created={}, workspace_adjusted={}",
+                    "User mapping applied: user={}, uid={}, gid={}, created={}, uid_updated={}, home_created={}",
                     mapping_result.user_info.username,
                     mapping_result.user_info.uid,
                     mapping_result.user_info.gid,
                     mapping_result.user_created,
                     mapping_result.uid_updated,
                     mapping_result.home_created,
-                    mapping_result.workspace_ownership_adjusted,
                 );
             }
             Err(e) => {

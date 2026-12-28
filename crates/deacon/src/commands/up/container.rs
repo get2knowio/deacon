@@ -1028,17 +1028,11 @@ pub(crate) async fn execute_container_up(
         workspace_hash
     );
 
-    // Apply user mapping: create remote user, update UID/GID to match host, set ownership
+    // Apply user mapping: create remote user, update UID/GID to match host (never chowns the workspace, #1014)
     // Security options (privileged, capAdd, securityOpt, init) are already applied during
     // container creation via merged_security (see above).
     if config.remote_user.is_some() || config.container_user.is_some() {
-        apply_user_mapping(
-            runtime,
-            &container_result.container_id,
-            &config,
-            workspace_folder,
-        )
-        .await?;
+        apply_user_mapping(runtime, &container_result.container_id, &config).await?;
     }
 
     // The reference's two one-time root patches, at the same point it applies them: after

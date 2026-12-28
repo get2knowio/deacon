@@ -192,7 +192,8 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
     );
 
     // The refused remap must not have taken the host's workspace with it: the
-    // TempDir is still owned by the user running the test.
+    // TempDir is still owned by the user running the test. (deacon no longer
+    // chowns the workspace at all, #1014; this keeps the #618 claim pinned.)
     let meta = std::fs::metadata(ws.path()).expect("stat workspace");
     #[cfg(unix)]
     {

@@ -3,8 +3,7 @@
 //! These exercise the detached forwarder end-to-end against a real container.
 //! They are docker-gated (skip cleanly when Docker is unavailable) and use a
 //! `TempDir` workspace + a `--user-data-folder` so the host-global registry and
-//! markers are isolated per test (and because in-repo `up` chowns the
-//! workspace — see CLAUDE.md).
+//! markers are isolated per test.
 
 use serde_json::Value;
 use std::io::{Read, Write};

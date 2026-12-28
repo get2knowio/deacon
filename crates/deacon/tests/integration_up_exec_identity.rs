@@ -14,7 +14,7 @@
 //! Dockerfile build).
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable. Uses a `TempDir`
-//! workspace (in-repo `up` chowns the workspace — see CLAUDE.md) and targets
+//! workspace and targets
 //! containers purely by `--workspace-folder` (never `--container-id`), which is
 //! the whole point of the regression.
 
