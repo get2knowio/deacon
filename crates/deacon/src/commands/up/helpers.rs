@@ -177,8 +177,9 @@ pub(crate) fn discover_id_labels_from_config(
 ///
 /// Off Linux, under `--update-remote-user-uid-default never`, or with the configuration's
 /// `updateRemoteUserUID: false`, nothing is inspected or built (#1046, #1047). A remote user
-/// that is root or numeric is skipped (#1042), as is a root host user (deacon's own guard,
-/// see [`deacon_core::user_mapping::plan_uid_image`]). A user the image does not have is
+/// that is root or numeric is skipped (#1042); a root host user is NOT, and builds the
+/// image with `NEW_UID=0` as the reference does (see
+/// [`deacon_core::user_mapping::plan_uid_image`]). A user the image does not have is
 /// NOT created: the script reports "Remote user not found in /etc/passwd" and changes
 /// nothing (#1040). Any failure — the host lookup, the inspect, the build — fails `up`
 /// before a container exists (#1041).

@@ -14,9 +14,11 @@
 //!
 //! **The remap target is forced through deacon's `UID`/`GID` host-identity override**
 //! (#1043 tracks replacing it) rather than taken from the runner. If the target equalled
-//! the mounts' owner a chown would be invisible, and a root runner gets no remap at all
-//! (deacon skips `updateRemoteUserUID` for a root host user), which would make the cases
-//! vacuous on the most common local substrate.
+//! the mounts' owner a chown would be invisible, and on a root runner the target would
+//! be uid 0, which the script refuses on Debian ("User with UID exists (root=0)"), so the
+//! cases would be vacuous on the most common local substrate. The same override forces
+//! `0:0` in the one case whose subject is a root host user, so that case runs on any
+//! runner.
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable. Unix-only — the subject is uid
 //! arithmetic on bind mounts.
@@ -116,13 +118,18 @@ impl Drop for Cleanup<'_> {
 
 /// `deacon up` over `ws` with the remap target forced to `REMAP_UID:REMAP_GID`.
 fn up(ws: &Path, extra: &[&str]) -> Output {
+    up_as_host(ws, extra, REMAP_UID, REMAP_GID)
+}
+
+/// `deacon up` over `ws`, told the host user is `uid:gid`.
+fn up_as_host(ws: &Path, extra: &[&str], uid: u32, gid: u32) -> Output {
     deacon()
         .args(["up", "--workspace-folder"])
         .arg(ws)
         .args(["--mount-workspace-git-root", "false"])
         .args(extra)
-        .env("UID", REMAP_UID.to_string())
-        .env("GID", REMAP_GID.to_string())
+        .env("UID", uid.to_string())
+        .env("GID", gid.to_string())
         .output()
         .expect("spawn deacon up")
 }
@@ -490,4 +497,61 @@ fn never_overrides_an_authored_true() {
         "`never` must build no `-uid` image"
     );
     assert_eq!(exec_sh(ws.path(), "id -u"), IMAGE_ID.to_string());
+}
+
+/// A root host user builds the `-uid` image too, with `NEW_UID=0`, as the reference does
+/// (it passes the process's real uid unconditionally). On a Debian `/etc/passwd` the
+/// script's guard then sees uid 0 is root's and changes nothing, so the remote user keeps
+/// its image-assigned ids. The host is forced to `0:0`, so this runs on any runner.
+#[test]
+fn a_root_host_builds_the_uid_image_with_new_uid_0() {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let ws = TempDir::new().unwrap();
+    write(
+        ws.path(),
+        ".devcontainer/Dockerfile",
+        &format!(
+            "FROM debian:bookworm-slim\n\
+             RUN groupadd -g {IMAGE_ID} target \
+              && useradd -m -u {IMAGE_ID} -g {IMAGE_ID} -s /bin/sh target\n"
+        ),
+    );
+    write(
+        ws.path(),
+        ".devcontainer/devcontainer.json",
+        r#"{
+  "build": { "dockerfile": "Dockerfile" },
+  "remoteUser": "target",
+  "updateRemoteUserUID": true,
+  "overrideCommand": true
+}
+"#,
+    );
+    let cleanup = Cleanup::new(ws.path());
+    let out = up_as_host(ws.path(), &[], 0, 0);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "`deacon up` failed: {stderr}");
+    let image = runtime(&["inspect", "-f", "{{.Config.Image}}", &container_id(&out)]);
+    cleanup.image(&image);
+    assert!(
+        image.starts_with("vsc-") && image.ends_with("-uid"),
+        "a root host must build the `-uid` image, as the reference does, got {image:?}"
+    );
+    assert!(
+        stderr.contains("User with UID exists (root=0)."),
+        "the build must have run the script with NEW_UID=0: {stderr}"
+    );
+    let identity = exec_sh(ws.path(), "id -un; id -u; id -g");
+    assert_eq!(
+        identity.lines().map(str::trim).collect::<Vec<_>>(),
+        vec![
+            "target".to_string(),
+            IMAGE_ID.to_string(),
+            IMAGE_ID.to_string()
+        ],
+        "on Debian the script refuses uid 0, so the remote user keeps its own ids"
+    );
 }

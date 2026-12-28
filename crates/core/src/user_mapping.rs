@@ -302,8 +302,7 @@ pub struct UidRemapInputs<'a> {
 /// What `updateRemoteUserUID` does for one container, once it is requested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UidRemapPlan {
-    /// No build: the target is `root` or numeric (as in the reference), or the host user
-    /// is root (deacon's own guard, see [`plan_uid_image`]).
+    /// No build: the target is `root` or a numeric user, as in the reference.
     Skip(&'static str),
     /// Build this image and create the container from it.
     Build(UidImageBuild),
@@ -311,24 +310,21 @@ pub enum UidRemapPlan {
 
 /// Decide the remap build for one container.
 ///
-/// One rule here is deacon's, not the reference's: **a root host user skips the
-/// remap.** The reference builds the `-uid` image for any host uid, and with
-/// `NEW_UID=0` its script can give the remote user uid 0: on an Alpine-style
-/// `/etc/passwd`, whose `sync`/`shutdown`/`halt` entries carry gid 0, the
-/// `EXISTING_USER` lookup's unanchored `sed` match breaks its `eval`, so the "User with
-/// UID exists" guard does not fire and the remote user is rewritten to `0:<gid>`
-/// (measured with the 0.93.0 script on `alpine:3.20`: `target:x:0:2345`). Making a
-/// configured non-root user root inside the container weakens what the configuration
-/// asked for, so deacon keeps the skip it has always had.
+/// The reference's rule, for any host uid: a root or numeric target builds nothing,
+/// anything else builds the `-uid` image with the process's own uid and gid
+/// (`containerFeatures.ts`, which passes `process.getuid()` unconditionally). That
+/// includes a root host user, whose build gets `NEW_UID=0`. On a Debian-style
+/// `/etc/passwd` the script's "User with UID exists (root=0)" guard then changes
+/// nothing; on an Alpine-style one (`sync`/`shutdown`/`halt` carry gid 0) the
+/// `EXISTING_USER` lookup's unanchored `sed` match breaks its `eval`, the guard does
+/// not fire, and the remote user is rewritten to uid 0 (measured with the 0.93.0
+/// script on `alpine:3.20`: `target:x:0:2345`). deacon does the same, on purpose.
 pub fn plan_uid_image(inputs: &UidRemapInputs<'_>) -> UidRemapPlan {
     let Some(remote_user) =
         remap_target_user(inputs.remote_user, inputs.run_args_user, inputs.image_user)
     else {
         return UidRemapPlan::Skip("the remap target is root or a numeric user");
     };
-    if inputs.host_uid == 0 {
-        return UidRemapPlan::Skip("the host user is root");
-    }
     UidRemapPlan::Build(UidImageBuild {
         image_name: uid_image_name(inputs.image_name, inputs.folder_image_name),
         base_image: inputs.image_name.to_string(),
@@ -349,7 +345,7 @@ pub fn plan_uid_image(inputs: &UidRemapInputs<'_>) -> UidRemapPlan {
 /// The `UID`/`GID` environment variables win when `UID` parses as a number; otherwise
 /// `id -u` / `id -g`. The environment override is a known difference from the
 /// reference, which reads the process's real ids (#1043); the Docker-gated tests use it
-/// to force a remap target on a root runner.
+/// to force a non-zero remap target on a root runner.
 #[cfg(unix)]
 pub async fn get_host_user_info() -> Result<(u32, u32)> {
     // Try environment variables first (fast path, no process spawn)
@@ -652,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn root_targets_and_a_root_host_build_nothing() {
+    fn root_and_numeric_targets_build_nothing() {
         for skipped in [
             UidRemapInputs {
                 remote_user: Some("root"),
@@ -667,16 +663,31 @@ mod tests {
                 run_args_user: Some("0"),
                 ..inputs()
             },
-            UidRemapInputs {
-                host_uid: 0,
-                host_gid: 0,
-                ..inputs()
-            },
         ] {
             assert!(
                 matches!(plan_uid_image(&skipped), UidRemapPlan::Skip(_)),
                 "{skipped:?}"
             );
         }
+    }
+
+    /// The reference passes the process's real uid whatever it is, so a root host user
+    /// builds the `-uid` image with `NEW_UID=0` (#1044).
+    #[test]
+    fn a_root_host_builds_the_uid_image_with_new_uid_0() {
+        let UidRemapPlan::Build(build) = plan_uid_image(&UidRemapInputs {
+            host_uid: 0,
+            host_gid: 0,
+            ..inputs()
+        }) else {
+            panic!("a root host must build the -uid image, as the reference does");
+        };
+        assert_eq!(build.new_uid, 0);
+        assert_eq!(build.new_gid, 0);
+        assert_eq!(build.remote_user, "vscode");
+        assert_eq!(build.image_name, "vsc-ws-abc-uid");
+        let args = build.build_args(Path::new("f"), Path::new("c"));
+        assert!(args.iter().any(|a| a == "NEW_UID=0"), "{args:?}");
+        assert!(args.iter().any(|a| a == "NEW_GID=0"), "{args:?}");
     }
 }

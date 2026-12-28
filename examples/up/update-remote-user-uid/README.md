@@ -55,9 +55,11 @@ docker exec <cid> id -u   # 5000 (unchanged from the image)
 - The `--update-remote-user-uid-default` CLI flag (`on`, `off`, `never`)
   sets the default when the config doesn't specify; explicit config wins,
   except over `never`, which always disables the remap.
-- Run as a non-root host user. deacon does not remap for a root host user
-  (no `-uid` image is built), so as root `exec.sh` prints `NOT-RUN` and
-  exits 2 instead of reporting a result.
+- Run as a non-root host user. As root, deacon builds the `-uid` image with
+  `NEW_UID=0`, as the reference does, and on this Alpine base the reference
+  script rewrites `devuser` to uid 0 (root). A "matching" uid would then say
+  nothing about the sync, so as root `exec.sh` prints `NOT-RUN` and exits 2
+  instead of reporting a result.
 
 ## Spec references
 

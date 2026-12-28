@@ -331,11 +331,14 @@ and does nothing for a root or numeric remote user, on a non-Linux host, or unde
 `--update-remote-user-uid-default never`. A build that fails fails `up` before a container
 exists.
 
-**One deliberate difference from the reference: a root host user builds no `-uid`
-image.** The reference builds one with `NEW_UID=0`. On an image whose `/etc/passwd` has
-entries with gid 0 after root's (Alpine's `sync`, `shutdown`, `halt`), its script's
-"User with UID exists" check misfires and the configured non-root user is rewritten to
-uid 0 — root inside the container. deacon skips the remap for a root host user instead.
+**A root host user builds the `-uid` image too, with `NEW_UID=0`, as the reference
+does.** On a Debian-style image the script sees that uid 0 is root's ("User with UID
+exists (root=0)") and changes nothing. On an image whose `/etc/passwd` has entries with
+gid 0 after root's (Alpine's `sync`, `shutdown`, `halt`), the reference script's uid
+lookup misfires and the configured non-root remote user is rewritten to uid 0: **running
+`up` as root on an Alpine-style image can make the remote user root inside the
+container.** deacon does exactly what the reference does here. Run `up` as a non-root
+user, or set `"updateRemoteUserUID": false`, if the remote user must stay non-root.
 
 ## Dynamic port forwarding (`up --auto-forward`)
 

@@ -565,9 +565,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
     configuration or the flag says.
   - A Compose `build:` service is now built with `docker compose build` before
     `compose up`, as the reference does, so the remap has an image to build on.
-  One rule stays deacon's own: run as root, `up` builds no `-uid` image. The reference
-  builds one with `NEW_UID=0`, and on an Alpine-style `/etc/passwd` its script then makes
-  the configured non-root user uid 0.
+  - **A root host user builds the `-uid` image too**, with `NEW_UID=0`, as the reference
+    does; deacon used to skip the remap when run as root. On a Debian-style image the
+    script refuses uid 0 ("User with UID exists (root=0)") and nothing changes. On an
+    Alpine-style `/etc/passwd` the reference script's uid lookup misfires and the remote
+    user is rewritten to uid 0, so **`up` run as root on such an image can make the
+    remote user root (uid 0) inside the container**. Set `"updateRemoteUserUID": false`
+    to keep it non-root.
 
 - **Short secrets are masked too, as `********`**
   ([#1009](https://github.com/get2knowio/deacon/issues/1009)). deacon's redaction

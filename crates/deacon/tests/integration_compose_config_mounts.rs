@@ -245,12 +245,13 @@ impl Drop for ImageGuard {
 /// On a ROOT test runner, give the remap a non-root target and hand the
 /// workspace to it; on any other runner (and off Unix) nothing changes.
 ///
-/// deacon does not remap for a root host user (a guard of its own, see
-/// `user_mapping::plan_uid_image`), so as root the hook's write into a root-owned
-/// workspace could only ever succeed if something chowned the workspace — which
-/// `up` used to do and no longer does (#1014). Forcing the host identity through deacon's `UID`/`GID` override and
-/// owning the workspace as that uid keeps the claim this test makes — the write
-/// succeeds only through the remap — true on every substrate.
+/// As root the remap's target is uid 0, as in the reference: on Debian the script
+/// refuses it ("User with UID exists (root=0)") and on Alpine it can make the remote
+/// user root, so either way the hook's write into a root-owned workspace would say
+/// nothing about the remap (and `up` no longer chowns the workspace, #1014). Forcing
+/// the host identity through deacon's `UID`/`GID` override and owning the workspace as
+/// that uid keeps the claim this test makes — the write succeeds only through the
+/// remap — true on every substrate.
 fn force_a_remap_on_a_root_runner(up: &mut assert_cmd::Command, workspace: &Path) {
     #[cfg(unix)]
     {
