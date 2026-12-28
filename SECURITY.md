@@ -304,6 +304,25 @@ user's uid and gid (`0:0`) needs no change and prints nothing either. A template
 applied from a local directory has no archive and keeps the invoking user's
 ownership.
 
+## Container user remapping (`updateRemoteUserUID`)
+
+`up` never changes the ownership of the workspace
+([#1014](https://github.com/get2knowio/deacon/issues/1014)). The workspace is
+normally a bind mount of your host project, so any `chown` of it inside the
+container rewrites the owner of your files on the host. Earlier deacon versions
+did exactly that — `chown <uid>:<gid>` on the container workspace folder for any
+non-root `remoteUser` — and a directory re-owned that way should be `chown`ed
+back to the account that should own it.
+
+What `updateRemoteUserUID` changes now matches the reference CLI's
+`scripts/updateUID.Dockerfile`: it rewrites the remote user's uid/gid in
+`/etc/passwd` and `/etc/group` and runs `chown -R <uid>:<gid>` on that user's
+home folder (as `/etc/passwd` names it) — and only when it actually remaps. It
+does nothing for a root remote user or a root host user, and refuses to move a
+user onto a uid another user already owns
+([#618](https://github.com/get2knowio/deacon/issues/618)). A home folder that is
+itself a bind mount is re-owned recursively, as the reference does.
+
 ## Dynamic port forwarding (`up --auto-forward`)
 
 `up --auto-forward` (a deacon-specific extension, not part of the

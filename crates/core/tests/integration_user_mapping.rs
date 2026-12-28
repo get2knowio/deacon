@@ -44,15 +44,13 @@ async fn test_user_mapping_config_parsing() -> anyhow::Result<()> {
 fn test_user_mapping_config_creation() {
     let config =
         UserMappingConfig::new(Some("testuser".to_string()), Some("1000".to_string()), true)
-            .with_host_user(1001, 1001)
-            .with_workspace_path("/workspace".to_string());
+            .with_host_user(1001, 1001);
 
     assert!(config.needs_user_mapping());
     assert!(config.needs_uid_mapping());
     assert_eq!(config.effective_user(), Some("testuser"));
     assert_eq!(config.host_uid, Some(1001));
     assert_eq!(config.host_gid, Some(1001));
-    assert_eq!(config.workspace_path, Some("/workspace".to_string()));
 }
 
 #[test]

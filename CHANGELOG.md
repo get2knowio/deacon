@@ -543,6 +543,23 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **`up` no longer chowns the workspace; a UID remap re-owns only the remote user's home
+  folder, as in the reference CLI** ([#1014](https://github.com/get2knowio/deacon/issues/1014)).
+  For any non-root `remoteUser` — with or without `updateRemoteUserUID` — deacon ran
+  `chown <uid>:<gid>` on the container workspace folder (the authored `workspaceFolder`,
+  else `/workspaces/<folder name>`). That folder is normally a bind mount of your host
+  project, so the chown rewrote the owner of your own project directory **on the host**;
+  where the path did not exist (a git-root mount in a monorepo) every `up` logged
+  `WARN User mapping failed (non-fatal): … chown … failed`. The reference never touches
+  the workspace: its `scripts/updateUID.Dockerfile` runs only
+  `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER`, and only when it actually remaps. deacon now
+  does the same, on both the single-container and the Compose path, and the home chown is
+  now the reference's recursive `chown -R uid:gid` of the home folder named in
+  `/etc/passwd` on every remap — before, the `usermod` route left home files with the
+  image's old group. A home folder that cannot be re-owned is reported (as a warning, like
+  every user-mapping failure) instead of being silently skipped. If an earlier `deacon up`
+  re-owned a project directory, `chown` it back to your account.
+
 - **Short secrets are masked too, as `********`**
   ([#1009](https://github.com/get2knowio/deacon/issues/1009)). deacon's redaction
   skipped any registered secret shorter than 8 characters, so a short

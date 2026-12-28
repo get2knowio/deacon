@@ -1,14 +1,18 @@
 //! User mapping and remote user handling for DevContainers
 //!
 //! This module provides functionality for creating and mapping users inside containers,
-//! managing UID/GID synchronization with the host, and ensuring proper permissions
-//! for workspace files and directories.
+//! and managing UID/GID synchronization with the host.
+//!
+//! The workspace is never chowned (#1014): it is a bind mount of the developer's
+//! host project, and the reference CLI leaves it alone. A UID remap re-owns only
+//! the remote user's home folder, exactly as the reference's
+//! `scripts/updateUID.Dockerfile` does.
 //!
 //! ## Key Features
 //!
 //! - Create remote users inside containers
 //! - Map UID/GID between host and container users when `updateRemoteUserUID` is enabled
-//! - Ensure proper home directory setup and workspace ownership
+//! - Ensure proper home directory setup
 //! - Execute commands as the correct user context
 //!
 //! ## User Mapping Workflow
@@ -17,8 +21,7 @@
 //! 2. Detect current container user state
 //! 3. Create or modify user/group inside container as needed
 //! 4. Set up home directory with correct ownership
-//! 5. Adjust workspace mount permissions
-//! 6. Configure execution context for lifecycle commands
+//! 5. Configure execution context for lifecycle commands
 
 use crate::docker::{Docker, ExecConfig, ExecResult};
 use crate::errors::{DeaconError, Result};
@@ -81,8 +84,6 @@ pub struct UserMappingConfig {
     pub host_uid: Option<u32>,
     /// Host user GID (detected from environment)
     pub host_gid: Option<u32>,
-    /// Workspace path for ownership adjustments
-    pub workspace_path: Option<String>,
 }
 
 impl UserMappingConfig {
@@ -98,7 +99,6 @@ impl UserMappingConfig {
             update_remote_user_uid,
             host_uid: None,
             host_gid: None,
-            workspace_path: None,
         }
     }
 
@@ -106,12 +106,6 @@ impl UserMappingConfig {
     pub fn with_host_user(mut self, uid: u32, gid: u32) -> Self {
         self.host_uid = Some(uid);
         self.host_gid = Some(gid);
-        self
-    }
-
-    /// Set workspace path for ownership adjustments
-    pub fn with_workspace_path(mut self, path: String) -> Self {
-        self.workspace_path = Some(path);
         self
     }
 
@@ -147,8 +141,6 @@ pub struct UserMappingResult {
     pub uid_update_skipped_uid_taken: bool,
     /// Whether home directory was created
     pub home_created: bool,
-    /// Whether workspace ownership was adjusted
-    pub workspace_ownership_adjusted: bool,
 }
 
 /// What `updateRemoteUserUID` should do for one remote user.
@@ -263,9 +255,6 @@ pub enum UserMappingError {
     #[error("Failed to create home directory '{home_dir}': {reason}")]
     HomeDirectoryCreationFailed { home_dir: String, reason: String },
 
-    #[error("Failed to adjust workspace ownership: {reason}")]
-    WorkspaceOwnershipFailed { reason: String },
-
     #[error("Command execution failed: {command} - {error}")]
     CommandExecutionFailed { command: String, error: String },
 
@@ -319,15 +308,6 @@ pub trait UserMapper {
     /// Create a home directory for a user
     async fn create_home_directory(&self, container_id: &str, user_info: &UserInfo) -> Result<()>;
 
-    /// Set ownership of workspace directory
-    async fn set_workspace_ownership(
-        &self,
-        container_id: &str,
-        workspace_path: &str,
-        uid: u32,
-        gid: u32,
-    ) -> Result<()>;
-
     /// Execute a command as a specific user
     async fn execute_as_user(
         &self,
@@ -355,7 +335,7 @@ impl<T: UserMapper> UserMappingService<T> {
     /// This is the main entry point for user mapping operations. It:
     /// 1. Analyzes the configuration to determine what actions are needed
     /// 2. Creates or updates users as required
-    /// 3. Sets up home directories and workspace ownership
+    /// 3. Sets up home directories (the workspace is never chowned, #1014)
     /// 4. Returns a summary of actions taken
     #[instrument(skip(self, config), fields(container_id = %container_id))]
     pub async fn apply_user_mapping(
@@ -379,7 +359,6 @@ impl<T: UserMapper> UserMappingService<T> {
                 uid_updated: false,
                 uid_update_skipped_uid_taken: false,
                 home_created: false,
-                workspace_ownership_adjusted: false,
             });
         }
 
@@ -404,7 +383,6 @@ impl<T: UserMapper> UserMappingService<T> {
             uid_updated: false,
             uid_update_skipped_uid_taken: false,
             home_created: false,
-            workspace_ownership_adjusted: false,
         };
 
         match existing_user {
@@ -532,59 +510,16 @@ impl<T: UserMapper> UserMappingService<T> {
             result.home_created = true;
         }
 
-        // Set workspace ownership if specified.
-        //
-        // Skip when the target user is root (uid 0): chowning the workspace to
-        // root is a no-op for access (root can already read/write everything)
-        // and, because the workspace is a bind mount of a host directory,
-        // `chown 0:0` inside the container rewrites the HOST directory's owner
-        // to root — corrupting the developer's workspace (e.g. `remoteUser:
-        // root` fixtures flipping the repo to root:root). Only adjust ownership
-        // for a real, non-root target user.
-        //
-        // Skip for the same reason when the UID remap was REFUSED because the
-        // host uid is taken (#618): the remote user then keeps an image-assigned
-        // uid that has nothing to do with the host's, so chowning the bind mount
-        // to it would take the developer's own workspace away from them. The
-        // reference CLI does not chown the workspace at all — its `updateUID`
-        // script only chowns `$HOME`, and only inside the branch that actually
-        // remaps — so skipping here is also the closer behaviour.
-        if let Some(ref workspace_path) = config.workspace_path {
-            if result.user_info.uid == 0 {
-                debug!(
-                    "Skipping workspace ownership adjustment for {}: target user is root (uid 0)",
-                    workspace_path
-                );
-            } else if result.uid_update_skipped_uid_taken {
-                debug!(
-                    "Skipping workspace ownership adjustment for {}: the UID remap was refused, \
-                     so {} keeps its image-assigned uid {} and chowning a host bind mount to it \
-                     would strip the host user's access",
-                    workspace_path, result.user_info.username, result.user_info.uid
-                );
-            } else {
-                debug!(
-                    "Setting workspace ownership: {} -> {}:{}",
-                    workspace_path, result.user_info.uid, result.user_info.gid
-                );
-                self.user_mapper
-                    .set_workspace_ownership(
-                        container_id,
-                        workspace_path,
-                        result.user_info.uid,
-                        result.user_info.gid,
-                    )
-                    .await?;
-                result.workspace_ownership_adjusted = true;
-            }
-        }
+        // The workspace is deliberately NOT chowned (#1014). It is a bind
+        // mount of the developer's host project, so a chown inside the
+        // container rewrites ownership of the developer's own files on the
+        // host. The reference CLI never touches it: its
+        // `scripts/updateUID.Dockerfile` chowns only `$HOME_FOLDER`, and only
+        // in the branch that actually remaps (see `update_user_uid`).
 
         debug!(
-            "User mapping complete: user_created={}, uid_updated={}, home_created={}, workspace_adjusted={}",
-            result.user_created,
-            result.uid_updated,
-            result.home_created,
-            result.workspace_ownership_adjusted
+            "User mapping complete: user_created={}, uid_updated={}, home_created={}",
+            result.user_created, result.uid_updated, result.home_created
         );
 
         Ok(result)
@@ -706,6 +641,30 @@ pub async fn get_host_user_info() -> Result<(u32, u32)> {
     Err(DeaconError::NotImplemented {
         feature: "Host user UID/GID detection on non-Unix systems".to_string(),
     })
+}
+
+/// The one ownership change a UID remap makes: `chown -R uid:gid` of the
+/// user's home folder, read from `/etc/passwd`.
+///
+/// Mirrors the reference CLI's `scripts/updateUID.Dockerfile`, which runs
+/// `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER` with `HOME_FOLDER` taken from the
+/// user's `/etc/passwd` entry, and only in the branch that actually remaps. As
+/// there, a user without a home folder is an error, not a silent skip. The
+/// workspace is deliberately never part of this (#1014): it is a bind mount of
+/// the host project, and the reference never chowns it.
+///
+/// `awk` rather than `sed` for the reasons `update_user_uid` gives: fixed
+/// colon-separated records, present in BusyBox, no regex escaping.
+fn home_chown_command(username: &str, uid: u32, gid: u32) -> Vec<String> {
+    let script = format!(
+        "home=$(awk -F: -v u={u} '$1==u {{ print $6; exit }}' /etc/passwd); \
+         if [ -z \"$home\" ]; then echo \"no home folder in /etc/passwd for {u}\" >&2; exit 1; fi; \
+         chown -R {uid}:{gid} \"$home\"",
+        u = username,
+        uid = uid,
+        gid = gid
+    );
+    vec!["sh".to_string(), "-c".to_string(), script]
 }
 
 /// Docker-based implementation of [`UserMapper`] that executes commands via `docker exec`.
@@ -1075,8 +1034,8 @@ impl<T: Docker + Send + Sync> UserMapper for DockerUserMapper<T> {
             // BusyBox / Alpine fallback: shadow-utils' `usermod` isn't
             // present, so patch /etc/passwd and /etc/group directly with
             // `awk`. This mirrors what the upstream @devcontainers/cli
-            // does on the same images. Home-directory chown happens
-            // separately via `set_workspace_ownership` / lifecycle.
+            // does on the same images. The home folder is re-owned once,
+            // below, on both routes.
             //
             // Why awk and not sed: passwd/group lines are fixed-position
             // colon-separated records; awk is in BusyBox and avoids the
@@ -1116,23 +1075,27 @@ impl<T: Docker + Send + Sync> UserMapper for DockerUserMapper<T> {
             let _ = self
                 .exec_silent(container_id, &group_cmd, Some("root"))
                 .await;
+        }
 
-            // Re-own the user's home directory so the rewritten UID/GID
-            // can read/write it. Best-effort — if the home dir doesn't
-            // exist (yet) we skip.
-            let chown_script = format!(
-                "if getent passwd {u} >/dev/null 2>&1; then \
-                   home=$(getent passwd {u} | cut -d: -f6); \
-                   [ -d \"$home\" ] && chown -R {uid}:{gid} \"$home\" || true; \
-                 fi",
-                u = username,
-                uid = new_uid,
-                gid = new_gid
-            );
-            let chown_cmd = vec!["sh".to_string(), "-c".to_string(), chown_script];
-            let _ = self
-                .exec_silent(container_id, &chown_cmd, Some("root"))
-                .await;
+        // Re-own the home folder, and nothing else. This is the reference's
+        // `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER`, with `HOME_FOLDER` read
+        // from the user's `/etc/passwd` record. It runs on BOTH routes:
+        // `usermod -u` only re-owns home files that the OLD uid owned and
+        // never touches their group, so without it the usermod route left
+        // the home folder half-remapped.
+        let chown_cmd = home_chown_command(username, new_uid, new_gid);
+        let chown_result = self
+            .exec_silent(container_id, &chown_cmd, Some("root"))
+            .await?;
+        if !chown_result.success {
+            return Err(UserMappingError::CommandExecutionFailed {
+                command: format!(
+                    "chown -R {}:{} of {}'s home folder",
+                    new_uid, new_gid, username
+                ),
+                error: chown_result.stderr.trim().to_string(),
+            }
+            .into());
         }
 
         Ok(())
@@ -1169,38 +1132,6 @@ impl<T: Docker + Send + Sync> UserMapper for DockerUserMapper<T> {
                 "Failed to chown home directory: {}",
                 chown_result.stderr.trim()
             );
-        }
-
-        Ok(())
-    }
-
-    async fn set_workspace_ownership(
-        &self,
-        container_id: &str,
-        workspace_path: &str,
-        uid: u32,
-        gid: u32,
-    ) -> Result<()> {
-        // Use chown on the workspace directory (non-recursive to avoid long operations)
-        let chown_cmd = vec![
-            "chown".to_string(),
-            format!("{}:{}", uid, gid),
-            workspace_path.to_string(),
-        ];
-        let result = self
-            .exec_silent(container_id, &chown_cmd, Some("root"))
-            .await?;
-        if !result.success {
-            return Err(UserMappingError::WorkspaceOwnershipFailed {
-                reason: format!(
-                    "chown {}:{} {} failed: {}",
-                    uid,
-                    gid,
-                    workspace_path,
-                    result.stderr.trim()
-                ),
-            }
-            .into());
         }
 
         Ok(())
@@ -1352,16 +1283,6 @@ mod tests {
             Ok(())
         }
 
-        async fn set_workspace_ownership(
-            &self,
-            _container_id: &str,
-            _workspace_path: &str,
-            _uid: u32,
-            _gid: u32,
-        ) -> Result<()> {
-            Ok(())
-        }
-
         async fn execute_as_user(
             &self,
             _container_id: &str,
@@ -1394,8 +1315,7 @@ mod tests {
     #[tokio::test]
     async fn test_user_mapping_config() {
         let config = UserMappingConfig::new(Some("devuser".to_string()), None, true)
-            .with_host_user(1001, 1001)
-            .with_workspace_path("/workspace".to_string());
+            .with_host_user(1001, 1001);
 
         assert!(config.needs_user_mapping());
         assert!(config.needs_uid_mapping());
@@ -1419,67 +1339,7 @@ mod tests {
         assert!(!result.user_created);
         assert!(!result.uid_updated);
         assert!(!result.home_created);
-        assert!(!result.workspace_ownership_adjusted);
         assert_eq!(result.user_info.username, "root");
-    }
-
-    #[tokio::test]
-    async fn test_workspace_ownership_skipped_for_root() {
-        // remoteUser: root resolves to uid 0. The workspace must NOT be chowned:
-        // on a bind mount, `chown 0:0 <workspace>` rewrites the host directory
-        // to root:root (e.g. flipping the repo workspace to root ownership).
-        let root_user = UserInfo::new(
-            "root".to_string(),
-            0,
-            0,
-            "/root".to_string(),
-            "/bin/bash".to_string(),
-        );
-        let mapper = MockUserMapper::new().with_user(root_user);
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("root".to_string()), None, false)
-            .with_workspace_path("/workspace".to_string());
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert_eq!(result.user_info.uid, 0);
-        assert!(
-            !result.workspace_ownership_adjusted,
-            "workspace ownership must not be adjusted for a root target user"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_workspace_ownership_adjusted_for_nonroot() {
-        // A real, non-root remote user still gets the workspace ownership
-        // adjustment (the legitimate use case the guard preserves).
-        let dev_user = UserInfo::new(
-            "devuser".to_string(),
-            1000,
-            1000,
-            "/home/devuser".to_string(),
-            "/bin/bash".to_string(),
-        );
-        let mapper = MockUserMapper::new().with_user(dev_user);
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("devuser".to_string()), None, false)
-            .with_workspace_path("/workspace".to_string());
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert_eq!(result.user_info.uid, 1000);
-        assert!(
-            result.workspace_ownership_adjusted,
-            "workspace ownership should be adjusted for a non-root target user"
-        );
     }
 
     #[tokio::test]
@@ -1755,39 +1615,6 @@ mod tests {
         assert_eq!(result.user_info.gid, 1002);
     }
 
-    /// A refused remap must NOT take the developer's workspace with it: `bar`
-    /// keeps an image-assigned uid, so chowning the host bind mount to it would
-    /// strip the host user's access. The reference chowns only `$HOME`, and
-    /// only when it actually remaps.
-    #[tokio::test]
-    async fn test_workspace_ownership_skipped_when_uid_remap_is_refused() {
-        let mapper = MockUserMapper::new()
-            .with_user(UserInfo::new(
-                "foo".to_string(),
-                1000,
-                1000,
-                "/home/foo".to_string(),
-                "/bin/sh".to_string(),
-            ))
-            .with_user(UserInfo::new(
-                "bar".to_string(),
-                1002,
-                1002,
-                "/home/bar".to_string(),
-                "/bin/sh".to_string(),
-            ));
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("bar".to_string()), None, true)
-            .with_host_user(1000, 1000)
-            .with_workspace_path("/workspaces/project".to_string());
-
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
-
-        assert!(result.uid_update_skipped_uid_taken);
-        assert!(!result.workspace_ownership_adjusted);
-    }
-
     /// End-to-end through the service: the uid is free, the gid is not, so the
     /// uid moves and the gid stays.
     #[tokio::test]
@@ -1812,5 +1639,176 @@ mod tests {
         assert!(!result.uid_update_skipped_uid_taken);
         assert_eq!(result.user_info.uid, 1000);
         assert_eq!(result.user_info.gid, 1002);
+    }
+}
+
+/// #1014: the commands `DockerUserMapper` actually sends into the container.
+///
+/// The workspace is a bind mount of the developer's host project, so any chown
+/// of it rewrites ownership of the host's own files. The reference CLI never
+/// chowns it; a UID remap re-owns only the remote user's home folder
+/// (`scripts/updateUID.Dockerfile`: `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER`).
+/// These drive the real mapper against a recording runtime and inspect every
+/// exec it issued.
+#[cfg(test)]
+mod issued_command_tests {
+    use super::*;
+    use crate::docker::mock::{MockDocker, MockDockerConfig, MockExecResponse};
+
+    const PASSWD_LINE: &str = "devuser:x:1000:1000::/home/devuser:/bin/bash";
+
+    fn ok(stdout: &str) -> MockExecResponse {
+        MockExecResponse {
+            stdout: Some(stdout.to_string()),
+            ..MockExecResponse::default()
+        }
+    }
+
+    fn failed(stderr: &str) -> MockExecResponse {
+        MockExecResponse {
+            exit_code: 1,
+            success: false,
+            stderr: Some(stderr.to_string()),
+            ..MockExecResponse::default()
+        }
+    }
+
+    /// A container holding `devuser` at 1000:1000; every other exec succeeds
+    /// with empty output, so the target uid and gid read as free.
+    fn runtime_with(extra: &[(String, MockExecResponse)]) -> MockDocker {
+        let mut config = MockDockerConfig::default();
+        config
+            .exec_responses
+            .insert("getent passwd devuser".to_string(), ok(PASSWD_LINE));
+        for (cmd, response) in extra {
+            config.exec_responses.insert(cmd.clone(), response.clone());
+        }
+        MockDocker::with_config(config)
+    }
+
+    async fn run(runtime: &MockDocker, config: &UserMappingConfig) -> UserMappingResult {
+        UserMappingService::new(DockerUserMapper::new(runtime))
+            .apply_user_mapping("c1", config)
+            .await
+            .expect("user mapping")
+    }
+
+    fn issued(runtime: &MockDocker) -> Vec<Vec<String>> {
+        runtime
+            .get_exec_history()
+            .into_iter()
+            .map(|call| call.command)
+            .collect()
+    }
+
+    fn chowns(commands: &[Vec<String>]) -> Vec<Vec<String>> {
+        commands
+            .iter()
+            .filter(|cmd| cmd.iter().any(|arg| arg.contains("chown")))
+            .cloned()
+            .collect()
+    }
+
+    fn assert_nothing_names_a_workspace(commands: &[Vec<String>]) {
+        for cmd in commands {
+            assert!(
+                !cmd.iter().any(|arg| arg.contains("/workspace")),
+                "no command may touch the workspace (#1014), got {cmd:?}"
+            );
+        }
+    }
+
+    fn remap_config() -> UserMappingConfig {
+        UserMappingConfig::new(Some("devuser".to_string()), None, true).with_host_user(2000, 2000)
+    }
+
+    #[tokio::test]
+    async fn a_remap_chowns_the_home_folder_and_never_the_workspace() {
+        let runtime = runtime_with(&[]);
+        let result = run(&runtime, &remap_config()).await;
+        assert!(result.uid_updated);
+
+        let commands = issued(&runtime);
+        assert_nothing_names_a_workspace(&commands);
+        assert_eq!(
+            chowns(&commands),
+            vec![home_chown_command("devuser", 2000, 2000)],
+            "the only ownership change is the reference's recursive home chown"
+        );
+    }
+
+    /// `usermod -u` re-owns only files the OLD uid owned and never their group,
+    /// so the home chown must run on the usermod route too, not only on the
+    /// BusyBox fallback.
+    #[tokio::test]
+    async fn the_busybox_fallback_chowns_the_same_home_folder_once() {
+        let runtime = runtime_with(&[(
+            "usermod -u 2000 -g 2000 devuser".to_string(),
+            failed("usermod: not found"),
+        )]);
+        let result = run(&runtime, &remap_config()).await;
+        assert!(result.uid_updated);
+
+        let commands = issued(&runtime);
+        assert_nothing_names_a_workspace(&commands);
+        assert_eq!(
+            chowns(&commands),
+            vec![home_chown_command("devuser", 2000, 2000)]
+        );
+    }
+
+    /// Without a remap there is nothing to re-own — the reference only chowns
+    /// inside the branch that actually remaps. Before #1014 deacon chowned the
+    /// workspace for ANY non-root `remoteUser`, `updateRemoteUserUID` or not.
+    #[tokio::test]
+    async fn without_a_remap_nothing_is_chowned() {
+        let runtime = runtime_with(&[]);
+        let config = UserMappingConfig::new(Some("devuser".to_string()), None, false);
+        let result = run(&runtime, &config).await;
+        assert!(!result.uid_updated);
+
+        let commands = issued(&runtime);
+        assert_nothing_names_a_workspace(&commands);
+        assert!(chowns(&commands).is_empty(), "got {:?}", chowns(&commands));
+    }
+
+    /// A remap refused because another user owns the host uid (#618) changes
+    /// no ownership at all.
+    #[tokio::test]
+    async fn a_refused_remap_chowns_nothing() {
+        let runtime = runtime_with(&[(
+            "sh -c awk -F: -v id=2000 '$3==id { print $1; exit }' /etc/passwd".to_string(),
+            ok("other\n"),
+        )]);
+        let result = run(&runtime, &remap_config()).await;
+        assert!(result.uid_update_skipped_uid_taken);
+        assert!(!result.uid_updated);
+
+        let commands = issued(&runtime);
+        assert_nothing_names_a_workspace(&commands);
+        assert!(chowns(&commands).is_empty(), "got {:?}", chowns(&commands));
+    }
+
+    /// A home chown that fails surfaces as an error, as the reference's failing
+    /// `chown -R` fails its image build, rather than being swallowed.
+    #[tokio::test]
+    async fn a_failed_home_chown_is_reported() {
+        let chown = home_chown_command("devuser", 2000, 2000).join(" ");
+        let runtime = runtime_with(&[(chown, failed("chown: /home/devuser: No such file"))]);
+        let err = UserMappingService::new(DockerUserMapper::new(&runtime))
+            .apply_user_mapping("c1", &remap_config())
+            .await
+            .expect_err("a failed home chown must not be swallowed");
+        assert!(format!("{err}").contains("home folder"), "got: {err}");
+    }
+
+    #[test]
+    fn the_home_chown_reads_home_from_passwd_and_is_recursive() {
+        let cmd = home_chown_command("devuser", 2000, 3000);
+        assert_eq!(&cmd[..2], &["sh".to_string(), "-c".to_string()]);
+        let script = &cmd[2];
+        assert!(script.contains("/etc/passwd"), "{script}");
+        assert!(script.contains("print $6"), "{script}");
+        assert!(script.contains("chown -R 2000:3000 \"$home\""), "{script}");
     }
 }
