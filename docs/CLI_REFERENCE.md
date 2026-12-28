@@ -879,8 +879,11 @@ Options:
       --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
           Container-side session data folder for temporary session state
 
-      --push
-          Push image to registry after build (requires BuildKit)
+      --push [<BOOL>]
+          Push image to registry after build (requires BuildKit). Takes an optional value: `--push true` or `--push false`
+          
+          [default: false]
+          [possible values: true, false]
 
       --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
           Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.

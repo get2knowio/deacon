@@ -88,7 +88,7 @@ fn test_no_selectors_no_config_in_cwd_names_the_missing_document() {
 
     cmd.assert()
         .failure()
-        .stderr(predicate::str::contains("Configuration file not found:"))
+        .stderr(predicate::str::contains("Dev container config ("))
         .stderr(predicate::str::contains(expected))
         // It must no longer refuse on a missing `--workspace-folder` (#615).
         .stderr(predicate::str::contains("Missing required argument").not());
@@ -367,7 +367,7 @@ fn test_config_not_found_exact_message() {
     let path_str = missing_path.display().to_string();
     cmd.assert()
         .failure()
-        .stderr(predicate::str::contains("Configuration file not found:"))
+        .stderr(predicate::str::contains("Dev container config ("))
         .stderr(predicate::str::contains(path_str));
 }
 

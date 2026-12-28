@@ -107,8 +107,9 @@ fn test_missing_explicit_workspace_folder_is_still_rejected() {
     .expect_err("a nonexistent --workspace-folder must not fall back to the cwd");
 
     assert!(
-        err.to_string().contains("Failed to resolve workspace path"),
-        "expected the path-resolution diagnostic, got: {}",
+        err.to_string().starts_with("Dev container config (")
+            && err.to_string().ends_with(") not found."),
+        "expected the reference's not-found sentence (#988), got: {}",
         err
     );
 }
@@ -125,8 +126,12 @@ fn test_error_mapping_config_not_found() {
     assert!(result.is_error());
     if let UpResult::Error(err) = result {
         assert_eq!(err.outcome, "error");
-        assert_eq!(err.message, "No devcontainer.json found in workspace");
-        assert!(err.description.contains("/workspace/devcontainer.json"));
+        // The reference's sentence as both message and description (#988).
+        assert_eq!(
+            err.message,
+            "Dev container config (/workspace/devcontainer.json) not found."
+        );
+        assert_eq!(err.description, err.message);
     } else {
         panic!("Expected Error variant");
     }
@@ -588,7 +593,7 @@ async fn test_canonicalization_failure() {
     let err = result.unwrap_err();
     let err_str = err.to_string();
     assert!(
-        err_str.contains("Failed to resolve workspace path")
+        err_str.contains("Dev container config (")
             || err_str.contains("No such file or directory")
             || err_str.contains("cannot be accessed"),
         "Error should mention path resolution failure, got: {}",

@@ -610,38 +610,42 @@ async fn resolve_primary_builder(
 /// Refuse a BuildKit-only flag on a build that will run on the classic builder,
 /// naming why it will.
 ///
-/// The error's `message` stays `BuildKit is required for <flag>` for every cause;
-/// the `description` names the cause, so the advice is one the user can act on
+/// For `--platform` and `--push` the `message` is the reference's own sentence,
+/// verbatim: `--platform or --push require BuildKit enabled.`
+/// (`singleContainer.ts:181`, `containerFeatures.ts:64`; #989). The flags only
+/// `--strict` refuses here (`--output`, `--cache-to`) have no reference sentence,
+/// and say `<flag> requires BuildKit enabled.` in the same shape. The
+/// `description` names the cause, so the advice is one the user can act on
 /// (#592: `Enable BuildKit` is no advice to someone who passed `--buildkit never`).
 fn refuse_without_buildkit(
     output_format: &OutputFormat,
-    feature_name: &str,
     flag_name: &str,
     cause: &ClassicCause,
 ) -> anyhow::Error {
-    let (description, reported) = match cause {
-        ClassicCause::Disabled(switch) => (
-            format!("{switch} disables BuildKit; remove it or remove {flag_name}"),
-            format!("BuildKit is required for {feature_name} but {switch} disabled it"),
-        ),
-        ClassicCause::NoBuildx { runtime } => (
-            format!(
-                "`{runtime} buildx version` failed, so this build runs on the classic builder, \
-                 which cannot honour {flag_name}. Install the buildx plugin, or remove {flag_name}"
-            ),
-            format!(
-                "BuildKit is required for {feature_name}, and `{runtime} buildx version` failed"
-            ),
+    let message = buildkit_required_message(flag_name);
+    let description = match cause {
+        ClassicCause::Disabled(switch) => {
+            format!("{switch} disables BuildKit; remove it or remove {flag_name}")
+        }
+        ClassicCause::NoBuildx { runtime } => format!(
+            "`{runtime} buildx version` failed, so this build runs on the classic builder, \
+             which cannot honour {flag_name}. Install the buildx plugin, or remove {flag_name}"
         ),
     };
+    let reported = format!("{message} {description}");
     report_and_fail(
         output_format,
-        result::BuildError::with_description(
-            format!("BuildKit is required for {}", flag_name),
-            description,
-        ),
+        result::BuildError::with_description(message, description),
         reported,
     )
+}
+
+/// The `message` of a BuildKit refusal for `flag_name` (#989).
+fn buildkit_required_message(flag_name: &str) -> String {
+    match flag_name {
+        "--platform" | "--push" => "--platform or --push require BuildKit enabled.".to_string(),
+        other => format!("{other} requires BuildKit enabled."),
+    }
 }
 
 /// The BuildKit gates for a build that runs on the classic builder.
@@ -666,20 +670,16 @@ fn validate_buildkit_flags(args: &BuildArgs, builder: &PrimaryBuilder) -> Result
     };
     let fmt = &args.output_format;
     if args.push && matches!(cause, ClassicCause::NoBuildx { .. }) {
-        return Err(refuse_without_buildkit(fmt, "push", "--push", cause));
+        return Err(refuse_without_buildkit(fmt, "--push", cause));
     }
     let strict = args.strictness.is_strict();
-    for (present, feature, flag) in [
-        (args.output.is_some() && strict, "output", "--output"),
-        (args.platform.is_some(), "platform", "--platform"),
-        (
-            !args.cache_to.is_empty() && strict,
-            "cache-to",
-            "--cache-to",
-        ),
+    for (present, flag) in [
+        (args.output.is_some() && strict, "--output"),
+        (args.platform.is_some(), "--platform"),
+        (!args.cache_to.is_empty() && strict, "--cache-to"),
     ] {
         if present {
-            return Err(refuse_without_buildkit(fmt, feature, flag, cause));
+            return Err(refuse_without_buildkit(fmt, flag, cause));
         }
     }
     Ok(())
@@ -694,8 +694,7 @@ fn validate_buildkit_flags(args: &BuildArgs, builder: &PrimaryBuilder) -> Result
 /// recorded argv, so nothing is exported and no cache is written. Its dist
 /// appends both only on the `buildx build` branch. deacon matches that, with ONE
 /// warning per dropped flag through [`Strictness::tolerate`]; under `--strict`
-/// [`validate_buildkit_flags`] has already refused them, before the
-/// configuration was read.
+/// [`validate_buildkit_flags`] has already refused them.
 ///
 /// Called after the Compose checks on purpose: a Compose configuration refuses
 /// `--output` and `--cache-to` whatever the builder, as the reference refuses
@@ -714,9 +713,9 @@ fn drop_classic_builder_export_flags(args: &BuildArgs, builder: &PrimaryBuilder)
             format!("`{runtime} buildx version` failed, so this build runs on the classic builder")
         }
     };
-    for (present, feature, flag) in [
-        (args.output.is_some(), "output", "--output"),
-        (!args.cache_to.is_empty(), "cache-to", "--cache-to"),
+    for (present, flag) in [
+        (args.output.is_some(), "--output"),
+        (!args.cache_to.is_empty(), "--cache-to"),
     ] {
         if !present {
             continue;
@@ -732,12 +731,7 @@ fn drop_classic_builder_export_flags(args: &BuildArgs, builder: &PrimaryBuilder)
             },
         ));
         if tolerated.is_err() {
-            return Err(refuse_without_buildkit(
-                &args.output_format,
-                feature,
-                flag,
-                cause,
-            ));
+            return Err(refuse_without_buildkit(&args.output_format, flag, cause));
         }
     }
     Ok(true)
@@ -957,18 +951,6 @@ async fn execute_build_inner(
         args.image_names.retain(|name| seen.insert(name.clone()));
     }
 
-    // Validate push/output mutual exclusivity early
-    if args.push && args.output.is_some() {
-        return Err(report_and_fail(
-            &args.output_format,
-            result::BuildError::with_description(
-                "Cannot use both --push and --output",
-                "They are mutually exclusive. Use --push to push to registry or --output to export locally",
-            ),
-            "Push and output are mutually exclusive",
-        ));
-    }
-
     // The container runtime for this build: BOTH the flavor and the binary.
     //
     // `build` used to hardcode `CliDocker::new()` at four sites, so it ignored
@@ -993,17 +975,6 @@ async fn execute_build_inner(
     // buildx`; it is a classic build, as in the reference.
     let primary_builder = resolve_primary_builder(args.buildkit.as_ref(), &cli).await;
     debug!(?primary_builder, "Resolved the primary builder");
-
-    // Both runtimes share the BuildKit gates. On podman the builder only becomes
-    // classic through an explicit `--buildkit never`, which is the user's own
-    // instruction rather than a probe, and answering it differently per runtime
-    // would make the same command line mean two things
-    // (`case-build-buildkit-never-platform-refused-spec`). What Buildah itself
-    // cannot honour is podman-specific (#775).
-    validate_buildkit_flags(&args, &primary_builder)?;
-    if cli.is_podman() {
-        reject_buildkit_only_flags_on_podman(&args)?;
-    }
 
     // #920: the workspace folder is resolved against deacon's OWN working
     // directory, once, here: absolutized, never canonicalized (#665), as `up`
@@ -1056,30 +1027,55 @@ async fn execute_build_inner(
 
     debug!("Loaded configuration: {:?}", config.name);
 
-    // Validate compose mode restrictions
-    if config.uses_compose() {
-        let unsupported_flags = [
-            (args.push, "--push"),
-            (args.output.is_some(), "--output"),
-            (!args.cache_to.is_empty(), "--cache-to"),
-            (args.platform.is_some(), "--platform"),
-        ];
+    // The flag refusals, in the reference's order (#989): `--push` with
+    // `--output` first, then the Compose refusals, then what the builder cannot
+    // honour. All of them come AFTER the configuration is loaded, as in the
+    // reference, so a missing configuration is reported as one whatever the
+    // flags (`devContainersSpecCLI.ts`:726-766; the BuildKit refusal is raised
+    // inside the build itself, `singleContainer.ts:181`).
+    //
+    // The sentences are the reference's own, verbatim; the reference's own tests
+    // match on them (`cli.build.test.ts`).
+    if args.push && args.output.is_some() {
+        let sentence = "--push true cannot be used with --output.";
+        return Err(report_and_fail(
+            &args.output_format,
+            result::BuildError::with_description(sentence, sentence),
+            sentence,
+        ));
+    }
 
-        for (flag_active, flag_name) in unsupported_flags {
-            if flag_active {
-                return Err(report_and_fail(
-                    &args.output_format,
-                    result::BuildError::with_description(
-                        format!(
-                            "Cannot use {} with Docker Compose configurations",
-                            flag_name
-                        ),
-                        "Docker Compose does not support this flag during build",
-                    ),
-                    format!("{flag_name} is not supported with Docker Compose configurations"),
-                ));
-            }
+    // A Compose configuration builds through `docker compose build`, which has no
+    // platform, push, export or cache-export of its own. `--platform` and
+    // `--push` share one sentence in the reference.
+    if config.uses_compose() {
+        let refusal = if args.platform.is_some() || args.push {
+            Some("--platform or --push not supported.")
+        } else if args.output.is_some() {
+            Some("--output not supported.")
+        } else if !args.cache_to.is_empty() {
+            Some("--cache-to not supported.")
+        } else {
+            None
+        };
+        if let Some(sentence) = refusal {
+            return Err(report_and_fail(
+                &args.output_format,
+                result::BuildError::with_description(sentence, sentence),
+                sentence,
+            ));
         }
+    }
+
+    // Both runtimes share the BuildKit gates. On podman the builder only becomes
+    // classic through an explicit `--buildkit never`, which is the user's own
+    // instruction rather than a probe, and answering it differently per runtime
+    // would make the same command line mean two things
+    // (`case-build-buildkit-never-platform-refused-spec`). What Buildah itself
+    // cannot honour is podman-specific (#775).
+    validate_buildkit_flags(&args, &primary_builder)?;
+    if cli.is_podman() {
+        reject_buildkit_only_flags_on_podman(&args)?;
     }
 
     // What the classic builder cannot honour and the reference drops, dropped

@@ -151,27 +151,28 @@ fn main_not_implemented_error_survives_a_closed_stderr() {
 }
 
 /// `build`'s text-mode failure report (`Error: …` plus its description),
-/// reached through a pre-flight refusal that needs neither a config nor Docker.
+/// reached through a flag refusal that needs no Docker. The refusal follows the
+/// configuration load, as in the reference (#989), so the workspace has one.
 /// Text mode is an opt-in since #893, so the flag is explicit.
 #[test]
 fn build_text_failure_report_survives_a_closed_stderr() {
     let sb = Sandbox::new();
-    let empty = sb.path("empty");
+    let ws = sb.workspace_with("push-output", r#"{ "image": "alpine:3.18" }"#);
     assert_same_outcome_with_closed_stderr(
         &sb,
-        &empty,
+        &ws,
         &[
             "build",
             "--output-format",
             "text",
             "--workspace-folder",
-            &empty,
+            &ws,
             "--push",
             "--output",
             "type=local,dest=out",
         ],
         1,
-        "Error: Cannot use both --push and --output\nThey are mutually exclusive",
+        "Error: --push true cannot be used with --output.",
     );
 }
 

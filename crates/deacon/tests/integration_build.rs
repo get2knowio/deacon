@@ -114,7 +114,10 @@ fn test_build_with_missing_dockerfile() {
         .assert()
         .failure()
         .stderr(
-            predicate::str::contains("Configuration file not found")
+            // The reference's sentence for a missing Dockerfile (#988); it
+            // used to share the configuration file's.
+            predicate::str::contains("Dockerfile (")
+                .and(predicate::str::contains(") not found."))
                 .or(predicate::str::contains("Permission denied"))
                 .or(predicate::str::contains("permission denied")),
         );
@@ -1632,8 +1635,10 @@ fn test_push_and_output_mutual_exclusivity() {
         .arg("json")
         .assert()
         .failure()
+        .code(1)
+        // The reference's sentence, verbatim (#989).
         .stdout(predicate::str::contains(
-            "Cannot use both --push and --output",
+            "--push true cannot be used with --output.",
         ));
 }
 
@@ -1682,8 +1687,8 @@ fn test_push_requires_buildkit() {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         // Check if the error is about BuildKit requirement
-        if stdout.contains("BuildKit is required for --push")
-            || stderr.contains("BuildKit is required for --push")
+        if stdout.contains("--platform or --push require BuildKit enabled.")
+            || stderr.contains("--platform or --push require BuildKit enabled.")
         {
             // This is expected if BuildKit is not available
             // Expected behavior - BuildKit requirement properly enforced
@@ -1734,8 +1739,8 @@ fn test_output_requires_buildkit() {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         // Check if the error is about BuildKit requirement
-        if stdout.contains("BuildKit is required for --output")
-            || stderr.contains("BuildKit is required for --output")
+        if stdout.contains("--output requires BuildKit enabled.")
+            || stderr.contains("--output requires BuildKit enabled.")
         {
             // This is expected if BuildKit is not available
             // Expected behavior - BuildKit requirement properly enforced
@@ -1789,8 +1794,8 @@ fn test_platform_requires_buildkit() {
         // 1. BuildKit requirement error (if BuildKit is not available)
         // 2. Docker/build error (if BuildKit is available but build fails for other reasons)
         // We accept both cases as the test is checking that --platform is handled correctly
-        let is_buildkit_error = stdout.contains("BuildKit is required for --platform")
-            || stderr.contains("BuildKit is required for --platform");
+        let is_buildkit_error = stdout.contains("--platform or --push require BuildKit enabled.")
+            || stderr.contains("--platform or --push require BuildKit enabled.");
         let is_docker_error =
             stderr.contains("Docker") || stderr.contains("error getting credentials");
 
@@ -1852,8 +1857,8 @@ fn test_cache_to_requires_buildkit() {
             "Expected build to fail when BuildKit is not available or driver doesn't support cache"
         );
         assert!(
-            stderr.contains("BuildKit is required")
-                || stdout.contains("BuildKit is required")
+            stderr.contains("requires BuildKit enabled.")
+                || stdout.contains("requires BuildKit enabled.")
                 || stdout.contains("Cannot use --cache-to with Podman")
                 || stderr.contains("Cache export is not supported")
                 || stderr.contains("Docker")

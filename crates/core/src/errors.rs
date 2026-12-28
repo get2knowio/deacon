@@ -86,24 +86,33 @@ pub enum ConfigError {
         paths.iter().map(|p| format!("  {}", p)).collect::<Vec<_>>().join("\n"))]
     MultipleConfigs { paths: Vec<String> },
 
-    /// Configuration file not found
-    #[error("Configuration file not found: {path}")]
+    /// No devcontainer configuration where one was looked for.
+    ///
+    /// The display is the reference CLI's own sentence, verbatim
+    /// (`devContainersSpecCLI.ts`, every subcommand; `configContainer.ts:52` for
+    /// `up`): `Dev container config (<path>) not found.` The path is the document
+    /// that was looked for: `--config` when given, else
+    /// `<workspace>/.devcontainer/devcontainer.json`.
+    ///
+    /// A `--workspace-folder` that does not exist is reported with this same
+    /// sentence, naming `<workspace>/.devcontainer/devcontainer.json`, as the
+    /// reference reports it (#988). deacon used to name the workspace instead
+    /// (#644); the reference is the authority on error text, which the spec does
+    /// not define.
+    #[error("Dev container config ({path}) not found.")]
     NotFound { path: String },
 
-    /// The workspace FOLDER itself does not exist, so no configuration was ever
-    /// looked for.
+    /// The Dockerfile a configuration names does not exist.
     ///
-    /// Distinct from [`ConfigError::NotFound`], which names a configuration FILE
-    /// that was looked for and was absent. Reusing `NotFound` here produced a
-    /// diagnostic that called a directory a configuration file and named a path
-    /// nothing had searched for ([#644]). The sentence is deliberately the one
-    /// `up` and `exec` already print from
-    /// `commands::shared::workspace::resolve_workspace_folder`, so one condition
-    /// has one wording across every subcommand.
-    ///
-    /// [#644]: https://github.com/get2knowio/deacon/issues/644
-    #[error("Failed to resolve workspace path '{path}': path does not exist or cannot be accessed")]
-    WorkspaceNotFound { path: String },
+    /// The reference's sentence for this condition, verbatim
+    /// (`singleContainer.ts:131`). It used to share [`ConfigError::NotFound`],
+    /// which is a configuration document's sentence and would call a Dockerfile
+    /// a dev container config. MEASURED at oracle 0.93.0: on `build` and `up`
+    /// the reference reads the Dockerfile for its metadata before reaching that
+    /// check, and so reports Node's `ENOENT: no such file or directory, open
+    /// '<path>'` instead; deacon keeps the reference's own sentence.
+    #[error("Dockerfile ({path}) not found.")]
+    DockerfileNotFound { path: String },
 }
 
 /// Docker/Runtime-related errors (placeholder implementations)
@@ -426,8 +435,12 @@ pub enum ContainerSelectorError {
 /// Main error enum wrapping all domain-specific errors
 #[derive(Error, Debug)]
 pub enum DeaconError {
-    /// Configuration-related errors
-    #[error("Configuration error: {0}")]
+    /// Configuration-related errors.
+    ///
+    /// A missing configuration or Dockerfile is reported bare, as the reference
+    /// reports it (#988); every other configuration error keeps the
+    /// `Configuration error: ` prefix.
+    #[error("{}", config_error_display(.0))]
     Config(#[from] ConfigError),
 
     /// Docker/Runtime-related errors
@@ -509,6 +522,15 @@ pub enum DeaconError {
     ContainerSelector(#[from] ContainerSelectorError),
 }
 
+/// Render a [`DeaconError::Config`]: bare for the reference's own not-found
+/// sentences, prefixed with `Configuration error: ` otherwise.
+fn config_error_display(error: &ConfigError) -> String {
+    match error {
+        ConfigError::NotFound { .. } | ConfigError::DockerfileNotFound { .. } => error.to_string(),
+        other => format!("Configuration error: {other}"),
+    }
+}
+
 /// Convenience type alias for Results with DeaconError
 pub type Result<T> = std::result::Result<T, DeaconError>;
 
@@ -545,7 +567,28 @@ mod tests {
         };
         assert_eq!(
             format!("{}", error),
-            "Configuration file not found: /path/to/file"
+            "Dev container config (/path/to/file) not found."
+        );
+        // Bare when wrapped, as the reference reports it (#988): no
+        // `Configuration error: ` prefix in front of its sentence.
+        assert_eq!(
+            DeaconError::Config(error).to_string(),
+            "Dev container config (/path/to/file) not found."
+        );
+        let error = ConfigError::DockerfileNotFound {
+            path: "/ws/.devcontainer/Dockerfile".to_string(),
+        };
+        assert_eq!(
+            DeaconError::Config(error).to_string(),
+            "Dockerfile (/ws/.devcontainer/Dockerfile) not found."
+        );
+        // Every other configuration error keeps the prefix.
+        assert_eq!(
+            DeaconError::Config(ConfigError::Validation {
+                message: "x".to_string()
+            })
+            .to_string(),
+            "Configuration error: Configuration validation error: x"
         );
 
         let error = ConfigError::MultipleConfigs {

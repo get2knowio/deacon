@@ -222,7 +222,7 @@ impl BuildRequest {
         // Validate push/output mutual exclusivity
         if self.push && self.output.is_some() {
             return Err(crate::errors::DeaconError::Runtime(
-                "Cannot use both --push and --output; they are mutually exclusive".to_string(),
+                "--push true cannot be used with --output.".to_string(),
             ));
         }
 

@@ -158,7 +158,7 @@ pub enum ImageNameOutput {
 /// ```json
 /// {
 ///   "outcome": "error",
-///   "message": "BuildKit is required for --push",
+///   "message": "--platform or --push require BuildKit enabled.",
 ///   "description": "Enable BuildKit or remove --push flag"  // optional
 /// }
 /// ```
@@ -309,24 +309,24 @@ mod tests {
 
     #[test]
     fn test_build_error_serialization() {
-        let error = BuildError::new("BuildKit is required for --push");
+        let error = BuildError::new("--platform or --push require BuildKit enabled.");
         let json = serde_json::to_string(&error).unwrap();
 
         assert!(json.contains(r#""outcome":"error"#));
-        assert!(json.contains(r#""message":"BuildKit is required for --push"#));
+        assert!(json.contains(r#""message":"--platform or --push require BuildKit enabled."#));
         assert!(!json.contains("description"));
     }
 
     #[test]
     fn test_build_error_with_description() {
         let error = BuildError::with_description(
-            "BuildKit is required for --push",
+            "--platform or --push require BuildKit enabled.",
             "Enable BuildKit or remove --push flag",
         );
         let json = serde_json::to_string(&error).unwrap();
 
         assert!(json.contains(r#""outcome":"error"#));
-        assert!(json.contains(r#""message":"BuildKit is required for --push"#));
+        assert!(json.contains(r#""message":"--platform or --push require BuildKit enabled."#));
         assert!(json.contains(r#""description":"Enable BuildKit or remove --push flag"#));
     }
 

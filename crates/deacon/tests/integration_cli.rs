@@ -68,7 +68,7 @@ fn test_subcommand_not_implemented() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("Failed to resolve workspace path"));
+        .stderr(predicate::str::contains("Dev container config ("));
 
     // Build command is now implemented and should try to find config
     let mut cmd = Command::cargo_bin("deacon").unwrap();
@@ -76,7 +76,7 @@ fn test_subcommand_not_implemented() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("Configuration file not found"));
+        .stderr(predicate::str::contains("Dev container config ("));
 
     let mut cmd = Command::cargo_bin("deacon").unwrap();
     cmd.arg("exec")
@@ -86,7 +86,7 @@ fn test_subcommand_not_implemented() {
         .failure()
         .code(1)
         // Now properly checks for configuration file first before attempting container operations
-        .stderr(predicate::str::contains("Configuration file not found"));
+        .stderr(predicate::str::contains("Dev container config ("));
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn test_debug_logging_with_subcommand() {
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains("Failed to resolve workspace path"));
+        .stderr(predicate::str::contains("Dev container config ("));
 
     // Note: The actual debug log "CLI initialized with log level: debug"
     // should appear in stderr when running with RUST_LOG=debug, but it's hard

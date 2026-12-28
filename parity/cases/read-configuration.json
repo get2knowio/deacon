@@ -68,14 +68,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "Decision half of the migrated `parity_corpus_errors::bad-config-path` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects an explicit --config that does not exist, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-bad-config-path` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type."
+      "notes": "Decision half of the migrated `parity_corpus_errors::bad-config-path` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects an explicit --config that does not exist, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-bad-config-path` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-errors-decl-duplicate-keys",
@@ -185,14 +185,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects an extends target that does not exist where the reference leniently accepts it — characterized by ext-extends-resolution (the duplicate waiver wvr-extends-missing was retired 2026-08-01). See case-errors-decl-extends-cycle for why this is a spec-expectation."
+      "notes": "deacon rejects an extends target that does not exist where the reference leniently accepts it — characterized by ext-extends-resolution (the duplicate waiver wvr-extends-missing was retired 2026-08-01). See case-errors-decl-extends-cycle for why this is a spec-expectation.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-errors-decl-malformed-json",
@@ -301,14 +301,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "Decision half of the migrated `parity_corpus_errors::missing-config` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects a workspace with no devcontainer configuration, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-missing-config` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type."
+      "notes": "Decision half of the migrated `parity_corpus_errors::missing-config` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects a workspace with no devcontainer configuration, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-missing-config` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-errors-decl-unknown-field-preserved",
@@ -1864,14 +1864,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-027, the negative half that makes the positive ones mean something: a plain `devcontainer.json` at the workspace ROOT is NOT one of the three discovery locations, so a workspace carrying only that file has no discoverable configuration. Without this case 'discovery works' would be satisfied by an implementation that searched everywhere."
+      "notes": "FR-027, the negative half that makes the positive ones mean something: a plain `devcontainer.json` at the workspace ROOT is NOT one of the three discovery locations, so a workspace carrying only that file has no discoverable configuration. Without this case 'discovery works' would be satisfied by an implementation that searched everywhere.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-readconfig-discovery-root-dotfile",
@@ -5016,14 +5016,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The NEGATIVE arm of the cwd default: an EXISTING current directory with no devcontainer document, no `--workspace-folder`, no `--config` and no container selector exits 1 naming the absolute path it looked for. Upstream covers the same pair for `up` and `exec`; this is `read-configuration`'s.\n\nNOT VACUOUS, which is the whole reason it lands with the fix for [#615](https://github.com/get2knowio/deacon/issues/615) rather than ahead of it. Before the fix deacon also exited 1 here — but on a missing FLAG, printing `Missing required argument: …`, so an exit-code assertion would have been green for the wrong reason, the trap `docs/PARITY.md` names. The `chan-stderr` assertion is what distinguishes the two reasons, and it could not have passed at the parent commit.\n\nIt pins DEACON's answer rather than comparing, and the measurement is why: at oracle 0.87.0 in an empty directory the reference exits 1 and prints NOTHING on either stream beyond its version banner. deacon names the document it could not find (`Configuration file not found: <abs>/.devcontainer/devcontainer.json`), which is the more useful of the two answers and not a divergence to fix; a differential could only compare the exit code, which is `case-errors-decl-missing-config`'s job with the flag passed explicitly.\n\nDISTINCT from `bhv-readconfig-missing-config`, which passes `--workspace-folder` and fails on the same missing document: this one has to RESOLVE the workspace first, from the cwd, and the path a developer meets is `cd`-ing into the wrong directory.\n\nIt costs nothing to express: the runner already anchors each operation's cwd to the case's workspace — for a config-only case that is the committed fixture directory itself, read only, since only Docker-backed and `fs-heavy` cases are materialized into an isolated temp copy (`runner.rs`) — so OMITTING the flag is the whole test. That is also the case's one fragility, recorded here because it is invisible in an empty `argv`: if the runner ever stops anchoring cwd to the workspace, this case starts failing for a reason that has nothing to do with `read-configuration`. Its `up`, `exec` and `build` siblings carry the same note.\n\nHERMETIC, and `fx-errors-missing-config` (a directory holding only a `.gitkeep`) is a cwd with nothing in it by construction."
+      "notes": "The NEGATIVE arm of the cwd default: an EXISTING current directory with no devcontainer document, no `--workspace-folder`, no `--config` and no container selector exits 1 naming the absolute path it looked for. Upstream covers the same pair for `up` and `exec`; this is `read-configuration`'s.\n\nNOT VACUOUS, which is the whole reason it lands with the fix for [#615](https://github.com/get2knowio/deacon/issues/615) rather than ahead of it. Before the fix deacon also exited 1 here — but on a missing FLAG, printing `Missing required argument: …`, so an exit-code assertion would have been green for the wrong reason, the trap `docs/PARITY.md` names. The `chan-stderr` assertion is what distinguishes the two reasons, and it could not have passed at the parent commit.\n\nIt pins DEACON's answer rather than comparing, and the measurement is why: at oracle 0.87.0 in an empty directory the reference exits 1 and prints NOTHING on either stream beyond its version banner. deacon names the document it could not find (`Configuration file not found: <abs>/.devcontainer/devcontainer.json`), which is the more useful of the two answers and not a divergence to fix; a differential could only compare the exit code, which is `case-errors-decl-missing-config`'s job with the flag passed explicitly.\n\nDISTINCT from `bhv-readconfig-missing-config`, which passes `--workspace-folder` and fails on the same missing document: this one has to RESOLVE the workspace first, from the cwd, and the path a developer meets is `cd`-ing into the wrong directory.\n\nIt costs nothing to express: the runner already anchors each operation's cwd to the case's workspace — for a config-only case that is the committed fixture directory itself, read only, since only Docker-backed and `fs-heavy` cases are materialized into an isolated temp copy (`runner.rs`) — so OMITTING the flag is the whole test. That is also the case's one fragility, recorded here because it is invisible in an empty `argv`: if the runner ever stops anchoring cwd to the workspace, this case starts failing for a reason that has nothing to do with `read-configuration`. Its `up`, `exec` and `build` siblings carry the same note.\n\nHERMETIC, and `fx-errors-missing-config` (a directory holding only a `.gitkeep`) is a cwd with nothing in it by construction.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-readconfig-upstream-containerenv-resolved-against-container",

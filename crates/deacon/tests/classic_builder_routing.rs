@@ -344,7 +344,7 @@ fn build_without_buildx_refuses_buildkit_only_flags_naming_the_cause() {
         let (success, said, recorded, _) = host.run("build", &flags);
         assert!(!success, "{flags:?}: must refuse; recorded:\n{recorded}");
         assert!(
-            said.contains(&format!("BuildKit is required for {}", flag[0]))
+            said.contains(&expected_buildkit_refusal(flag[0]))
                 && said.contains("buildx version` failed"),
             "{flags:?}: expected a refusal naming the missing buildx:\n{said}"
         );
@@ -353,6 +353,16 @@ fn build_without_buildx_refuses_buildkit_only_flags_naming_the_cause() {
                 && argv_lines(&recorded, "buildx build").is_empty(),
             "{flags:?}: a build ran despite the refusal:\n{recorded}"
         );
+    }
+}
+
+/// The refusal's `message` for `flag`: the reference's own sentence for
+/// `--platform` and `--push` (`singleContainer.ts:181`, #989), and the same shape
+/// for the strict-only `--output` / `--cache-to` refusals.
+fn expected_buildkit_refusal(flag: &str) -> String {
+    match flag {
+        "--platform" | "--push" => "--platform or --push require BuildKit enabled.".to_string(),
+        other => format!("{other} requires BuildKit enabled."),
     }
 }
 
@@ -380,7 +390,7 @@ fn build_without_buildx_drops_export_flags_by_default() {
         );
     }
     assert!(
-        !said.contains("BuildKit is required for"),
+        !said.contains("BuildKit enabled."),
         "refused instead of dropped:\n{said}"
     );
     assert_classic_primary_build_feature_stage("build image:", &recorded);

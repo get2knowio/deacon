@@ -13,7 +13,6 @@ use deacon_core::compose::{ComposeManager, ComposeProject};
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container_env_probe::ContainerProbeMode;
 use deacon_core::docker::{CliDocker, Docker, TerminalSize};
-use deacon_core::errors::{ConfigError, DeaconError};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -104,18 +103,6 @@ pub(crate) fn compute_should_use_tty(
         return false;
     }
     force_tty || stdout_is_tty
-}
-
-fn map_config_error(err: DeaconError) -> anyhow::Error {
-    match err {
-        DeaconError::Config(ConfigError::NotFound { path }) => {
-            anyhow::Error::new(DeaconError::Config(ConfigError::NotFound {
-                path: path.clone(),
-            }))
-            .context(format!("Dev container config ({}) not found.", path))
-        }
-        other => anyhow::Error::new(other),
-    }
 }
 
 /// Build an `ExecConfig` value from higher level inputs. This helper exists to
@@ -685,8 +672,7 @@ where
                     resolve_devcontainer_id: true,
                     id_labels: &exec_id_labels,
                 })
-                .await
-                .map_err(map_config_error)?,
+                .await?,
             );
         }
 
