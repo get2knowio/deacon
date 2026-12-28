@@ -60,8 +60,8 @@ fn test_up_dockerfile_build_with_features_layers_on_built_base() {
         return;
     }
 
-    // TempDir lives under the system temp dir (outside the repo) — required for
-    // `up` tests, which chown the workspace and would otherwise touch the repo.
+    // TempDir lives under the system temp dir (outside the repo), so the test
+    // never mounts or writes into the repository checkout.
     let temp_dir = TempDir::new().unwrap();
     let dc = temp_dir.path().join(".devcontainer");
     fs::create_dir_all(&dc).unwrap();

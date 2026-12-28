@@ -8,7 +8,7 @@
 //!
 //! All tests use an explicit PEM bundle (`--inject-host-ca <fixture.pem>`) so
 //! they don't depend on the host machine's trust store. Each uses a `TempDir`
-//! workspace (in-repo `up` chowns the workspace — see CLAUDE.md) and cleans up
+//! workspace and cleans up
 //! its container via `down`. They skip cleanly when Docker is unavailable.
 
 use std::path::Path;

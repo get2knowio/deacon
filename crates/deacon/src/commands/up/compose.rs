@@ -948,7 +948,7 @@ pub(crate) async fn execute_compose_up(
         }
 
         if config.remote_user.is_some() || config.container_user.is_some() {
-            apply_user_mapping(runtime, &primary_container_id, config, workspace_folder).await?;
+            apply_user_mapping(runtime, &primary_container_id, config).await?;
         }
     }
 
