@@ -702,14 +702,43 @@ fn pick_nonempty(record: &serde_json::Value, keys: &[&str]) -> serde_json::Map<S
 /// Recording the substituted value bakes the *building* machine's filesystem
 /// layout into a label that travels with the image, making it wrong for every
 /// consumer but the one that produced it.
-pub(crate) fn config_metadata_entry(config: &DevContainerConfig) -> serde_json::Value {
+///
+/// `omit` names config properties to leave out of the entry even when authored — the
+/// reference's `omitDevcontainerPropertyOverride`. See [`config_entry_omissions`].
+pub(crate) fn config_metadata_entry(
+    config: &DevContainerConfig,
+    omit: &[&str],
+) -> serde_json::Value {
     let mut full = serde_json::to_value(config).unwrap_or(serde_json::Value::Null);
     // The reference picks from the parsed document, so a `null` the author wrote inside
     // a picked property (`containerEnv: {"CB": null}`, which deacon types as the string
     // `"null"`) is recorded as `null` (#932). A top-level `null` is put back too, and
     // then dropped by the pick like any other empty value.
     config.insert_authored_nulls(&mut full, |_| false);
-    serde_json::Value::Object(pick_nonempty(&full, CONFIG_PICK))
+    let keys: Vec<&str> = CONFIG_PICK
+        .iter()
+        .copied()
+        .filter(|k| !omit.contains(k))
+        .collect();
+    serde_json::Value::Object(pick_nonempty(&full, &keys))
+}
+
+/// The config properties `up` leaves out of the `devcontainer.metadata` config
+/// entry it stamps (#987): `remoteEnv` under `--omit-config-remote-env-from-metadata`,
+/// nothing otherwise. The reference's `getOmitDevcontainerPropertyOverride`
+/// (`containerFeatures.ts`), applied on every path that writes the label (image,
+/// Dockerfile, Compose).
+///
+/// Only the LABEL loses the property. The configuration `up` runs lifecycle hooks
+/// with, and the merged configuration it reports, still carry `remoteEnv` — the
+/// reference omits it from the label alone, so a secret-bearing `remoteEnv` is not
+/// persisted on the container while the hooks still see it.
+pub(crate) fn config_entry_omissions(omit_config_remote_env: bool) -> &'static [&'static str] {
+    if omit_config_remote_env {
+        &["remoteEnv"]
+    } else {
+        &[]
+    }
 }
 
 /// Serialize one installed Feature into its `devcontainer.metadata` entry
@@ -757,6 +786,7 @@ pub(crate) async fn container_metadata_entries(
     image_ref: Option<&str>,
     config: &DevContainerConfig,
     features: &[ResolvedFeature],
+    omit: &[&str],
 ) -> Vec<serde_json::Value> {
     let inspected = match image_ref {
         Some(r) => docker.inspect_image(r).await,
@@ -779,7 +809,7 @@ pub(crate) async fn container_metadata_entries(
     // least `id`), so no emptiness filter applies here.
     entries.extend(features.iter().map(feature_metadata_entry));
 
-    let cfg_entry = config_metadata_entry(config);
+    let cfg_entry = config_metadata_entry(config, omit);
     let cfg_nonempty = cfg_entry
         .as_object()
         .map(|o| !o.is_empty())
@@ -808,8 +838,9 @@ pub(crate) async fn build_container_metadata_label(
     image_ref: &str,
     config: &DevContainerConfig,
     features: &[ResolvedFeature],
+    omit: &[&str],
 ) -> Option<String> {
-    let entries = container_metadata_entries(docker, Some(image_ref), config, features).await;
+    let entries = container_metadata_entries(docker, Some(image_ref), config, features, omit).await;
     serde_json::to_string(&serde_json::Value::Array(entries)).ok()
 }
 
@@ -839,7 +870,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let entry = config_metadata_entry(&config);
+        let entry = config_metadata_entry(&config, &[]);
         let obj = entry.as_object().unwrap();
         // picked:
         assert_eq!(obj.get("remoteUser").and_then(|v| v.as_str()), Some("root"));
@@ -873,7 +904,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let entry = config_metadata_entry(&config);
+        let entry = config_metadata_entry(&config, &[]);
         let obj = entry.as_object().unwrap();
         assert_eq!(
             obj["mounts"][0].as_str(),
@@ -914,7 +945,7 @@ mod tests {
 
         let serialize_once = || {
             let config: DevContainerConfig = serde_json::from_str(document).unwrap();
-            serde_json::to_string(&config_metadata_entry(&config)).unwrap()
+            serde_json::to_string(&config_metadata_entry(&config, &[])).unwrap()
         };
 
         let first = serialize_once();
@@ -972,11 +1003,47 @@ mod tests {
         let config: DevContainerConfig =
             serde_json::from_str(r#"{ "name": "x", "image": "alpine:3.19" }"#).unwrap();
         assert!(
-            config_metadata_entry(&config)
+            config_metadata_entry(&config, &[])
                 .as_object()
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// #987: `--omit-config-remote-env-from-metadata` maps to omitting exactly
+    /// `remoteEnv`, as the reference's `getOmitDevcontainerPropertyOverride` does.
+    #[test]
+    fn config_entry_omissions_name_remote_env_only_under_the_flag() {
+        assert_eq!(config_entry_omissions(true), ["remoteEnv"]);
+        assert!(config_entry_omissions(false).is_empty());
+    }
+
+    /// #987: the omission drops `remoteEnv` from the config entry and nothing else;
+    /// without it the same config records `remoteEnv` as before.
+    #[test]
+    fn config_metadata_entry_omits_remote_env_when_asked() {
+        let config: DevContainerConfig = serde_json::from_str(
+            r#"{
+                "image": "alpine:3.19",
+                "remoteEnv": { "TEST": "ENV" },
+                "containerEnv": { "C": "1" },
+                "postCreateCommand": "echo hi"
+            }"#,
+        )
+        .unwrap();
+
+        let kept = config_metadata_entry(&config, config_entry_omissions(false));
+        assert_eq!(kept["remoteEnv"]["TEST"], "ENV");
+
+        let omitted = config_metadata_entry(&config, config_entry_omissions(true));
+        let obj = omitted.as_object().unwrap();
+        assert!(!obj.contains_key("remoteEnv"), "{omitted}");
+        assert_eq!(obj["containerEnv"]["C"], "1");
+        assert_eq!(obj["postCreateCommand"], "echo hi");
+        // Only `remoteEnv` goes: the rest is the unomitted entry, key for key.
+        let mut expected = kept.as_object().unwrap().clone();
+        expected.remove("remoteEnv");
+        assert_eq!(obj, &expected);
     }
 
     // ============================================================================
@@ -1885,5 +1952,63 @@ mod cold_store_tests {
                 .is_none()
         );
         assert!(store.calls().is_empty(), "{:?}", store.calls());
+    }
+
+    /// #987: the stamped label keeps the image's own entries and the config entry,
+    /// minus `remoteEnv`, under the omission.
+    #[tokio::test]
+    async fn container_label_omits_config_remote_env_under_the_flag() {
+        let store = ImageStore::new(true);
+        let config: DevContainerConfig = serde_json::from_str(
+            r#"{ "image": "img:1", "remoteEnv": { "TEST": "ENV" }, "postCreateCommand": "x" }"#,
+        )
+        .unwrap();
+
+        let with = super::build_container_metadata_label(&store, "img:1", &config, &[], &[])
+            .await
+            .expect("a label");
+        let with: serde_json::Value = serde_json::from_str(&with).unwrap();
+        assert_eq!(with[1]["remoteEnv"]["TEST"], "ENV", "{with}");
+
+        let without = super::build_container_metadata_label(
+            &store,
+            "img:1",
+            &config,
+            &[],
+            super::config_entry_omissions(true),
+        )
+        .await
+        .expect("a label");
+        let without: serde_json::Value = serde_json::from_str(&without).unwrap();
+        let entries = without.as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{without}");
+        assert_eq!(entries[0]["remoteUser"], "vscode", "image entry kept");
+        assert!(entries[1].get("remoteEnv").is_none(), "{without}");
+        assert_eq!(entries[1]["postCreateCommand"], "x");
+    }
+
+    /// #987: a config whose only picked property is `remoteEnv` leaves an empty
+    /// entry under the omission, and an empty entry is dropped — the reference's
+    /// `.filter(config => Object.keys(config).length)`.
+    #[tokio::test]
+    async fn config_entry_emptied_by_the_omission_is_dropped() {
+        let store = ImageStore::new(true);
+        let config: DevContainerConfig =
+            serde_json::from_str(r#"{ "image": "img:1", "remoteEnv": { "TEST": "ENV" } }"#)
+                .unwrap();
+        let label = super::build_container_metadata_label(
+            &store,
+            "img:1",
+            &config,
+            &[],
+            super::config_entry_omissions(true),
+        )
+        .await
+        .expect("a label");
+        let label: serde_json::Value = serde_json::from_str(&label).unwrap();
+        assert_eq!(
+            label,
+            serde_json::from_str::<serde_json::Value>(LABEL).unwrap()
+        );
     }
 }
