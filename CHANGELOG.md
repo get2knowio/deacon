@@ -11,6 +11,32 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a missing configuration fails every subcommand with the reference CLI's
+  sentence** ([#988](https://github.com/get2knowio/deacon/issues/988)). `Dev container config
+  (<path>) not found.`, bare (no `Configuration error: ` prefix), naming `--config` when given
+  and otherwise `<workspace>/.devcontainer/devcontainer.json`. This now also covers a
+  `--workspace-folder` that does not exist, which used to say `Failed to resolve workspace
+  path '…': path does not exist or cannot be accessed` (`up`, `exec`, `build`,
+  `run-user-commands`, `read-configuration`); `up` used to say `No devcontainer.json found in
+  workspace`, and the others `Configuration file not found: …`. A configuration's missing
+  Dockerfile, which shared that error and so was called a configuration file, now says
+  `Dockerfile (<path>) not found.`, the reference's own sentence for it
+  (`singleContainer.ts`). Exit codes are unchanged (1).
+- **User-visible: `build`'s flag refusals use the reference CLI's sentences**
+  ([#989](https://github.com/get2knowio/deacon/issues/989)). A Compose configuration with
+  `--platform` or `--push` says `--platform or --push not supported.`, with `--output`
+  `--output not supported.`, and with `--cache-to` `--cache-to not supported.` (was `Cannot
+  use <flag> with Docker Compose configurations`). `--push` with `--output` says `--push true
+  cannot be used with --output.` (was `Cannot use both --push and --output`). A
+  classic-builder build with `--platform` or `--push` says `--platform or --push require
+  BuildKit enabled.` (was `BuildKit is required for <flag>`); the `description` still names
+  why the builder is classic. The strict-only `--output`/`--cache-to` refusals say
+  `<flag> requires BuildKit enabled.` The refusals now follow the configuration load, in the
+  reference's order (`--push`/`--output`, then Compose, then BuildKit), so a missing
+  configuration is reported as one whatever the flags, and a Compose configuration with
+  `--buildkit never --platform` gets the Compose refusal. `--push` also takes an optional
+  value, `--push true` / `--push false`, as the reference's boolean option does (the general
+  spelling question is [#983](https://github.com/get2knowio/deacon/issues/983)).
 - **User-visible: a three-part Feature id with no registry host is now a GitHub Releases
   Feature, as in the reference CLI** ([#1012](https://github.com/get2knowio/deacon/issues/1012)).
   A `features` key such as `codspace/myfeatures/helloworld` or

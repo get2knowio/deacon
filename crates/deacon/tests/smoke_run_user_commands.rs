@@ -243,7 +243,5 @@ fn test_run_user_commands_missing_config() {
 
     // Should fail because no devcontainer config is found
     assert!(!output.status.success());
-    assert!(
-        stderr.contains("Configuration error") || stderr.contains("Configuration file not found")
-    );
+    assert!(stderr.contains("Dev container config ("));
 }

@@ -404,8 +404,10 @@ RUN echo "Testing push flag"
 
         // Should be BuildKit-related error or Docker availability error
         assert!(
-            stdout.contains("BuildKit is required")
-                || stderr.contains("BuildKit is required")
+            stdout.contains("require BuildKit enabled.")
+                || stdout.contains("requires BuildKit enabled.")
+                || stderr.contains("require BuildKit enabled.")
+                || stderr.contains("requires BuildKit enabled.")
                 || stderr.contains("Docker is not installed")
                 || stderr.contains("Docker daemon is not")
                 || stderr.contains("Docker build failed")
@@ -459,8 +461,10 @@ RUN echo "Testing output flag"
 
         // Should be BuildKit-related error or Docker availability error
         assert!(
-            stdout.contains("BuildKit is required")
-                || stderr.contains("BuildKit is required")
+            stdout.contains("require BuildKit enabled.")
+                || stdout.contains("requires BuildKit enabled.")
+                || stderr.contains("require BuildKit enabled.")
+                || stderr.contains("requires BuildKit enabled.")
                 || stderr.contains("Docker is not installed")
                 || stderr.contains("Docker daemon is not")
                 || stderr.contains("Docker build failed")

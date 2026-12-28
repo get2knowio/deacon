@@ -49,15 +49,24 @@ pub(crate) fn resolve_workspace_folder(explicit: Option<PathBuf>) -> Result<Path
     };
     // Absolutized, never canonicalized: the reference preserves the path the user named and
     // the spec defines `${localWorkspaceFolder}` as the folder *that was opened* (#665).
+    let ws = deacon_core::workspace::absolutize(&ws);
     // The existence check the old `canonicalize()` gave for free is kept explicitly, since
-    // a workspace that does not exist is still a user error worth failing on.
+    // a workspace that does not exist is still a user error worth failing on. It is reported
+    // as the reference reports it, a configuration that was not found at the default
+    // location (#988): the reference never checks the folder on its own.
     if !ws.exists() {
-        anyhow::bail!(
-            "Failed to resolve workspace path '{}': path does not exist or cannot be accessed",
-            ws.display()
-        );
+        return Err(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::NotFound {
+                path: ws
+                    .join(".devcontainer")
+                    .join("devcontainer.json")
+                    .display()
+                    .to_string(),
+            },
+        )
+        .into());
     }
-    Ok(deacon_core::workspace::absolutize(&ws))
+    Ok(ws)
 }
 
 /// Recover the container workspace folder from a RUNNING container's actual

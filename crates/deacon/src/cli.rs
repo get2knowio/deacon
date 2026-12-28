@@ -552,8 +552,16 @@ pub enum Commands {
         /// Metadata label to apply to the image in key=value format (can be repeated)
         #[arg(long)]
         label: Vec<String>,
-        /// Push image to registry after build (requires BuildKit)
-        #[arg(long)]
+        /// Push image to registry after build (requires BuildKit). Takes an
+        /// optional value: `--push true` or `--push false`
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_value_t = false,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set,
+            value_name = "BOOL"
+        )]
         push: bool,
         /// Export image to file or directory (BuildKit format: type=...,dest=...)
         #[arg(long)]
@@ -2086,9 +2094,8 @@ impl Cli {
     /// executes the selected subcommand. Returns `Ok(())` on success or an error
     /// propagated from the invoked command. If no subcommand is provided, a brief
     /// help-like message is printed and `Ok(())` is returned. For the `up`
-    /// subcommand, a missing configuration file is mapped to a user-facing error
-    /// message ("No devcontainer.json found in workspace") to preserve CLI
-    /// compatibility.
+    /// subcommand, a missing configuration file is reported with the reference's
+    /// sentence, `Dev container config (<path>) not found.` (#988).
     ///
     /// # Examples
     ///

@@ -139,7 +139,7 @@ pub(crate) fn resolve_devcontainer_build_config(
         Some(dockerfile) => {
             let dockerfile_path = config_folder.join(&dockerfile);
             if !dockerfile_path.exists() {
-                return Err(DeaconError::Config(ConfigError::NotFound {
+                return Err(DeaconError::Config(ConfigError::DockerfileNotFound {
                     path: dockerfile_path.to_string_lossy().to_string(),
                 })
                 .into());

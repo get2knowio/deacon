@@ -666,7 +666,7 @@ fn test_e2e_error_handling() {
     ]);
     result
         .assert_failure()
-        .assert_stderr_contains("Configuration file not found");
+        .assert_stderr_contains("Dev container config (");
 
     // Test 2: Invalid JSON
     let invalid_config = r#"{ "name": "invalid" missing comma }"#;

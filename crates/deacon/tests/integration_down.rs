@@ -112,9 +112,7 @@ fn test_up_command_with_shutdown() {
         .arg(temp_dir.path())
         .assert()
         .failure() // Will fail because no devcontainer.json
-        .stderr(predicate::str::contains(
-            "No devcontainer.json found in workspace",
-        ));
+        .stderr(predicate::str::contains("Dev container config ("));
 }
 
 /// Test that down command accepts --all flag
