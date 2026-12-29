@@ -519,10 +519,8 @@ fn plan_template_application(
 
             // Create parents when a kept file needs them — never eagerly for a
             // directory whose children may all be omitted.
-            if let Some(parent) = dest_path.parent() {
-                if !parent.exists() && !apply_options.dry_run {
-                    fs::create_dir_all(parent).map_err(TemplateError::Io)?;
-                }
+            if !apply_options.dry_run {
+                create_parents_like_source(&src_path, &dest_path)?;
             }
 
             // Plan file copy action
@@ -574,14 +572,13 @@ fn execute_planned_actions(
                 has_substitutions,
             } => {
                 // Ensure destination directory exists
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent).map_err(TemplateError::Io)?;
-                }
+                create_parents_like_source(src, dest)?;
 
                 if *has_substitutions {
                     copy_file_with_substitution(src, dest, template_options, substitution_report)?;
                 } else {
-                    fs::copy(src, dest).map_err(TemplateError::Io)?;
+                    let content = fs::read(src).map_err(TemplateError::Io)?;
+                    write_like_source(src, dest, &content)?;
                 }
 
                 debug!("Copied file: {} -> {}", src.display(), dest.display());
@@ -667,8 +664,89 @@ fn copy_file_with_substitution(
     })?;
 
     let substituted = substitute_template_options(&content, template_options, substitution_report);
-    fs::write(dest, substituted).map_err(TemplateError::Io)?;
+    write_like_source(src, dest, substituted.as_bytes())?;
 
+    Ok(())
+}
+
+/// Create every missing ancestor of `dest` with the mode of the matching ancestor
+/// of `src`, filtered by the process umask.
+///
+/// That is what the reference CLI's extraction does: node-tar `mkdir`s each
+/// directory with the archive entry's mode and no `chmod` of its own, so the
+/// kernel applies the umask (`Unpack`, `devContainersSpecCLI.js`; #977). The
+/// template cache holds the archive's modes (tar-rs applies them unmasked), so
+/// the source directory's mode IS the archive's. `create_dir_all` would use
+/// `0777 & ~umask` instead — `775` under umask `002`, where the reference
+/// writes `755`.
+fn create_parents_like_source(src: &Path, dest: &Path) -> Result<()> {
+    let mut missing = Vec::new();
+    let (mut src_dir, mut dest_dir) = (src.parent(), dest.parent());
+    while let (Some(s), Some(d)) = (src_dir, dest_dir) {
+        if d.as_os_str().is_empty() || d.exists() {
+            break;
+        }
+        missing.push((s, d));
+        src_dir = s.parent();
+        dest_dir = d.parent();
+    }
+    if let (None, Some(d)) = (src_dir, dest_dir) {
+        // The source ran out of ancestors first (cannot happen for a
+        // template-relative path); create the rest the ordinary way.
+        fs::create_dir_all(d).map_err(TemplateError::Io)?;
+    }
+    for (s, d) in missing.into_iter().rev() {
+        create_dir_like(s, d)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn create_dir_like(src: &Path, dest: &Path) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let mode = fs::metadata(src)
+        .map_err(TemplateError::Io)?
+        .permissions()
+        .mode()
+        & 0o7777;
+    match fs::DirBuilder::new().mode(mode).create(dest) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(TemplateError::Io(e).into()),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+fn create_dir_like(_src: &Path, dest: &Path) -> Result<()> {
+    fs::create_dir_all(dest).map_err(TemplateError::Io)?;
+    Ok(())
+}
+
+/// Write `content` to `dest`, creating it with `src`'s mode filtered by the process
+/// umask, as node-tar's `open(path, flags, entry.mode)` does (#977). An existing
+/// `dest` keeps its own mode, as `open` leaves it.
+#[cfg(unix)]
+fn write_like_source(src: &Path, dest: &Path, content: &[u8]) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mode = fs::metadata(src)
+        .map_err(TemplateError::Io)?
+        .permissions()
+        .mode()
+        & 0o7777;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .open(dest)
+        .map_err(TemplateError::Io)?;
+    file.write_all(content).map_err(TemplateError::Io)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_like_source(_src: &Path, dest: &Path, content: &[u8]) -> Result<()> {
+    fs::write(dest, content).map_err(TemplateError::Io)?;
     Ok(())
 }
 
@@ -917,6 +995,66 @@ mod tests {
                 .map(String::as_str),
             Some("bookworm")
         );
+    }
+
+    /// #977: under umask `002`, applied directories and files take the template's
+    /// own modes (filtered by the umask), as the reference's node-tar extraction
+    /// does — `755`/`644`, not `create_dir_all`'s and `fs::write`'s `775`/`664`.
+    /// An executable templated file keeps its execute bit.
+    ///
+    /// Sets the process umask, which is safe under nextest (one process per test).
+    #[cfg(unix)]
+    #[test]
+    fn applied_files_keep_the_template_modes_under_umask_002() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let set = |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m));
+
+        let temp_dir = TempDir::new()?;
+        let src_dir = temp_dir.path().join("template");
+        let dest_dir = temp_dir.path().join("workspace");
+        fs::create_dir_all(src_dir.join(".devcontainer"))?;
+        fs::create_dir_all(src_dir.join(".github"))?;
+        fs::create_dir_all(&dest_dir)?;
+        fs::write(src_dir.join("devcontainer-template.json"), r#"{"id": "t"}"#)?;
+        fs::write(
+            src_dir.join(".devcontainer/devcontainer.json"),
+            r#"{"name": "${templateOption:flavor}"}"#,
+        )?;
+        fs::write(
+            src_dir.join(".devcontainer/run.sh"),
+            "echo ${templateOption:flavor}\n",
+        )?;
+        fs::write(src_dir.join(".github/dependabot.yml"), "version: 2\n")?;
+        for d in [".devcontainer", ".github"] {
+            set(&src_dir.join(d), 0o755)?;
+        }
+        set(&src_dir.join(".devcontainer/devcontainer.json"), 0o644)?;
+        set(&src_dir.join(".devcontainer/run.sh"), 0o755)?;
+        set(&src_dir.join(".github/dependabot.yml"), 0o644)?;
+
+        let previous = nix::sys::stat::umask(nix::sys::stat::Mode::from_bits_truncate(0o002));
+        let mut options = ApplyOptions::default();
+        options
+            .options
+            .insert("flavor".to_string(), OptionValue::String("x".to_string()));
+        let applied = apply_template(&src_dir, &dest_dir, &options);
+        nix::sys::stat::umask(previous);
+        applied?;
+
+        assert_eq!(mode(&dest_dir.join(".devcontainer")), 0o755);
+        assert_eq!(mode(&dest_dir.join(".github")), 0o755);
+        assert_eq!(
+            mode(&dest_dir.join(".devcontainer/devcontainer.json")),
+            0o644
+        );
+        assert_eq!(mode(&dest_dir.join(".devcontainer/run.sh")), 0o755);
+        assert_eq!(mode(&dest_dir.join(".github/dependabot.yml")), 0o644);
+        assert_eq!(
+            fs::read_to_string(dest_dir.join(".devcontainer/devcontainer.json"))?,
+            r#"{"name": "x"}"#
+        );
+        Ok(())
     }
 
     #[test]
