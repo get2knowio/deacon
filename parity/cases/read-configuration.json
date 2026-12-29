@@ -1709,6 +1709,92 @@
       "notes": "deacon and the pinned reference resolve the same configuration document for the `basic` fixture (migrated from parity_read_configuration). The workspace folder is the PARENT of the config directory, matching both CLIs' --workspace-folder/--config expectations in the legacy runner."
     },
     {
+      "id": "case-cli-reference-option-spellings",
+      "behaviors": [
+        "bhv-cli-reference-option-spellings"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspaceFolder",
+            "${WORKSPACE}",
+            "--mountWorkspaceGitRoot",
+            "false",
+            "--include-merged-configuration",
+            "true",
+            "--no-include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-config-alone"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "\"mergedConfiguration\""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#983](https://github.com/get2knowio/deacon/issues/983): the reference parses every subcommand with yargs, whose defaults give each option a camelCase alias (`--workspaceFolder`), let a boolean take `true`/`false` as the next argument (`--include-merged-configuration true`, `--mountWorkspaceGitRoot false`) and negate one with `--no-` (`--no-include-features-configuration`). deacon accepts all of them. The `mergedConfiguration` key is the proof that `--include-merged-configuration true` was read as the switch rather than dropped. Spec-silent (the spec defines no argument grammar), so the reference is the authority; same in strict mode. The sibling `case-cli-reference-option-spellings-differential` compares the whole document with the reference's."
+    },
+    {
+      "id": "case-cli-reference-option-spellings-differential",
+      "behaviors": [
+        "bhv-cli-reference-option-spellings"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspaceFolder",
+            "${WORKSPACE}",
+            "--mountWorkspaceGitRoot",
+            "false",
+            "--include-merged-configuration",
+            "false",
+            "--no-include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-config-alone"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#983](https://github.com/get2knowio/deacon/issues/983): the reference's yargs spellings of a plain image configuration's invocation — camelCase names, booleans with a value, a `--no-` negation — produce the same document on both CLIs. Pins the reference's own reading of those spellings, which `case-cli-reference-option-spellings` asserts for deacon alone. `--include-merged-configuration false` here (where the hermetic case passes `true`) keeps the merged document, whose computed parts are compared elsewhere, out of this case, so the only new input is the spelling."
+    },
+    {
       "id": "case-readconfig-decl-with-variables",
       "behaviors": [
         "bhv-readconfig-basic-parse",

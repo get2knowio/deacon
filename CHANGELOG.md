@@ -11,6 +11,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a command-line usage error exits 1, and every option takes the reference
+  CLI's spellings** ([#983](https://github.com/get2knowio/deacon/issues/983)). The camelCase
+  name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true`/`false`
+  (`--push true`, `--push=false`), a `--no-` negation (`--no-push`) and a bare valued boolean
+  (`--mount-workspace-git-root`) all parse, as they do under the reference's yargs parser.
+  A usage error exits 1 (was clap's 2); `--help`, `--version` and
+  `outdated --fail-on-outdated` are unchanged.
+- **User-visible: a Feature whose manifest cannot be fetched fails with the reference CLI's
+  sentence** ([#991](https://github.com/get2knowio/deacon/issues/991)). `Could not resolve
+  Feature '<id>'.  Ensure the Feature is published and accessible from your current
+  environment.`, followed by the registry's answer in parentheses, after the reference's
+  warning that suggests `docker login`. It used to be `Authentication error: Failed to
+  authenticate for manifest: …` or `Failed to download manifest: …`.
 - **User-visible: a missing configuration fails every subcommand with the reference CLI's
   sentence** ([#988](https://github.com/get2knowio/deacon/issues/988)). `Dev container config
   (<path>) not found.`, bare (no `Configuration error: ` prefix), naming `--config` when given

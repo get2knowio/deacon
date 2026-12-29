@@ -34,6 +34,8 @@ pub(crate) fn classify_network_error(error: &FeatureError) -> RetryDecision {
         FeatureError::Io(_) => RetryDecision::Retry,
         FeatureError::Json(_) => RetryDecision::Stop,
         FeatureError::NotImplemented => RetryDecision::Stop,
+        // Built only after the retries are spent.
+        FeatureError::Unresolvable { .. } => RetryDecision::Stop,
     }
 }
 
