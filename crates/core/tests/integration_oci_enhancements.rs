@@ -645,3 +645,37 @@ async fn test_get_manifest_with_digest_same_manifest_same_digest() {
     // Verify manifests are identical
     assert_eq!(manifest1, manifest2, "Manifests should be identical");
 }
+
+/// #993: an id written with uppercase letters is requested lowercased, as the
+/// reference's `getRef` does, so a registry that holds `…/dependson/a` serves it.
+#[tokio::test]
+async fn uppercase_feature_id_is_requested_lowercased() {
+    let mock_client = MockHttpClient::new();
+    let temp_dir = TempDir::new().unwrap();
+    let fetcher =
+        FeatureFetcher::with_cache_dir(mock_client.clone(), temp_dir.path().to_path_buf());
+
+    let (registry, namespace, name, tag) =
+        deacon_core::registry_parser::parse_registry_reference("ghcr.io/codspace/dependson/A:2")
+            .unwrap();
+    let feature_ref = FeatureRef::new(registry, namespace, name, tag);
+
+    let digest = "sha256:1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
+    let manifest_json = r#"{
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "layers": []
+    }"#;
+    mock_client
+        .add_response(
+            format!("https://ghcr.io/v2/codspace/dependson/a/manifests/{digest}"),
+            Bytes::from(manifest_json),
+        )
+        .await;
+
+    let manifest = fetcher
+        .get_manifest_by_digest(&feature_ref, digest)
+        .await
+        .expect("the lowercased repository is the one requested");
+    assert_eq!(manifest.schema_version, 2);
+}
