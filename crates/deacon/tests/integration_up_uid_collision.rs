@@ -505,7 +505,8 @@ fn strict_mode_refuses_before_building(taken: Taken) {
         .collect();
     assert!(
         uid_images.is_empty(),
-        "a strict refusal must build no -uid image, found {uid_images:?}"
+        "a strict refusal must build no -uid image, found {}",
+        uid_images.len()
     );
 }
 
