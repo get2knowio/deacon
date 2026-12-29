@@ -1220,14 +1220,30 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
 /// (`drop_shadowed_extra`), and the configuration — the reference's LAST entry — is
 /// folded back in after it. A merged value that is already a list with no set-aside
 /// value behind it is left alone.
+///
+/// A `forwardPorts` holding an object fails, as the reference's merge does (#955), and
+/// a set-aside `containerEnv` is merged with `Object.assign`, so a string spreads to
+/// index keys (#954).
 pub(crate) fn merge_set_aside_array_properties(
     document: &mut serde_json::Value,
     config: &deacon_core::config::DevContainerConfig,
-) {
-    use deacon_core::reference_merge::{merge_concatenated, merge_forward_ports, merge_mounts};
-    let Some(obj) = document.as_object_mut() else {
-        return;
+) -> Result<()> {
+    use deacon_core::reference_merge::{
+        merge_concatenated, merge_container_env, merge_forward_ports, merge_mounts,
     };
+    let Some(obj) = document.as_object_mut() else {
+        return Ok(());
+    };
+    if let Some(set_aside) = config.extra.get("containerEnv") {
+        let entries: Vec<serde_json::Value> = match obj.get("containerEnv") {
+            Some(current) if current != set_aside => vec![current.clone(), set_aside.clone()],
+            _ => vec![set_aside.clone()],
+        };
+        obj.insert(
+            "containerEnv".to_string(),
+            serde_json::Value::Object(merge_container_env(&entries)),
+        );
+    }
     for key in ["forwardPorts", "capAdd", "securityOpt", "mounts"] {
         let set_aside = config.extra.get(key);
         let current = obj.get(key);
@@ -1242,7 +1258,12 @@ pub(crate) fn merge_set_aside_array_properties(
             _ => continue,
         };
         let merged = match key {
-            "forwardPorts" => merge_forward_ports(&entries),
+            "forwardPorts" => merge_forward_ports(&entries).map_err(|e| {
+                anyhow::anyhow!(
+                    "`forwardPorts` holds an object, which is not a port; the reference CLI \
+                     fails on it too: {e}"
+                )
+            })?,
             "mounts" => merge_mounts(&entries),
             _ => merge_concatenated(&entries),
         };
@@ -1255,6 +1276,7 @@ pub(crate) fn merge_set_aside_array_properties(
             }
         }
     }
+    Ok(())
 }
 
 /// Properties upstream's `mergeConfiguration` recomputes from the metadata entries, or
@@ -2747,7 +2769,7 @@ pub async fn execute_read_configuration(
         )
         .await?;
         normalize_merged_configuration_shape(&mut merged);
-        merge_set_aside_array_properties(&mut merged, &config);
+        merge_set_aside_array_properties(&mut merged, &config)?;
         // An authored `null` on a property the merge does not recompute rides through
         // the reference's `{...config}` spread into this block too (#916).
         config.insert_authored_nulls(&mut merged, skip_in_merged_configuration);
@@ -3198,7 +3220,7 @@ mod tests {
             "securityOpt": "",
             "mounts": "type=volume,source=v,target=/v"
         });
-        merge_set_aside_array_properties(&mut alone, &config);
+        merge_set_aside_array_properties(&mut alone, &config).unwrap();
         assert_eq!(
             alone,
             serde_json::json!({
@@ -3214,7 +3236,7 @@ mod tests {
             "capAdd": ["NET_ADMIN"],
             "mounts": ["type=volume,source=w,target=/v"]
         });
-        merge_set_aside_array_properties(&mut shadowed, &config);
+        merge_set_aside_array_properties(&mut shadowed, &config).unwrap();
         assert_eq!(
             shadowed,
             serde_json::json!({
@@ -3229,8 +3251,74 @@ mod tests {
         merge_set_aside_array_properties(
             &mut typed,
             &deacon_core::config::DevContainerConfig::default(),
-        );
+        )
+        .unwrap();
         assert_eq!(typed, serde_json::json!({"capAdd": ["A", "A"]}));
+    }
+
+    /// #954 / #955, MEASURED at oracle 0.93.0 on `read-configuration
+    /// --include-merged-configuration`: a set-aside `containerEnv` is merged with
+    /// `Object.assign` (a string spreads to index keys, a number contributes nothing,
+    /// a wrongly-typed value inside an object is kept as authored), and an object in
+    /// `forwardPorts` fails the merge.
+    #[test]
+    fn test_set_aside_container_env_and_forward_ports_merge_like_the_reference() {
+        for (set_aside, expected) in [
+            (
+                serde_json::json!("ab"),
+                serde_json::json!({"0": "a", "1": "b"}),
+            ),
+            (serde_json::json!(7), serde_json::json!({})),
+            (
+                serde_json::json!({"A": 1, "B": "x", "C": true}),
+                serde_json::json!({"A": 1, "B": "x", "C": true}),
+            ),
+        ] {
+            let mut config = deacon_core::config::DevContainerConfig::default();
+            config
+                .extra
+                .insert("containerEnv".to_string(), set_aside.clone());
+            let mut merged = serde_json::json!({ "containerEnv": set_aside.clone() });
+            merge_set_aside_array_properties(&mut merged, &config).unwrap();
+            assert_eq!(
+                merged,
+                serde_json::json!({ "containerEnv": expected }),
+                "{set_aside}"
+            );
+        }
+
+        // Another entry's typed `containerEnv` comes first; the configuration is last.
+        let mut config = deacon_core::config::DevContainerConfig::default();
+        config
+            .extra
+            .insert("containerEnv".to_string(), serde_json::json!("ab"));
+        let mut merged = serde_json::json!({ "containerEnv": {"0": "z", "F": "f"} });
+        merge_set_aside_array_properties(&mut merged, &config).unwrap();
+        assert_eq!(
+            merged,
+            serde_json::json!({ "containerEnv": {"0": "a", "F": "f", "1": "b"} })
+        );
+
+        for value in [
+            serde_json::json!({"a": 3000}),
+            serde_json::json!([{"a": 1}]),
+            serde_json::json!([[3000, {"a": 1}]]),
+        ] {
+            let mut config = deacon_core::config::DevContainerConfig::default();
+            config
+                .extra
+                .insert("forwardPorts".to_string(), value.clone());
+            let mut merged = serde_json::json!({ "forwardPorts": value.clone() });
+            let err = merge_set_aside_array_properties(&mut merged, &config).unwrap_err();
+            assert!(err.to_string().contains("forwardPorts"), "{value}: {err}");
+        }
+        let mut config = deacon_core::config::DevContainerConfig::default();
+        config
+            .extra
+            .insert("forwardPorts".to_string(), serde_json::json!([[3000]]));
+        let mut merged = serde_json::json!({ "forwardPorts": [[3000]] });
+        merge_set_aside_array_properties(&mut merged, &config).unwrap();
+        assert_eq!(merged, serde_json::json!({ "forwardPorts": [[3000]] }));
     }
 
     #[test]

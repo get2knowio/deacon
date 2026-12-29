@@ -40,6 +40,12 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `{devcontainer.local_folder, devcontainer.config_file}` (or of `--id-label`), not of the
   workspace label alone. A resource a hook keyed on the old id under `run-user-commands` is
   not reused afterwards; nothing is deleted.
+- **User-visible: an object in `forwardPorts`, or an object `containerEnv` value, fails `up`**
+  ([#955](https://github.com/get2knowio/deacon/issues/955)), before anything is created, as
+  the reference CLI's `up` fails with `Cannot convert object to primitive value`. An object
+  anywhere in `forwardPorts` (`{"a": 3000}`, `[{"a": 1}]`, `[[3000, {"a": 1}]]`) also fails
+  `read-configuration --include-merged-configuration`. deacon used to warn and continue. A
+  plain `read-configuration` still exits 0, as the reference's does.
 - **User-visible: `templates apply` accepts any option value, as the reference CLI does**
   ([#1036](https://github.com/get2knowio/deacon/issues/1036)). An option the template does not
   declare, a value outside a declared `enum` and a non-`true`/`false` value for a boolean option
@@ -533,6 +539,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `capAdd`/`securityOpt` and fails on a `null` inside `capAdd`, `securityOpt`, `runArgs`
   or `appPort`, as the reference does, where it used to drop the property. `--strict`
   rejects the `containerEnv` null.
+- **`up` uses a set-aside `mounts` and `containerEnv` as the reference does**, where it used
+  to drop the property with a warning. A `mounts` written as one string (or one object) is
+  one mount ([#952](https://github.com/get2knowio/deacon/issues/952)). A `containerEnv`
+  number or boolean reaches the container stringified (`A=1`, `C=true`), and every other
+  entry with it ([#953](https://github.com/get2knowio/deacon/issues/953)). A string
+  `containerEnv` is spread to index keys, `"ab"` setting `0=a` and `1=b`, on `up` and in
+  `mergedConfiguration` ([#954](https://github.com/get2knowio/deacon/issues/954)). The warning
+  line stays, and `--strict` still rejects each at load.
 - **`shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd` and
   `securityOpt` are variable-substituted**, as the reference substitutes them, and the
   `shutdownAction`/`userEnvProbe` checks run on the substituted value, so `--strict` no

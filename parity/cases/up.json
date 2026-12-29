@@ -7607,6 +7607,416 @@
       "notes": "Strict mode rejects a `hostRequirements.gpu` value the spec does not define (a boolean, `\"optional\"` or an object) before any container is looked up or created, with the validation error deacon has always given. Default mode treats it as the reference does (`case-up-gpu-undefined-value-treated-as-required`)."
     },
     {
+      "id": "case-up-mounts-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-mounts-string"
+          ]
+        },
+        {
+          "id": "op-exec-mount",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "grep ' /bdiffdata ' /proc/mounts | cut -d' ' -f1-3"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-mount",
+          "assertion": {
+            "equals": "tmpfs /bdiffdata tmpfs\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`mounts: \"type=tmpfs,target=/bdiffdata\"` (one string, not a list) is mounted by `up` on both CLIs: the reference's mount merge (`mergeMounts`, `hU` in the bundle) is `[].concat`, so a string is one mount. MEASURED at oracle 0.93.0 ([#952](https://github.com/get2knowio/deacon/issues/952)): deacon set the property aside with a warning and mounted only the workspace. Perturbed: with the `mounts` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-mounts-string-strict-rejected`."
+    },
+    {
+      "id": "case-up-mounts-string-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-mounts-string"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a sequence"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#952](https://github.com/get2knowio/deacon/issues/952)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-mounts-string-differential`)."
+    },
+    {
+      "id": "case-up-container-env-scalars-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-scalars"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^(A|B|C)=' | sort"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "A=1\nB=x\nC=true\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: {\"A\": 1, \"B\": \"x\", \"C\": true}` reaches the container with every entry, stringified, on both CLIs: the reference interpolates each value into `-e NAME=${value}`. MEASURED at oracle 0.93.0 ([#953](https://github.com/get2knowio/deacon/issues/953)): deacon set the whole property aside on the number and the container got none of it, `B` included. Perturbed: with the `containerEnv` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-container-env-scalars-strict-rejected`."
+    },
+    {
+      "id": "case-up-container-env-scalars-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-scalars"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#953](https://github.com/get2knowio/deacon/issues/953)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-container-env-scalars-differential`)."
+    },
+    {
+      "id": "case-up-container-env-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^[01]=' | sort"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "0=a\n1=b\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: \"ab\"` sets `0=a` and `1=b` in the container on both CLIs: the reference's merge is `Object.assign`, which spreads a string to its index keys. MEASURED at oracle 0.93.0 ([#954](https://github.com/get2knowio/deacon/issues/954)): deacon set the string aside and the container got neither. Perturbed: with the `containerEnv` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-container-env-string-strict-rejected`."
+    },
+    {
+      "id": "case-up-container-env-string-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a map"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#954](https://github.com/get2knowio/deacon/issues/954)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-container-env-string-differential`)."
+    },
+    {
+      "id": "case-up-forward-ports-object-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`forwardPorts: [{\"a\": 1}]` fails `up` on both CLIs: the reference's `forwardPorts` merge (`mergeForwardPorts`, `fU`) tests each value against a regular expression, which stringifies it, and its configuration objects throw `Cannot convert object to primitive value`. MEASURED at oracle 0.93.0 ([#955](https://github.com/get2knowio/deacon/issues/955)): deacon set the property aside with a warning and created the container, at exit 0. deacon now fails before creating anything. Exit code only: the messages differ by construction. Perturbed: with the `forwardPorts` check in `adopt_set_aside_container_properties` disabled, deacon exits 0. The strict-mode rejection is `case-up-forward-ports-object-strict-rejected`."
+    },
+    {
+      "id": "case-up-forward-ports-object-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "did not match any variant of untagged enum PortSpec"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#955](https://github.com/get2knowio/deacon/issues/955)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-forward-ports-object-differential`)."
+    },
+    {
       "id": "case-up-lifecycle-hook-runs-in-bin-sh",
       "behaviors": [
         "bhv-lifecycle-hook-bin-sh"
