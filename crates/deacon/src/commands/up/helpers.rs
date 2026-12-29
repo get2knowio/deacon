@@ -183,6 +183,13 @@ pub(crate) fn discover_id_labels_from_config(
 /// NOT created: the script reports "Remote user not found in /etc/passwd" and changes
 /// nothing (#1040). Any failure — the host lookup, the inspect, the build — fails `up`
 /// before a container exists (#1041).
+///
+/// Under `--strict` two spec checks are added, and nothing else changes: with neither
+/// `containerUser` nor `remoteUser` in the merged configuration nothing is remapped and a
+/// note says so (#1049, [`deacon_core::user_mapping::select_remap_target`]); and a remap
+/// the image cannot honour, because another entry already owns the host uid or gid, fails
+/// `up` before anything is built (#1048,
+/// [`deacon_core::user_mapping::refuse_id_collision`]).
 #[instrument(skip_all, fields(image = %image_name))]
 pub(crate) async fn update_remote_user_uid(
     cli: &deacon_core::docker::CliRuntime,
@@ -237,14 +244,22 @@ pub(crate) async fn update_remote_user_uid(
         }
     };
     // The target first, as the reference does: a root or numeric target builds nothing,
-    // so the host's ids are not even asked for.
-    if deacon_core::user_mapping::remap_target_user(
-        config.remote_user.as_deref(),
-        run_args_user,
-        image.user.as_deref(),
-    )
-    .is_none()
-    {
+    // so the host's ids are not even asked for. Under `--strict` the spec's gate comes
+    // with it: no remap unless `containerUser` or `remoteUser` is configured (#1049).
+    let target = deacon_core::user_mapping::select_remap_target(
+        args.strictness,
+        &deacon_core::user_mapping::RemapUsers {
+            remote_user: config.remote_user.as_deref(),
+            container_user: config.container_user.as_deref(),
+            run_args_user,
+            image_user: image.user.as_deref(),
+        },
+    );
+    if let Some(note) = target.unconfigured_note() {
+        warn!("{note}");
+        return Ok(None);
+    }
+    if target.user().is_none() {
         debug!("updateRemoteUserUID skipped: the remap target is root or a numeric user");
         return Ok(None);
     }
@@ -270,6 +285,35 @@ pub(crate) async fn update_remote_user_uid(
         }
         UidRemapPlan::Build(build) => build,
     };
+
+    // Under `--strict`, refuse before anything is built a remap the image cannot honour:
+    // the script only echoes "User with UID exists" / "Group with GID exists" and carries
+    // on, so the image's own `/etc/passwd` and `/etc/group` are read first (#1048). The
+    // default mode makes no such call.
+    if args.strictness.is_strict() {
+        let (passwd, group) = cli
+            .read_image_passwd_and_group(image_name, build.platform.as_deref())
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "updateRemoteUserUID: failed to read the users of image '{image_name}': {e:#}"
+                )
+            })?;
+        let collision = deacon_core::user_mapping::find_id_collision(
+            &passwd,
+            &group,
+            &build.remote_user,
+            build.new_uid,
+            build.new_gid,
+        );
+        deacon_core::user_mapping::refuse_id_collision(
+            args.strictness,
+            collision.as_ref(),
+            &build.remote_user,
+            image_name,
+        )
+        .map_err(|violation| anyhow::anyhow!("{violation}"))?;
+    }
 
     info!(
         image = %build.image_name,

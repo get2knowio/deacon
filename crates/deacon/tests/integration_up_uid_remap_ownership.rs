@@ -88,6 +88,7 @@ fn write(ws: &Path, rel: &str, body: &str) {
 struct Cleanup<'a> {
     ws: &'a Path,
     images: std::cell::RefCell<Vec<String>>,
+    labels: std::cell::RefCell<Vec<String>>,
 }
 
 impl<'a> Cleanup<'a> {
@@ -95,10 +96,15 @@ impl<'a> Cleanup<'a> {
         Self {
             ws,
             images: Default::default(),
+            labels: Default::default(),
         }
     }
     fn image(&self, name: &str) {
         self.images.borrow_mut().push(name.to_string());
+    }
+    /// Also remove, on drop, every image carrying `label` (see [`case_label`]).
+    fn label(&self, label: &str) {
+        self.labels.borrow_mut().push(label.to_string());
     }
 }
 
@@ -128,7 +134,21 @@ impl Drop for Cleanup<'_> {
                     .status();
             }
         }
-        for image in self.images.borrow().iter() {
+        let mut images = self.images.borrow().clone();
+        for label in self.labels.borrow().iter() {
+            if let Ok(out) = StdCommand::new(runtime_bin())
+                .args(["images", "-q", "--filter"])
+                .arg(format!("label={label}"))
+                .output()
+            {
+                images.extend(
+                    String::from_utf8_lossy(&out.stdout)
+                        .split_whitespace()
+                        .map(str::to_string),
+                );
+            }
+        }
+        for image in images.iter() {
             let _ = StdCommand::new(runtime_bin())
                 .args(["image", "rm", "-f", image])
                 .stdout(Stdio::null())
@@ -603,4 +623,104 @@ fn a_root_host_builds_the_uid_image_with_new_uid_0() {
         ],
         "on Debian the script refuses uid 0, so the remote user keeps its own ids"
     );
+}
+
+/// A label unique to `ws`, for a case whose `deacon-build:<id>` base image (named after
+/// its content) must be its own and be removed with it.
+fn case_label(ws: &Path) -> String {
+    format!(
+        "deacon.test.workspace={}",
+        ws.file_name().unwrap().to_string_lossy()
+    )
+}
+
+/// #1049: an image whose `USER` is the only user anywhere — no `containerUser`, no
+/// `remoteUser`. The default mode remaps that user, as the reference does
+/// (`remoteUser || runArgsUser || imageUser`); `--strict` follows the spec's gate ("if
+/// `containerUser` or `remoteUser` is specified"), remaps nothing and says so on stderr.
+fn image_user_only(strict: bool) {
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+    let (uid, _gid) = remap_target();
+    let ws = workspace();
+    write(
+        ws.path(),
+        ".devcontainer/Dockerfile",
+        &format!(
+            "FROM alpine:3.20\n\
+             LABEL {label}\n\
+             RUN adduser node --disabled-password --uid {IMAGE_ID}\n\
+             USER node\n",
+            label = case_label(ws.path()),
+        ),
+    );
+    write(
+        ws.path(),
+        ".devcontainer/devcontainer.json",
+        r#"{
+  "build": { "dockerfile": "Dockerfile" },
+  "overrideCommand": true
+}
+"#,
+    );
+    let cleanup = Cleanup::new(ws.path());
+    cleanup.label(&case_label(ws.path()));
+    let mut cmd = deacon();
+    cmd.args(["up", "--workspace-folder"])
+        .arg(ws.path())
+        .args(["--mount-workspace-git-root", "false"]);
+    if strict {
+        cmd.env("DEACON_STRICT", "1");
+    } else {
+        cmd.env_remove("DEACON_STRICT");
+    }
+    let out = cmd.output().expect("spawn deacon up");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "`deacon up` failed: {stderr}");
+    let image = runtime(&["inspect", "-f", "{{.Config.Image}}", &container_id(&out)]);
+    cleanup.image(&image);
+    let note = "updateRemoteUserUID: no containerUser or remoteUser is configured; not \
+                remapping the image user 'node' (--strict)";
+    let id = exec_sh(ws.path(), "id -un; id -u");
+    let lines: Vec<&str> = id.lines().map(str::trim).collect();
+    assert_eq!(lines.first().copied(), Some("node"));
+    if strict {
+        assert!(
+            stderr.contains(note),
+            "the strict note is missing: {stderr}"
+        );
+        assert!(
+            !image.ends_with("-uid"),
+            "strict mode must build no -uid image without a configured user"
+        );
+        assert!(
+            lines.get(1).copied() == Some(IMAGE_ID.to_string().as_str()),
+            "strict mode must leave the image user's uid as the image set it"
+        );
+    } else {
+        assert!(
+            !stderr.contains(note),
+            "the default mode must not print the strict note: {stderr}"
+        );
+        assert!(
+            image.ends_with("-uid"),
+            "the default mode remaps the image user, as the reference does"
+        );
+        assert!(
+            lines.get(1).copied() == Some(uid.to_string().as_str()),
+            "the default mode must give the image user the host's uid"
+        );
+    }
+}
+
+#[test]
+fn the_default_mode_remaps_the_image_user_with_no_user_configured() {
+    image_user_only(false);
+}
+
+#[test]
+fn strict_mode_remaps_no_image_user_without_a_configured_user() {
+    image_user_only(true);
 }
