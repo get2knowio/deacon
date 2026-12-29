@@ -499,14 +499,13 @@ fn strict_mode_refuses_before_building(taken: Taken) {
         containers.is_empty(),
         "a strict refusal must leave no container, found {containers:?}"
     );
-    let uid_images: Vec<String> = workspace_images(ws.path())
+    let leftover_remap_images: Vec<String> = workspace_images(ws.path())
         .into_iter()
         .filter(|i| i.split(':').next().is_some_and(|r| r.ends_with("-uid")))
         .collect();
     assert!(
-        uid_images.is_empty(),
-        "a strict refusal must build no -uid image, found {}",
-        uid_images.len()
+        leftover_remap_images.is_empty(),
+        "a strict refusal must build no -uid image"
     );
 }
 
