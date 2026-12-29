@@ -1386,10 +1386,32 @@ impl DevContainerConfig {
     ///   of null (reading 'startsWith')`) and any `appPort` it cannot publish
     ///   (`-p null`). deacon fails too, before creating anything.
     ///
+    /// - fails on a `forwardPorts` holding an object at any depth, in its merge
+    ///   (`Cannot convert object to primitive value`, #955). deacon fails too, before
+    ///   creating anything. Any other `forwardPorts` stays set aside: `up` publishes
+    ///   nothing for it.
+    /// - merges `mounts` with `hU`, so a single string or object is one mount, and
+    ///   mounts it (#952). deacon adopts it the same way.
+    /// - merges `containerEnv` with `Object.assign` and interpolates each value into an
+    ///   `-e NAME=value` entry: a number or boolean is passed stringified (`A=1`,
+    ///   `C=true`, #953), a list joined with `,`, a string spreads to index keys (`0=a`,
+    ///   `1=b`, #954), and an object value fails the run (`Cannot convert object to
+    ///   primitive value`). deacon does the same.
+    ///
     /// Strict mode never gets here: the loader rejects these at read. Called by `up`
     /// on its runtime configuration only, after the identity snapshot, so the label
     /// and the identity still describe the configuration as authored.
     pub fn adopt_set_aside_container_properties(&mut self) -> Result<()> {
+        use crate::reference_merge as js;
+        let refused = |message: String| DeaconError::Config(ConfigError::Validation { message });
+        if let Some(value) = self.extra.get("forwardPorts") {
+            js::merge_forward_ports([value]).map_err(|e| {
+                refused(format!(
+                    "`forwardPorts` holds an object, which is not a port ({value}); the \
+                     reference CLI fails on it too: {e}"
+                ))
+            })?;
+        }
         for key in ["runArgs", "appPort"] {
             if let Some(value) = self.extra.get(key) {
                 return Err(DeaconError::Config(ConfigError::Validation {
@@ -1414,6 +1436,27 @@ impl DevContainerConfig {
             };
             let merged = ConfigMerger::union_arrays(field.as_deref().unwrap_or(&[]), &adopted);
             *field = Some(merged);
+        }
+        if let Some(value) = self.extra.remove("mounts") {
+            if let Some(serde_json::Value::Array(adopted)) = js::merge_mounts([&value]) {
+                self.mounts.get_or_insert_default().extend(adopted);
+            }
+        }
+        if let Some(value) = self.extra.remove("containerEnv") {
+            let assigned = js::merge_container_env([&value]);
+            let mut adopted = IndexMap::with_capacity(assigned.len());
+            for (name, entry) in &assigned {
+                let text = js::try_to_js_string(entry).map_err(|e| {
+                    refused(format!(
+                        "`containerEnv.{name}` holds an object, which cannot be passed to the \
+                         container as a string ({entry}); the reference CLI fails on it too: {e}"
+                    ))
+                })?;
+                adopted.insert(name.clone(), text);
+            }
+            if !adopted.is_empty() {
+                self.container_env.get_or_insert_default().extend(adopted);
+            }
         }
         Ok(())
     }
@@ -4570,6 +4613,110 @@ mod tests {
             let err = config.adopt_set_aside_container_properties().unwrap_err();
             assert!(err.to_string().contains(key), "{err}");
         }
+    }
+
+    /// Load `text` in default mode, then adopt what `up` adopts.
+    async fn adopted(text: &str) -> Result<DevContainerConfig> {
+        let (_dir, path) = write_devcontainer_json(text);
+        let mut config = ConfigLoader::load_from_path(&path, Strictness::Reference)
+            .await
+            .unwrap();
+        config.adopt_set_aside_container_properties()?;
+        Ok(config)
+    }
+
+    /// #952: a `mounts` written as one string (or one object) is one mount on the
+    /// reference's `up` (`hU` is `[].concat`), MEASURED at oracle 0.93.0. Strict mode
+    /// still rejects it at load: the schema types `mounts` as an array.
+    #[tokio::test]
+    async fn a_single_mount_is_adopted_as_a_one_entry_list() {
+        let config =
+            adopted(r#"{"image": "alpine:3.20", "mounts": "type=tmpfs,target=/bdiffdata"}"#)
+                .await
+                .unwrap();
+        assert_eq!(
+            config.mounts(),
+            [serde_json::json!("type=tmpfs,target=/bdiffdata")]
+        );
+        assert!(!config.extra.contains_key("mounts"));
+
+        let object = r#"{"image": "alpine:3.20", "mounts": {"type": "tmpfs", "target": "/m"}}"#;
+        let config = adopted(object).await.unwrap();
+        assert_eq!(
+            config.mounts(),
+            [serde_json::json!({"type": "tmpfs", "target": "/m"})]
+        );
+
+        let (_dir, path) = write_devcontainer_json(
+            r#"{"image": "alpine:3.20", "mounts": "type=tmpfs,target=/bdiffdata"}"#,
+        );
+        assert!(
+            ConfigLoader::load_from_path(&path, Strictness::Strict)
+                .await
+                .is_err()
+        );
+    }
+
+    /// #953 / #954: the `-e` entries the reference's `up` creates the container with,
+    /// MEASURED at oracle 0.93.0. Strict mode still rejects each at load: the schema
+    /// types `containerEnv` as an object of strings.
+    #[tokio::test]
+    async fn a_set_aside_container_env_is_passed_as_the_reference_passes_it() {
+        let env = |config: &DevContainerConfig| {
+            config
+                .container_env()
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+        };
+        for (value, expected) in [
+            (
+                r#"{"A": 1, "B": "x", "C": true, "D": 1.50}"#,
+                &["A=1", "B=x", "C=true", "D=1.5"][..],
+            ),
+            (r#"{"A": [1, 2], "B": "x"}"#, &["A=1,2", "B=x"][..]),
+            (r#"{"A": null, "B": 1}"#, &["A=null", "B=1"][..]),
+            (r#""ab""#, &["0=a", "1=b"][..]),
+            (r#"["a", "bc"]"#, &["0=a", "1=bc"][..]),
+            ("7", &[][..]),
+        ] {
+            let text = format!(r#"{{"image": "alpine:3.20", "containerEnv": {value}}}"#);
+            let config = adopted(&text).await.unwrap();
+            assert_eq!(env(&config), expected, "{value}");
+            assert!(!config.extra.contains_key("containerEnv"), "{value}");
+
+            let (_dir, path) = write_devcontainer_json(&text);
+            assert!(
+                ConfigLoader::load_from_path(&path, Strictness::Strict)
+                    .await
+                    .is_err(),
+                "{value}"
+            );
+        }
+
+        // An object value cannot be stringified there: the run fails, creating nothing.
+        let err = adopted(r#"{"image": "alpine:3.20", "containerEnv": {"A": {"x": 1}}}"#)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("containerEnv.A"), "{err}");
+    }
+
+    /// #955: an object anywhere in `forwardPorts` fails the reference's `up` in its
+    /// merge, MEASURED at oracle 0.93.0; a nested list of numbers does not.
+    #[tokio::test]
+    async fn an_object_in_forward_ports_fails_up() {
+        for value in [r#"{"a": 3000}"#, r#"[{"a": 1}]"#, r#"[[3000, {"a": 1}]]"#] {
+            let text = format!(r#"{{"image": "alpine:3.20", "forwardPorts": {value}}}"#);
+            let err = adopted(&text).await.unwrap_err();
+            assert!(err.to_string().contains("forwardPorts"), "{value}: {err}");
+        }
+        let config = adopted(r#"{"image": "alpine:3.20", "forwardPorts": [[3000]]}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            config.extra.get("forwardPorts"),
+            Some(&serde_json::json!([[3000]]))
+        );
     }
 
     #[test]
