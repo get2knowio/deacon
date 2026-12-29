@@ -6387,6 +6387,103 @@
       "notes": "The documented exception to [#938](https://github.com/get2knowio/deacon/issues/938), on data-safety grounds. With `--container-id` and NO workspace — alone (`op-read-container-only`) or with only `--config` (`op-read-container-config`) — `${devcontainerId}` stays LITERAL. The reference resolves it: its `findContainerAndIdLabels` builds the labels from an absent workspace as `devcontainer.local_folder=undefined` (and `devcontainer.config_file=undefined` or the `--config` path), MEASURED at oracle 0.93.0 as `106hjvvh…` for `--container-id` alone — one constant for every container on every host. `parity/spec/c95ffeed/devcontainer-id-variable.md` requires the id to be \"unique among other dev containers on the same Docker host\", and a Feature that keys a volume on it (docker-in-docker's `dind-var-lib-docker-${devcontainerId}`) would hand every such container the same volume. deacon leaves the token literal instead, as `run-user-commands --container-id` already does ([#765](https://github.com/get2knowio/deacon/issues/765)). It used to emit a DIFFERENT host-wide constant, the hash of `{}`.\n\n`spec-expectation` because it pins deacon's own answer to a recorded difference; a differential would only report that difference. Asserted on `chan-stdout`, which is not id-tokenized, so the literal is observed as the literal: on `chan-structured-output` the template and a resolved id would both normalize to `<ID>` in a document holding one id value. PERTURBED to confirm: resolving the id from the `undefined` labels fails both reads."
     },
     {
+      "id": "case-readconfig-merged-container-env-string-differential",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "containerEnv": "ab"
+              },
+              "mergedConfiguration": {
+                "containerEnv": {
+                  "0": "a",
+                  "1": "b"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: \"ab\"` is echoed as written in `configuration` and spread to `{\"0\": \"a\", \"1\": \"b\"}` in `mergedConfiguration`, as the reference's `Object.assign` merge does. MEASURED at oracle 0.93.0 ([#954](https://github.com/get2knowio/deacon/issues/954)): deacon reported `\"ab\"` in `mergedConfiguration`. Docker-backed because `mergedConfiguration` inspects the image. Perturbed: with the `containerEnv` merge in `merge_set_aside_array_properties` disabled, `mergedConfiguration.containerEnv` diverges."
+    },
+    {
+      "id": "case-readconfig-merged-forward-ports-object-differential",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`forwardPorts: [{\"a\": 1}]` fails `read-configuration --include-merged-configuration` on both CLIs (`Cannot convert object to primitive value` in the reference's `forwardPorts` merge); a plain `read-configuration` exits 0 on both. MEASURED at oracle 0.93.0 ([#955](https://github.com/get2knowio/deacon/issues/955)): deacon exited 0. Exit code only. Perturbed: with the object check in `merge_forward_ports` disabled, deacon exits 0."
+    },
+    {
       "id": "case-readconfig-image-beside-dockerfile-differential",
       "behaviors": [
         "bhv-config-image-beside-dockerfile-dockerfile-wins"
