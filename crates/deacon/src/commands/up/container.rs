@@ -1023,13 +1023,15 @@ pub(crate) async fn execute_container_up(
     // id-label lookup has already listed this workspace and found no container of this
     // document (or `--remove-existing-container` removed every one it found, stopping
     // the rest of a removed Compose primary's project), and the sweep selects candidates
-    // by those same labels, so under the default document scope it had nothing left to
-    // stop. Under `--override-config` (workspace scope) it stopped the containers of OTHER
-    // documents in the workspace: a sibling `--config` document, which the reference
-    // leaves running, or an `--override-config` container from a deacon before #884
-    // (released in v0.6.0-rc.3), which carries the override file as its `devcontainer.config_file`.
-    // Both are now left running; `deacon down --all` stops every container of the
-    // workspace.
+    // by those same labels, so it had nothing left to stop.
+    //
+    // The sweep is scoped to this document on every path, `--override-config` included
+    // (#978). That flag used to widen it to the whole workspace, which stopped the
+    // containers of OTHER documents — a sibling `--config` document's, which the
+    // reference leaves running, and an `--override-config` container from a deacon
+    // before #884 (released in v0.6.0-rc.3), which carries the override file as its
+    // `devcontainer.config_file`. Both are left running now; `deacon down --all` stops
+    // every container of the workspace.
     if let Some(lookup) = reattach_lookup.as_ref() {
         deacon_core::container::stop_superseded_containers_in_listing(
             docker,
@@ -1038,7 +1040,6 @@ pub(crate) async fn execute_container_up(
                 container_id: Some(&container_result.container_id),
                 compose_project: None,
             },
-            args.supersede_scope(),
             lookup,
         )
         .await;
@@ -1465,7 +1466,16 @@ async fn reattach_existing_container(
         container_id = %existing.id,
         "Found the workspace's existing container; starting it without building"
     );
-    if existing.config_hash.as_deref() != Some(identity.config_hash.as_str()) {
+    if existing.config_hash.is_none() {
+        debug!(
+            container_id = %existing.id,
+            "The existing container carries no configHash label (deacon did not create it)"
+        );
+    }
+    if deacon_core::container::config_hash_is_stale(
+        existing.config_hash.as_deref(),
+        &identity.config_hash,
+    ) {
         warn!(
             container_id = %existing.id,
             "The existing container was created from an earlier version of this \

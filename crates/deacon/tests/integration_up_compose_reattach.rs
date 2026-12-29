@@ -1,0 +1,364 @@
+//! `up` on a Compose configuration: what happens to a project that already exists,
+//! and what a Features-free `build:` service is built with.
+//!
+//! - A `build:` service with no Features is rebuilt by `up` after its Dockerfile
+//!   changes (#950), and its image and container carry `devcontainer.metadata`
+//!   (#943), each holding the configuration's entry exactly once.
+//! - An `up` that finds the project RUNNING still goes through the lifecycle:
+//!   `postAttachCommand` runs on every `up`, and hooks an earlier
+//!   `up --skip-post-create` deferred run (#968).
+//! - A project the reference CLI created (its label set: the two id labels, no
+//!   `devcontainer.source`, no `configHash`) is adopted by `up` without a stale
+//!   configuration warning (#942), and a plain `down` afterwards stops it (#941).
+//!
+//! Requires Docker; self-skips when unavailable.
+#![cfg(unix)]
+
+use assert_cmd::Command;
+use std::fs;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+fn is_docker_available() -> bool {
+    std::process::Command::new("docker")
+        .arg("info")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn docker(args: &[&str]) -> String {
+    std::process::Command::new("docker")
+        .args(args)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Tears down whatever Compose project ran from `config_dir`: its containers, its
+/// default network and the service image it built. Keyed on Compose's own
+/// `working_dir` label, so it finds the project however it was named.
+struct ComposeProject(PathBuf);
+
+impl Drop for ComposeProject {
+    fn drop(&mut self) {
+        let filter = format!(
+            "label=com.docker.compose.project.working_dir={}",
+            self.0.display()
+        );
+        let project = docker(&[
+            "ps",
+            "-a",
+            "--filter",
+            &filter,
+            "--format",
+            "{{.Label \"com.docker.compose.project\"}}",
+        ]);
+        for id in docker(&["ps", "-aq", "--filter", &filter]).lines() {
+            let _ = docker(&["rm", "-f", id]);
+        }
+        if let Some(project) = project.lines().next().filter(|p| !p.is_empty()) {
+            let _ = docker(&["network", "rm", &format!("{project}_default")]);
+            let _ = docker(&["image", "rm", "-f", &format!("{project}-app")]);
+        }
+    }
+}
+
+struct Run {
+    result: serde_json::Value,
+    stderr: String,
+}
+
+/// Run `deacon <subcommand>` with `args` and return its result document and stderr,
+/// panicking unless it exits 0.
+fn deacon(subcommand: &str, args: &[&str]) -> Run {
+    let output = Command::cargo_bin("deacon")
+        .unwrap()
+        .arg(subcommand)
+        .args(args)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(
+        output.status.success(),
+        "{subcommand} {args:?} failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    let result = serde_json::from_str(stdout.trim()).unwrap_or(serde_json::Value::Null);
+    Run { result, stderr }
+}
+
+fn up(args: &[&str]) -> Run {
+    let run = deacon("up", args);
+    assert_eq!(
+        run.result["outcome"], "success",
+        "up {args:?} did not succeed\nstderr: {}",
+        run.stderr
+    );
+    run
+}
+
+fn container_id(run: &Run) -> String {
+    run.result["containerId"].as_str().unwrap().to_string()
+}
+
+const HOOKS_CONFIG: &str = r#"{
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "remoteUser": "root",
+  "postCreateCommand": "echo create >> /tmp/hooks",
+  "postStartCommand": "echo start >> /tmp/hooks",
+  "postAttachCommand": "echo attach >> /tmp/hooks"
+}"#;
+
+/// A workspace whose `.devcontainer` holds `devcontainer.json` = `config` and a
+/// compose file with one `app` service described by `service_body`.
+fn workspace(root: &Path, name: &str, config: &str, service_body: &str) -> (PathBuf, PathBuf) {
+    // Lowercase basename: Compose derives the project name from it (#442).
+    let workspace = root.join(name);
+    let config_dir = workspace.join(".devcontainer");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("docker-compose.yml"),
+        format!(
+            "services:\n  app:\n{service_body}    command: sleep infinity\n    \
+             volumes: [ \"..:/workspace\" ]\n"
+        ),
+    )
+    .unwrap();
+    fs::write(config_dir.join("devcontainer.json"), config).unwrap();
+    (workspace, config_dir)
+}
+
+fn hooks(container: &str) -> String {
+    docker(&["exec", container, "cat", "/tmp/hooks"])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn metadata_label_of_container(container: &str) -> String {
+    docker(&[
+        "inspect",
+        "-f",
+        "{{index .Config.Labels \"devcontainer.metadata\"}}",
+        container,
+    ])
+}
+
+/// #950 and #943: the Features-free `build:` service is built before `compose up`, so an
+/// edited Dockerfile reaches the next container, and the image is built WITH the
+/// configuration's `devcontainer.metadata`, which the container inherits. The entry is
+/// recorded once and each hook runs once: the built image's own label must not be
+/// folded on top of the configuration a second time.
+#[test]
+fn up_compose_build_service_is_rebuilt_and_labelled() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let (ws, config_dir) = workspace(
+        root.path(),
+        "ws943",
+        HOOKS_CONFIG,
+        "    build: { context: ., dockerfile: Dockerfile }\n",
+    );
+    fs::write(
+        config_dir.join("Dockerfile"),
+        "FROM alpine:3.20\nRUN echo v1 > /marker\n",
+    )
+    .unwrap();
+    let _cleanup = ComposeProject(config_dir.clone());
+    let ws = ws.to_str().unwrap();
+
+    let first = up(&["--workspace-folder", ws]);
+    let first_id = container_id(&first);
+    assert_eq!(docker(&["exec", &first_id, "cat", "/marker"]), "v1");
+    assert_eq!(
+        hooks(&first_id),
+        "create start attach",
+        "each hook runs exactly once"
+    );
+
+    let container_label = metadata_label_of_container(&first_id);
+    let image = docker(&["inspect", "-f", "{{.Config.Image}}", &first_id]);
+    let image_label = docker(&[
+        "image",
+        "inspect",
+        "-f",
+        "{{index .Config.Labels \"devcontainer.metadata\"}}",
+        &image,
+    ]);
+    let entries: serde_json::Value = serde_json::from_str(&image_label).unwrap_or_else(|e| {
+        panic!("the built image carries devcontainer.metadata (#943): {e}: {image_label:?}")
+    });
+    assert_eq!(
+        entries,
+        serde_json::json!([{
+            "postCreateCommand": "echo create >> /tmp/hooks",
+            "postStartCommand": "echo start >> /tmp/hooks",
+            "postAttachCommand": "echo attach >> /tmp/hooks",
+            "remoteUser": "root"
+        }]),
+        "the image records the configuration's entry once"
+    );
+    assert_eq!(
+        container_label, image_label,
+        "the container inherits its image's label, as the reference's does"
+    );
+
+    // #950: edit the Dockerfile, remove the container, `up` again.
+    fs::write(
+        config_dir.join("Dockerfile"),
+        "FROM alpine:3.20\nRUN echo v2 > /marker\n",
+    )
+    .unwrap();
+    let _ = docker(&["rm", "-f", &first_id]);
+    let second = up(&["--workspace-folder", ws]);
+    assert_eq!(
+        docker(&["exec", &container_id(&second), "cat", "/marker"]),
+        "v2",
+        "an edited Dockerfile reaches the next container (#950)"
+    );
+}
+
+/// #968: an `up` on a running project runs `postAttachCommand` again and nothing
+/// else; an `up` after `up --skip-post-create` runs the deferred hooks.
+#[test]
+fn up_compose_running_project_goes_through_the_lifecycle() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+
+    let (warm, warm_dir) = workspace(
+        root.path(),
+        "ws968warm",
+        HOOKS_CONFIG,
+        "    image: alpine:3.20\n",
+    );
+    let _warm_cleanup = ComposeProject(warm_dir);
+    let warm = warm.to_str().unwrap();
+    let first = up(&["--workspace-folder", warm]);
+    let second = up(&["--workspace-folder", warm]);
+    assert_eq!(container_id(&first), container_id(&second));
+    assert_eq!(
+        hooks(&container_id(&second)),
+        "create start attach attach",
+        "a warm up runs postAttachCommand again, and only it (#968)"
+    );
+
+    let (deferred, deferred_dir) = workspace(
+        root.path(),
+        "ws968deferred",
+        HOOKS_CONFIG,
+        "    image: alpine:3.20\n",
+    );
+    let _deferred_cleanup = ComposeProject(deferred_dir);
+    let deferred = deferred.to_str().unwrap();
+    let skipped = up(&["--workspace-folder", deferred, "--skip-post-create"]);
+    assert_eq!(
+        hooks(&container_id(&skipped)),
+        "",
+        "every hook was deferred"
+    );
+    let resumed = up(&["--workspace-folder", deferred]);
+    assert_eq!(
+        hooks(&container_id(&resumed)),
+        "create start attach",
+        "the next up runs the hooks the first one deferred (#968)"
+    );
+}
+
+/// #941 and #942: a project made with the reference CLI's label set — the two id labels
+/// and nothing of deacon's — is adopted without a stale-configuration warning, and a
+/// plain `down` stops it.
+#[test]
+fn up_and_down_handle_a_reference_made_compose_project() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let (ws, config_dir) = workspace(
+        root.path(),
+        "ws941",
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+        "    image: alpine:3.20\n",
+    );
+    let _cleanup = ComposeProject(config_dir.clone());
+    // Deacon (like the reference) spells the labels from the absolute paths as given.
+    let config_file = config_dir.join("devcontainer.json");
+    let override_yaml = format!(
+        "services:\n  app:\n    labels:\n      devcontainer.local_folder: \"{}\"\n      \
+         devcontainer.config_file: \"{}\"\n",
+        ws.display(),
+        config_file.display()
+    );
+    let override_path = root.path().join("reference-labels.yml");
+    fs::write(&override_path, override_yaml).unwrap();
+    let compose_file = config_dir.join("docker-compose.yml");
+    // The project name the reference gives it: `<workspace basename>_devcontainer`.
+    let created = std::process::Command::new("docker")
+        .args(["compose", "--project-name", "ws941_devcontainer", "-f"])
+        .arg(&compose_file)
+        .arg("-f")
+        .arg(&override_path)
+        .args(["up", "-d"])
+        .output()
+        .unwrap();
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let reference_container = docker(&[
+        "ps",
+        "-q",
+        "--no-trunc",
+        "--filter",
+        "label=com.docker.compose.project=ws941_devcontainer",
+    ]);
+    assert!(!reference_container.is_empty());
+
+    let ws_str = ws.to_str().unwrap();
+    let adopted = up(&["--workspace-folder", ws_str]);
+    assert_eq!(
+        container_id(&adopted),
+        reference_container,
+        "up adopts the reference's project"
+    );
+    assert!(
+        !adopted
+            .stderr
+            .contains("earlier version of this configuration"),
+        "a container with no configHash is not reported stale (#942)\nstderr: {}",
+        adopted.stderr
+    );
+
+    let exec = deacon("exec", &["--workspace-folder", ws_str, "true"]);
+    assert!(
+        !exec
+            .stderr
+            .contains("earlier version of this configuration"),
+        "exec does not report it stale either (#942)\nstderr: {}",
+        exec.stderr
+    );
+
+    deacon("down", &["--workspace-folder", ws_str]);
+    assert_eq!(
+        docker(&[
+            "inspect",
+            "-f",
+            "{{.State.Running}}",
+            reference_container.as_str()
+        ]),
+        "false",
+        "a plain down stops the project up adopted (#941)"
+    );
+}
