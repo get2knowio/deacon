@@ -91,7 +91,7 @@ Deacon labels containers with `devcontainer.local_folder` and `devcontainer.conf
 
 `deacon exec` takes the command after `--` so flags such as `--version` go to your program: `deacon exec -- node --version`.
 
-Every option also takes the spellings the reference CLI's argument parser accepts: the camelCase name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true` or `false` (`--push true`, `--push=false`) and a `--no-` negation (`--no-push`). A boolean that is a plain switch in deacon has no explicitly-false form, so `--flag false` leaves it at its default and cannot override a `DEACON_*` variable that turned it on. A command-line usage error exits 1, as the reference's does.
+Every option also takes the spellings the reference CLI's argument parser accepts: the camelCase name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true` or `false` (`--push true`, `--push=false`). A `--no-` negation (`--no-push`) is NOT accepted: the reference turns its parser's negation off, so it is an unknown argument on both. A boolean that is a plain switch in deacon has no explicitly-false form, so `--flag false` leaves it at its default and cannot override a `DEACON_*` variable that turned it on. A command-line usage error exits 1, as the reference's does.
 
 `deacon templates apply` accepts the reference CLI's flags as well as its own, so a `devcontainer templates apply` command line runs unchanged:
 

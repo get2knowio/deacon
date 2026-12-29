@@ -6,10 +6,15 @@
 //! - **camel-case expansion** — `--skip-feature-auto-mapping` is also
 //!   `--skipFeatureAutoMapping`;
 //! - **booleans take an optional `true`/`false`** — `--push`, `--push true`,
-//!   `--push=false`;
-//! - **boolean negation** — `--no-push` is `--push false`.
+//!   `--push=false`.
 //!
-//! The reference's own test suite and the wrappers written against it use all three, so
+//! yargs' third default, **boolean negation** (`--no-push` as `--push false`), is one the
+//! reference turns OFF (`'boolean-negation': false` in `devContainersSpecCLI.ts`, so that
+//! `build --no-cache` is an option of its own, as in `docker build`). deacon does not
+//! accept it either: `--no-<flag>` is an unknown argument on both CLIs unless it is
+//! declared as an option of its own.
+//!
+//! The reference's own test suite and the wrappers written against it use both, so
 //! deacon accepts them too. Two halves, because clap can express only one of them:
 //!
 //! - [`ReferenceSpellings::reference_spellings`] registers each camelCase name as a HIDDEN
@@ -21,7 +26,7 @@
 //!   the container command is ever rewritten.
 //!
 //! A boolean that deacon declares as a plain switch (`ArgAction::SetTrue`) has no spelling
-//! for "explicitly false"; `--flag false`, `--flag=false` and `--no-flag` therefore DROP the
+//! for "explicitly false"; `--flag false` and `--flag=false` therefore DROP the
 //! switch, leaving it at its default. A boolean deacon declares with a value
 //! (`ArgAction::Set`, e.g. `--mount-workspace-git-root`, default `true`) takes the value as
 //! written, and its bare form means `true`, as in yargs.
@@ -220,19 +225,6 @@ pub(crate) fn normalize_args(cmd: &Command, args: Vec<OsString>) -> Vec<OsString
                     }
                 }
                 continue;
-            }
-            // `--no-<flag>`: yargs' negation, unless `no-<flag>` is itself an option
-            // (`--no-cache` is), which the lookup above already took.
-            if let Some(base) = name.strip_prefix("no-") {
-                if let Some((arg, kind)) =
-                    find_long(current, base).and_then(|arg| bool_kind(arg).map(|k| (arg, k)))
-                {
-                    if inline.is_none() {
-                        let canonical = arg.get_long().unwrap_or(base).to_string();
-                        spell(kind, &canonical, false, &mut out);
-                        continue;
-                    }
-                }
             }
             out.push(token);
             continue;

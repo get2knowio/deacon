@@ -1866,8 +1866,8 @@ impl Cli {
     {
         use clap::{CommandFactory, FromArgMatches};
         let mut command = Self::command();
-        // The reference's yargs spellings of a boolean (`--push true`, `--push=false`,
-        // `--no-push`) become the one clap parses (#983); the camelCase names are aliases
+        // The reference's yargs spellings of a boolean (`--push true`, `--push=false`)
+        // become the one clap parses (#983); the camelCase names are aliases
         // on the command itself.
         command.build();
         let args = reference_spellings::normalize_args(
@@ -4709,7 +4709,6 @@ mod reference_spelling_tests {
             (&["deacon", "build", "--push=true"][..], true),
             (&["deacon", "build", "--push", "false"][..], false),
             (&["deacon", "build", "--push=false"][..], false),
-            (&["deacon", "build", "--no-push"][..], false),
             (&["deacon", "build"][..], false),
         ] {
             assert_eq!(build_push(parse(args)), expected, "{args:?}");
@@ -4717,7 +4716,7 @@ mod reference_spelling_tests {
     }
 
     #[test]
-    fn a_valued_boolean_takes_its_bare_and_negated_forms() {
+    fn a_valued_boolean_takes_its_bare_and_valued_forms() {
         for (args, expected) in [
             (&["deacon", "up"][..], true),
             (&["deacon", "up", "--mount-workspace-git-root"][..], true),
@@ -4734,10 +4733,6 @@ mod reference_spelling_tests {
                 false,
             ),
             (
-                &["deacon", "up", "--no-mount-workspace-git-root"][..],
-                false,
-            ),
-            (
                 &[
                     "deacon",
                     "up",
@@ -4748,6 +4743,31 @@ mod reference_spelling_tests {
             ),
         ] {
             assert_eq!(up(parse(args)).1, expected, "{args:?}");
+        }
+    }
+
+    /// The reference turns yargs' boolean negation off (`'boolean-negation': false`), so
+    /// `--no-<flag>` is an unknown argument there and must be one here too, a usage error
+    /// rather than a silent `false`.
+    #[test]
+    fn a_no_prefixed_boolean_is_an_unknown_argument() {
+        for args in [
+            &["deacon", "build", "--no-push"][..],
+            &["deacon", "up", "--no-mount-workspace-git-root"][..],
+            &[
+                "deacon",
+                "read-configuration",
+                "--no-include-features-configuration",
+            ][..],
+        ] {
+            let err = Cli::try_parse_with_sources(args.iter().copied())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} should be rejected"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
         }
     }
 

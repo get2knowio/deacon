@@ -14,8 +14,10 @@ The 1.0 release is being assembled across a series of PRs tracked in
 - **User-visible: a command-line usage error exits 1, and every option takes the reference
   CLI's spellings** ([#983](https://github.com/get2knowio/deacon/issues/983)). The camelCase
   name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true`/`false`
-  (`--push true`, `--push=false`), a `--no-` negation (`--no-push`) and a bare valued boolean
-  (`--mount-workspace-git-root`) all parse, as they do under the reference's yargs parser.
+  (`--push true`, `--push=false`) and a bare valued boolean (`--mount-workspace-git-root`)
+  all parse, as they do under the reference's yargs parser. A `--no-` negation
+  (`--no-push`) does not: the reference turns yargs' negation off, so it is an unknown
+  argument on both.
   A usage error exits 1 (was clap's 2); `--help`, `--version` and
   `outdated --fail-on-outdated` are unchanged.
 - **User-visible: a Feature whose manifest cannot be fetched fails with the reference CLI's
