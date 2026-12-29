@@ -366,7 +366,7 @@ pub(crate) async fn execute_container_up(
                         );
                         super::image_build::build_image_from_config(
                             build_config,
-                            build_options,
+                            &build_config.dockerfile_build_options(build_options),
                             &runtime.cli_docker(),
                         )
                         .await?
@@ -497,6 +497,8 @@ pub(crate) async fn execute_container_up(
                                 extra_build_args.push(format!("{}={}", key, value));
                             }
                             extra_build_args.extend(build_config.options.iter().cloned());
+                            let dockerfile_build_options =
+                                build_config.dockerfile_build_options(build_options);
                             build_image_with_features_from_dockerfile(
                                 &config,
                                 identity,
@@ -505,7 +507,7 @@ pub(crate) async fn execute_container_up(
                                 &context_path,
                                 config_path,
                                 build_config.target.as_deref(),
-                                Some(build_options),
+                                Some(&dockerfile_build_options),
                                 host_ca_set,
                                 &runtime.cli_docker(),
                                 feature_builder,

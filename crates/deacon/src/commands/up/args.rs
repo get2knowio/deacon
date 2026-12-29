@@ -668,6 +668,9 @@ pub(crate) fn parse_remote_env_vars(envs: &[String]) -> Result<Vec<NormalizedRem
 pub(crate) fn build_options_from_args(args: &UpArgs) -> BuildOptions {
     BuildOptions {
         no_cache: args.build_no_cache,
+        // Set per build: only a Dockerfile configuration's build pulls (#949,
+        // `image_build::BuildConfig::dockerfile_build_options`).
+        pull: false,
         cache_from: args.cache_from.clone(),
         cache_to: args.cache_to.clone(),
         // builder is not currently exposed in the up CLI; reserved for future addition

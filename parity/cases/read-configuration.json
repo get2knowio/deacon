@@ -6385,6 +6385,206 @@
         "tempdir": true
       },
       "notes": "The documented exception to [#938](https://github.com/get2knowio/deacon/issues/938), on data-safety grounds. With `--container-id` and NO workspace — alone (`op-read-container-only`) or with only `--config` (`op-read-container-config`) — `${devcontainerId}` stays LITERAL. The reference resolves it: its `findContainerAndIdLabels` builds the labels from an absent workspace as `devcontainer.local_folder=undefined` (and `devcontainer.config_file=undefined` or the `--config` path), MEASURED at oracle 0.93.0 as `106hjvvh…` for `--container-id` alone — one constant for every container on every host. `parity/spec/c95ffeed/devcontainer-id-variable.md` requires the id to be \"unique among other dev containers on the same Docker host\", and a Feature that keys a volume on it (docker-in-docker's `dind-var-lib-docker-${devcontainerId}`) would hand every such container the same volume. deacon leaves the token literal instead, as `run-user-commands --container-id` already does ([#765](https://github.com/get2knowio/deacon/issues/765)). It used to emit a DIFFERENT host-wide constant, the hash of `{}`.\n\n`spec-expectation` because it pins deacon's own answer to a recorded difference; a differential would only report that difference. Asserted on `chan-stdout`, which is not id-tokenized, so the literal is observed as the literal: on `chan-structured-output` the template and a resolved id would both normalize to `<ID>` in a document holding one id value. PERTURBED to confirm: resolving the id from the `undefined` labels fails both reads."
+    },
+    {
+      "id": "case-readconfig-image-beside-dockerfile-differential",
+      "behaviors": [
+        "bhv-config-image-beside-dockerfile-dockerfile-wins"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-dockerfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1033. A document that sets both `image` and a top-level `dockerFile` is a Dockerfile configuration to the reference (`isDockerFileConfig`, `src/spec-configuration/configuration.ts:221-223`); `read-configuration` echoes both properties and exits 0. deacon used to refuse it in both modes with `Cannot specify both 'image' and 'dockerFile'`. MEASURED at oracle 0.93.0 on this fixture: both CLIs exit 0 and print the same document (deacon also warns once on stderr). The `build` half (the Dockerfile is what gets built) is pinned by the hermetic shim test `crates/deacon/tests/build_shape_argv.rs`."
+    },
+    {
+      "id": "case-readconfig-image-beside-dockerfile-strict-rejected",
+      "behaviors": [
+        "bhv-config-image-beside-dockerfile-dockerfile-wins"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-dockerfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "`image` and `dockerFile` are both set; a configuration is either an image or a Dockerfile configuration (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1033 strict half. The schema's root `oneOf [dockerfileContainer, imageContainer]` (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no document matching both, so strict mode refuses it; default mode builds the Dockerfile with one warning (the live-differential sibling)."
+    },
+    {
+      "id": "case-readconfig-image-beside-build-dockerfile-strict-rejected",
+      "behaviors": [
+        "bhv-config-image-beside-dockerfile-dockerfile-wins"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-build-dockerfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "`image` and `build.dockerfile` are both set"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1034 strict half, on the same schema `oneOf` as `case-readconfig-image-beside-dockerfile-strict-rejected`. In default mode both CLIs already exited 0 on `read-configuration`; what #1034 changed is that `build` and `up` now build the Dockerfile rather than the image (shim test `crates/deacon/tests/build_shape_argv.rs`)."
+    },
+    {
+      "id": "case-readconfig-override-order-outside-set-differential",
+      "behaviors": [
+        "bhv-features-override-entry-outside-set-ignored"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-override-outside-set"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1035 variant B. `overrideFeatureInstallOrder` names `./notthere`, which is not in the resolved set. The reference turns the entry into a temporary node, processes it (a local path is only parsed) and raises the priority of no Feature (`applyOverrideFeatureInstallOrder`, `src/spec-configuration/containerFeaturesOrder.ts:296-340`), so it exits 0. deacon used to refuse with `does not exist in feature set`. MEASURED at oracle 0.93.0: both exit 0. Only the exit code is compared: `featuresConfiguration` carries per-run cache paths the normalizer does not own here."
+    },
+    {
+      "id": "case-readconfig-override-order-outside-set-strict-rejected",
+      "behaviors": [
+        "bhv-features-override-entry-outside-set-ignored"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-override-outside-set"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Feature './notthere' in overrideFeatureInstallOrder does not exist in feature set (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1035 strict half: `parity/spec/c95ffeed/devcontainer-features.md:353` — \"If a Feature is indicated in `overrideFeatureInstallOrder` but not a member of the dependency graph (i.e. it is not queued to be installed), the orchestrating tool may fail the dependency resolution step.\""
     }
   ]
 }
