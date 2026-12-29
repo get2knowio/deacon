@@ -300,7 +300,15 @@ fn assert_compose_reports_metadata_user(workspace: &Path, cleanup: &mut Cleanup)
 
 /// #842, `build:` shape: Compose builds the service image during `up`, so its
 /// metadata could not be read beforehand. This is the `javascript-node-postgres`
-/// template's shape, where deacon reported `root` and ran the hook as root.
+/// template's shape, where deacon reported `root` and ran the hook as root: the
+/// metadata is on the BASE image the service's Dockerfile builds `FROM`.
+///
+/// On the base image, not in the service Dockerfile's own `LABEL` (#943): the service
+/// is built with a `devcontainer.metadata` of the base image's entries plus the
+/// configuration's, as the reference builds it, and that replaces a `LABEL` the
+/// Dockerfile itself writes whenever the configuration contributes an entry (this one's
+/// `postCreateCommand` does). Measured at oracle 0.93.0: with the `LABEL` in the
+/// service Dockerfile the reference reports `root`; on the base image, `metauser`.
 #[test]
 fn compose_build_service_reports_the_metadata_user_and_the_full_id() {
     if !is_docker_available() {
@@ -311,7 +319,20 @@ fn compose_build_service_reports_the_metadata_user_and_the_full_id() {
     let ws = temp.path();
     let mut cleanup = Cleanup::new(ws);
 
-    write(ws, ".devcontainer/Dockerfile", METADATA_USER_DOCKERFILE);
+    let tag = format!("{}:local", unique("deacon-test-842-base"));
+    cleanup.images.push(tag.clone());
+    write(ws, "image/Dockerfile", METADATA_USER_DOCKERFILE);
+    let build = Command::new("docker")
+        .args(["build", "-q", "-t", &tag])
+        .arg(ws.join("image"))
+        .output()
+        .expect("spawn docker build");
+    assert!(
+        build.status.success(),
+        "docker build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    write(ws, ".devcontainer/Dockerfile", &format!("FROM {tag}\n"));
     write(
         ws,
         ".devcontainer/docker-compose.yml",
