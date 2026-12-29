@@ -402,7 +402,12 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
         )
     };
 
-    let option_values = resolve_option_values(&metadata, &options)?;
+    let strictness = if strict {
+        deacon_core::strict::Strictness::Strict
+    } else {
+        deacon_core::strict::Strictness::Reference
+    };
+    let option_values = resolve_option_values(&metadata, &options, strictness)?;
 
     // Create output directory if it doesn't exist (except in dry-run mode). Only now,
     // once the template has been found and its options validated, so a run that fails
@@ -571,81 +576,70 @@ async fn execute_templates_apply(request: ApplyRequest) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the typed option values for `metadata` from the `(name, value)` pairs the user
-/// gave, then fill every option left unset from its declared default.
+/// Resolve the option values for `metadata` from the `(name, value)` pairs the user gave,
+/// then fill every option left unset from its declared default.
 ///
-/// Strict on mistakes: an option the template does not declare, a boolean that is not
-/// `true`/`false`, a value outside a declared `enum`, and an option with neither a value
-/// nor a default are each refused, whichever flag carried it.
+/// The reference CLI validates nothing here (`fetchTemplate`,
+/// `spec-configuration/containerTemplatesOCI.ts`; #1036): every value the user gave is
+/// substituted exactly as written, an option the template does not declare included,
+/// and an unset option takes its declared `default` only when that default is truthy
+/// (`if (_default)`), so a `false` or empty default leaves the placeholder empty. deacon
+/// does the same and warns once per value the template would not accept.
+///
+/// Under `--strict`, two of those warnings are refusals, because the templates spec
+/// forbids the value (`parity/spec/c95ffeed/devcontainer-templates.md`):
+/// - a value outside a declared `enum`: "A strict list of allowed string values.
+///   Free-form values are **not** allowed." (`optionId.enum`);
+/// - a value other than `true`/`false` for a `boolean` option: "Valid types are
+///   currently: `boolean`, `string`" (`optionId.type`).
+///
+/// An undeclared option and an option with neither a value nor a default only warn in
+/// both modes: no spec sentence forbids them (`optionId.default` is optional and
+/// nothing makes an option required).
 fn resolve_option_values(
     metadata: &deacon_core::templates::TemplateMetadata,
     options: &[(String, String)],
+    strictness: deacon_core::strict::Strictness,
 ) -> Result<std::collections::HashMap<String, deacon_core::features::OptionValue>> {
     use deacon_core::features::{FeatureOption, OptionValue};
 
     let mut option_values = std::collections::HashMap::new();
     for (key, value) in options {
-        let (key, value) = (key.as_str(), value.as_str());
-        let Some(option_def) = metadata.options.get(key) else {
-            return Err(anyhow::anyhow!(
-                "Unknown template option '{}'. Available options: {:?}",
+        match metadata.options.get(key) {
+            None => warn!(
+                "Template option '{}' is not declared by the template (declared: {:?}); \
+                 substituting it as given",
                 key,
                 metadata.options.keys().collect::<Vec<_>>()
-            ));
-        };
-        // Parse value according to option type
-        let parsed_value = match option_def {
-            FeatureOption::Boolean { .. } => match value.to_lowercase().as_str() {
-                "true" => OptionValue::Boolean(true),
-                "false" => OptionValue::Boolean(false),
-                _ => {
-                    return Err(anyhow::anyhow!(
-                        "Invalid boolean value '{}' for option '{}'. Use 'true' or 'false'.",
-                        value,
-                        key
-                    ));
+            ),
+            Some(FeatureOption::Boolean { .. }) => {
+                if !matches!(value.to_lowercase().as_str(), "true" | "false") {
+                    strictness.tolerate(format_args!(
+                        "Invalid boolean value '{value}' for option '{key}'. Use 'true' or 'false'."
+                    ))?;
                 }
-            },
-            FeatureOption::String { r#enum, .. } => {
-                // Validate against enum choices if specified
-                if let Some(enum_choices) = r#enum {
-                    if !enum_choices.contains(&value.to_string()) {
-                        return Err(anyhow::anyhow!(
-                            "Invalid value '{}' for option '{}'. Valid choices: {:?}",
-                            value,
-                            key,
-                            enum_choices
-                        ));
-                    }
-                }
-                OptionValue::String(value.to_string())
             }
-        };
-
-        // Validate the parsed value
-        if let Err(err) = option_def.validate_value(&parsed_value) {
-            return Err(anyhow::anyhow!(
-                "Invalid value '{}' for option '{}': {}",
-                value,
-                key,
-                err
-            ));
+            Some(FeatureOption::String { r#enum, .. }) => {
+                if let Some(choices) = r#enum.as_ref().filter(|c| !c.contains(value)) {
+                    strictness.tolerate(format_args!(
+                        "Invalid value '{value}' for option '{key}'. Valid choices: {choices:?}"
+                    ))?;
+                }
+            }
         }
-
-        option_values.insert(key.to_string(), parsed_value);
+        option_values.insert(key.clone(), OptionValue::String(value.clone()));
     }
 
-    // Add default values for unspecified options
+    // Fill each unset option from a TRUTHY default, as the reference does.
     for (option_name, option_def) in &metadata.options {
-        if !option_values.contains_key(option_name) {
-            if let Some(default_value) = option_def.default_value() {
+        if option_values.contains_key(option_name) {
+            continue;
+        }
+        match option_def.default_value() {
+            Some(OptionValue::Boolean(false)) | None => {}
+            Some(OptionValue::String(text)) if text.is_empty() => {}
+            Some(default_value) => {
                 option_values.insert(option_name.clone(), default_value);
-            } else {
-                return Err(anyhow::anyhow!(
-                    "Missing required option '{}'. Provide a value with --option {}=<value> or define a default.",
-                    option_name,
-                    option_name,
-                ));
             }
         }
     }
@@ -859,9 +853,99 @@ fn applied_files_document(
 
 #[cfg(test)]
 mod tests {
-    use super::{ApplyInputs, ApplyRequest, parse_features, parse_omit_paths, parse_template_args};
+    use super::{
+        ApplyInputs, ApplyRequest, parse_features, parse_omit_paths, parse_template_args,
+        resolve_option_values,
+    };
     use deacon_core::templates::FeatureToAdd;
     use std::path::PathBuf;
+
+    /// The #1036 template: an `enum` string, a boolean, and a string with no default.
+    fn options_metadata() -> deacon_core::templates::TemplateMetadata {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer-template.json");
+        std::fs::write(
+            &path,
+            r#"{ "id": "opts", "options": {
+                "flavor": { "type": "string", "enum": ["a", "b"], "default": "a" },
+                "flag":   { "type": "boolean", "default": true },
+                "off":    { "type": "boolean", "default": false },
+                "nodef":  { "type": "string", "proposals": ["x"] }
+            } }"#,
+        )
+        .unwrap();
+        deacon_core::templates::parse_template_metadata(&path).unwrap()
+    }
+
+    fn resolve(
+        given: &[(&str, &str)],
+        strictness: deacon_core::strict::Strictness,
+    ) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        let given: Vec<(String, String)> = given
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let values = resolve_option_values(&options_metadata(), &given, strictness)?;
+        Ok(values
+            .into_iter()
+            .map(|(k, v)| {
+                let text = match v {
+                    deacon_core::features::OptionValue::String(s) => s,
+                    deacon_core::features::OptionValue::Boolean(b) => b.to_string(),
+                    other => format!("{other:?}"),
+                };
+                (k, text)
+            })
+            .collect())
+    }
+
+    /// #1036: in the default mode every value is substituted as given, as the
+    /// reference's `fetchTemplate` does, and only truthy defaults fill the rest.
+    #[test]
+    fn option_values_are_taken_as_given_by_default() {
+        use deacon_core::strict::Strictness::Reference;
+        let control = resolve(&[("nodef", "x")], Reference).unwrap();
+        assert_eq!(control["flavor"], "a");
+        assert_eq!(control["flag"], "true");
+        assert_eq!(control["nodef"], "x");
+        assert!(
+            !control.contains_key("off"),
+            "a false default fills nothing"
+        );
+
+        let undeclared = resolve(&[("nodef", "x"), ("extra", "zzz")], Reference).unwrap();
+        assert_eq!(undeclared["extra"], "zzz");
+        let out_of_enum = resolve(&[("flavor", "c")], Reference).unwrap();
+        assert_eq!(out_of_enum["flavor"], "c");
+        let non_boolean = resolve(&[("flag", "maybe")], Reference).unwrap();
+        assert_eq!(non_boolean["flag"], "maybe");
+        let nothing = resolve(&[], Reference).unwrap();
+        assert!(
+            !nothing.contains_key("nodef"),
+            "substituted as the empty string"
+        );
+    }
+
+    /// Under `--strict`, the two values the templates spec forbids are refused; an
+    /// undeclared option and a missing value are not.
+    #[test]
+    fn strict_refuses_only_what_the_spec_forbids() {
+        use deacon_core::strict::Strictness::Strict;
+        let err = resolve(&[("flavor", "c")], Strict).unwrap_err();
+        assert!(err.to_string().contains("Valid choices"), "{err}");
+        let err = resolve(&[("flag", "maybe")], Strict).unwrap_err();
+        assert!(err.to_string().contains("Invalid boolean value"), "{err}");
+
+        assert_eq!(
+            resolve(&[("extra", "zzz")], Strict).unwrap()["extra"],
+            "zzz"
+        );
+        assert!(!resolve(&[], Strict).unwrap().contains_key("nodef"));
+        assert_eq!(
+            resolve(&[("flag", "FALSE")], Strict).unwrap()["flag"],
+            "FALSE"
+        );
+    }
 
     fn inputs() -> ApplyInputs {
         ApplyInputs {
