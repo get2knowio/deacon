@@ -17,8 +17,8 @@
 //!   `ociAuthDiagnostics`.
 //!
 //! Measured against the reference CLI 0.92.0, run as a non-root host user, on
-//! the same shapes: it reports exactly these values. On a root runner `up` is told
-//! the host user is non-root (see [`up`]), so the measured substrate holds there too.
+//! the same shapes: it reports exactly these values. On a root runner deacon is
+//! started as a non-root user (see [`up`]), so the measured substrate holds there too.
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable.
 
@@ -62,7 +62,7 @@ impl Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = support::deacon_command()
+        let _ = support::deacon_as_remap_host()
             .arg("down")
             .arg("--workspace-folder")
             .arg(&self.workspace)
@@ -134,29 +134,22 @@ fn write(workspace: &Path, rel: &str, body: &str) {
     fs::write(path, body).unwrap();
 }
 
-/// `deacon up`, told the host user is non-root when the runner is root.
+/// `deacon up`, as a non-root host user even when the runner is root.
 ///
 /// The expectations below were measured with a NON-ROOT host user. As root, deacon
 /// builds the `-uid` image with `NEW_UID=0`, as the reference does, and on this Alpine
 /// fixture the reference script then rewrites the metadata's `metauser` to uid 0, so
-/// `id -un` in the hook prints `root` on both CLIs. Forcing a non-root host identity
-/// through deacon's `UID`/`GID` override keeps the measured substrate on every runner.
+/// `id -un` in the hook prints `root` on both CLIs. The host identity is deacon's own
+/// real uid (#1043), so a root runner starts deacon as a non-root user
+/// (`support::deacon_as_remap_host`), which keeps the measured substrate on every runner.
 fn up(workspace: &Path) -> Output {
-    let mut up = support::deacon_command();
-    up.arg("up").arg("--workspace-folder").arg(workspace);
-    if runner_is_root() {
-        up.env("UID", "4321").env("GID", "4321");
-    }
-    up.output().expect("spawn deacon up")
-}
-
-/// Whether the test runs as uid 0.
-fn runner_is_root() -> bool {
-    Command::new("id")
-        .arg("-u")
+    support::open_to_remap_host(workspace);
+    support::deacon_as_remap_host()
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(workspace)
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
-        .unwrap_or(false)
+        .expect("spawn deacon up")
 }
 
 /// The single JSON document on stdout.
@@ -267,6 +260,12 @@ fn assert_compose_reports_metadata_user(workspace: &Path, cleanup: &mut Cleanup)
     let doc = document(&first);
     if let Some(id) = doc["containerId"].as_str() {
         cleanup.containers.push(id.to_string());
+        // The `-uid` image the remap built for the service.
+        if let Some(image) = docker_inspect(id, "{{.Config.Image}}")
+            && image.ends_with("-uid")
+        {
+            cleanup.images.push(image);
+        }
     }
     if let Some(project) = doc["composeProjectName"].as_str() {
         // What Compose names the image it builds for a `build:` service.

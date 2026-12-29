@@ -21,14 +21,16 @@
 //! The parity fixture this issue was found through used whatever uids the base
 //! image handed out, which made the collision fire in a uid-1000 dev container
 //! and silently not fire on a GitHub runner at uid 1001 — a case that reads
-//! green while the defect is unfixed. Reading `id -u` here removes the host from
-//! the claim entirely.
+//! green while the defect is unfixed. Reading the uid deacon itself runs as
+//! (`support::host_identity::remap_host`) removes the host from the claim entirely.
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable. Unix-only — the
 //! whole subject is `/etc/passwd` uid arithmetic, and `updateRemoteUserUID`
 //! defaults to `false` off Linux.
 
 #![cfg(unix)]
+
+mod support;
 
 use std::path::Path;
 use std::process::{Command as StdCommand, Stdio};
@@ -50,8 +52,10 @@ fn is_docker_available() -> bool {
         .unwrap_or(false)
 }
 
+/// `deacon` as the remap host (`support::host_identity::deacon`), for every
+/// invocation, so `exec` and `down` run as the user whose `up` made the container.
 fn deacon() -> StdCommand {
-    StdCommand::new(env!("CARGO_BIN_EXE_deacon"))
+    support::host_identity::deacon()
 }
 
 fn write(ws: &Path, rel: &str, body: &str) {
@@ -60,26 +64,30 @@ fn write(ws: &Path, rel: &str, body: &str) {
     std::fs::write(path, body).unwrap();
 }
 
-/// `id -u` on the host — the uid `updateRemoteUserUID` will try to move the
-/// remote user to.
-fn host_uid() -> u32 {
-    let out = StdCommand::new("id")
-        .arg("-u")
-        .output()
-        .expect("spawn id -u");
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .expect("parse id -u")
+/// Removes the workspace's container (`down --remove`; a plain `down` only stops it)
+/// and the `-uid` image it was created from, on drop, so a failed assertion leaks
+/// nothing.
+struct Teardown<'a> {
+    ws: &'a Path,
+    image: Option<String>,
 }
 
-fn down(ws: &Path) {
-    let _ = deacon()
-        .args(["down", "--workspace-folder"])
-        .arg(ws)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+impl Drop for Teardown<'_> {
+    fn drop(&mut self) {
+        let _ = deacon()
+            .args(["down", "--remove", "--workspace-folder"])
+            .arg(self.ws)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        if let Some(image) = &self.image {
+            let _ = StdCommand::new(runtime_bin())
+                .args(["image", "rm", "-f", image])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
 }
 
 /// `deacon exec --workspace-folder <ws> -- sh -c '<script>'`, trimmed stdout.
@@ -106,18 +114,19 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
     }
 
     // The runner's own uid, which owns the workspace.
-    let runner_uid = host_uid();
-    // On a root runner the host uid 0 is root's in every image, so the collision would
-    // be with `root`, not with a decoy the case controls; and on Alpine the reference
-    // script's uid-0 lookup is broken (it rewrites the remote user to uid 0). Force a
-    // non-root host identity through deacon's `UID`/`GID` override instead, so the
-    // case pins the #618 guard on every runner.
-    let forced = (runner_uid == 0).then_some(4321u32);
-    let uid = forced.unwrap_or(runner_uid);
+    let runner_uid = nix::unistd::getuid().as_raw();
+    // The uid `updateRemoteUserUID` will try to move the remote user to: deacon's own
+    // real uid (#1043). On a root runner that would be 0, which is root's in every
+    // image, so the collision would be with `root`, not with a decoy the case controls;
+    // and on Alpine the reference script's uid-0 lookup is broken (it rewrites the
+    // remote user to uid 0). So a root runner starts deacon as a non-root uid
+    // (`support::host_identity`), and the case pins the #618 guard on every runner.
+    let (uid, _) = support::host_identity::remap_host();
     // Well clear of the decoy and of anything the base image assigns.
     let target_uid = uid + 4000;
 
     let ws = TempDir::new().unwrap();
+    support::host_identity::open_to_remap_host(ws.path());
     write(
         ws.path(),
         ".devcontainer/Dockerfile",
@@ -139,6 +148,10 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
 "#,
     );
 
+    let mut teardown = Teardown {
+        ws: ws.path(),
+        image: None,
+    };
     let mut up = deacon();
     up.args([
         "up",
@@ -147,9 +160,6 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
         "--mount-workspace-git-root",
         "false",
     ]);
-    if let Some(id) = forced {
-        up.env("UID", id.to_string()).env("GID", id.to_string());
-    }
     let out = up
         .stderr(Stdio::inherit())
         .output()
@@ -161,6 +171,16 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
     );
     let result: serde_json::Value =
         serde_json::from_slice(&out.stdout).expect("up result document is JSON");
+    if let Some(id) = result.get("containerId").and_then(|v| v.as_str()) {
+        let image = StdCommand::new(runtime_bin())
+            .args(["inspect", "-f", "{{.Config.Image}}", id])
+            .output()
+            .expect("spawn the runtime");
+        let image = String::from_utf8_lossy(&image.stdout).trim().to_string();
+        if image.ends_with("-uid") {
+            teardown.image = Some(image);
+        }
+    }
 
     // The result document's claim about who the container runs as …
     assert_eq!(
@@ -211,5 +231,5 @@ fn up_skips_the_uid_remap_when_the_host_uid_is_already_taken() {
         );
     }
 
-    down(ws.path());
+    drop(teardown);
 }

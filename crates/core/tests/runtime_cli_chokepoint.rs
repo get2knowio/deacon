@@ -38,7 +38,6 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "\"taskkill\"",
         "test helper signalling a shim",
     ),
-    ("crates/core/src/user_mapping.rs", "\"id\"", "host uid/gid"),
     (
         "crates/core/src/container_markers.rs",
         "\"sh\"",

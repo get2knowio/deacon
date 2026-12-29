@@ -52,3 +52,8 @@ temp-env.workspace = true
 # Dev-only parity harness (publish = false). Consumed by the `parity_*` and
 # `consistency_*` test binaries; never linked into the shipped deacon binary.
 parity-harness = { path = "../parity-harness" }
+
+[target.'cfg(unix)'.dev-dependencies]
+# The `updateRemoteUserUID` tests read the test process's own uid/gid, which the
+# remap targets (#1043). Same workspace version as deacon-core, so no second copy.
+nix.workspace = true

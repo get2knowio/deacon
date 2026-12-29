@@ -27,7 +27,7 @@
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::errors::{DeaconError, Result};
+use crate::errors::Result;
 use tracing::debug;
 
 /// The reference CLI's `scripts/updateUID.Dockerfile` (0.93.0), embedded unchanged.
@@ -340,63 +340,22 @@ pub fn plan_uid_image(inputs: &UidRemapInputs<'_>) -> UidRemapPlan {
     })
 }
 
-/// Get the current host user UID and GID.
+/// Get the current host user UID and GID: the real uid and gid of this process.
 ///
-/// The `UID`/`GID` environment variables win when `UID` parses as a number; otherwise
-/// `id -u` / `id -g`. The environment override is a known difference from the
-/// reference, which reads the process's real ids (#1043); the Docker-gated tests use it
-/// to force a non-zero remap target on a root runner.
+/// This is the reference's `process.getuid()` / `process.getgid()`
+/// (`cliHost.ts:85`, `containerFeatures.ts:486-487`). No environment variable is
+/// consulted (#1043): `UID` is a shell parameter that profiles, CI and `sudo -E`
+/// often export, and honouring it let a stray value re-own the remote user's home,
+/// and what the container writes to the bind-mounted workspace, to a uid the caller
+/// is not. There is deliberately no replacement knob of any kind; a test that needs a
+/// different host identity runs deacon as that identity.
+///
+/// Infallible on Unix; the `Result` is the non-Unix stub's.
 #[cfg(unix)]
 pub async fn get_host_user_info() -> Result<(u32, u32)> {
-    // Try environment variables first (fast path, no process spawn)
-    if let Ok(uid_str) = std::env::var("UID") {
-        if let Ok(uid) = uid_str.parse::<u32>() {
-            let gid = std::env::var("GID")
-                .ok()
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(uid);
-
-            debug!("Host user info from environment: UID={}, GID={}", uid, gid);
-            return Ok((uid, gid));
-        }
-    }
-
-    // Fallback: use async tokio::process::Command to get UID/GID
-    use tokio::process::Command;
-
-    let output =
-        Command::new("id")
-            .arg("-u")
-            .output()
-            .await
-            .map_err(|e| DeaconError::NotImplemented {
-                feature: format!("Failed to get host UID: {}", e),
-            })?;
-
-    let uid_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let uid = uid_str
-        .parse::<u32>()
-        .map_err(|e| DeaconError::NotImplemented {
-            feature: format!("Failed to parse UID '{}': {}", uid_str, e),
-        })?;
-
-    let output =
-        Command::new("id")
-            .arg("-g")
-            .output()
-            .await
-            .map_err(|e| DeaconError::NotImplemented {
-                feature: format!("Failed to get host GID: {}", e),
-            })?;
-
-    let gid_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let gid = gid_str
-        .parse::<u32>()
-        .map_err(|e| DeaconError::NotImplemented {
-            feature: format!("Failed to parse GID '{}': {}", gid_str, e),
-        })?;
-
-    debug!("Host user info from id command: UID={}, GID={}", uid, gid);
+    let uid = nix::unistd::getuid().as_raw();
+    let gid = nix::unistd::getgid().as_raw();
+    debug!("Host user info from the process: UID={}, GID={}", uid, gid);
     Ok((uid, gid))
 }
 
@@ -405,7 +364,7 @@ pub async fn get_host_user_info() -> Result<(u32, u32)> {
 /// Unreachable from `up`, which asks only on Linux ([`remap_requested`]).
 #[cfg(not(unix))]
 pub async fn get_host_user_info() -> Result<(u32, u32)> {
-    Err(DeaconError::NotImplemented {
+    Err(crate::errors::DeaconError::NotImplemented {
         feature: "Host user UID/GID detection on non-Unix systems".to_string(),
     })
 }

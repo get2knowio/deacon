@@ -8,32 +8,34 @@
 //! container from that image. deacon used to run the equivalent in the RUNNING container,
 //! where `chown -R` crosses mount points: a host directory bind-mounted under the remote
 //! user's home (`~/.ssh`, `~/.aws`) was re-owned ON THE HOST. These tests bind-mount such
-//! a directory and a temp workspace, both owned by the test runner, have `up` remap the
-//! remote user to a DIFFERENT uid, and assert that neither host directory moved while
-//! the image's own home content did.
+//! a directory and a temp workspace, both owned by a decoy uid that is neither the
+//! runner nor the remap target, have `up` remap the remote user to the host's uid, and
+//! assert that neither host directory moved while the image's own home content did.
 //!
-//! **The remap target is forced through deacon's `UID`/`GID` host-identity override**
-//! (#1043 tracks replacing it) rather than taken from the runner. If the target equalled
-//! the mounts' owner a chown would be invisible, and on a root runner the target would
-//! be uid 0, which the script refuses on Debian ("User with UID exists (root=0)"), so the
-//! cases would be vacuous on the most common local substrate. The same override forces
-//! `0:0` in the one case whose subject is a root host user, so that case runs on any
-//! runner.
+//! **The remap target is the deacon process's real uid**, as in the reference (#1043);
+//! there is no override. [`support::host_identity`] picks it: a non-root runner's own
+//! ids, or, on a root runner, a non-root uid the deacon child is started as, since as
+//! root the target would be uid 0, which the script refuses on Debian ("User with UID
+//! exists (root=0)") and the cases would be vacuous. The watched host paths are
+//! re-owned to a decoy so that a chown to the target is visible on either runner.
+//!
+//! The one case whose subject IS a root host user needs a root runner, and is ignored
+//! with that reason (a non-root process cannot be root); its hermetic halves are
+//! `plan_uid_image`'s unit test and `the_script_refuses_a_root_host_uid_on_a_debian_passwd`.
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable. Unix-only — the subject is uid
 //! arithmetic on bind mounts.
 
 #![cfg(unix)]
 
+mod support;
+
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command as StdCommand, Output, Stdio};
+use support::host_identity::{self, DecoyOwned};
 use tempfile::TempDir;
 
-/// The ids `up` is told the host user has, and so remaps the remote user to.
-/// Chosen to collide with nothing the base images assign.
-const REMAP_UID: u32 = 4321;
-const REMAP_GID: u32 = 4321;
 /// The uid:gid the remote user is created with in the image.
 const IMAGE_ID: u32 = 2345;
 
@@ -51,8 +53,28 @@ fn is_docker_available() -> bool {
         .unwrap_or(false)
 }
 
+/// `deacon` as the remap host ([`host_identity::deacon`]), for every invocation over a
+/// workspace, so `exec` and `down` run as the user whose `up` made the container.
 fn deacon() -> StdCommand {
-    StdCommand::new(env!("CARGO_BIN_EXE_deacon"))
+    host_identity::deacon()
+}
+
+/// The host's uid:gid, which the remap moves the remote user to. Asserted clear of
+/// the image's own ids, or the remap would be a no-op.
+fn remap_target() -> (u32, u32) {
+    let (uid, gid) = host_identity::remap_host();
+    assert!(
+        uid != IMAGE_ID && gid != IMAGE_ID,
+        "the host ids collide with the fixture's {IMAGE_ID}; the remap would be invisible"
+    );
+    (uid, gid)
+}
+
+/// A temp workspace the remap host can read.
+fn workspace() -> TempDir {
+    let ws = TempDir::new().unwrap();
+    host_identity::open_to_remap_host(ws.path());
+    ws
 }
 
 fn write(ws: &Path, rel: &str, body: &str) {
@@ -116,20 +138,13 @@ impl Drop for Cleanup<'_> {
     }
 }
 
-/// `deacon up` over `ws` with the remap target forced to `REMAP_UID:REMAP_GID`.
+/// `deacon up` over `ws`, as the remap host ([`host_identity::remap_host`]).
 fn up(ws: &Path, extra: &[&str]) -> Output {
-    up_as_host(ws, extra, REMAP_UID, REMAP_GID)
-}
-
-/// `deacon up` over `ws`, told the host user is `uid:gid`.
-fn up_as_host(ws: &Path, extra: &[&str], uid: u32, gid: u32) -> Output {
     deacon()
         .args(["up", "--workspace-folder"])
         .arg(ws)
         .args(["--mount-workspace-git-root", "false"])
         .args(extra)
-        .env("UID", uid.to_string())
-        .env("GID", gid.to_string())
         .output()
         .expect("spawn deacon up")
 }
@@ -161,7 +176,12 @@ fn runtime(args: &[&str]) -> String {
 
 /// `deacon exec --workspace-folder <ws> -- sh -c '<script>'`, trimmed stdout.
 fn exec_sh(ws: &Path, script: &str) -> String {
-    let out = deacon()
+    exec_sh_with(deacon(), ws, script)
+}
+
+/// [`exec_sh`] through the given `deacon` command.
+fn exec_sh_with(mut deacon: StdCommand, ws: &Path, script: &str) -> String {
+    let out = deacon
         .args(["exec", "--workspace-folder"])
         .arg(ws)
         .args(["--", "sh", "-c", script])
@@ -195,9 +215,11 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
         return;
     }
 
+    let (remap_uid, remap_gid) = remap_target();
     let ws = TempDir::new().unwrap();
     // A host folder the configuration mounts under the remote user's home, as a
-    // `~/.ssh` mount does. Owned by the test runner, like the developer's own.
+    // `~/.ssh` mount does. Re-owned below to a decoy that is neither the runner nor the
+    // remap target, so a chown to the target cannot hide behind an unchanged owner.
     let host_ssh = TempDir::new().unwrap();
     std::fs::write(host_ssh.path().join("id_ed25519"), "not a real key\n").unwrap();
     std::fs::create_dir(host_ssh.path().join("nested")).unwrap();
@@ -219,6 +241,7 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
         ),
     );
     write(ws.path(), "project-file.txt", "the developer's own file\n");
+    let _decoy = DecoyOwned::new(&[ws.path(), host_ssh.path()]);
 
     let watched = [
         ws.path().to_path_buf(),
@@ -231,7 +254,7 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
     for (path, (uid, _)) in watched.iter().zip(&before) {
         assert_ne!(
             *uid,
-            REMAP_UID,
+            remap_uid,
             "{} must not be owned by the remap target, or a chown of it would be invisible",
             path.display()
         );
@@ -264,8 +287,8 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
         identity.lines().map(str::trim).collect::<Vec<_>>(),
         vec![
             "target".to_string(),
-            REMAP_UID.to_string(),
-            REMAP_GID.to_string()
+            remap_uid.to_string(),
+            remap_gid.to_string()
         ],
         "the remote user was not remapped"
     );
@@ -276,7 +299,7 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
         ws.path(),
         "stat -c %u:%g /home/target /home/target/.image-file /home/target/nested/deep",
     );
-    let want = format!("{REMAP_UID}:{REMAP_GID}");
+    let want = format!("{remap_uid}:{remap_gid}");
     assert_eq!(
         home.lines().map(str::trim).collect::<Vec<_>>(),
         vec![want.as_str(); 3],
@@ -304,7 +327,7 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
     ]);
     assert_eq!(
         ids.trim(),
-        format!("{REMAP_UID}:{REMAP_GID}"),
+        format!("{remap_uid}:{remap_gid}"),
         "the remap must be a layer of the image (target's uid:gid in /etc/passwd)"
     );
 
@@ -316,7 +339,7 @@ fn remap_leaves_every_mount_alone(dockerfile: &str) {
         String::from_utf8_lossy(&again.stderr)
     );
     assert_eq!(container_id(&again), id, "the second `up` must reattach");
-    assert_eq!(exec_sh(ws.path(), "id -u"), REMAP_UID.to_string());
+    assert_eq!(exec_sh(ws.path(), "id -u"), remap_uid.to_string());
 }
 
 /// A Debian image.
@@ -352,7 +375,7 @@ fn a_missing_remote_user_is_not_created(update_remote_user_uid: bool) {
         eprintln!("skipping: docker unavailable");
         return;
     }
-    let ws = TempDir::new().unwrap();
+    let ws = workspace();
     write(
         ws.path(),
         ".devcontainer/devcontainer.json",
@@ -423,7 +446,7 @@ fn a_failed_remap_build_fails_up_and_creates_nothing() {
         eprintln!("skipping: docker unavailable");
         return;
     }
-    let ws = TempDir::new().unwrap();
+    let ws = workspace();
     write(
         ws.path(),
         ".devcontainer/Dockerfile",
@@ -466,7 +489,7 @@ fn never_overrides_an_authored_true() {
         eprintln!("skipping: docker unavailable");
         return;
     }
-    let ws = TempDir::new().unwrap();
+    let ws = workspace();
     write(
         ws.path(),
         ".devcontainer/Dockerfile",
@@ -502,13 +525,34 @@ fn never_overrides_an_authored_true() {
 /// A root host user builds the `-uid` image too, with `NEW_UID=0`, as the reference does
 /// (it passes the process's real uid unconditionally). On a Debian `/etc/passwd` the
 /// script's guard then sees uid 0 is root's and changes nothing, so the remote user keeps
-/// its image-assigned ids. The host is forced to `0:0`, so this runs on any runner.
+/// its image-assigned ids.
+///
+/// The host identity is the process's own (#1043), so this needs a ROOT runner: a
+/// non-root one cannot start deacon as root. Ignored with that reason, so it is a
+/// visible non-selection everywhere rather than a pass on a runner that could not
+/// test it; a root host runs it with `--run-ignored`, and a non-root one that does
+/// fails with the reason. The hermetic halves run everywhere: `plan_uid_image`'s
+/// `a_root_host_builds_the_uid_image_with_new_uid_0` unit test (the build gets
+/// `NEW_UID=0`) and `the_script_refuses_a_root_host_uid_on_a_debian_passwd` (the
+/// script's answer to it).
 #[test]
+#[ignore = "needs a root runner (the remap's host identity is the process's own uid, #1043); run with --run-ignored as root"]
 fn a_root_host_builds_the_uid_image_with_new_uid_0() {
+    assert!(
+        host_identity::runner_is_root(),
+        "this case's subject is a root host user, and deacon runs as the test process: \
+         run it as root"
+    );
     if !is_docker_available() {
         eprintln!("skipping: docker unavailable");
         return;
     }
+    // As root, and NOT through `host_identity`, which would drop to a non-root uid.
+    let as_root = || {
+        let mut cmd = StdCommand::new(env!("CARGO_BIN_EXE_deacon"));
+        cmd.env("TMPDIR", support::isolated_home_for_external_spawn());
+        cmd
+    };
     let ws = TempDir::new().unwrap();
     write(
         ws.path(),
@@ -531,7 +575,12 @@ fn a_root_host_builds_the_uid_image_with_new_uid_0() {
 "#,
     );
     let cleanup = Cleanup::new(ws.path());
-    let out = up_as_host(ws.path(), &[], 0, 0);
+    let out = as_root()
+        .args(["up", "--workspace-folder"])
+        .arg(ws.path())
+        .args(["--mount-workspace-git-root", "false"])
+        .output()
+        .expect("spawn deacon up");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "`deacon up` failed: {stderr}");
     let image = runtime(&["inspect", "-f", "{{.Config.Image}}", &container_id(&out)]);
@@ -544,7 +593,7 @@ fn a_root_host_builds_the_uid_image_with_new_uid_0() {
         stderr.contains("User with UID exists (root=0)."),
         "the build must have run the script with NEW_UID=0: {stderr}"
     );
-    let identity = exec_sh(ws.path(), "id -un; id -u; id -g");
+    let identity = exec_sh_with(as_root(), ws.path(), "id -un; id -u; id -g");
     assert_eq!(
         identity.lines().map(str::trim).collect::<Vec<_>>(),
         vec![

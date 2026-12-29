@@ -325,6 +325,14 @@ bind-mount under the remote user's home (`~/.ssh`, `~/.aws`) and named volumes k
 ownership. Earlier deacon versions ran that `chown -R` inside the running container, which
 re-owned such a bind mount on the host; `chown` any such directory back to your account.
 
+The uid and gid the remote user is moved to are the real uid and gid of the deacon
+process, as the reference's `process.getuid()`/`process.getgid()`
+([#1043](https://github.com/get2knowio/deacon/issues/1043)). No environment variable
+changes them: earlier deacon versions honoured an exported `UID`/`GID`, so a stray value
+from a shell profile, CI or `sudo -E` re-owned the remote user's home, and what the
+container wrote to the workspace, to a uid that was not yours. There is deliberately no
+override; to remap to a different identity, run `up` as that user.
+
 The remap never creates a user that is not in the image, refuses to move a user onto a
 uid another user already owns ([#618](https://github.com/get2knowio/deacon/issues/618)),
 and does nothing for a root or numeric remote user, on a non-Linux host, or under

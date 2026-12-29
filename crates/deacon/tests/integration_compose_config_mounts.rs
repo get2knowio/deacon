@@ -242,28 +242,41 @@ impl Drop for ImageGuard {
     }
 }
 
-/// On a ROOT test runner, give the remap a non-root target and hand the
-/// workspace to it; on any other runner (and off Unix) nothing changes.
+/// A `deacon up` over `workspace` whose remap has a NON-ROOT target on every runner,
+/// with the workspace owned by that target.
 ///
-/// As root the remap's target is uid 0, as in the reference: on Debian the script
-/// refuses it ("User with UID exists (root=0)") and on Alpine it can make the remote
-/// user root, so either way the hook's write into a root-owned workspace would say
-/// nothing about the remap (and `up` no longer chowns the workspace, #1014). Forcing
-/// the host identity through deacon's `UID`/`GID` override and owning the workspace as
-/// that uid keeps the claim this test makes — the write succeeds only through the
-/// remap — true on every substrate.
-fn force_a_remap_on_a_root_runner(up: &mut assert_cmd::Command, workspace: &Path) {
+/// The remap's target is deacon's own real uid (#1043). As root that is uid 0, as in
+/// the reference: on Debian the script refuses it ("User with UID exists (root=0)")
+/// and on Alpine it can make the remote user root, so either way the hook's write into
+/// a root-owned workspace would say nothing about the remap (and `up` no longer chowns
+/// the workspace, #1014). So a root runner starts deacon as a non-root uid and hands
+/// the workspace to it (`support::host_identity`); a non-root runner already is that
+/// user and owns the workspace. Either way the claim this test makes — the write
+/// succeeds only through the remap — holds. Off Unix nothing changes.
+fn up_as_a_non_root_host(workspace: &Path) -> std::process::Command {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        const ID: u32 = 4321;
-        if fs::metadata(workspace).expect("stat workspace").uid() == 0 {
-            std::os::unix::fs::chown(workspace, Some(ID), Some(ID)).expect("chown workspace");
-            up.env("UID", ID.to_string()).env("GID", ID.to_string());
-        }
+    support::host_identity::hand_to_remap_host(workspace);
+    let mut up = support::deacon_as_remap_host();
+    up.current_dir(workspace)
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(workspace);
+    up
+}
+
+/// [`DeaconDownGuard`] for a project brought up by [`support::deacon_as_remap_host`]:
+/// the `down` runs as the same user.
+struct RemapHostDownGuard<'a>(&'a Path);
+impl Drop for RemapHostDownGuard<'_> {
+    fn drop(&mut self) {
+        let _ = support::deacon_as_remap_host()
+            .current_dir(self.0)
+            .arg("down")
+            .arg("--remove")
+            .arg("--workspace-folder")
+            .arg(self.0)
+            .output();
     }
-    #[cfg(not(unix))]
-    let _ = (up, workspace);
 }
 
 /// #448: a compose service image's `devcontainer.metadata` label contributes to
@@ -285,7 +298,7 @@ fn force_a_remap_on_a_root_runner(up: &mut assert_cmd::Command, workspace: &Path
 ///
 /// The write itself is load-bearing for #462. The hook runs as the image's
 /// non-root `metauser`, pinned below to uid 1234, and the workspace is a
-/// `TempDir` owned by the test process's own uid — so the hook can write only
+/// `TempDir` owned by the host user deacon runs as — so the hook can write only
 /// once `updateRemoteUserUID` has remapped `metauser` to the HOST's uid.
 /// deacon applied that mapping on the single-container path only until #462;
 /// this test used to `chmod 0777` the workspace to take permissions out of what
@@ -302,7 +315,7 @@ fn test_compose_up_merges_service_image_metadata() {
 
     let temp_dir = TempDir::new().unwrap();
     let workspace = temp_dir.path();
-    let _down = DeaconDownGuard(workspace);
+    let _down = RemapHostDownGuard(workspace);
 
     // Unique tag so parallel runs in the docker-shared group never collide.
     let image_tag = format!(
@@ -374,15 +387,16 @@ fn test_compose_up_merges_service_image_metadata() {
     )
     .unwrap();
 
-    let mut up = support::deacon_command();
-    force_a_remap_on_a_root_runner(&mut up, workspace);
-    let up_output = up
-        .current_dir(workspace)
-        .arg("up")
-        .arg("--workspace-folder")
-        .arg(workspace)
-        .output()
-        .unwrap();
+    let up_output = up_as_a_non_root_host(workspace).output().unwrap();
+    // The `-uid` image the remap built for the service.
+    let _uid_image = up_container_id(&up_output).map(|id| {
+        ImageGuard(
+            inspect_container(&id)["Config"]["Image"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    });
 
     if !up_output.status.success() {
         panic!(
@@ -1036,13 +1050,23 @@ fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        const REMAP: u32 = 4321;
+        // The host's ids, which the remap moves `metauser` to: deacon's own (#1043),
+        // a non-root uid even on a root runner (`support::host_identity`).
+        let (remap_uid, remap_gid) = support::host_identity::remap_host();
+        assert!(
+            remap_uid != 1234 && remap_gid != 1234,
+            "the host ids collide with the fixture's 1234"
+        );
 
         let temp_dir = TempDir::new().unwrap();
         let workspace = temp_dir.path();
-        let _down = DeaconDownGuard(workspace);
+        support::host_identity::open_to_remap_host(workspace);
+        let _down = RemapHostDownGuard(workspace);
         let host_aws = TempDir::new().unwrap();
         fs::write(host_aws.path().join("credentials"), "not real\n").unwrap();
+        // Owned by a decoy that is neither the runner nor the remap target, so a
+        // chown to the target cannot hide behind an unchanged owner.
+        let _decoy = support::host_identity::DecoyOwned::new(&[host_aws.path()]);
         let owner = |p: &Path| {
             let m = fs::metadata(p).unwrap();
             (m.uid(), m.gid())
@@ -1051,7 +1075,7 @@ fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
             owner(host_aws.path()),
             owner(&host_aws.path().join("credentials")),
         );
-        assert_ne!(before.0.0, REMAP);
+        assert_ne!(before.0.0, remap_uid);
 
         let image_dir = workspace.join("image");
         fs::create_dir_all(&image_dir).unwrap();
@@ -1104,13 +1128,11 @@ fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
         )
         .unwrap();
 
-        let up_output = support::deacon_command()
+        let up_output = support::deacon_as_remap_host()
             .current_dir(workspace)
             .arg("up")
             .arg("--workspace-folder")
             .arg(workspace)
-            .env("UID", REMAP.to_string())
-            .env("GID", REMAP.to_string())
             .output()
             .unwrap();
         assert!(
@@ -1139,7 +1161,11 @@ fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
             String::from_utf8_lossy(&ids.stdout)
                 .split_whitespace()
                 .collect::<Vec<_>>(),
-            ["4321", "4321", "4321"],
+            [
+                remap_uid.to_string(),
+                remap_gid.to_string(),
+                remap_uid.to_string()
+            ],
             "metauser and its image home content must carry the host ids"
         );
         assert_eq!(
