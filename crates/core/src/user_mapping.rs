@@ -135,6 +135,293 @@ pub fn remap_target_user(
     }
 }
 
+/// Where the user a remap targets came from (see [`remap_target_user`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemapTargetSource {
+    /// The merged configuration's `remoteUser`.
+    RemoteUser,
+    /// The run user: the last `runArgs` `-u`/`--user` else `containerUser` (single
+    /// container), or the Compose service's `user:`.
+    RunUser,
+    /// The image's `USER`.
+    ImageUser,
+}
+
+impl RemapTargetSource {
+    /// How the stderr note names the user.
+    fn describe(self) -> &'static str {
+        match self {
+            RemapTargetSource::RemoteUser => "the remote user",
+            RemapTargetSource::RunUser => "the run user",
+            RemapTargetSource::ImageUser => "the image user",
+        }
+    }
+}
+
+/// Which user, if any, `updateRemoteUserUID` remaps (#1049).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemapTarget {
+    /// Remap this user.
+    User(String),
+    /// No remap: the target is `root` or a numeric user, in both modes.
+    RootOrNumeric,
+    /// Strict mode only: neither `containerUser` nor `remoteUser` is configured, so the
+    /// spec's condition for the remap does not hold, and `user` (which the reference
+    /// would remap) is left alone.
+    Unconfigured {
+        /// The user the reference would have remapped.
+        user: String,
+        /// Where that user came from.
+        source: RemapTargetSource,
+    },
+}
+
+impl RemapTarget {
+    /// The user to remap, or `None` when nothing is remapped.
+    pub fn user(&self) -> Option<&str> {
+        match self {
+            RemapTarget::User(u) => Some(u),
+            _ => None,
+        }
+    }
+
+    /// The stderr note for [`RemapTarget::Unconfigured`], `None` otherwise.
+    pub fn unconfigured_note(&self) -> Option<String> {
+        match self {
+            RemapTarget::Unconfigured { user, source } => Some(format!(
+                "updateRemoteUserUID: no containerUser or remoteUser is configured; not \
+                 remapping {} '{user}' (--strict)",
+                source.describe()
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// The users [`select_remap_target`] decides from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RemapUsers<'a> {
+    /// The merged configuration's `remoteUser` (devcontainer.json over image and Feature
+    /// `devcontainer.metadata`).
+    pub remote_user: Option<&'a str>,
+    /// The merged configuration's `containerUser`, likewise.
+    pub container_user: Option<&'a str>,
+    /// The reference's `runArgsUser`: the last `runArgs` `--user` else `containerUser`
+    /// (single container), the service's `user:` (Compose).
+    pub run_args_user: Option<&'a str>,
+    /// The image's `Config.User`.
+    pub image_user: Option<&'a str>,
+}
+
+/// The user `updateRemoteUserUID` remaps, in either mode (#1049).
+///
+/// **Default** ([`Strictness::Reference`](crate::strict::Strictness)): the reference's
+/// `mergedConfig.remoteUser || runArgsUser || imageUser` ([`remap_target_user`]),
+/// whether or not either user property is configured.
+///
+/// **Strict**: the spec's gate is applied first. Both texts make the remap conditional on
+/// one of the two properties being specified:
+///
+/// > On Linux, if `containerUser` or `remoteUser` is specified, the user's UID/GID will be
+/// > updated to match the local user's UID/GID to avoid permission problems with bind
+/// > mounts. (`parity/spec/c95ffeed/devcontainerjson-reference.md:19`)
+///
+/// > UID/GID sync'ing is an optional task for Linux (only) and that executes if the
+/// > `updateRemoteUserUID` property is set to true and a `containerUser` or `remoteUser`
+/// > is specified. (`parity/spec/c95ffeed/devcontainer-reference.md:225`)
+///
+/// So with neither configured, the image's `USER` is not remapped. "Configured" is the
+/// MERGED configuration: a `remoteUser` or `containerUser` contributed by the image's or a
+/// Feature's `devcontainer.metadata` counts, as it does for every other property the spec
+/// reads from the merged configuration. A `runArgs` `-u`/`--user` or a Compose service
+/// `user:` with neither property set does NOT count: the spec names the two properties,
+/// and neither of those is one. When the gate passes, the target is the reference's
+/// (strict adds the gate, it does not re-pick the user).
+pub fn select_remap_target(
+    strictness: crate::strict::Strictness,
+    users: &RemapUsers<'_>,
+) -> RemapTarget {
+    let candidates = [
+        (users.remote_user, RemapTargetSource::RemoteUser),
+        (users.run_args_user, RemapTargetSource::RunUser),
+        (users.image_user, RemapTargetSource::ImageUser),
+    ];
+    let Some(user) = remap_target_user(users.remote_user, users.run_args_user, users.image_user)
+    else {
+        return RemapTarget::RootOrNumeric;
+    };
+    let configured = |v: Option<&str>| v.is_some_and(|u| !u.is_empty());
+    if strictness.is_strict() && !configured(users.remote_user) && !configured(users.container_user)
+    {
+        let source = candidates
+            .iter()
+            .find(|(u, _)| configured(*u))
+            .map(|(_, s)| *s)
+            .unwrap_or(RemapTargetSource::ImageUser);
+        return RemapTarget::Unconfigured { user, source };
+    }
+    RemapTarget::User(user)
+}
+
+/// Which of the host's ids the image already gives to someone else (#1048).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdCollision {
+    /// Another `/etc/passwd` entry owns the host uid: the reference's
+    /// "User with UID exists", which leaves the user's uid AND gid unchanged.
+    Uid {
+        /// The entry's user name.
+        owner: String,
+        /// The host uid it owns.
+        uid: u32,
+        /// The remote user's uid in the image, which it keeps.
+        current: u32,
+    },
+    /// Another `/etc/group` entry owns the host gid: the reference's
+    /// "Group with GID exists", which remaps the uid only and keeps the old gid.
+    Gid {
+        /// The group's name.
+        owner: String,
+        /// The host gid it owns.
+        gid: u32,
+        /// The remote user's gid in the image, which it keeps.
+        current: u32,
+    },
+}
+
+/// One `/etc/passwd` or `/etc/group` entry's name and its third and fourth fields.
+fn id_entries(file: &str) -> impl Iterator<Item = (&str, Option<u32>, Option<u32>)> {
+    file.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut fields = l.split(':');
+            let name = fields.next().unwrap_or("");
+            let _password = fields.next();
+            let third = fields.next().and_then(|f| f.trim().parse().ok());
+            let fourth = fields.next().and_then(|f| f.trim().parse().ok());
+            (name, third, fourth)
+        })
+}
+
+/// The collision the remap script would refuse, read from the image's own `/etc/passwd`
+/// and `/etc/group`, or `None` when the script would give `remote_user` exactly
+/// `new_uid:new_gid` (or has nothing to do, or does not find the user).
+///
+/// The script's branches, in its order (`scripts/updateUID.Dockerfile`, reference
+/// 0.93.0, embedded as [`UPDATE_UID_DOCKERFILE`]): the user missing, then both ids equal,
+/// then `OLD_UID != NEW_UID` with another entry at `NEW_UID` (no change at all), then,
+/// in the branch that remaps, `OLD_GID != NEW_GID` with a group at `NEW_GID` (the uid
+/// moves, the gid stays). Names are matched exactly, not with the script's unanchored
+/// `sed`, so a strict refusal is never about a different user than the one named.
+pub fn find_id_collision(
+    passwd: &str,
+    group: &str,
+    remote_user: &str,
+    new_uid: u32,
+    new_gid: u32,
+) -> Option<IdCollision> {
+    let (old_uid, old_gid) = id_entries(passwd)
+        .find(|(name, _, _)| *name == remote_user)
+        .and_then(|(_, uid, gid)| Some((uid?, gid?)))?;
+    if old_uid == new_uid && old_gid == new_gid {
+        return None;
+    }
+    if old_uid != new_uid {
+        if let Some((owner, _, _)) =
+            id_entries(passwd).find(|(name, uid, _)| *name != remote_user && *uid == Some(new_uid))
+        {
+            return Some(IdCollision::Uid {
+                owner: owner.to_string(),
+                uid: new_uid,
+                current: old_uid,
+            });
+        }
+    }
+    if old_gid != new_gid {
+        if let Some((owner, _, _)) = id_entries(group).find(|(_, gid, _)| *gid == Some(new_gid)) {
+            return Some(IdCollision::Gid {
+                owner: owner.to_string(),
+                gid: new_gid,
+                current: old_gid,
+            });
+        }
+    }
+    None
+}
+
+impl IdCollision {
+    /// The strict refusal's text: the user, the host id, the entry that owns it, what the
+    /// reference would leave, and the two remedies.
+    pub fn message(&self, remote_user: &str, image: &str) -> String {
+        let (what, file, owner, id, current, outcome) = match self {
+            IdCollision::Uid {
+                owner,
+                uid,
+                current,
+            } => (
+                "uid",
+                "/etc/passwd",
+                owner,
+                uid,
+                current,
+                "the reference CLI leaves its uid and gid unchanged",
+            ),
+            IdCollision::Gid {
+                owner,
+                gid,
+                current,
+            } => (
+                "gid",
+                "/etc/group",
+                owner,
+                gid,
+                current,
+                "the reference CLI moves its uid only and leaves its gid unchanged",
+            ),
+        };
+        format!(
+            "updateRemoteUserUID cannot give '{remote_user}' the host's {what} {id}: in \
+             image '{image}', {file} already gives {what} {id} to '{owner}', so {outcome} \
+             ('{remote_user}' keeps {what} {current}), and the spec requires the user's \
+             UID/GID to be updated to match the local user's. Use a base image in which \
+             {what} {id} is free, or set \"updateRemoteUserUID\": false"
+        )
+    }
+}
+
+/// Strict mode's refusal of a remap the image cannot honour (#1048); `Ok` in default
+/// mode, which leaves the decision to the reference's script and its own messages.
+///
+/// The spec states an outcome, not a best effort:
+///
+/// > On Linux, if `containerUser` or `remoteUser` is specified, the user's UID/GID will be
+/// > updated to match the local user's UID/GID to avoid permission problems with bind
+/// > mounts. (`parity/spec/c95ffeed/devcontainerjson-reference.md:19`)
+///
+/// > …an image update should be made prior to creating the container to set the
+/// > specified user's UID and GID to match the current local user's UID/GID…
+/// > (`parity/spec/c95ffeed/devcontainer-reference.md:225`)
+///
+/// Both ids are named, so the GID half is refused too: a user left at the image's gid
+/// has not had its GID updated to match. This is the noisier half (a host primary group
+/// such as `users` (100) or `staff` is often present in an image), and it is still only
+/// a strict-mode refusal, with a remedy in the message.
+///
+/// A ROOT host user is refused the same way: uid 0 is always `root`'s, so the remap can
+/// never give a non-root remote user the local user's uid, and strict mode says so
+/// rather than leave the user at its own ids (Debian) or, through the script's
+/// unanchored `sed`, rewrite it to uid 0 (Alpine; see [`plan_uid_image`]).
+pub fn refuse_id_collision(
+    strictness: crate::strict::Strictness,
+    collision: Option<&IdCollision>,
+    remote_user: &str,
+    image: &str,
+) -> std::result::Result<(), crate::strict::StrictViolation> {
+    match collision {
+        Some(c) if strictness.is_strict() => strictness.tolerate(c.message(remote_user, image)),
+        _ => Ok(()),
+    }
+}
+
 /// The user named by the LAST `-u`/`--user` in `runArgs`, in either the split
 /// (`--user`, `<value>`) or the joined (`--user=<value>`) form.
 ///
@@ -488,6 +775,211 @@ mod tests {
         // The skip applies to whichever rung was picked.
         assert_eq!(remap_target_user(Some("1000"), Some("vscode"), None), None);
         assert_eq!(remap_target_user(None, Some("root"), Some("vscode")), None);
+    }
+
+    use crate::strict::Strictness::{Reference, Strict};
+
+    /// #1049: the image's `USER` is remapped by default, as the reference does, and not
+    /// under `--strict`, where the spec's gate needs `containerUser` or `remoteUser`.
+    #[test]
+    fn strict_remaps_only_a_configured_user() {
+        let image_only = RemapUsers {
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        assert_eq!(
+            select_remap_target(Reference, &image_only),
+            RemapTarget::User("node".into())
+        );
+        let strict = select_remap_target(Strict, &image_only);
+        assert_eq!(
+            strict,
+            RemapTarget::Unconfigured {
+                user: "node".into(),
+                source: RemapTargetSource::ImageUser
+            }
+        );
+        assert_eq!(strict.user(), None);
+        assert_eq!(
+            strict.unconfigured_note().as_deref(),
+            Some(
+                "updateRemoteUserUID: no containerUser or remoteUser is configured; not \
+                 remapping the image user 'node' (--strict)"
+            )
+        );
+
+        // `containerUser` (which a single container's run user falls back to) passes the
+        // gate in both modes, and the target is the reference's.
+        let container_user = RemapUsers {
+            container_user: Some("vscode"),
+            run_args_user: Some("vscode"),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        // `remoteUser` alone, likewise.
+        let remote_user = RemapUsers {
+            remote_user: Some("vscode"),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        for mode in [Reference, Strict] {
+            for users in [container_user, remote_user] {
+                let target = select_remap_target(mode, &users);
+                assert_eq!(target, RemapTarget::User("vscode".into()), "{mode:?}");
+                assert_eq!(target.unconfigured_note(), None);
+            }
+        }
+    }
+
+    /// The open point of #1049: a `runArgs` `-u` (or a Compose `user:`) is neither
+    /// property, so strict mode does not remap it; the default mode does.
+    #[test]
+    fn strict_does_not_count_a_run_args_or_compose_user_as_configured() {
+        let run_user = RemapUsers {
+            run_args_user: Some("dev"),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        assert_eq!(
+            select_remap_target(Reference, &run_user),
+            RemapTarget::User("dev".into())
+        );
+        let strict = select_remap_target(Strict, &run_user);
+        assert_eq!(
+            strict,
+            RemapTarget::Unconfigured {
+                user: "dev".into(),
+                source: RemapTargetSource::RunUser
+            }
+        );
+        assert!(
+            strict
+                .unconfigured_note()
+                .unwrap()
+                .contains("the run user 'dev'")
+        );
+        // An empty property is unset, as under JavaScript's `||`.
+        let empty = RemapUsers {
+            remote_user: Some(""),
+            container_user: Some(""),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            select_remap_target(Strict, &empty),
+            RemapTarget::Unconfigured { .. }
+        ));
+    }
+
+    /// A root or numeric target is skipped in both modes, with no note: there is nothing
+    /// the reference would have remapped either.
+    #[test]
+    fn a_root_or_numeric_target_is_skipped_in_both_modes_without_a_note() {
+        for users in [
+            RemapUsers::default(),
+            RemapUsers {
+                image_user: Some("1000"),
+                ..Default::default()
+            },
+            RemapUsers {
+                remote_user: Some("root"),
+                ..Default::default()
+            },
+        ] {
+            for mode in [Reference, Strict] {
+                let target = select_remap_target(mode, &users);
+                assert_eq!(target, RemapTarget::RootOrNumeric, "{mode:?} {users:?}");
+                assert_eq!(target.unconfigured_note(), None);
+            }
+        }
+    }
+
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\n\
+                          decoy:x:1000:1000::/home/decoy:/bin/sh\n\
+                          target:x:2345:2345::/home/target:/bin/sh\n";
+    const GROUP: &str = "root:x:0:\nusers:x:100:\ndecoy:x:1000:\ntarget:x:2345:\n";
+
+    #[test]
+    fn a_taken_uid_is_found_before_the_gid() {
+        assert_eq!(
+            find_id_collision(PASSWD, GROUP, "target", 1000, 1000),
+            Some(IdCollision::Uid {
+                owner: "decoy".into(),
+                uid: 1000,
+                current: 2345
+            })
+        );
+    }
+
+    #[test]
+    fn a_taken_gid_alone_is_found() {
+        assert_eq!(
+            find_id_collision(PASSWD, GROUP, "target", 4321, 100),
+            Some(IdCollision::Gid {
+                owner: "users".into(),
+                gid: 100,
+                current: 2345
+            })
+        );
+    }
+
+    #[test]
+    fn free_ids_same_ids_and_a_missing_user_are_not_collisions() {
+        // Both free: the remap happens.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "target", 4321, 4321), None);
+        // Already the host's ids.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "target", 2345, 2345), None);
+        // The user's own uid with a free gid: the uid is not "taken" by itself.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "target", 2345, 4321), None);
+        // A missing user is the script's "Remote user not found", not this check's.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "nobody", 1000, 1000), None);
+        // Names match exactly: `get` is not `target`, though the script's unanchored
+        // `sed` would find it in `target:`.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "get", 1000, 1000), None);
+    }
+
+    #[test]
+    fn a_root_host_collides_with_root() {
+        assert_eq!(
+            find_id_collision(PASSWD, GROUP, "target", 0, 0),
+            Some(IdCollision::Uid {
+                owner: "root".into(),
+                uid: 0,
+                current: 2345
+            })
+        );
+    }
+
+    /// #1048: strict refuses a collision with a message naming the user, the id, the
+    /// owning entry and both remedies; the default mode leaves it to the script.
+    #[test]
+    fn strict_refuses_a_collision_and_the_default_mode_does_not() {
+        let uid = find_id_collision(PASSWD, GROUP, "target", 1000, 1000);
+        let gid = find_id_collision(PASSWD, GROUP, "target", 4321, 100);
+        for c in [&uid, &gid] {
+            assert!(refuse_id_collision(Reference, c.as_ref(), "target", "img").is_ok());
+        }
+        let err = refuse_id_collision(Strict, uid.as_ref(), "target", "img").unwrap_err();
+        let text = err.to_string();
+        for part in [
+            "'target'",
+            "uid 1000",
+            "/etc/passwd",
+            "'decoy'",
+            "image 'img'",
+            "a base image in which uid 1000 is free",
+            "\"updateRemoteUserUID\": false",
+            "--strict",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        let err = refuse_id_collision(Strict, gid.as_ref(), "target", "img").unwrap_err();
+        let text = err.to_string();
+        for part in ["gid 100", "/etc/group", "'users'", "moves its uid only"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        // No collision: nothing to refuse in either mode.
+        assert!(refuse_id_collision(Strict, None, "target", "img").is_ok());
     }
 
     #[test]

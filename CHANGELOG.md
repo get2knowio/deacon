@@ -210,6 +210,27 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: `up` refuses a `updateRemoteUserUID` remap the image cannot honour**
+  ([#1048](https://github.com/get2knowio/deacon/issues/1048)). When another `/etc/passwd`
+  entry already owns the host uid, or another `/etc/group` entry the host gid, the
+  reference's `updateUID.Dockerfile` only echoes `User with UID exists (…)` / `Group with
+  GID exists (…)` and `up` succeeds with the user at its old ids (or its old gid). That
+  stays the default. Under `--strict` / `DEACON_STRICT` deacon reads the image's
+  `/etc/passwd` and `/etc/group` first (one `run --rm` of the image, made only in strict
+  mode and only when a remap is planned) and fails `up` with exit 1 before anything is
+  built, naming the user, the host id, the entry that owns it, and the two remedies (a
+  base image without the collision, or `"updateRemoteUserUID": false`). The spec says the
+  user's UID/GID "will be updated to match the local user's UID/GID". As a root host user
+  every such remap is refused this way, since uid 0 is always `root`'s.
+- **Strict mode: `updateRemoteUserUID` remaps only a configured user**
+  ([#1049](https://github.com/get2knowio/deacon/issues/1049)). The reference remaps
+  `remoteUser`, else the run user, else the image's `USER`, and so does deacon by
+  default. The spec makes the remap conditional on "`containerUser` or `remoteUser`"
+  being specified, so under `--strict` / `DEACON_STRICT` an image whose `USER` is the only
+  user named is not remapped, and stderr says `updateRemoteUserUID: no containerUser or
+  remoteUser is configured; not remapping the image user '<user>' (--strict)`. Values from
+  image or Feature `devcontainer.metadata` count as configured; a `runArgs` `-u` or a
+  Compose service `user:` does not.
 - **`features resolve-dependencies`** ([#1000](https://github.com/get2knowio/deacon/issues/1000)),
   the reference CLI's read-only command that prints a configuration's Feature dependency
   graph (a Mermaid `flowchart`) and its install order as JSON

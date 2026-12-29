@@ -1324,6 +1324,62 @@ impl CliRuntime {
         Ok(crate::user_mapping::script_messages(&text))
     }
 
+    /// The image's own `/etc/passwd` and `/etc/group`, read in a throwaway container
+    /// (`run --rm`, no network, as root, never pulling), for strict mode's check that the
+    /// `updateRemoteUserUID` remap can be honoured (#1048).
+    ///
+    /// The remap script decides from exactly these two files, as root, with `/bin/sh`
+    /// (its `SHELL`), so the read asks no more of the image than the build would. A
+    /// missing file reads as empty, as the script's `sed` over it finds nothing. The two
+    /// are separated by a NUL byte, which neither can contain.
+    ///
+    /// Only strict mode calls this: the default mode makes no engine call beyond the
+    /// reference's.
+    pub async fn read_image_passwd_and_group(
+        &self,
+        image: &str,
+        platform: Option<&str>,
+    ) -> Result<(String, String)> {
+        let image = self.qualify_image_ref(image).await;
+        let mut cmd = self.command();
+        cmd.args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--user",
+            "0",
+        ]);
+        if let Some(p) = platform {
+            cmd.args(["--platform", p]);
+        }
+        cmd.args(["--entrypoint", "/bin/sh", &image, "-c"])
+            .arg("cat /etc/passwd 2>/dev/null; printf '\\000'; cat /etc/group 2>/dev/null; exit 0");
+        let output = cmd.output().await.map_err(|e| {
+            DockerError::CLIError(format!(
+                "Failed to run `{} run` to read /etc/passwd and /etc/group from '{image}': {e}",
+                self.runtime_path
+            ))
+        })?;
+        if !output.status.success() {
+            return Err(DockerError::CLIError(format!(
+                "Reading /etc/passwd and /etc/group from '{image}' failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+            .into());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some((passwd, group)) = text.split_once('\0') else {
+            return Err(DockerError::CLIError(format!(
+                "Reading /etc/passwd and /etc/group from '{image}' printed no separator; \
+                 its /bin/sh did not run the read"
+            ))
+            .into());
+        };
+        Ok((passwd.to_string(), group.to_string()))
+    }
+
     pub fn runtime_path(&self) -> &str {
         &self.runtime_path
     }
