@@ -3911,6 +3911,121 @@
         "tempdir": true
       },
       "notes": "The Compose shape of `case-build-unpullable-base-differential`: the service's `build.additional_contexts` supplies the base. The reference reads the service's Dockerfile, resolves its base and inspects it the same way (`getImageBuildInfo`), so it fails; MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. Before #929 deacon built the service and exited 0. Exit code only."
+    },
+    {
+      "id": "case-build-skip-persisting-feature-customizations",
+      "behaviors": [
+        "bhv-build-image-metadata-label"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--skip-persisting-customizations-from-features",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-build-feature-customizations"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-image",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "source": "image",
+              "labels": {
+                "devcontainer.metadata": "[{\"id\":\"./features/custom\",\"init\":true}]"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#984](https://github.com/get2knowio/deacon/issues/984). The reference's hidden `build --skip-persisting-customizations-from-features` (`devContainersSpecCLI.ts:594`) sets `omitPropertyOverride = ['customizations']` (`containerFeatures.ts:251`), which `getDevcontainerMetadata` (`imageMetadata.ts:291`) applies to every Feature entry of the `devcontainer.metadata` label. The fixture's one local Feature declares both `init` and `customizations`, so the label is pinned WHOLE: the Feature entry keeps `id` and `init` and loses `customizations`, and `alpine:3.19` contributes no entry of its own. Without the flag the same build records `customizations.vscode.extensions` in that entry (asserted by `merged_config::tests::feature_metadata_entry_omits_customizations_when_asked`). Spec-expectation because the reference rejects deacon's `--output-format`, and the runner sends one argv to both sides. Mirrors `imageMetadata.test.ts` 'should omit appending Feature customizations with --skip-persisting-customizations-from-features'. Image pinned to alpine:3.19."
+    },
+    {
+      "id": "case-build-failure-command-failed-document",
+      "behaviors": [
+        "bhv-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "description": "An error occurred building the image."
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-build",
+          "assertion": {
+            "matches": "\"message\"\\s*:\\s*\"Command failed: \\S*docker buildx build "
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A builder that exits non-zero is reported as the reference reports it: `message` is `Command failed: <cmd> <args>`, the rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), and `description` is `An error occurred building the image.`, the `ContainerError` `buildAndExtendImage` wraps it in (`singleContainer.ts:261`). MEASURED at oracle 0.93.0 with `--platform fake/platform` on a Dockerfile configuration, with and without a local Feature. deacon reported `message: \"Docker CLI error: Docker build failed: <builder stderr>\"` and no `description`, which failed `cli.build.test.ts` 'should fail with unsupported --platform' (it matches `/Command failed/`). The argv after `docker buildx build` is deacon's own and is not compared; the program is matched as any path ending in `docker` so a `--docker-path` does not break it. The text-mode diagnostic on stderr still carries the builder's output (`Docker build failed: …`). Same fixture as the exit-code differential `case-build-failure-reported`, which this complements: that one compares exit codes with the reference, this one pins the document. Spec-expectation for the `--output-format` reason the other `build` document cases give."
     }
   ]
 }

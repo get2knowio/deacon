@@ -142,6 +142,8 @@ Other non-interactive knobs: `DEACON_FORCE=true` for the installer, and clap's f
 
 JSON commands print one JSON document on stdout. Logs go to stderr. The contract, including failure documents, is [automation-output.md](../specs/023-cli-agent-polish/contracts/automation-output.md).
 
+A `build` whose builder exits non-zero reports `message: "Command failed: <cmd> <args>"` with `description: "An error occurred building the image."` (or `…the container.` for an image reference with Features), as the reference CLI does. Before this release deacon's `message` was `Docker CLI error: Docker build failed: <builder stderr>`; a script that matched that text should match `Command failed` instead ([#1061](https://github.com/get2knowio/deacon/issues/1061)).
+
 `deacon exec` does not wrap the command in a JSON envelope. Its exit status is the command's status (or `128` plus the signal when the runtime reports a signal and no code).
 
 ## Strict mode

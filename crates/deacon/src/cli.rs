@@ -592,6 +592,10 @@ pub enum Commands {
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
         omit_syntax_directive: bool,
+        /// Do not save customizations from referenced Features as image metadata
+        /// (hidden, as in the reference)
+        #[arg(long, hide = true)]
+        skip_persisting_customizations_from_features: bool,
         #[command(flatten)]
         docker_arg_opts: DockerArgOpts,
     },
@@ -2574,6 +2578,7 @@ impl Cli {
                 experimental_lockfile,
                 experimental_frozen_lockfile,
                 omit_syntax_directive,
+                skip_persisting_customizations_from_features,
                 inject_host_ca,
             }) => {
                 use crate::commands::build::{BuildArgs, execute_build};
@@ -2651,6 +2656,7 @@ impl Cli {
                     no_lockfile,
                     frozen_lockfile,
                     omit_syntax_directive,
+                    skip_persisting_customizations_from_features,
                     host_ca_activation,
                     user_data_folder: self.user_data_folder.clone(),
                     strictness: match strictness {
@@ -3848,6 +3854,50 @@ mod tests {
                 "`{sub} --help` must not advertise the hidden flag"
             );
         }
+    }
+
+    /// The reference's hidden `--skip-persisting-customizations-from-features` is a
+    /// `build` flag only (`devContainersSpecCLI.ts:594`; `up` hardcodes it off), it
+    /// defaults off, and it stays out of `--help`.
+    #[test]
+    fn skip_persisting_customizations_from_features_is_a_hidden_build_flag() {
+        let build = Cli::parse_from([
+            "deacon",
+            "build",
+            "--skip-persisting-customizations-from-features",
+        ]);
+        assert!(matches!(
+            build.command,
+            Some(Commands::Build {
+                skip_persisting_customizations_from_features: true,
+                ..
+            })
+        ));
+        let default = Cli::parse_from(["deacon", "build"]);
+        assert!(matches!(
+            default.command,
+            Some(Commands::Build {
+                skip_persisting_customizations_from_features: false,
+                ..
+            })
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "deacon",
+                "up",
+                "--skip-persisting-customizations-from-features"
+            ])
+            .is_err(),
+            "the reference has no such `up` flag"
+        );
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        let help = cmd
+            .find_subcommand_mut("build")
+            .expect("subcommand exists")
+            .render_long_help()
+            .to_string();
+        assert!(!help.contains("skip-persisting-customizations-from-features"));
     }
 
     #[test]
