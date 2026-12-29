@@ -66,6 +66,15 @@ pub enum FeatureRefError {
     #[error("Parse error. Use the '@' symbol only to designate a version tag.")]
     GithubReleaseVersionParse(String),
 
+    /// An `https://` key whose last path segment is not
+    /// `devcontainer-feature-<id>.tgz` with an `<id>` of `[a-zA-Z0-9_-]`. The
+    /// reference logs the reason and then fails the Feature with
+    /// `Failed to process feature`.
+    #[error(
+        "Failed to process feature '{0}': expected the tarball name to follow the 'devcontainer-feature-<feature-id>.tgz' format, with a feature id of alphanumeric, dash, or underscore characters."
+    )]
+    DirectTarballName(String),
+
     /// A registry-less id that is not a well-formed `owner/repo/feature` triple.
     /// Wording is the reference's final fallback in `processFeatureIdentifier`.
     #[error(
@@ -167,13 +176,93 @@ impl GithubReleaseFeatureRef {
 /// The v1 collection release asset (`V1_ASSET_NAME` in the reference).
 pub const V1_RELEASE_ASSET_NAME: &str = "devcontainer-features.tgz";
 
-/// Where a non-local, non-tarball `features` key is resolved from.
+/// A Feature referenced by a direct `https://` tarball URL
+/// (`devcontainer-features-distribution.md`, "Directly referencing a tarball").
+///
+/// Parsed the way the reference's `processFeatureIdentifier` does for a
+/// `direct-tarball` id (`containerFeaturesConfiguration.ts`, 0.93.0): the key is
+/// a WHATWG URL, its last path segment must match `devcontainer-feature-(.*).tgz`
+/// and the captured id `^[a-zA-Z0-9_-]*$` (non-empty).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectTarballFeatureRef {
+    /// The URL as the reference serializes it (`new URL(id).toString()`): what it
+    /// downloads, records as the lockfile `resolved`, and looks the lockfile
+    /// `integrity` up by.
+    pub tarball_uri: String,
+    /// The Feature id the tarball name carries (`D` for `devcontainer-feature-D.tgz`).
+    pub id: String,
+    /// The `features` key exactly as written.
+    pub user_feature_id: String,
+}
+
+/// Is `user_feature_id` a direct tarball reference? The reference's test in
+/// `getFeatureIdType` is exactly this prefix.
+pub fn is_direct_tarball_feature_id(user_feature_id: &str) -> bool {
+    user_feature_id.starts_with("https://")
+}
+
+/// Parse a direct tarball `features` key (see [`DirectTarballFeatureRef`]).
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::feature_ref::parse_direct_tarball_feature_id;
+///
+/// let r = parse_direct_tarball_feature_id(
+///     "https://github.com/o/r/releases/download/0.0.2/devcontainer-feature-D.tgz",
+/// )
+/// .unwrap();
+/// assert_eq!(r.id, "D");
+/// assert!(parse_direct_tarball_feature_id("https://example.com/features.tgz").is_err());
+/// ```
+pub fn parse_direct_tarball_feature_id(user_feature_id: &str) -> Result<DirectTarballFeatureRef> {
+    let invalid = || FeatureRefError::DirectTarballName(user_feature_id.to_string());
+    let url = reqwest::Url::parse(user_feature_id)
+        .map_err(|_| FeatureRefError::InvalidHttpsUrl(user_feature_id.to_string()))?;
+    if url.scheme() != "https" {
+        return Err(FeatureRefError::InvalidHttpsUrl(
+            user_feature_id.to_string(),
+        ));
+    }
+    let path = url.path();
+    let tarball_name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
+    // `new RegExp('devcontainer-feature-(.*).tgz').exec(name)`: unanchored, the
+    // `.` before `tgz` matches any character, and `(.*)` is greedy — so the id
+    // runs from the first `devcontainer-feature-` to the last `<any>tgz`.
+    const PREFIX: &str = "devcontainer-feature-";
+    let start = tarball_name.find(PREFIX).ok_or_else(invalid)? + PREFIX.len();
+    let rest = &tarball_name[start..];
+    let end = rest
+        .char_indices()
+        .rev()
+        .filter(|(i, _)| rest[*i..].starts_with("tgz"))
+        .filter_map(|(i, _)| rest[..i].char_indices().last().map(|(j, _)| j))
+        .next()
+        .ok_or_else(invalid)?;
+    let id = &rest[..end];
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(invalid());
+    }
+    Ok(DirectTarballFeatureRef {
+        tarball_uri: url.to_string(),
+        id: id.to_string(),
+        user_feature_id: user_feature_id.to_string(),
+    })
+}
+
+/// Where a non-local `features` key is resolved from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteFeatureSource {
     /// An OCI reference, canonicalized (`ghcr.io/devcontainers/features/node:1`).
     Oci(String),
     /// A deprecated GitHub Releases Feature.
     GithubRelease(GithubReleaseFeatureRef),
+    /// A Feature downloaded from a direct `https://` tarball URL.
+    DirectTarball(DirectTarballFeatureRef),
 }
 
 /// The registry the reference's `getRef` would read from `user_feature_id`, or
@@ -284,6 +373,10 @@ pub fn parse_github_release_feature_id(user_feature_id: &str) -> Result<GithubRe
 /// so `up`, `build`, `read-configuration`, `features resolve-dependencies` and
 /// `run-user-commands` cannot disagree about a key.
 pub fn classify_remote_feature_id(user_feature_id: &str) -> Result<RemoteFeatureSource> {
+    if is_direct_tarball_feature_id(user_feature_id) {
+        return parse_direct_tarball_feature_id(user_feature_id)
+            .map(RemoteFeatureSource::DirectTarball);
+    }
     if is_github_release_feature_id(user_feature_id) {
         return parse_github_release_feature_id(user_feature_id)
             .map(RemoteFeatureSource::GithubRelease);
@@ -647,6 +740,48 @@ pub fn parse_feature_reference(reference: &str) -> Result<FeatureRefType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reference's `processFeatureIdentifier` tarball branch
+    /// (`containerFeaturesConfiguration.ts`): `devcontainer-feature-(.*).tgz`,
+    /// greedy, on the last path segment; the id must be `[a-zA-Z0-9_-]*` (#992).
+    #[test]
+    fn direct_tarball_ids_follow_the_references_name_rule() {
+        let r = parse_direct_tarball_feature_id(
+            "https://github.com/codspace/features/releases/download/tarball02/devcontainer-feature-docker-in-docker.tgz",
+        )
+        .unwrap();
+        assert_eq!(r.id, "docker-in-docker");
+        assert_eq!(
+            r.tarball_uri,
+            "https://github.com/codspace/features/releases/download/tarball02/devcontainer-feature-docker-in-docker.tgz"
+        );
+        assert_eq!(
+            classify_remote_feature_id(&r.tarball_uri).unwrap(),
+            RemoteFeatureSource::DirectTarball(r.clone())
+        );
+        // Greedy: the id runs to the LAST `.tgz`.
+        assert!(matches!(
+            parse_direct_tarball_feature_id("https://h/devcontainer-feature-a.tgz-b.tgz"),
+            Err(FeatureRefError::DirectTarballName(_))
+        ));
+        for bad in [
+            "https://example.com/feature.tgz",
+            "https://example.com/devcontainer-feature-a.b.tgz",
+        ] {
+            assert!(
+                matches!(
+                    parse_direct_tarball_feature_id(bad),
+                    Err(FeatureRefError::DirectTarballName(_))
+                ),
+                "{bad}"
+            );
+        }
+        assert!(is_direct_tarball_feature_id("https://x/y"));
+        assert!(!is_direct_tarball_feature_id(
+            "http://x/devcontainer-feature-a.tgz"
+        ));
+        assert!(!is_direct_tarball_feature_id("ghcr.io/x/y:1"));
+    }
 
     #[test]
     fn test_parse_oci_reference() {

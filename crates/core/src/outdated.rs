@@ -211,9 +211,10 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 /// use deacon_core::lockfile::{LockedVersions, Lockfile, LockfileFeature};
 /// use std::collections::HashMap;
 ///
-/// // Without lockfile, falls back to wanted version
+/// // Without lockfile, falls back to wanted: the newest published version the tag allows
 /// let reference = "ghcr.io/devcontainers/features/node:18";
-/// assert_eq!(derive_current_version(reference, None, &[]), Some("18".to_string()));
+/// let published = vec!["20.0.0".to_string(), "18.2.0".to_string()];
+/// assert_eq!(derive_current_version(reference, None, &published), Some("18.2.0".to_string()));
 ///
 /// // With a lockfile entry under the declared reference, as `upgrade` writes it
 /// let mut features = HashMap::new();
@@ -242,7 +243,7 @@ pub fn wanted_major(version: &Option<String>) -> Option<String> {
 ///     }
 /// );
 /// let locked = LockedVersions::from(&Lockfile { features });
-/// assert_eq!(derive_current_version(reference, Some(&locked), &[]), Some("18".to_string()));
+/// assert_eq!(derive_current_version(reference, Some(&locked), &published), Some("18.2.0".to_string()));
 /// ```
 pub fn derive_current_version(
     reference: &str,
@@ -264,7 +265,8 @@ pub fn derive_current_version(
 fn feature_ref_for(reference: &str) -> Option<FeatureRef> {
     // A best-effort parse: registry is the first path segment, repository is the
     // remainder. For nested namespaces we keep them.
-    let canonical = canonical_feature_id(reference);
+    // `getRef` lowercases the whole key before reading the repository from it.
+    let canonical = canonical_feature_id(&reference.to_lowercase());
     let mut parts = canonical.splitn(2, '/');
     let registry = parts.next()?.to_string();
     let remainder = parts.next()?; // e.g., "devcontainers/features/node"
@@ -300,45 +302,51 @@ pub fn pinned_digest(reference: &str) -> Option<&str> {
         .filter(|d| !d.is_empty())
 }
 
-/// Fetch the published stable semver tags for the given declared feature reference,
-/// highest first.
+/// Fetch the published versions of the given declared feature reference, highest
+/// first: the reference's `getVersionsStrictSorted` (`containerCollectionsOCI.ts`,
+/// 0.93.0), reversed as its `loadVersionInfo` reverses it.
 ///
-/// This performs a registry `list_tags` via the core `FeatureFetcher` and uses
-/// `semver_utils` to filter and sort tags. Returns `None` on any error or if
-/// no stable semver tags are present.
+/// Only tags that are a full `major.minor.patch` version are kept (node-semver's
+/// strict `semver.valid`, so `1`, `1.3` and `latest` are dropped and a prerelease is
+/// kept), as written, sorted by version. Returns `None` when the tag list cannot be
+/// fetched, which the report treats as an empty list (#994).
 pub async fn fetch_stable_tags_descending(reference: &str) -> Option<Vec<String>> {
     // List tags with no specific version: the tag list is per repository.
     let mut feature_ref = feature_ref_for(reference)?;
     feature_ref.version = None;
 
-    // Use default fetcher with sensible defaults
-    let fetcher = match default_fetcher() {
-        Ok(f) => f,
-        Err(_) => return None,
-    };
+    let fetcher = default_fetcher().ok()?;
+    let tags = fetcher.list_tags(&feature_ref).await.ok()?;
+    Some(strict_versions_descending(&tags))
+}
 
-    // list_tags is async and may fail; swallow errors and return None per spec (nulls in JSON)
-    let tags = match fetcher.list_tags(&feature_ref).await {
-        Ok(t) => t,
-        Err(_) => return None,
-    };
-
-    // Filter semver tags and sort descending (exclude pre-releases from "latest")
-    let mut semver_tags: Vec<String> = semver_utils::filter_semver_tags(&tags)
-        .into_iter()
-        .filter(|t| {
-            if let Some(ver) = semver_utils::parse_version(t) {
-                ver.pre.is_empty()
-            } else {
-                false
-            }
-        })
+/// The tags that node-semver's strict `semver.valid` accepts, highest version first.
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::outdated::strict_versions_descending;
+///
+/// let tags: Vec<String> = ["1", "1.3", "1.3.0", "latest", "1.10.0", "2.0.0-rc.1"]
+///     .iter()
+///     .map(|t| t.to_string())
+///     .collect();
+/// assert_eq!(strict_versions_descending(&tags), vec!["2.0.0-rc.1", "1.10.0", "1.3.0"]);
+/// ```
+pub fn strict_versions_descending(tags: &[String]) -> Vec<String> {
+    let mut versions: Vec<(Version, String)> = tags
+        .iter()
+        .filter_map(|tag| strict_version(tag).map(|v| (v, tag.clone())))
         .collect();
-    if semver_tags.is_empty() {
-        return None;
-    }
-    semver_utils::sort_tags_descending(&mut semver_tags);
-    Some(semver_tags)
+    // `semver.compare` ignores build metadata; sort on the precedence part only.
+    versions.sort_by(|(a, _), (b, _)| b.cmp_precedence(a));
+    versions.into_iter().map(|(_, tag)| tag).collect()
+}
+
+/// A tag as node-semver's strict `semver.valid` reads it: a full
+/// `major.minor.patch[-pre][+build]`, optionally after a leading `v`.
+fn strict_version(tag: &str) -> Option<Version> {
+    Version::parse(tag.trim_start_matches('v')).ok()
 }
 
 /// The highest stable published version, i.e. the first of
@@ -433,32 +441,170 @@ pub async fn fetch_pinned_manifest_version(reference: &str) -> Option<String> {
     }
 }
 
-/// Resolve the version a TAGGED or UNTAGGED declared reference asks for, given the
-/// published stable tags in descending order.
+/// The version and digest the reference's `getRef` reads from a declared Feature
+/// key, or `None` for a key `getRef` rejects — which is how the reference's
+/// `outdated` leaves a key out of its report (`loadVersionInfo`: "Filters out
+/// Feature identifiers that cannot be versioned (e.g. local paths, deprecated,
+/// etc..)"), #994.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionableRef {
+    /// The tag: the one written, `latest` when neither a tag nor a digest is, and
+    /// `None` for a digest written without a tag.
+    pub tag: Option<String>,
+    /// The `sha256:…` digest, when one is written.
+    pub digest: Option<String>,
+}
+
+/// Port of the reference's `getRef` (`containerCollectionsOCI.ts:154`, 0.93.0), for
+/// what `outdated` needs from it: whether the key is versionable at all, and its
+/// tag and digest.
 ///
-/// `wanted` means "the newest published version satisfying what the configuration
-/// declared" — which is what the neighbouring `latest` and `wantedMajor` fields imply,
-/// and what the reference CLI reports. deacon used to return the declared tag STRING
-/// verbatim, so a configuration pinning `git:1` reported `"wanted": "1"` — not a version
-/// at all, and unusable for deciding whether an upgrade is available (#407 divergence 2).
+/// # Examples
 ///
-/// A reference with NO tag is `latest`, and `latest` is the newest published version
-/// (#935). That is the reference's rule (`lx` in its compiled `devContainersSpecCLI.js`,
-/// 0.93.0: an untagged reference parses with tag `latest`, and
-/// `tag === "latest" ? tags[0] : tags.find(satisfies)`); deacon used to report `null`
-/// for an untagged reference and the literal string `"latest"` for an explicit one.
+/// ```
+/// use deacon_core::outdated::versionable_ref;
 ///
-/// An exactly-pinned reference resolves to itself and needs no tag list; only a partial
-/// pin (`1`, `1.3`) has to consult the registry. Other non-numeric tags (a named channel)
-/// are returned as declared: they name a moving target the registry alone resolves, and
-/// guessing would be worse than echoing.
+/// let r = versionable_ref("ghcr.io/devcontainers/features/git:1.0").unwrap();
+/// assert_eq!(r.tag.as_deref(), Some("1.0"));
+/// assert_eq!(
+///     versionable_ref("ghcr.io/devcontainers/features/git").unwrap().tag.as_deref(),
+///     Some("latest")
+/// );
+/// let r = versionable_ref("ghcr.io/devcontainers/features/git@sha256:abcd").unwrap();
+/// assert_eq!((r.tag, r.digest.as_deref()), (None, Some("sha256:abcd")));
+/// // A legacy bare id, a local path and a tarball URL are not versionable.
+/// assert!(versionable_ref("terraform").is_none());
+/// assert!(versionable_ref("./features/local").is_none());
+/// assert!(versionable_ref("https://example.com/features.tgz").is_none());
+/// ```
+pub fn versionable_ref(reference: &str) -> Option<VersionableRef> {
+    use std::sync::LazyLock;
+    static PATH: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*$")
+            .expect("static regex")
+    });
+    static TAG: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$").expect("static regex")
+    });
+
+    let input = reference.to_lowercase();
+    if input.starts_with('.') {
+        return None;
+    }
+    let last_slash = input.rfind('/');
+    let after_last_slash = |i: usize| last_slash.is_none_or(|s| i > s);
+
+    let (resource, tag, digest) = if let Some(at) = input.rfind('@') {
+        let mut resource = &input[..at];
+        let mut tag = None;
+        if let Some(colon) = resource.rfind(':') {
+            if resource.rfind('/').is_none_or(|s| colon > s) {
+                tag = Some(resource[colon + 1..].to_string());
+                resource = &resource[..colon];
+            }
+        }
+        let digest = &input[at + 1..];
+        let parts: Vec<&str> = digest.split(':').collect();
+        if parts.len() != 2 || parts[0] != "sha256" {
+            return None;
+        }
+        (resource, tag, Some(digest.to_string()))
+    } else if let Some(colon) = input.rfind(':').filter(|c| after_last_slash(*c)) {
+        (&input[..colon], Some(input[colon + 1..].to_string()), None)
+    } else {
+        (input.as_str(), Some("latest".to_string()), None)
+    };
+
+    if tag.as_deref().is_some_and(|t| !TAG.is_match(t)) {
+        return None;
+    }
+
+    let segments: Vec<&str> = resource.split('/').collect();
+    let id = segments.last()?;
+    let namespace = segments
+        .get(1..segments.len().saturating_sub(1))
+        .unwrap_or_default()
+        .join("/");
+    if !PATH.is_match(&format!("{namespace}/{id}")) {
+        return None;
+    }
+    Some(VersionableRef { tag, digest })
+}
+
+/// node-semver's `semver.satisfies(version, range)` for the ranges a Feature tag can
+/// spell (`[a-zA-Z0-9._-]` only, so no operators and no spaces): an X-range —
+/// `1`, `1.3`, `1.x`, `*` — or an exact version, with an optional leading `v`.
+/// Anything else is not a valid range and satisfies nothing, as in node-semver.
 ///
-/// A DIGEST reference yields `None` here: its version is not in any tag, but in the
-/// lockfile or the pinned manifest — see [`resolve_report_versions`].
+/// A prerelease version satisfies only an exact range naming that same
+/// prerelease (node-semver's default `includePrerelease: false`).
 ///
-/// deacon's own `upgrade` already resolved ranges this way, so the two subcommands
-/// disagreed with each other as well as with the reference — which is what settled the
-/// direction.
+/// # Examples
+///
+/// ```
+/// use deacon_core::outdated::tag_range_satisfied_by;
+///
+/// assert!(tag_range_satisfied_by("1.0.5", "1.0"));
+/// assert!(!tag_range_satisfied_by("1.3.0", "1.0"));
+/// assert!(!tag_range_satisfied_by("1.3.0", "0"));
+/// assert!(tag_range_satisfied_by("0.3.1", "0.3.1"));
+/// assert!(!tag_range_satisfied_by("1.3.0", "dev"));
+/// assert!(!tag_range_satisfied_by("2.0.0-rc.1", "2"));
+/// ```
+pub fn tag_range_satisfied_by(version: &str, range: &str) -> bool {
+    let Some(version) = strict_version(version) else {
+        return false;
+    };
+    let range = range.trim_start_matches(['v', '=']);
+    if range.is_empty() {
+        return false;
+    }
+    let numeric =
+        |p: &str| p == "0" || (!p.starts_with('0') && p.chars().all(|c| c.is_ascii_digit()));
+    let wildcard = |p: &str| matches!(p, "x" | "X" | "*");
+
+    // An exact version, prerelease and all.
+    if let Ok(exact) = Version::parse(range) {
+        return version.cmp_precedence(&exact) == std::cmp::Ordering::Equal;
+    }
+
+    // An X-range: up to three parts, each numeric or a wildcard; once a part is a
+    // wildcard the rest must be too.
+    let parts: Vec<&str> = range.split('.').collect();
+    if parts.len() > 3 || parts.iter().any(|p| !(numeric(p) || wildcard(p))) {
+        return false;
+    }
+    if !version.pre.is_empty() {
+        return false;
+    }
+    let fixed: Vec<u64> = parts
+        .iter()
+        .take_while(|p| !wildcard(p))
+        .map_while(|p| p.parse::<u64>().ok())
+        .collect();
+    if parts.iter().skip(fixed.len()).any(|p| !wildcard(p)) {
+        return false;
+    }
+    let have = [version.major, version.minor, version.patch];
+    fixed
+        .iter()
+        .zip(have.iter())
+        .all(|(want, have)| want == have)
+}
+
+/// Resolve the version a declared reference asks for, given its published versions
+/// highest first — the reference's `wanted` for a tagged key (`loadVersionInfo`,
+/// `containerFeaturesConfiguration.ts:524`, 0.93.0):
+///
+/// ```text
+/// tag === 'latest' ? versions[0] : versions.find(v => semver.satisfies(v, tag))
+/// ```
+///
+/// An untagged key is `latest`. A tag nothing published satisfies — an exact pin
+/// the registry does not have, a named channel, or any tag when the list could not
+/// be fetched — has no `wanted`; deacon used to echo the tag back (#994). A digest
+/// written without a tag yields `None` here: its version comes from the lockfile or
+/// the pinned manifest, see [`resolve_report_versions`].
 ///
 /// # Examples
 ///
@@ -470,76 +616,50 @@ pub async fn fetch_pinned_manifest_version(reference: &str) -> Option<String> {
 /// assert_eq!(resolve_wanted_version(git, &tags).as_deref(), Some("1.3.8"));
 /// assert_eq!(resolve_wanted_version(&format!("{git}:latest"), &tags).as_deref(), Some("1.3.8"));
 /// assert_eq!(resolve_wanted_version(&format!("{git}:1.2"), &tags).as_deref(), Some("1.2.1"));
+/// assert_eq!(resolve_wanted_version(&format!("{git}:0"), &tags), None);
 /// assert_eq!(resolve_wanted_version(&format!("{git}@sha256:abcd"), &tags), None);
 /// ```
-pub fn resolve_wanted_version(reference: &str, stable_tags: &[String]) -> Option<String> {
-    if pinned_digest(reference).is_some() {
-        return None;
+pub fn resolve_wanted_version(reference: &str, versions_desc: &[String]) -> Option<String> {
+    let tag = versionable_ref(reference)?.tag?;
+    if tag == "latest" {
+        return versions_desc.first().cloned();
     }
-
-    let declared = match compute_wanted_version(reference) {
-        // No tag is `latest` (#935).
-        None => return stable_tags.first().cloned(),
-        Some(tag) if tag == "latest" => return stable_tags.first().cloned(),
-        Some(tag) => tag,
-    };
-
-    // A full `major.minor.patch` pin is already the answer.
-    let parts: Vec<&str> = declared.split('.').collect();
-    if parts.len() >= 3 || !parts.iter().all(|p| p.chars().all(|c| c.is_ascii_digit())) {
-        return Some(declared);
-    }
-    if parts.iter().any(|p| p.is_empty()) {
-        return Some(declared);
-    }
-
-    // A partial pin selects the highest published version sharing its prefix. Tags are
-    // already sorted descending, so the first match wins.
-    let prefix: Vec<&str> = parts;
-    let matched = stable_tags.iter().find(|tag| {
-        let tag_parts: Vec<&str> = tag.trim_start_matches('v').split('.').collect();
-        tag_parts.len() >= prefix.len()
-            && prefix
-                .iter()
-                .zip(tag_parts.iter())
-                .all(|(want, have)| want == have)
-    });
-
-    // No published tag satisfies the pin (or the registry was unreachable): echo what was
-    // declared rather than reporting nothing. Degrading to today's answer is better than
-    // turning a transient lookup failure into a missing field.
-    Some(matched.cloned().unwrap_or(declared))
+    versions_desc
+        .iter()
+        .find(|v| tag_range_satisfied_by(v, &tag))
+        .cloned()
 }
 
 /// Whether `outdated` must fetch the pinned manifest to report `reference`: a digest
-/// reference with no lockfile entry under its declared key (#936). The reference makes
-/// the same request under the same condition (`ref.digest && !lockedVersion`) and no
-/// other, so a locked digest reference costs no manifest request on either side.
+/// written without a tag, with no lockfile entry under its declared key (#936). The
+/// reference makes the same request under the same condition
+/// (`else if (featureRef.digest && !wanted)`) and no other.
 pub fn needs_pinned_manifest_version(
     reference: &str,
     locked: Option<&lockfile::LockedVersions>,
 ) -> bool {
-    pinned_digest(reference).is_some() && locked.and_then(|l| l.get(reference)).is_none()
+    versionable_ref(reference).is_some_and(|r| r.tag.is_none() && r.digest.is_some())
+        && locked.and_then(|l| l.get(reference)).is_none()
 }
 
 /// The `current` and `wanted` versions `outdated` reports for one declared reference,
 /// in that order.
 ///
-/// The reference's rule, ported exactly (`lx` in `devContainersSpecCLI.js`, 0.93.0):
+/// The reference's rule, ported exactly (`loadVersionInfo`, 0.93.0):
 ///
 /// ```text
 /// locked = lockfile.features[declaredReference]?.version
 /// wanted = locked
-/// if tag (an untagged reference is `latest`): wanted = resolve(tag, publishedTags)
+/// if tag (an untagged reference is `latest`): wanted = resolve(tag, publishedVersions)
 /// else if digest && !wanted:                   wanted = pinnedManifest.version
 /// current = locked || wanted
 /// ```
 ///
 /// So for a tagged or untagged reference the lockfile supplies only `current` and
-/// `wanted` is always recomputed from the published tags (#935); for a digest
-/// reference `wanted` IS the locked version, else the version the pinned manifest
-/// declares (`pinned_manifest_version`, see [`fetch_pinned_manifest_version`]), and
-/// `current` is the same value (#936).
+/// `wanted` is always recomputed from the published versions (#935), and is absent
+/// when none satisfies the tag (#994); for a digest reference `wanted` IS the locked
+/// version, else the version the pinned manifest declares (`pinned_manifest_version`,
+/// see [`fetch_pinned_manifest_version`]), and `current` is the same value (#936).
 ///
 /// # Examples
 ///
@@ -556,20 +676,28 @@ pub fn needs_pinned_manifest_version(
 ///     resolve_report_versions("ghcr.io/devcontainers/features/git", None, &tags, None),
 ///     (Some("1.3.8".to_string()), Some("1.3.8".to_string()))
 /// );
+/// // Nothing published satisfies `:0`, and nothing is locked.
+/// assert_eq!(
+///     resolve_report_versions("ghcr.io/devcontainers/features/git:0", None, &tags, None),
+///     (None, None)
+/// );
 /// ```
 pub fn resolve_report_versions(
     reference: &str,
     locked: Option<&lockfile::LockedVersions>,
-    stable_tags: &[String],
+    versions_desc: &[String],
     pinned_manifest_version: Option<&str>,
 ) -> (Option<String>, Option<String>) {
+    let Some(parsed) = versionable_ref(reference) else {
+        return (None, None);
+    };
     let locked_version = locked.and_then(|l| l.get(reference)).map(str::to_string);
-    let wanted = if pinned_digest(reference).is_some() {
-        locked_version
-            .clone()
-            .or_else(|| pinned_manifest_version.map(str::to_string))
+    let wanted = if parsed.tag.is_some() {
+        resolve_wanted_version(reference, versions_desc)
+    } else if parsed.digest.is_some() && locked_version.is_none() {
+        pinned_manifest_version.map(str::to_string)
     } else {
-        resolve_wanted_version(reference, stable_tags)
+        locked_version.clone()
     };
     let current = locked_version.or_else(|| wanted.clone());
     (current, wanted)
@@ -768,29 +896,83 @@ mod tests {
         );
     }
 
-    /// An unreachable registry (or a pin nothing published satisfies) degrades to the
-    /// declared text rather than reporting nothing — a transient lookup failure must not
-    /// turn into a missing field.
+    /// A pin nothing published satisfies — or any pin, when the registry could not
+    /// list versions — has no `wanted`, as in the reference's `versions.find` (#994).
+    /// deacon used to echo the declared text.
     #[test]
-    fn wanted_falls_back_to_the_declared_pin_when_nothing_matches() {
+    fn wanted_is_absent_when_nothing_published_satisfies_the_pin() {
         assert_eq!(
             resolve_wanted_version("ghcr.io/x/y/z:9", &tags(&["1.0.0"])),
-            Some("9".to_string())
+            None
         );
+        assert_eq!(resolve_wanted_version("ghcr.io/x/y/z:1", &[]), None);
+        assert_eq!(resolve_wanted_version("ghcr.io/x/y/z:1.2.3", &[]), None);
+    }
+
+    /// A non-numeric tag other than `latest` is not a semver range, so no version
+    /// satisfies it (#994).
+    #[test]
+    fn wanted_is_absent_for_a_non_numeric_tag() {
         assert_eq!(
-            resolve_wanted_version("ghcr.io/x/y/z:1", &[]),
-            Some("1".to_string())
+            resolve_wanted_version("ghcr.io/x/y/z:stable", &tags(&["2.0.0"])),
+            None
         );
     }
 
-    /// A non-numeric tag other than `latest` names a moving target only the registry
-    /// resolves; echoing it is better than guessing which published version it points at.
+    /// The suite's own fixture, `lockfile-outdated-command`: `azure-cli:0` with only
+    /// `1.x` published reports neither `current` nor `wanted` (#994).
     #[test]
-    fn wanted_echoes_a_non_numeric_tag() {
+    fn a_major_pin_nothing_satisfies_reports_only_latest() {
+        let published =
+            strict_versions_descending(&tags(&["1", "1.3", "1.3.0", "1.2.1", "latest"]));
+        assert_eq!(published, tags(&["1.3.0", "1.2.1"]));
         assert_eq!(
-            resolve_wanted_version("ghcr.io/x/y/z:stable", &tags(&["2.0.0"])),
-            Some("stable".to_string())
+            resolve_report_versions(
+                "ghcr.io/devcontainers/features/azure-cli:0",
+                None,
+                &published,
+                None
+            ),
+            (None, None)
         );
+    }
+
+    #[test]
+    fn versionable_ref_follows_get_ref() {
+        // `getRef` lowercases first; the path must match its regex.
+        assert!(versionable_ref("GHCR.IO/Devcontainers/Features/Git:1").is_some());
+        assert!(versionable_ref("ghcr.io/codspace/doesnotexist:0.1.2").is_some());
+        assert!(versionable_ref("/absolute/path").is_some());
+        for skipped in [
+            "terraform",
+            "./mylocalfeature",
+            "../x/y",
+            "https://myfeatures.com/features.tgz",
+            "ghcr.io/x/y@md5:abcd",
+            "ghcr.io/x/y:-bad",
+        ] {
+            assert!(versionable_ref(skipped).is_none(), "{skipped}");
+        }
+        let r = versionable_ref("ghcr.io/x/y:1.0@sha256:abcd").unwrap();
+        assert_eq!(r.tag.as_deref(), Some("1.0"));
+        assert_eq!(r.digest.as_deref(), Some("sha256:abcd"));
+    }
+
+    #[test]
+    fn tag_ranges_follow_node_semver() {
+        assert!(tag_range_satisfied_by("1.0.5", "1.0"));
+        assert!(tag_range_satisfied_by("1.9.0", "1"));
+        assert!(tag_range_satisfied_by("1.9.0", "1.x"));
+        assert!(tag_range_satisfied_by("1.9.0", "v1"));
+        assert!(tag_range_satisfied_by("3.0.0", "*"));
+        assert!(tag_range_satisfied_by("1.2.3", "1.2.3"));
+        assert!(tag_range_satisfied_by("1.2.3-rc.1", "1.2.3-rc.1"));
+        assert!(!tag_range_satisfied_by("1.2.3-rc.1", "1.2"));
+        assert!(!tag_range_satisfied_by("1.2.4", "1.2.3"));
+        assert!(!tag_range_satisfied_by("10.0.0", "1"));
+        assert!(!tag_range_satisfied_by("1.0.0", "01"));
+        assert!(!tag_range_satisfied_by("1.0.0", "latest"));
+        assert!(!tag_range_satisfied_by("1.0.0", "1.2.3.4"));
     }
 
     /// `latest`, spelled out or implied by an untagged reference, is the newest published
@@ -1031,9 +1213,11 @@ mod tests {
     #[test]
     fn test_derive_current_version_no_lockfile() {
         let reference = "ghcr.io/devcontainers/features/node:18";
+        // Nothing published is known: nothing to report (#994).
+        assert_eq!(derive_current_version(reference, None, &[]), None);
         assert_eq!(
-            derive_current_version(reference, None, &[]),
-            Some("18".to_string())
+            derive_current_version(reference, None, &tags(&["20.0.0", "18.2.0"])),
+            Some("18.2.0".to_string())
         );
     }
 
@@ -1083,9 +1267,9 @@ mod tests {
             derive_current_version(
                 reference,
                 Some(&lockfile::LockedVersions::from(&lockfile)),
-                &[]
+                &tags(&["3.12.0", "3.11.4"])
             ),
-            Some("3.11".to_string())
+            Some("3.11.4".to_string())
         );
     }
 

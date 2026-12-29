@@ -370,6 +370,18 @@ impl UpResult {
             Err(error) => error,
         };
 
+        // A `--frozen-lockfile` refusal is the reference's bare sentence, with the
+        // reference's generic description (#990): it throws a plain `Error`, which
+        // its `up` wraps in a `ContainerError` with that description.
+        if let Some(refusal) =
+            error.downcast_ref::<crate::commands::shared::lockfile::LockfileRefusal>()
+        {
+            return UpResult::error(
+                refusal.sentence().to_string(),
+                "An error occurred setting up the container.".to_string(),
+            );
+        }
+
         // Try to downcast to DeaconError for specific handling
         if let Some(deacon_error) = error.downcast_ref::<DeaconError>() {
             match deacon_error {
@@ -709,6 +721,26 @@ mod result_document_843_tests {
             "registryRedirectWouldPreventCredentialForwarding": false,
             "authServerRedirect": false
         })
+    }
+
+    /// #990: a frozen-lockfile refusal is the reference's `{message, description}`
+    /// pair, measured at 0.93.0 — the bare sentence and `up`'s generic description.
+    #[test]
+    fn a_frozen_lockfile_refusal_is_the_references_error_document() {
+        use crate::commands::shared::lockfile::LockfileRefusal;
+        for (refusal, sentence) in [
+            (LockfileRefusal::DoesNotExist, "Lockfile does not exist."),
+            (LockfileRefusal::DoesNotMatch, "Lockfile does not match."),
+        ] {
+            let json =
+                serde_json::to_value(UpResult::from_error(anyhow::Error::new(refusal))).unwrap();
+            assert_eq!(json["outcome"], "error");
+            assert_eq!(json["message"], sentence);
+            assert_eq!(
+                json["description"],
+                "An error occurred setting up the container."
+            );
+        }
     }
 
     #[test]

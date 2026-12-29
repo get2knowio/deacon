@@ -12,6 +12,7 @@
 //! - `copy_dir_all` - Recursive directory copy helper
 
 use crate::commands::shared::feature_resolver::{
+    direct_tarball_install_key, direct_tarball_placeholder_ref, direct_tarball_uri_of_install_key,
     github_release_install_key, github_release_placeholder_ref, is_github_release_install_key,
 };
 use crate::commands::shared::lockfile::{LockfilePolicy, resolve_lockfile_pins};
@@ -1342,6 +1343,9 @@ async fn prefetch_dependencies<C: deacon_core::oci::HttpClient>(
         if deacon_core::feature_ref::is_github_release_feature_id(dep_key) {
             continue; // GitHub Releases: fetched by the caller (#1012)
         }
+        if deacon_core::feature_ref::is_direct_tarball_feature_id(dep_key) {
+            continue; // a direct tarball: fetched by the caller (#992)
+        }
         let Ok(canonical_dep) = canonicalize_user_feature_id(dep_key) else {
             continue;
         };
@@ -1574,6 +1578,23 @@ async fn resolve_and_stage_features(
                 None,
             );
             (canonical_id, feature_ref)
+        } else if let RemoteFeatureSource::DirectTarball(tarball) =
+            classify_remote_feature_id(feature_id).map_err(|e| {
+                DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
+            })?
+        {
+            // A direct `https://` tarball (#992): fetched here, pinned by the
+            // `integrity` the lockfile records under its URL
+            // (`lockfile?.features[uri]?.integrity` in the reference's `fetchFeatures`).
+            let canonical_id = direct_tarball_install_key(&tarball);
+            if !downloaded_features.contains_key(&canonical_id) {
+                let downloaded = fetcher
+                    .fetch_direct_tarball(&tarball, pins.pin_for(&tarball.tarball_uri))
+                    .await
+                    .with_context(|| format!("Failed to fetch feature '{}'", feature_id))?;
+                downloaded_features.insert(canonical_id.clone(), downloaded);
+            }
+            (canonical_id, direct_tarball_placeholder_ref(&tarball))
         } else if let RemoteFeatureSource::GithubRelease(release) =
             classify_remote_feature_id(feature_id).map_err(|e| {
                 DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
@@ -1745,6 +1766,26 @@ async fn resolve_and_stage_features(
                     None,
                 );
                 (dep_canonical, dep_ref)
+            } else if let Ok(RemoteFeatureSource::DirectTarball(tarball)) =
+                classify_remote_feature_id(&dep_key)
+            {
+                let dep_canonical = direct_tarball_install_key(&tarball);
+                if already_installed(&requested, &dep_canonical, &dep_options) {
+                    continue;
+                }
+                if !downloaded_features.contains_key(&dep_canonical) {
+                    let downloaded = fetcher
+                        .fetch_direct_tarball(&tarball, pins.pin_for(&tarball.tarball_uri))
+                        .await
+                        .map_err(|e| {
+                            DeaconError::Runtime(format!(
+                                "dependsOn feature '{}' (of '{}'): {}",
+                                dep_key, scan_id, e
+                            ))
+                        })?;
+                    downloaded_features.insert(dep_canonical.clone(), downloaded);
+                }
+                (dep_canonical, direct_tarball_placeholder_ref(&tarball))
             } else if let Ok(RemoteFeatureSource::GithubRelease(release)) =
                 classify_remote_feature_id(&dep_key)
             {
@@ -2122,6 +2163,30 @@ fn build_lockfile_from_features(
             .cloned()
             .unwrap_or_else(|| canonical_id.clone());
 
+        let depends_on = if downloaded.metadata.depends_on.is_empty() {
+            None
+        } else {
+            let mut deps: Vec<String> = downloaded.metadata.depends_on.keys().cloned().collect();
+            deps.sort();
+            Some(deps)
+        };
+
+        // A direct tarball is recorded with its URL as `resolved` and the archive's
+        // `sha256` as `integrity` (`generateLockfile`: `source.tarballUri`,
+        // `set.computedDigest`), #992.
+        if let Some(tarball_uri) = direct_tarball_uri_of_install_key(canonical_id) {
+            entries.insert(
+                user_id,
+                LockfileFeature {
+                    version: downloaded.metadata.version.clone().unwrap_or_default(),
+                    resolved: tarball_uri.to_string(),
+                    integrity: downloaded.manifest_digest.clone(),
+                    depends_on,
+                },
+            );
+            continue;
+        }
+
         let version = match &downloaded.metadata.version {
             Some(v) if !v.is_empty() => v.clone(),
             _ => {
@@ -2133,14 +2198,6 @@ fn build_lockfile_from_features(
                 );
                 fallback.to_string()
             }
-        };
-
-        let depends_on = if downloaded.metadata.depends_on.is_empty() {
-            None
-        } else {
-            let mut deps: Vec<String> = downloaded.metadata.depends_on.keys().cloned().collect();
-            deps.sort();
-            Some(deps)
         };
 
         let entry = LockfileFeature::from_resolved(
@@ -2704,6 +2761,36 @@ mod lockfile_assembly_tests {
             &user_id_by_canonical,
         );
         assert!(lockfile.features.is_empty(), "{:?}", lockfile.features);
+    }
+
+    /// #992: the reference's `generateLockfile` records a `direct-tarball` source
+    /// keyed by its URL, with `resolved` the URL and `integrity` the archive's
+    /// sha256 — the suite's `lockfile/expected.devcontainer-lock.json` entry.
+    #[test]
+    fn build_lockfile_records_a_direct_tarball_feature_by_its_url() {
+        let url = "https://github.com/codspace/features/releases/download/tarball02/devcontainer-feature-docker-in-docker.tgz";
+        let tarball = deacon_core::feature_ref::parse_direct_tarball_feature_id(url).unwrap();
+        let canonical = direct_tarball_install_key(&tarball);
+        let digest = "sha256:41607bd6aba3975adcd0641cc479e67b04abd21763ba8a41ea053bcc04a6a818";
+        let mut downloaded_features = HashMap::new();
+        downloaded_features.insert(canonical.clone(), make_downloaded(Some("2.0.1"), digest));
+        let mut user_id_by_canonical = HashMap::new();
+        user_id_by_canonical.insert(canonical.clone(), url.to_string());
+
+        let lockfile = build_lockfile_from_features(
+            &[RequestedFeature {
+                canonical_id: canonical,
+                feature_ref: direct_tarball_placeholder_ref(&tarball),
+                options: HashMap::new(),
+            }],
+            &downloaded_features,
+            &user_id_by_canonical,
+        );
+        let entry = lockfile.features.get(url).expect("keyed by the URL");
+        assert_eq!(entry.version, "2.0.1");
+        assert_eq!(entry.resolved, url);
+        assert_eq!(entry.integrity, digest);
+        assert_eq!(entry.depends_on, None);
     }
 }
 

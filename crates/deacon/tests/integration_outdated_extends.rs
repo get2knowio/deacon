@@ -79,9 +79,9 @@ fn test_outdated_resolves_features_from_extends() -> Result<(), Box<dyn Error>> 
         node.is_some(),
         "Feature 'node' from extended config should be present in outdated report"
     );
+    // Nothing locked and the registry unreachable: nothing is known (#994).
     let node = node.unwrap();
-    assert_eq!(node["current"], "18");
-    assert_eq!(node["wanted"], "18");
+    assert_eq!(node, &serde_json::json!({}));
 
     // Check python feature from main config
     let python = features.get("ghcr.io/devcontainers/features/python:3.11");
@@ -90,8 +90,7 @@ fn test_outdated_resolves_features_from_extends() -> Result<(), Box<dyn Error>> 
         "Feature 'python' from main config should be present in outdated report"
     );
     let python = python.unwrap();
-    assert_eq!(python["current"], "3.11");
-    assert_eq!(python["wanted"], "3.11");
+    assert_eq!(python, &serde_json::json!({}));
 
     Ok(())
 }
@@ -251,12 +250,9 @@ fn test_outdated_extends_feature_override() -> Result<(), Box<dyn Error>> {
         "the child's node tag must override the base's; got {node_features:?}"
     );
 
-    let node = features
-        .get("ghcr.io/devcontainers/features/node:18")
-        .expect("the surviving entry must be the CHILD's version, keyed by its declared ref");
-    assert_eq!(
-        node["current"], "18",
-        "node version should be 18 (from the main config override), not 16 (from the base)"
+    assert!(
+        features.contains_key("ghcr.io/devcontainers/features/node:18"),
+        "the surviving entry must be the CHILD's version, keyed by its declared ref"
     );
     assert!(
         !features.contains_key("ghcr.io/devcontainers/features/node:16"),
@@ -311,13 +307,14 @@ fn test_outdated_text_output_with_extends() -> Result<(), Box<dyn Error>> {
 
     let text_output = String::from_utf8(output.stdout)?;
 
-    // Verify both features appear in text output
+    // Verify both features appear in text output, keyed by the id without its tag
+    // as the reference's table keys them (#994)
     assert!(
-        text_output.contains("ghcr.io/devcontainers/features/node:18"),
+        text_output.contains("ghcr.io/devcontainers/features/node "),
         "Text output should include node feature from extends"
     );
     assert!(
-        text_output.contains("ghcr.io/devcontainers/features/python:3.11"),
+        text_output.contains("ghcr.io/devcontainers/features/python"),
         "Text output should include python feature from main config"
     );
 

@@ -64,6 +64,21 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
         })?;
         let canonical_id = format!("local:{}", canonical_path.display());
         (canonical_id, feature_id.to_string(), metadata)
+    } else if let RemoteFeatureSource::DirectTarball(tarball) =
+        classify_remote_feature_id(feature_id)?
+    {
+        // A direct tarball (#992). The reference's dependency pass downloads it
+        // (`containerFeaturesOrder.ts` reads its metadata), so this does too, by
+        // URL, unpinned — resolution here is not pinned by the lockfile (see below).
+        let downloaded = fetcher
+            .fetch_direct_tarball(&tarball, None)
+            .await
+            .with_context(|| format!("Failed to fetch feature '{}'", feature_id))?;
+        (
+            direct_tarball_install_key(&tarball),
+            feature_id.to_string(),
+            downloaded.metadata,
+        )
     } else if let RemoteFeatureSource::GithubRelease(release) =
         classify_remote_feature_id(feature_id)?
     {
@@ -136,6 +151,36 @@ pub(crate) fn github_release_placeholder_ref(release: &GithubReleaseFeatureRef) 
         format!("{}/{}", release.owner, release.repo),
         release.id.clone(),
         release.tag.clone(),
+    )
+}
+
+/// Install-key prefix for a Feature referenced by a direct `https://` tarball
+/// URL (#992). What follows it is the URL as the reference serializes it, which
+/// is also the lockfile's `resolved`.
+pub(crate) const DIRECT_TARBALL_KEY_PREFIX: &str = "direct-tarball:";
+
+/// The install key of a direct tarball Feature.
+pub(crate) fn direct_tarball_install_key(
+    tarball: &deacon_core::feature_ref::DirectTarballFeatureRef,
+) -> String {
+    format!("{DIRECT_TARBALL_KEY_PREFIX}{}", tarball.tarball_uri)
+}
+
+/// Is `install_key` a direct tarball Feature's? Returns the tarball URL.
+pub(crate) fn direct_tarball_uri_of_install_key(install_key: &str) -> Option<&str> {
+    install_key.strip_prefix(DIRECT_TARBALL_KEY_PREFIX)
+}
+
+/// A placeholder [`FeatureRef`] for a direct tarball Feature, for the APIs that
+/// key on one. Never fetched from: it names no registry.
+pub(crate) fn direct_tarball_placeholder_ref(
+    tarball: &deacon_core::feature_ref::DirectTarballFeatureRef,
+) -> FeatureRef {
+    FeatureRef::new(
+        "tarball".to_string(),
+        "https".to_string(),
+        tarball.id.clone(),
+        None,
     )
 }
 

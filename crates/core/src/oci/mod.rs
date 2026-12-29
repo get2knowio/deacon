@@ -41,6 +41,7 @@ mod auth_diagnostics;
 mod auth_policy;
 mod client;
 mod credentials;
+mod direct_tarball;
 mod fetcher;
 mod github_release;
 mod types;
@@ -54,6 +55,7 @@ pub use auth_diagnostics::{
 pub use auth_policy::{OciAuthPolicy, OciAuthPolicyError};
 pub use client::{HttpClient, MockHttpClient, ReqwestClient};
 pub use credentials::{CREDENTIAL_HELPER_TIMEOUT, CredentialEnv, CredentialResolver};
+pub use direct_tarball::fetch_direct_tarball_feature;
 pub use fetcher::{
     FEATURE_FETCH_TIMEOUT, FeatureFetcher, default_fetcher, default_fetcher_with_cache_dir,
     default_fetcher_with_config, fallback_features_cache_dir, feature_fetch_retry_config,

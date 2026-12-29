@@ -33,14 +33,14 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "^Feature \\| Current \\| Wanted \\| Latest\\s*$"
+            "matches": "^Feature  Current  Wanted  Latest\\s*$"
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "A chain in which no link declares a Feature must produce the header and nothing else. The regex is anchored so a spurious row fails it; an unanchored `contains` of the header would pass no matter what followed, since the header is printed unconditionally."
+      "notes": "A chain in which no link declares a Feature must produce the header and nothing else. The regex is anchored so a spurious row fails it; an unanchored `contains` of the header would pass no matter what followed, since the header is printed unconditionally.\n\nThe header is the reference's `text-table` header (`Feature  Current  Wanted  Latest`, two-space separated, trailing spaces trimmed), measured byte for byte at oracle 0.93.0 on a featureless workspace. Until [#994](https://github.com/get2knowio/deacon/issues/994) deacon printed its own `Feature | Current | Wanted | Latest`, and this pattern pinned that; it was re-baselined with the fix, which changed the format on purpose."
     },
     {
       "id": "case-outdated-compose-lockfile-extends",
@@ -76,7 +76,7 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "git:1 \\| 1\\.3\\.0 \\|"
+            "matches": "features/git +1\\.3\\.0 "
           }
         }
       ],
@@ -175,7 +175,7 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "git:1\\.3\\.2 \\| 1\\.3\\.2 \\| 1\\.3\\.2 \\|[\\s\\S]*node:1\\.6\\.1 \\| 1\\.6\\.1 \\| 1\\.6\\.1 \\|"
+            "matches": "features/git +1\\.3\\.2 +1\\.3\\.2 [\\s\\S]*features/node +1\\.6\\.1 +1\\.6\\.1 "
           }
         }
       ],
@@ -219,7 +219,7 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "git:1\\.3\\.2 \\| 1\\.3\\.2 \\| 1\\.3\\.2 \\|"
+            "matches": "features/git +1\\.3\\.2 +1\\.3\\.2 "
           }
         }
       ],
@@ -475,7 +475,7 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "ghcr\\.io/devcontainers/features/git:1\\.3\\.2\\s*\\|\\s*1\\.3\\.2\\s*\\|\\s*1\\.3\\.2\\s*\\|"
+            "matches": "ghcr\\.io/devcontainers/features/git +1\\.3\\.2 +1\\.3\\.2 "
           }
         }
       ],
@@ -579,7 +579,7 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "git:1 \\| 1\\.3\\.0 \\|[\\s\\S]*node:1\\.6\\.1 \\| 1\\.6\\.1 \\| 1\\.6\\.1 \\|"
+            "matches": "features/git +1\\.3\\.0 [\\s\\S]*features/node +1\\.6\\.1 +1\\.6\\.1 "
           }
         }
       ],
@@ -623,7 +623,7 @@
           "channel": "chan-stdout",
           "operation": "op-outdated",
           "assertion": {
-            "matches": "git:1\\.3\\.2 \\| 1\\.3\\.2 \\| 1\\.3\\.2 \\|[\\s\\S]*node:1\\.6\\.1 \\| 1\\.6\\.1 \\| 1\\.6\\.1 \\|[\\s\\S]*common-utils:2\\.5\\.2 \\| 2\\.5\\.2 \\| 2\\.5\\.2 \\|"
+            "matches": "features/git +1\\.3\\.2 +1\\.3\\.2 [\\s\\S]*features/node +1\\.6\\.1 +1\\.6\\.1 [\\s\\S]*features/common-utils +2\\.5\\.2 +2\\.5\\.2 "
           }
         }
       ],
@@ -925,6 +925,49 @@
         "tempdir": true
       },
       "notes": "FR-039 / FR-033: a configuration with no Features produces an empty version report and a successful exit on both sides. The human output mode is what a differential can compare here — deacon spells the structured flag `--output json` and the reference `--output-format json`, so only the default rendering is invocable with one argv."
+    },
+    {
+      "id": "case-outdated-unversionable-keys-skipped",
+      "behaviors": [
+        "bhv-outdated-reports-feature-versions"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-outdated",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output",
+            "json"
+          ],
+          "fixtures": [
+            "fx-outdated-unversionable-keys"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-outdated",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-outdated",
+          "assertion": {
+            "matches": "^\\{\\s*\"features\"\\s*:\\s*\\{\\s*\\}\\s*\\}\\s*$"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`outdated` reports only the keys the reference's `getRef` accepts as OCI references ([#994](https://github.com/get2knowio/deacon/issues/994)). Its `loadVersionInfo` (`containerFeaturesConfiguration.ts`) calls `getRef` on every declared key and skips the ones it returns `undefined` for: a legacy bare id (`terraform`, one path segment), a local path (`./local-feature`), and a direct-tarball URL. MEASURED at oracle 0.93.0 on this fixture: `devcontainer outdated --output-format json` prints `{\"features\":{}}`. deacon kept `terraform` with null fields before the fix. Hermetic because every key is skipped before any registry is asked; the anchored pattern fails on any entry at all. `/absolute/path` is deliberately not in the fixture: `getRef` accepts it (a repository `absolute/path` on an empty registry), so it would reach the network."
     },
     {
       "id": "case-outdated-reference-lenient-wrong-type-features",

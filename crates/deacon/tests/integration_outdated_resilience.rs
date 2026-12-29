@@ -37,13 +37,13 @@ fn test_outdated_graceful_registry_failure() -> Result<(), Box<dyn Error>> {
     cmd.assert()
         .success()
         .stdout(predicate::str::contains(
-            "Feature | Current | Wanted | Latest",
+            "Feature                                Current  Wanted  Latest",
         ))
         .stdout(predicate::str::contains(
-            "ghcr.io/devcontainers/features/node:18",
+            "ghcr.io/devcontainers/features/node    -        -       -",
         ))
         .stdout(predicate::str::contains(
-            "ghcr.io/devcontainers/features/python:3.11",
+            "ghcr.io/devcontainers/features/python  -        -       -",
         ));
 
     Ok(())
@@ -51,7 +51,8 @@ fn test_outdated_graceful_registry_failure() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn test_outdated_graceful_registry_failure_json() -> Result<(), Box<dyn Error>> {
-    // Test JSON output with registry failures - should show nulls for latest
+    // Test JSON output with registry failures - nothing is known, so the entry is
+    // `{}` as the reference reports it (#994)
     let td = tempdir()?;
     let devcontainer_dir = td.path().join(".devcontainer");
     fs::create_dir_all(&devcontainer_dir)?;
@@ -84,10 +85,7 @@ fn test_outdated_graceful_registry_failure_json() -> Result<(), Box<dyn Error>> 
 
     let node = &parsed["features"]["ghcr.io/devcontainers/features/node:18"];
 
-    // current and wanted should be present, latest should be null
-    assert_eq!(node["current"], "18");
-    assert_eq!(node["wanted"], "18");
-    assert!(node["latest"].is_null());
+    assert_eq!(node, &serde_json::json!({}));
 
     Ok(())
 }
@@ -117,14 +115,15 @@ fn test_outdated_invalid_feature_reference() -> Result<(), Box<dyn Error>> {
     );
     cmd.arg("outdated").arg("--workspace-folder").arg(td.path());
 
-    // Should succeed and show both features
+    // Should succeed and show both features, by their ids without the version
+    // as the reference's text table keys them (#994)
     cmd.assert()
         .success()
         .stdout(predicate::str::contains(
-            "ghcr.io/devcontainers/features/node:18",
+            "ghcr.io/devcontainers/features/node ",
         ))
         .stdout(predicate::str::contains(
-            "ghcr.io/devcontainers/features/python@sha256:deadbeef",
+            "ghcr.io/devcontainers/features/python ",
         ));
 
     Ok(())
@@ -132,7 +131,8 @@ fn test_outdated_invalid_feature_reference() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn test_outdated_missing_lockfile_fallback() -> Result<(), Box<dyn Error>> {
-    // Without lockfile, current should fall back to wanted
+    // Without lockfile, current falls back to wanted — which, with the registry
+    // unreachable, nothing satisfies, so neither is reported (#994)
     let td = tempdir()?;
     let devcontainer_dir = td.path().join(".devcontainer");
     fs::create_dir_all(&devcontainer_dir)?;
@@ -167,9 +167,7 @@ fn test_outdated_missing_lockfile_fallback() -> Result<(), Box<dyn Error>> {
 
     let node = &parsed["features"]["ghcr.io/devcontainers/features/node:18"];
 
-    // Both current and wanted should be "18" (fallback)
-    assert_eq!(node["current"], "18");
-    assert_eq!(node["wanted"], "18");
+    assert_eq!(node, &serde_json::json!({}));
 
     Ok(())
 }
@@ -215,11 +213,9 @@ fn test_outdated_partial_registry_failure() -> Result<(), Box<dyn Error>> {
     // All three features should be present in output
     assert_eq!(features.len(), 3);
 
-    // Each should have current and wanted, but latest is null
+    // Nothing is known for any of them: each entry is `{}` (#994)
     for (_, feature) in features.iter() {
-        assert!(feature.get("current").is_some());
-        assert!(feature.get("wanted").is_some());
-        assert!(feature["latest"].is_null());
+        assert_eq!(feature, &serde_json::json!({}));
     }
 
     Ok(())

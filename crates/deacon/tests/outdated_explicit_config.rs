@@ -36,14 +36,12 @@ fn test_outdated_respects_explicit_config_path() -> Result<(), Box<dyn Error>> {
 
     cmd.assert()
         .success()
+        // The reference's `text-table` layout, keyed by the id without its tag; with
+        // the registry unreachable and nothing locked, nothing is known (#994).
         .stdout(predicate::str::contains(
-            "Feature | Current | Wanted | Latest",
-        ))
-        .stdout(predicate::str::contains(
-            "ghcr.io/devcontainers/features/node:18 | 18 | 18 |",
-        ))
-        .stdout(predicate::str::contains(
-            "ghcr.io/devcontainers/features/python:3.11 | 3.11 | 3.11 |",
+            "Feature                                Current  Wanted  Latest\n\
+             ghcr.io/devcontainers/features/node    -        -       -\n\
+             ghcr.io/devcontainers/features/python  -        -       -\n",
         ));
 
     Ok(())

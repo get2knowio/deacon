@@ -7,8 +7,12 @@ use std::error::Error;
 use std::fs;
 use tempfile::tempdir;
 
+/// With the registry unreachable, `wanted` is unknown — the reference resolves it
+/// only from the published versions (#994) — so a locked version older than the
+/// declared tag cannot be shown to be outdated, and the gate does not trip. The
+/// comparison itself is unit-tested in `commands::outdated::tests`.
 #[test]
-fn test_outdated_fail_flag_with_outdated_features() -> Result<(), Box<dyn Error>> {
+fn test_outdated_fail_flag_does_not_trip_when_wanted_is_unknown() -> Result<(), Box<dyn Error>> {
     // Create a config with features and a lockfile showing older versions
     let td = tempdir()?;
     let devcontainer_dir = td.path().join(".devcontainer");
@@ -47,8 +51,8 @@ fn test_outdated_fail_flag_with_outdated_features() -> Result<(), Box<dyn Error>
         .arg(td.path())
         .arg("--fail-on-outdated");
 
-    // Should fail with exit code 2
-    cmd.assert().failure().code(2);
+    // Nothing is known to be outdated: exit 0
+    cmd.assert().success();
 
     Ok(())
 }
@@ -97,6 +101,7 @@ fn test_outdated_fail_flag_with_up_to_date_features() -> Result<(), Box<dyn Erro
     Ok(())
 }
 
+/// See [`test_outdated_fail_flag_does_not_trip_when_wanted_is_unknown`].
 #[test]
 fn test_outdated_fail_flag_with_json_output() -> Result<(), Box<dyn Error>> {
     // Test --fail-on-outdated works with JSON output too
@@ -139,8 +144,8 @@ fn test_outdated_fail_flag_with_json_output() -> Result<(), Box<dyn Error>> {
 
     let output = cmd.output()?;
 
-    // Should fail with exit code 2
-    assert_eq!(output.status.code(), Some(2));
+    // `wanted` is unknown with the registry unreachable: nothing trips the gate
+    assert_eq!(output.status.code(), Some(0));
 
     // But should still emit valid JSON
     let json_str = String::from_utf8(output.stdout)?;
