@@ -934,6 +934,10 @@ pub async fn execute_build(
 /// lives (`Configuration file not found: …`, a builder's stderr, a lockfile's
 /// parse error). Neither alone is enough: the outermost is too vague to act on
 /// and the innermost has lost the operation it belongs to.
+///
+/// A variable lookup that names no variable is the exception: the reference
+/// reports its sentence bare, as both fields, with no `Configuration error: `
+/// prefix (#956), as `up`, `exec`, `set-up` and `run-user-commands` already do.
 fn error_document(err: &anyhow::Error) -> result::BuildError {
     if let Some(failed) = err
         .chain()
@@ -943,6 +947,9 @@ fn error_document(err: &anyhow::Error) -> result::BuildError {
             format!("Command failed: {}", failed.command),
             failed.description,
         );
+    }
+    if let Some(sentence) = crate::commands::run_user_commands::variable_name_missing(err) {
+        return result::BuildError::with_description(sentence.clone(), sentence);
     }
     let causes: Vec<String> = err.chain().skip(1).map(|c| c.to_string()).collect();
     if causes.is_empty() {
@@ -4102,6 +4109,41 @@ mod tests {
         assert!(
             format!("{err:#}").contains("Docker build failed: no match for platform in manifest"),
             "the diagnostic keeps the builder's output"
+        );
+    }
+
+    /// #956: a lookup that names no variable is reported as the reference reports
+    /// it, the sentence as both fields and no `Configuration error: ` prefix.
+    #[test]
+    fn a_variable_name_missing_is_reported_bare() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::VariableNameMissing {
+                token: "${localEnv}".to_string(),
+                file: Some("devcontainer.json".to_string()),
+            },
+        ));
+        let sentence = "'${localEnv}' in devcontainer.json can not be resolved because \
+                        no environment variable name is given.";
+        let document = serde_json::to_value(error_document(&err)).unwrap();
+        assert_eq!(document["message"], sentence);
+        assert_eq!(document["description"], sentence);
+    }
+
+    /// Other configuration errors keep their prefix (#956 changes only the one
+    /// sentence).
+    #[test]
+    fn other_configuration_errors_keep_their_prefix() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::Validation {
+                message: "x".to_string(),
+            },
+        ));
+        let document = serde_json::to_value(error_document(&err)).unwrap();
+        assert!(
+            document["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Configuration error: ")
         );
     }
 
