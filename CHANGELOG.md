@@ -39,6 +39,35 @@ The 1.0 release is being assembled across a series of PRs tracked in
   reference CLI created** ([#942](https://github.com/get2knowio/deacon/issues/942)), on `up`
   (single and Compose) and `exec`. Only a `devcontainer.configHash` that is present and
   differs is stale.
+- **User-visible: `templates apply` accepts any option value, as the reference CLI does**
+  ([#1036](https://github.com/get2knowio/deacon/issues/1036)). An option the template does not
+  declare, a value outside a declared `enum` and a non-`true`/`false` value for a boolean option
+  are substituted as given with one warning each, and an option with no value and no default
+  becomes the empty string (was: exit 1, nothing written). An unset boolean option whose default
+  is `false` now substitutes as the empty string, as in the reference (was `false`). Under
+  `--strict` the out-of-`enum` and non-boolean values are still refused, as the templates spec
+  forbids them.
+- **User-visible: `templates apply` writes the template's own file modes**
+  ([#977](https://github.com/get2knowio/deacon/issues/977)). Directories and files take the
+  mode the template archive records, filtered by the umask, as the reference does: under umask
+  `002` that is `755`/`644`, where deacon wrote `775`/`664`, and a templated executable keeps
+  its execute bit. Unix only.
+- **User-visible: OCI Feature and Template references are lowercased before they are fetched**
+  ([#993](https://github.com/get2knowio/deacon/issues/993)), as the reference CLI does, tag
+  included. `ghcr.io/codspace/dependson/A:2` now resolves instead of failing with 404. Lockfile
+  keys keep the id as written.
+- **User-visible: `upgrade --feature` matches a declared Feature by its id without version**
+  ([#995](https://github.com/get2knowio/deacon/issues/995)), as the reference does:
+  `--feature ghcr.io/x/foo --target-version 2` rewrites a declared `ghcr.io/x/foo:1` to
+  `ghcr.io/x/foo:2` (was: `Feature … was not found`).
+- **User-visible: `read-configuration --container-id <id>` fails when `<id>` names no
+  container** ([#960](https://github.com/get2knowio/deacon/issues/960)): exit 1, `Dev container
+  not found.`, nothing on stdout, as the reference does (was exit 0 with the configuration).
+  An `--id-label` that matches nothing still reads the configuration.
+- **`build` reports a variable lookup with no name bare**
+  ([#956](https://github.com/get2knowio/deacon/issues/956)): the result document's `message`
+  is the reference's sentence with no `Configuration error: ` prefix, as on the other
+  subcommands.
 - **User-visible: a missing configuration fails every subcommand with the reference CLI's
   sentence** ([#988](https://github.com/get2knowio/deacon/issues/988)). `Dev container config
   (<path>) not found.`, bare (no `Configuration error: ` prefix), naming `--config` when given
