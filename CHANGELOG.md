@@ -11,6 +11,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a Compose devcontainer gets the configuration's and the Features'
+  `privileged`, `init`, `capAdd`, `securityOpt` and Feature `entrypoint`s**
+  ([#1065](https://github.com/get2knowio/deacon/issues/1065)). `up` used to warn that these
+  "must be defined in docker-compose.yml" and apply none of them, so `docker-in-docker` could
+  not start its daemon on Compose. They now go into the override deacon hands `compose up`,
+  as the reference CLI does, and a Feature's `entrypoint` runs in the keep-alive wrapper
+  before the service's own entrypoint and command. `runArgs` are still ignored on Compose.
+- **User-visible: each lifecycle command is announced on stderr**
+  ([#998](https://github.com/get2knowio/deacon/issues/998)) with the reference CLI's
+  `Running the postCreateCommand from devcontainer.json...` (or `Running <name> of
+  <hook> from Feature '<id>'...` for a named command), under `up`, `run-user-commands` and
+  `set-up`.
 - **User-visible: lifecycle hooks run as `/bin/sh -c <command>`**
   ([#966](https://github.com/get2knowio/deacon/issues/966)). `up`, `run-user-commands` and
   `set-up` used to run each string-form hook in the detected shell (the user's `$SHELL`,
@@ -434,6 +446,10 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- The classic-builder Feature-content image's Dockerfile is written into a private
+  temporary directory, so concurrent builds no longer fail intermittently with `failed to
+  read dockerfile: open deacon-feature-content-….Dockerfile: no such file or directory`
+  ([#1066](https://github.com/get2knowio/deacon/issues/1066)).
 - **User-visible: `up --omit-config-remote-env-from-metadata` now leaves `remoteEnv` out of
   the container's `devcontainer.metadata` label**
   ([#987](https://github.com/get2knowio/deacon/issues/987)). deacon accepted the flag and

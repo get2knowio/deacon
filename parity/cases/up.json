@@ -1655,6 +1655,168 @@
       "notes": "The cross-CLI half of FR-047 for the form that has room to disagree: the object form's named commands. The two spec-expectation twins pin deacon's side outright, so a difference that stops reproducing cannot quietly take the evidence with it."
     },
     {
+      "id": "case-up-compose-feature-container-settings",
+      "behaviors": [
+        "bhv-up-compose-feature-container-settings",
+        "bhv-up-lifecycle-hook-headers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-feature-container-settings"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "entrypoint-ran.txt": "privileged\n",
+              "post-create.txt": "post-create\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running the postCreateCommand from devcontainer.json..."
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "entrypoint-ran.txt",
+        "post-create.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#1065. On Compose deacon used to drop what a Feature asks of the container: `privileged: true` was only warned about and the Feature's `entrypoint` never ran, so `docker-in-docker` could not start its daemon. The reference renders both into the override it hands `compose up` (`dockerCompose.ts` `getDockerComposeOverride`, :524-573). The local `starter` Feature declares the two things `docker-in-docker` needs and nothing else; its entrypoint writes `privileged` or `unprivileged` (from whether `/proc/sys` is mounted read-only) into the workspace, so one file shows both that the entrypoint ran and that the container is privileged. Measured against oracle 0.93.0 on the same shape: the reference writes `privileged`; deacon before the fix wrote nothing. The stderr assertion pins the lifecycle header (#998, `injectHeadless.ts:544`). This is the spec-expectation half, on the Docker lane; its differential twin adds the comparison."
+    },
+    {
+      "id": "case-up-compose-feature-container-settings-differential",
+      "behaviors": [
+        "bhv-up-compose-feature-container-settings"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-feature-container-settings"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up"
+        }
+      ],
+      "fsAllowlist": [
+        "entrypoint-ran.txt",
+        "post-create.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The cross-CLI half of `case-up-compose-feature-container-settings` (#1065): both CLIs must leave the same marker files — `privileged`, written by the Feature's entrypoint, and the postCreate marker."
+    },
+    {
+      "id": "case-up-lifecycle-hook-headers-object-form",
+      "behaviors": [
+        "bhv-up-lifecycle-hook-headers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-us5-lifecycle-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running first of postCreateCommand from devcontainer.json..."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running second of postCreateCommand from devcontainer.json..."
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "lifecycle-object-first.txt",
+        "lifecycle-object-second.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#998. Each named command of an object-form hook gets its own header, `Running <key> of <hook> from <origin>...` (`injectHeadless.ts:524`); deacon used to print none. Whole stderr is not compared across CLIs (progress output differs), so this pins deacon's side outright."
+    },
+    {
       "id": "case-up-lifecycle-object-form",
       "behaviors": [
         "bhv-up-lifecycle-command-forms"

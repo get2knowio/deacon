@@ -816,8 +816,23 @@ pub(crate) async fn execute_compose_up(
         }
 
         // Start the compose project
-        // First, warn about security options that cannot be applied dynamically
-        ComposeCommand::warn_security_options_for_compose(config);
+        // First, warn about configuration Compose mode ignores (`runArgs`).
+        ComposeCommand::warn_ignored_options_for_compose(config);
+
+        // What the merged configuration asks of the primary service's container —
+        // `privileged`, `init`, `capAdd`, `securityOpt` from the configuration and every
+        // Feature, and the Features' entrypoints — rendered into the override exactly as
+        // the reference renders `mergedConfig`'s into its own (`dockerCompose.ts:534-573`).
+        // The same merge the single-container path applies (`up/container.rs`).
+        let service_options = compose_service_options(
+            config,
+            feature_build
+                .as_ref()
+                .map(|fb| fb.resolved_features.as_slice())
+                .unwrap_or(&[]),
+            workspace_folder,
+            identity,
+        )?;
 
         // GPU access for the primary service about to be created: probed only when the
         // configuration's `hostRequirements.gpu` asks, as the reference's `IU` does when it
@@ -868,7 +883,9 @@ pub(crate) async fn execute_compose_up(
         )
         .await;
 
-        compose_manager.start_project(&project, gpu_mode).await?;
+        compose_manager
+            .start_project(&project, gpu_mode, &service_options)
+            .await?;
 
         if let Some(watch) = start_watch {
             watch.wait_and_log().await;
@@ -1868,6 +1885,45 @@ fn normalized_mount_to_compose_mount(
     }
 }
 
+/// The [`ComposeServiceOptions`](deacon_core::compose::ComposeServiceOptions) for the
+/// primary service: the configuration's and the Features' security settings merged by
+/// [`merge_security_options`](deacon_core::features::merge_security_options), and the
+/// Features' entrypoints in installation order, with `${devcontainerId}` and the other
+/// variables substituted as the single-container path substitutes them (#124).
+fn compose_service_options(
+    config: &DevContainerConfig,
+    features: &[deacon_core::features::ResolvedFeature],
+    workspace_folder: &Path,
+    identity: &deacon_core::container::ContainerIdentity,
+) -> Result<deacon_core::compose::ComposeServiceOptions> {
+    let security = deacon_core::features::merge_security_options(config, features);
+    let mut entrypoints = Vec::new();
+    if features.iter().any(|f| f.metadata.entrypoint.is_some()) {
+        let mut ctx = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
+        ctx.devcontainer_id =
+            deacon_core::container::compute_dev_container_id(&identity.id_hash_labels());
+        let mut report = deacon_core::variable::SubstitutionReport::new();
+        for feature in features {
+            if let Some(ep) = feature.metadata.entrypoint.as_deref() {
+                entrypoints.push(
+                    deacon_core::variable::VariableSubstitution::substitute_string(
+                        ep,
+                        &ctx,
+                        &mut report,
+                    ),
+                );
+            }
+        }
+    }
+    Ok(deacon_core::compose::ComposeServiceOptions {
+        privileged: security.privileged,
+        init: security.init,
+        cap_add: security.cap_add,
+        security_opt: security.security_opt,
+        entrypoints,
+    })
+}
+
 /// Dedupe compose mounts by target path, last-wins, preserving each target's
 /// original position. Mirrors `merge_mounts`' union-by-target semantics
 /// (`deacon_core::mount`), which `generate_injection_override` does NOT apply
@@ -1922,6 +1978,74 @@ pub(crate) async fn handle_compose_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The primary service gets what the configuration AND every Feature ask of its
+    /// container — `privileged` from a Feature, `capAdd` unioned, `init` from the
+    /// configuration — and the Features' entrypoints in installation order with
+    /// `${devcontainerId}` substituted, as the reference's `mergedConfig` gives them
+    /// to its override (`dockerCompose.ts:524-573`).
+    #[test]
+    fn compose_service_options_merge_the_configuration_and_the_features() {
+        use deacon_core::features::{FeatureMetadata, ResolvedFeature};
+        let temp = tempfile::tempdir().unwrap();
+        let config = DevContainerConfig {
+            init: Some(true),
+            cap_add: Some(vec!["SYS_PTRACE".to_string()]),
+            ..Default::default()
+        };
+        let feature = |id: &str, metadata: FeatureMetadata| ResolvedFeature {
+            id: id.to_string(),
+            source: format!("ghcr.io/x/{id}:1"),
+            options: HashMap::new(),
+            metadata,
+        };
+        let features = vec![
+            feature(
+                "dind",
+                FeatureMetadata {
+                    id: "dind".to_string(),
+                    privileged: Some(true),
+                    cap_add: vec!["net_admin".to_string(), "SYS_PTRACE".to_string()],
+                    entrypoint: Some("/usr/local/share/docker-init.sh".to_string()),
+                    ..Default::default()
+                },
+            ),
+            feature(
+                "plain",
+                FeatureMetadata {
+                    id: "plain".to_string(),
+                    ..Default::default()
+                },
+            ),
+            feature(
+                "second",
+                FeatureMetadata {
+                    id: "second".to_string(),
+                    entrypoint: Some("/opt/${devcontainerId}/init.sh".to_string()),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let identity = ContainerIdentity::new(temp.path(), &config);
+        let options = compose_service_options(&config, &features, temp.path(), &identity).unwrap();
+        assert!(options.privileged);
+        assert!(options.init);
+        assert_eq!(options.cap_add, ["SYS_PTRACE", "NET_ADMIN"]);
+        assert!(options.security_opt.is_empty());
+        let id = deacon_core::container::compute_dev_container_id(&identity.id_hash_labels());
+        assert_eq!(
+            options.entrypoints,
+            [
+                "/usr/local/share/docker-init.sh".to_string(),
+                format!("/opt/{id}/init.sh"),
+            ]
+        );
+
+        let none =
+            compose_service_options(&DevContainerConfig::default(), &[], temp.path(), &identity)
+                .unwrap();
+        assert_eq!(none, deacon_core::compose::ComposeServiceOptions::default());
+    }
 
     /// Bead 14b: confirms compose `build.context` and `build.dockerfile` paths
     /// resolve relative to the compose file's directory, not the workspace.

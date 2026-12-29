@@ -716,6 +716,11 @@ pub struct LifecycleHookLayer {
     pub post_start_command: Option<serde_json::Value>,
     /// `postAttachCommand` contributed by this layer.
     pub post_attach_command: Option<serde_json::Value>,
+    /// The contributing metadata entry's `id`: a Feature's entry records the
+    /// Feature's id as authored, the configuration's own entry has none. Only
+    /// attribution (the `Running the <hook> from Feature '<id>'...` header); it
+    /// is never compared, merged or written back.
+    pub origin: Option<String>,
 }
 
 impl LifecycleHookLayer {
@@ -727,6 +732,7 @@ impl LifecycleHookLayer {
             post_create_command: config.post_create_command.clone(),
             post_start_command: config.post_start_command.clone(),
             post_attach_command: config.post_attach_command.clone(),
+            origin: None,
         }
     }
 
@@ -737,8 +743,16 @@ impl LifecycleHookLayer {
     /// `mcr.microsoft.com/devcontainers/*` base-image shape) contributes no
     /// layer rather than an empty one.
     pub fn from_config(config: &DevContainerConfig) -> Option<Self> {
-        let layer = Self::of(config);
-        (layer != Self::default()).then_some(layer)
+        let mut layer = Self::of(config);
+        if layer == Self::default() {
+            return None;
+        }
+        layer.origin = config
+            .extra
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        Some(layer)
     }
 
     /// Write these hooks back over a configuration's five singular hook fields.

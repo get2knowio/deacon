@@ -1,0 +1,8 @@
+{
+	"id": "starter",
+	"version": "1.0.0",
+	"name": "Conformance starter",
+	"description": "Declares privileged and an entrypoint, the two things docker-in-docker needs from the container.",
+	"privileged": true,
+	"entrypoint": "/usr/local/share/conformance-starter.sh"
+}

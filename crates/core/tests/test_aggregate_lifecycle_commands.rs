@@ -57,7 +57,9 @@ fn test_aggregate_lifecycle_commands_ordering() {
         LifecycleCommandValue::Shell("npm install".to_string())
     );
     match &result.commands[0].source {
-        LifecycleCommandSource::Feature { id } => assert_eq!(id, "node"),
+        LifecycleCommandSource::Feature { id } => {
+            assert_eq!(id, "ghcr.io/devcontainers/features/node")
+        }
         _ => panic!("Expected Feature source"),
     }
 
@@ -66,7 +68,9 @@ fn test_aggregate_lifecycle_commands_ordering() {
         LifecycleCommandValue::Shell("pip install -r requirements.txt".to_string())
     );
     match &result.commands[1].source {
-        LifecycleCommandSource::Feature { id } => assert_eq!(id, "python"),
+        LifecycleCommandSource::Feature { id } => {
+            assert_eq!(id, "ghcr.io/devcontainers/features/python")
+        }
         _ => panic!("Expected Feature source"),
     }
 
@@ -123,7 +127,9 @@ fn test_aggregate_lifecycle_commands_filters_empty_null() {
         LifecycleCommandValue::Shell("docker --version".to_string())
     );
     match &result.commands[0].source {
-        LifecycleCommandSource::Feature { id } => assert_eq!(id, "docker"),
+        LifecycleCommandSource::Feature { id } => {
+            assert_eq!(id, "ghcr.io/devcontainers/features/docker")
+        }
         _ => panic!("Expected Feature source"),
     }
 }
@@ -195,7 +201,9 @@ fn test_aggregate_lifecycle_commands_filters_empty_array() {
         LifecycleCommandValue::Shell("npm install".to_string())
     );
     match &result.commands[0].source {
-        LifecycleCommandSource::Feature { id } => assert_eq!(id, "node"),
+        LifecycleCommandSource::Feature { id } => {
+            assert_eq!(id, "ghcr.io/devcontainers/features/node")
+        }
         _ => panic!("Expected Feature source"),
     }
 }

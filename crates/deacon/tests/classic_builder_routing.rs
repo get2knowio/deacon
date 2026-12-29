@@ -263,12 +263,42 @@ fn assert_classic_primary_build(what: &str, features: bool, said: &str, recorded
             "{what}: the primary build does not stop at the Feature stage:\n{}",
             primary[0]
         );
+        assert_content_dockerfile_is_private(what, content[0]);
     } else {
         assert!(
             content.is_empty(),
             "{what}: a content image was built for a configuration with no Features:\n{recorded}"
         );
     }
+}
+
+/// The content image's Dockerfile sits alone in a private directory, never loose
+/// in the shared temp dir: BuildKit transfers the `-f` file's directory as the
+/// build's `dockerfile` source, and a concurrent build whose Dockerfile shares that
+/// directory can fail with "failed to read dockerfile: open <name>: no such file or
+/// directory".
+fn assert_content_dockerfile_is_private(what: &str, line: &str) {
+    let argv: Vec<&str> = line.split_whitespace().collect();
+    let dockerfile = argv
+        .iter()
+        .position(|a| *a == "-f")
+        .and_then(|i| argv.get(i + 1))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{what}: the content build names no `-f`:\n{line}"));
+    assert_eq!(
+        dockerfile.file_name().and_then(|n| n.to_str()),
+        Some("Dockerfile"),
+        "{what}: {line}"
+    );
+    let dir = dockerfile
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    assert!(
+        dir.starts_with("deacon-feature-content-"),
+        "{what}: the content Dockerfile is not in a directory of its own:\n{line}"
+    );
 }
 
 /// `deacon build` on a docker whose `buildx version` fails runs the primary build

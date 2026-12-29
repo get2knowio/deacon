@@ -26,18 +26,38 @@ use tracing::{debug, error, info, instrument, warn};
 pub enum LifecycleCommandSource {
     /// Command from a lower-precedence metadata layer — the image's
     /// `devcontainer.metadata` label — carrying the layer's index within that
-    /// label for attribution (#467).
-    ImageMetadata { index: usize },
-    /// Command from a feature (includes feature ID for attribution)
+    /// label for attribution (#467), and the entry's `id` when it has one (a
+    /// Feature's entry records the Feature's id as authored; the configuration's
+    /// own entry has none).
+    ImageMetadata { index: usize, id: Option<String> },
+    /// Command from a feature, attributed by the Feature's id AS AUTHORED in
+    /// `devcontainer.json` (`./rabbit`, `ghcr.io/owner/repo/feat:1`) — the
+    /// reference's `userFeatureId`, not deacon's internal canonical id.
     Feature { id: String },
     /// Command from devcontainer.json config
     Config,
 }
 
+impl LifecycleCommandSource {
+    /// Where the reference says a hook came from, in its `Running the <hook> from
+    /// <origin>...` header: `devcontainer.json` for the configuration (and for a
+    /// metadata entry without an `id`), `Feature '<id>'` for a Feature
+    /// (`injectHeadless.ts` `runLifecycleCommands`, 0.93.0; the origin map is
+    /// `imageMetadata.ts` `lifecycleCommandOriginMapFromMetadata`).
+    pub fn header_origin(&self) -> String {
+        match self {
+            Self::Config | Self::ImageMetadata { id: None, .. } => "devcontainer.json".to_string(),
+            Self::ImageMetadata { id: Some(id), .. } | Self::Feature { id } => {
+                format!("Feature '{id}'")
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for LifecycleCommandSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ImageMetadata { index } => write!(f, "image-metadata[{}]", index),
+            Self::ImageMetadata { index, .. } => write!(f, "image-metadata[{}]", index),
             Self::Feature { id } => write!(f, "feature:{}", id),
             Self::Config => write!(f, "config"),
         }
@@ -395,7 +415,10 @@ pub fn aggregate_lifecycle_commands(
                 if !parsed.is_empty() {
                     commands.push(AggregatedLifecycleCommand {
                         command: parsed,
-                        source: LifecycleCommandSource::ImageMetadata { index },
+                        source: LifecycleCommandSource::ImageMetadata {
+                            index,
+                            id: layer.origin.clone(),
+                        },
                     });
                 }
             }
@@ -420,7 +443,11 @@ pub fn aggregate_lifecycle_commands(
                     commands.push(AggregatedLifecycleCommand {
                         command: parsed,
                         source: LifecycleCommandSource::Feature {
-                            id: feature.id.clone(),
+                            id: if feature.source.is_empty() {
+                                feature.id.clone()
+                            } else {
+                                feature.source.clone()
+                            },
                         },
                     });
                 }
@@ -1584,6 +1611,28 @@ where
     Ok(phase_result)
 }
 
+/// The `devcontainer.json` property a container-side phase's hooks come from
+/// (`onCreateCommand`, …), which is how the reference names the hook in its
+/// output.
+fn hook_property_name(phase: LifecyclePhase) -> String {
+    format!("{}Command", phase.as_str())
+}
+
+/// Write one of the reference's lifecycle headers (`Running the postCreateCommand
+/// from devcontainer.json...`, `Running parallel1 of postCreateCommand from
+/// Feature './rabbit'...`) to stderr, where the hooks' own output goes
+/// (`injectHeadless.ts` 0.93.0, `runLifecycleCommand`, :524 and :544). The
+/// reference makes it bold; deacon does so only on a terminal, so a captured log
+/// carries no escape codes.
+fn write_hook_header(text: &str) {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() {
+        crate::io::write_stderr_line(&format!("\x1b[1m{text}\x1b[0m"));
+    } else {
+        crate::io::write_stderr_line(text);
+    }
+}
+
 /// Execute a single lifecycle phase with source-attributed commands.
 ///
 /// T027: This function supports fail-fast error handling with source attribution.
@@ -1639,6 +1688,13 @@ where
     let mut phase_result = PhaseResult::new(phase);
 
     for (i, agg_cmd) in commands.iter().enumerate() {
+        if !agg_cmd.command.is_empty() {
+            write_hook_header(&format!(
+                "Running the {} from {}...",
+                hook_property_name(phase),
+                agg_cmd.source.header_origin()
+            ));
+        }
         // Dispatch based on command format
         match &agg_cmd.command {
             LifecycleCommandValue::Shell(command_template) => {
@@ -2094,6 +2150,15 @@ where
 
                 // Emit per-entry end events and collect results
                 for result in &results {
+                    // The reference names each entry once it has finished, ahead
+                    // of the entry's buffered output (`injectHeadless.ts:524`);
+                    // deacon has already streamed that output `[key]`-prefixed.
+                    write_hook_header(&format!(
+                        "Running {} of {} from {}...",
+                        result.key,
+                        hook_property_name(phase),
+                        agg_cmd.source.header_origin()
+                    ));
                     let command_id = format!("{}-{}", phase.as_str(), result.key);
                     if let Some(callback) = progress_callback {
                         let event = ProgressEvent::LifecycleCommandEnd {
@@ -4647,7 +4712,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "node".to_string()
+                id: "ghcr.io/devcontainers/features/node".to_string()
             }
         );
         assert_eq!(
@@ -4657,7 +4722,7 @@ mod tests {
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "python".to_string()
+                id: "ghcr.io/devcontainers/features/python".to_string()
             }
         );
         assert_eq!(commands[2].command, json!("echo ready"));
@@ -4716,7 +4781,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "python".to_string()
+                id: "ghcr.io/devcontainers/features/python".to_string()
             }
         );
     }
@@ -4834,7 +4899,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "node".to_string()
+                id: "ghcr.io/devcontainers/features/node".to_string()
             }
         );
     }
@@ -4888,7 +4953,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "node".to_string()
+                id: "ghcr.io/devcontainers/features/node".to_string()
             }
         );
         assert_eq!(commands[1].command, json!(["./setup.sh", "--verbose"]));
@@ -5040,11 +5105,11 @@ mod tests {
         // Source attribution carries the layer index.
         assert_eq!(
             on_create[0].source,
-            super::LifecycleCommandSource::ImageMetadata { index: 0 }
+            super::LifecycleCommandSource::ImageMetadata { index: 0, id: None }
         );
         assert_eq!(
             on_create[1].source,
-            super::LifecycleCommandSource::ImageMetadata { index: 1 }
+            super::LifecycleCommandSource::ImageMetadata { index: 1, id: None }
         );
 
         // A phase only a layer declares still runs, exactly once.
@@ -5061,6 +5126,67 @@ mod tests {
                 .unwrap()
                 .commands
                 .is_empty()
+        );
+    }
+
+    /// The origin a hook's header names is the reference's: `devcontainer.json`
+    /// for the configuration and for a metadata entry without an `id`, and
+    /// `Feature '<id as authored>'` for a Feature — whether it was installed by
+    /// this `up` or recorded in the container's metadata label
+    /// (`imageMetadata.ts` `lifecycleCommandOriginMapFromMetadata`).
+    #[test]
+    fn hook_headers_name_the_origin_the_reference_names() {
+        use crate::config::{DevContainerConfig, LifecycleHookLayer};
+        use crate::features::{FeatureMetadata, ResolvedFeature};
+        use serde_json::json;
+
+        let feature = ResolvedFeature {
+            id: "local:/abs/.devcontainer/rabbit".to_string(),
+            source: "./rabbit".to_string(),
+            options: HashMap::new(),
+            metadata: FeatureMetadata {
+                id: "rabbit".to_string(),
+                post_create_command: Some(json!("feature-hook")),
+                ..Default::default()
+            },
+        };
+        let label_entry: DevContainerConfig = serde_json::from_value(json!({
+            "id": "./otter",
+            "postCreateCommand": "otter-hook"
+        }))
+        .unwrap();
+        let config_entry: DevContainerConfig =
+            serde_json::from_value(json!({ "postCreateCommand": "label-config-hook" })).unwrap();
+        let config = DevContainerConfig {
+            post_create_command: Some(json!("config-hook")),
+            metadata_lifecycle_layers: vec![
+                LifecycleHookLayer::from_config(&label_entry).unwrap(),
+                LifecycleHookLayer::from_config(&config_entry).unwrap(),
+            ],
+            ..DevContainerConfig::default()
+        };
+
+        let commands =
+            super::aggregate_lifecycle_commands(LifecyclePhase::PostCreate, &[feature], &config)
+                .unwrap()
+                .commands;
+        let origins: Vec<String> = commands.iter().map(|c| c.source.header_origin()).collect();
+        assert_eq!(
+            origins,
+            [
+                "Feature './otter'",
+                "devcontainer.json",
+                "Feature './rabbit'",
+                "devcontainer.json",
+            ]
+        );
+        assert_eq!(
+            super::hook_property_name(LifecyclePhase::PostCreate),
+            "postCreateCommand"
+        );
+        assert_eq!(
+            super::hook_property_name(LifecyclePhase::OnCreate),
+            "onCreateCommand"
         );
     }
 
@@ -5206,21 +5332,21 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "first".to_string()
+                id: "first-source".to_string()
             }
         );
         assert_eq!(commands[1].command, json!("second-command"));
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "second".to_string()
+                id: "second-source".to_string()
             }
         );
         assert_eq!(commands[2].command, json!("third-command"));
         assert_eq!(
             commands[2].source,
             LifecycleCommandSource::Feature {
-                id: "third".to_string()
+                id: "third-source".to_string()
             }
         );
         assert_eq!(commands[3].command, json!("config-command"));
@@ -5314,14 +5440,14 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "feature1".to_string()
+                id: "source1".to_string()
             }
         );
         assert_eq!(commands[1].command, json!("command4"));
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "feature4".to_string()
+                id: "source4".to_string()
             }
         );
         assert_eq!(commands[2].command, json!("config-command"));
@@ -5376,14 +5502,14 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "feature1".to_string()
+                id: "source1".to_string()
             }
         );
         assert_eq!(commands[1].command, json!("command2"));
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "feature2".to_string()
+                id: "source2".to_string()
             }
         );
     }
