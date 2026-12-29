@@ -545,8 +545,6 @@ pub struct ContainerLifecycleConfig {
     pub skip_non_blocking_commands: bool,
     /// Timeout for non-blocking commands (default: 5 minutes)
     pub non_blocking_timeout: Duration,
-    /// Whether to use login shell for lifecycle commands (default: true)
-    pub use_login_shell: bool,
     /// User environment probe mode for lifecycle commands
     pub user_env_probe: crate::container_env_probe::ContainerProbeMode,
     /// Optional cache folder for env probe results
@@ -768,38 +766,6 @@ where
 
     let mut result = ContainerLifecycleResult::new();
 
-    // Detect shell early if using login shell mode
-    let prior_shell = config
-        .prior_probe
-        .as_ref()
-        .and_then(|prior| prior.shell_for(config.user.as_deref()));
-    let detected_shell = if let (true, Some(shell)) = (config.use_login_shell, prior_shell) {
-        debug!(
-            "Reusing the shell this invocation already detected: {}",
-            shell
-        );
-        Some(shell.to_string())
-    } else if config.use_login_shell {
-        let prober = crate::container_env_probe::ContainerEnvironmentProber::new();
-        let shell = prober
-            .detect_container_shell(docker, &config.container_id, config.user.as_deref())
-            .await
-            .unwrap_or_else(|e| {
-                warn!(
-                    "Failed to detect container shell, falling back to 'sh': {}",
-                    e
-                );
-                "sh".to_string()
-            });
-        info!(
-            "Detected shell in container for lifecycle execution: {}",
-            shell
-        );
-        Some(shell)
-    } else {
-        None
-    };
-
     // Probe container environment if enabled
     let prior_env = config
         .prior_probe
@@ -952,7 +918,6 @@ where
             &updated_config,
             docker,
             &container_context,
-            detected_shell.as_deref(),
             progress_callback.as_ref(),
         )
         .await?;
@@ -999,7 +964,6 @@ where
             &updated_config,
             docker,
             &container_context,
-            detected_shell.as_deref(),
             progress_callback.as_ref(),
         )
         .await?;
@@ -1045,7 +1009,6 @@ where
                 &updated_config,
                 docker,
                 &container_context,
-                detected_shell.as_deref(),
                 progress_callback.as_ref(),
             )
             .await?;
@@ -1171,7 +1134,6 @@ where
                 config: updated_config.clone(),
                 context: container_context.clone(),
                 timeout: updated_config.non_blocking_timeout,
-                detected_shell: detected_shell.clone(),
                 workspace_folder: workspace_folder.clone(),
                 prebuild: updated_config.is_prebuild,
             });
@@ -1190,7 +1152,6 @@ where
                 config: updated_config.clone(),
                 context: container_context.clone(),
                 timeout: updated_config.non_blocking_timeout,
-                detected_shell: detected_shell.clone(),
                 workspace_folder: workspace_folder.clone(),
                 prebuild: updated_config.is_prebuild,
             });
@@ -1636,7 +1597,6 @@ where
 /// * `config` - Container lifecycle configuration
 /// * `docker` - Docker client
 /// * `context` - Variable substitution context
-/// * `detected_shell` - Shell detected in the container
 /// * `progress_callback` - Optional callback for progress events
 pub async fn execute_lifecycle_phase_with_sources<D, F>(
     phase: LifecyclePhase,
@@ -1644,23 +1604,13 @@ pub async fn execute_lifecycle_phase_with_sources<D, F>(
     config: &ContainerLifecycleConfig,
     docker: &D,
     context: &SubstitutionContext,
-    detected_shell: Option<&str>,
     progress_callback: Option<&F>,
 ) -> Result<PhaseResult>
 where
     D: Docker,
     F: Fn(ProgressEvent) -> anyhow::Result<()>,
 {
-    execute_lifecycle_phase_impl(
-        phase,
-        commands,
-        config,
-        docker,
-        context,
-        detected_shell,
-        progress_callback,
-    )
-    .await
+    execute_lifecycle_phase_impl(phase, commands, config, docker, context, progress_callback).await
 }
 
 /// Execute a single lifecycle phase in the container (implementation detail)
@@ -1674,7 +1624,6 @@ async fn execute_lifecycle_phase_impl<D, F>(
     config: &ContainerLifecycleConfig,
     docker: &D,
     context: &SubstitutionContext,
-    detected_shell: Option<&str>,
     progress_callback: Option<&F>,
 ) -> Result<PhaseResult>
 where
@@ -1742,30 +1691,11 @@ where
                     terminal_size: None,
                 };
 
-                // Detect shell and create appropriate command args
-                let command_args = if config.use_login_shell {
-                    // Use detected shell or fallback to sh. The login/interactive
-                    // flags follow `userEnvProbe` so the command sources exactly
-                    // the startup files the reference CLI would for that mode.
-                    let shell = detected_shell.unwrap_or("sh");
-                    debug!(
-                        "Using {:?} shell for lifecycle command: {}",
-                        config.user_env_probe, shell
-                    );
-                    crate::container_env_probe::get_shell_command_for_lifecycle(
-                        shell,
-                        &substituted_command,
-                        config.user_env_probe,
-                    )
-                } else {
-                    // Legacy mode: plain sh -c
-                    debug!("Using plain sh -c for lifecycle command (legacy mode)");
-                    vec![
-                        "sh".to_string(),
-                        "-c".to_string(),
-                        substituted_command.clone(),
-                    ]
-                };
+                // The reference's own invocation: `/bin/sh -c <command>`, never a
+                // login or interactive shell (#966). The probed environment arrives
+                // as `-e` flags; startup files are sourced only by the probe.
+                let command_args =
+                    crate::container_env_probe::lifecycle_hook_argv(&substituted_command);
 
                 let exec_result = docker
                     .exec(&config.container_id, &command_args, exec_config)
@@ -2082,16 +2012,7 @@ where
                         let key = key.clone();
                         let command_args = match value {
                             LifecycleCommandValue::Shell(cmd) => {
-                                if config.use_login_shell {
-                                    let shell = detected_shell.unwrap_or("sh");
-                                    crate::container_env_probe::get_shell_command_for_lifecycle(
-                                        shell,
-                                        cmd,
-                                        config.user_env_probe,
-                                    )
-                                } else {
-                                    vec!["sh".to_string(), "-c".to_string(), cmd.clone()]
-                                }
+                                crate::container_env_probe::lifecycle_hook_argv(cmd)
                             }
                             LifecycleCommandValue::Exec(args) => args.clone(),
                             LifecycleCommandValue::Parallel(_) => {
@@ -2809,8 +2730,6 @@ pub struct NonBlockingPhaseSpec {
     pub context: SubstitutionContext,
     /// Timeout for execution
     pub timeout: Duration,
-    /// Detected shell for lifecycle execution
-    pub detected_shell: Option<String>,
     /// Workspace folder path for marker persistence (derived from context)
     /// Used to write completion markers after runtime hook execution per FR-002.
     pub workspace_folder: std::path::PathBuf,
@@ -2967,7 +2886,6 @@ impl ContainerLifecycleResult {
                     &spec.config,
                     docker,
                     &spec.context,
-                    spec.detected_shell.as_deref(),
                     progress_callback.as_ref(),
                 ),
             )
@@ -3133,7 +3051,6 @@ mod tests {
             skip_post_create: false,
             skip_non_blocking_commands: false,
             non_blocking_timeout: Duration::from_secs(300), // 5 minutes default
-            use_login_shell: true,
             user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginShell,
             cache_folder: None,
             user_data_folder: None,
@@ -3149,7 +3066,6 @@ mod tests {
         assert!(!config.skip_post_create);
         assert!(!config.skip_non_blocking_commands);
         assert_eq!(config.non_blocking_timeout, Duration::from_secs(300));
-        assert!(config.use_login_shell);
         assert!(config.dotfiles.is_none());
         assert!(!config.is_prebuild);
     }
@@ -3333,7 +3249,6 @@ mod tests {
             skip_post_create: false,
             skip_non_blocking_commands: false,
             non_blocking_timeout: Duration::from_secs(300),
-            use_login_shell: true,
             user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginShell,
             cache_folder: None,
             user_data_folder: None,
@@ -3412,7 +3327,6 @@ mod tests {
             skip_post_create: false,
             skip_non_blocking_commands: false,
             non_blocking_timeout: Duration::from_secs(30),
-            use_login_shell: false,
             user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
             cache_folder: None,
             user_data_folder: Some(user_data.path().to_path_buf()),
@@ -3463,8 +3377,8 @@ mod tests {
         assert!(checks[2].contains(".postStartCommandMarker") && checks[2].contains(STARTED));
     }
 
-    /// Runs one onCreate hook as `user` with login-shell and probe settings that
-    /// would each `docker exec` into the container, handing it `prior`. Returns the
+    /// Runs one onCreate hook as `user` with probe settings that would `docker
+    /// exec` into the container, handing it `prior`. Returns the
     /// mock's exec history.
     async fn run_with_prior_probe(
         user: Option<&str>,
@@ -3491,7 +3405,6 @@ mod tests {
             skip_post_create: true,
             skip_non_blocking_commands: true,
             non_blocking_timeout: Duration::from_secs(30),
-            use_login_shell: true,
             user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
             cache_folder: None,
             user_data_folder: Some(user_data.path().to_path_buf()),
@@ -3526,14 +3439,13 @@ mod tests {
         crate::container_env_probe::PriorProbe {
             user: Some("dev".to_string()),
             mode: crate::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
-            shell: Some("/bin/bash".to_string()),
             env_vars: HashMap::from([("PROBED_BY_UP".to_string(), "1".to_string())]),
         }
     }
 
     /// `up` probes once and hands the result to the lifecycle runner, which must
-    /// neither detect the shell nor probe the environment again, and must still
-    /// give the hook the probed environment and the detected shell.
+    /// not probe the environment again, and must still give the hook the probed
+    /// environment.
     #[tokio::test]
     async fn a_matching_prior_probe_is_reused_not_repeated() {
         let history = run_with_prior_probe(Some("dev"), Some(dev_probe())).await;
@@ -3542,16 +3454,12 @@ mod tests {
             !history
                 .iter()
                 .any(|c| is_shell_detection(c) || is_env_probe(c)),
-            "no second detection or probe: {history:#?}"
+            "no detection or second probe: {history:#?}"
         );
         let hook = history
             .iter()
             .find(|c| c.command.iter().any(|a| a.contains("hook-onCreate")))
             .expect("the hook ran");
-        assert_eq!(
-            hook.command[0], "/bin/bash",
-            "hook runs in the reused shell"
-        );
         assert_eq!(
             hook.config.env.get("PROBED_BY_UP").map(String::as_str),
             Some("1"),
@@ -3559,16 +3467,32 @@ mod tests {
         );
     }
 
+    /// #966: a hook runs as `/bin/sh -c <command>`, the reference's invocation,
+    /// whatever the probe mode — never the probed user's login or interactive
+    /// shell. (The PROBE still finds the user's shell to source its startup files;
+    /// the hook does not use it.)
+    #[tokio::test]
+    async fn a_string_hook_runs_in_bin_sh_without_login_or_interactive_flags() {
+        for prior in [None, Some(dev_probe())] {
+            let history = run_with_prior_probe(Some("dev"), prior.clone()).await;
+            let hook = history
+                .iter()
+                .find(|c| c.command.iter().any(|a| a.contains("hook-onCreate")))
+                .expect("the hook ran");
+            assert_eq!(
+                hook.command,
+                vec!["/bin/sh", "-c", "echo hook-onCreate"],
+                "prior: {prior:?}"
+            );
+        }
+    }
+
     /// A probe run as someone else (or with no prior probe at all) proves nothing
-    /// about this user's shell or environment: the runner probes afresh.
+    /// about this user's environment: the runner probes afresh.
     #[tokio::test]
     async fn a_prior_probe_for_another_user_is_not_reused() {
         for prior in [None, Some(dev_probe())] {
             let history = run_with_prior_probe(Some("other"), prior.clone()).await;
-            assert!(
-                history.iter().any(is_shell_detection),
-                "detects the shell for `other` (prior: {prior:?})"
-            );
             assert!(
                 history.iter().any(is_env_probe),
                 "probes the environment for `other` (prior: {prior:?})"
@@ -3723,7 +3647,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false, // Use plain sh for tests
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3734,7 +3657,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3792,7 +3714,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3803,7 +3724,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3875,7 +3795,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_millis(100), // Very short timeout
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3886,7 +3805,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_millis(100), // Very short timeout
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3945,7 +3863,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3956,7 +3873,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -4037,7 +3953,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -4048,7 +3963,6 @@ mod tests {
             },
             context: substitution_context.clone(),
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -4067,7 +3981,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -4078,7 +3991,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -4149,7 +4061,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -4160,7 +4071,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -4237,7 +4147,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -4248,7 +4157,6 @@ mod tests {
             },
             context: substitution_context.clone(),
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -4267,7 +4175,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -4278,7 +4185,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });

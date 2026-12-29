@@ -256,7 +256,6 @@ pub(crate) async fn execute_lifecycle_commands(
         skip_post_create: args.skip_post_create,
         skip_non_blocking_commands: args.skip_non_blocking_commands,
         non_blocking_timeout: Duration::from_secs(300), // 5 minutes default timeout
-        use_login_shell: true, // Default: use login shell for lifecycle commands
         user_env_probe: config
             .effective_user_env_probe()
             .unwrap_or(args.default_user_env_probe),
@@ -610,7 +609,6 @@ pub(crate) async fn execute_initialize_command(
         skip_post_create: false,
         skip_non_blocking_commands: false,
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: true,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         // Host-side initializeCommand never records container phase markers, so the

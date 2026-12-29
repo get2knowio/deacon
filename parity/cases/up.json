@@ -7605,6 +7605,57 @@
         "tempdir": true
       },
       "notes": "Strict mode rejects a `hostRequirements.gpu` value the spec does not define (a boolean, `\"optional\"` or an object) before any container is looked up or created, with the validation error deacon has always given. Default mode treats it as the reference does (`case-up-gpu-undefined-value-treated-as-required`)."
+    },
+    {
+      "id": "case-up-lifecycle-hook-runs-in-bin-sh",
+      "behaviors": [
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-hook-shell"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "up-hook-shell.txt": "shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "up-hook-shell.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#966. The reference runs every string-form lifecycle hook as `/bin/sh -c <command>` (`runLifecycleCommand` in `src/spec-common/injectHeadless.ts`), with the probed environment as `-e` flags; startup files are sourced by the probe only. On Debian `/bin/sh` is dash and `$-` is empty. Before the fix deacon ran the hook in the detected shell with the probe mode's flags, `/bin/bash -l -i -c`: `shell=[/usr/bin/bash] flags=[hiBHc]`. Image pinned to debian:bookworm-slim. Same in strict mode."
     }
   ]
 }

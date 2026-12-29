@@ -1,0 +1,13 @@
+{
+	"name": "ParitySetUpHookEnvironmentOverlay",
+	"containerEnv": {
+		"OVERLAY_CE": "overlay"
+	},
+	"remoteEnv": {
+		"RE": "re-val",
+		"LE": "le-${localEnv:PARITY_SET_UP_HOOK_LOCAL}",
+		"BOTH": "config",
+		"FROM_CE": "${containerEnv:BASE_CE}"
+	},
+	"postCreateCommand": "printf 'RE=[%s] LE=[%s] BOTH=[%s] CLIONLY=[%s] FROM_CE=[%s] BASE_CE=[%s] OVERLAY_CE=[%s] pwd=[%s]\\n' \"$RE\" \"$LE\" \"$BOTH\" \"$CLIONLY\" \"$FROM_CE\" \"$BASE_CE\" \"$OVERLAY_CE\" \"$(pwd)\" > /work/setup-hook-env.txt"
+}
