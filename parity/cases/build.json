@@ -2012,6 +2012,51 @@
       "notes": "`build` on a workspace with no `devcontainer.json` fails with exit 1 and names the file it could not find. Nothing covered this for `build`: the existing no-config cases belong to `read-configuration` (two), `doctor` and `down`, and `build` reaches config resolution by its own path.\n\nMEASURED at oracle 0.87.0 on `fx-errors-missing-config`: both CLIs exit 1 and both name the absolute path of the document they looked for. The reference puts that on STDOUT as `{\"outcome\":\"error\",\"message\":\"Dev container config (…) not found.\"}`; deacon puts the diagnostic on stderr and prints nothing on stdout even under `--output-format json`. That difference is [#594](https://github.com/get2knowio/deacon/issues/594), tracked by its own row — this case deliberately asserts only the half that is correct today, so it is green from the day it lands and stays green after the JSON gap closes.\n\nHERMETIC: config resolution fails before any daemon contact, verified with `DOCKER_HOST` pointed at a nonexistent socket. The lane is a claim, not a convenience — a regression that contacted the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found' and 'should fail gracefully when no workspace-folder and no config in current directory'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
+      "id": "case-build-variable-name-missing-reported-bare",
+      "behaviors": [
+        "bhv-build-variable-name-missing-bare"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-variable-name-missing"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given.",
+              "description": "'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given."
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build` over a configuration whose `build.args` holds `${localEnv}` with NO variable name fails with the reference's sentence as both `message` and `description` of its result document, with no `Configuration error: ` prefix ([#956](https://github.com/get2knowio/deacon/issues/956)). MEASURED at oracle 0.93.0 on this configuration: `{\"outcome\":\"error\",\"message\":\"<sentence>\",\"description\":\"<sentence>\"}`, exit 1; deacon prefixed `message` with `Configuration error: `. HERMETIC: the configuration fails to load before any daemon contact. A `spec-expectation` because the case runs in the hermetic lane; the document is the reference's byte for byte. Perturbed: with `build`'s `variable_name_missing` arm removed from `error_document`, the `message` regains the prefix and the case fails."
+    },
+    {
       "id": "case-build-default-output-is-a-result-document",
       "behaviors": [
         "bhv-build-default-output-json"

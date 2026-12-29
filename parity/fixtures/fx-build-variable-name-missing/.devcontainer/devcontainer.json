@@ -1,0 +1,1 @@
+{ "build": { "dockerfile": "Dockerfile", "args": { "X": "a${localEnv}b" } } }

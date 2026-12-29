@@ -122,7 +122,13 @@ pub async fn execute_upgrade(args: UpgradeArgs) -> Result<()> {
             target_version,
             config_path.display()
         );
-        pin_feature_in_config_file(&config_path, feature, target_version).await?;
+        let declared: Vec<String> = initial
+            .config
+            .features()
+            .as_object()
+            .map(|m| m.keys().cloned().collect())
+            .unwrap_or_default();
+        pin_feature_in_config_file(&config_path, &declared, feature, target_version).await?;
         // Re-read the config so downstream resolution sees the pinned tag.
         load_config(ConfigLoadArgs {
             strictness: args.strictness,
@@ -203,11 +209,12 @@ fn validate_target_version_format(version: &str) -> Result<()> {
 /// whitespace are preserved — important for hand-maintained
 /// `devcontainer.json` files that often carry inline documentation.
 ///
-/// The "matching Feature key" rule (spec §5) is interpreted as an exact
-/// match on the `--feature` value as the user provided it. If a user passed
-/// `--feature ghcr.io/devcontainers/features/node:1`, we look for the
-/// literal `"ghcr.io/devcontainers/features/node:1"` JSON key and replace
-/// with `"ghcr.io/devcontainers/features/node:<target_version>"`.
+/// The "matching Feature key" is the first declared key whose id WITHOUT its
+/// version equals `--feature`'s id without its version, as in the reference's
+/// `updateFeatureVersionInConfig` (`spec-node/upgradeCommand.ts`, which compares
+/// `getFeatureIdWithoutVersion` of both; #995). So `--feature …/node` and
+/// `--feature …/node:2` both match a declared `…/node:1`, and the key becomes
+/// `<--feature without version>:<target_version>`.
 ///
 /// Errors:
 /// - Config file read/write failures bubble up with context.
@@ -217,6 +224,7 @@ fn validate_target_version_format(version: &str) -> Result<()> {
 ///   ID appearing both as a key and inside a string value, for example).
 async fn pin_feature_in_config_file(
     config_path: &std::path::Path,
+    declared: &[String],
     feature: &str,
     target_version: &str,
 ) -> Result<()> {
@@ -229,8 +237,14 @@ async fn pin_feature_in_config_file(
             )
         })?;
 
-    let pinned_key = pinned_feature_key(feature, target_version);
-    let (updated, occurrences) = rewrite_feature_key(&contents, feature, &pinned_key);
+    let target_base = feature_id_without_version(feature);
+    let declared_key = declared
+        .iter()
+        .find(|key| feature_id_without_version(key) == target_base)
+        .map(String::as_str)
+        .unwrap_or(feature);
+    let pinned_key = format!("{target_base}:{target_version}");
+    let (updated, occurrences) = rewrite_feature_key(&contents, declared_key, &pinned_key);
 
     match occurrences {
         0 => Err(anyhow::anyhow!(
@@ -265,22 +279,16 @@ async fn pin_feature_in_config_file(
     }
 }
 
-/// Compute the pinned form of a feature key.
-///
-/// Strips any existing `:<tag>` suffix from `feature` and re-appends
-/// `:<target_version>`. Features without a tag get one appended.
-///
-/// Naive `rsplit(':')` is the right tool here: registry ports (e.g.
-/// `myregistry.io:5000/...`) live before the first `/`, while the tag is
-/// the segment after the LAST `:` AND with no `/` after it. The exact rule:
-/// the tag separator is the last `:` that occurs after the last `/`.
-fn pinned_feature_key(feature: &str, target_version: &str) -> String {
-    let base = match (feature.rfind(':'), feature.rfind('/')) {
-        (Some(colon), Some(slash)) if colon > slash => &feature[..colon],
-        (Some(colon), None) => &feature[..colon],
-        _ => feature,
-    };
-    format!("{}:{}", base, target_version)
+/// A Feature id without its `:tag` or `@digest`, as the reference's
+/// `getFeatureIdWithoutVersion` (`/[:@][^/]*$/`) computes it: cut at the FIRST
+/// `:` or `@` after which no `/` follows. A registry port
+/// (`myregistry.io:5000/…`) has a `/` after it, so it is kept.
+fn feature_id_without_version(feature: &str) -> &str {
+    let tail_start = feature.rfind('/').map_or(0, |slash| slash + 1);
+    match feature[tail_start..].find([':', '@']) {
+        Some(i) => &feature[..tail_start + i],
+        None => feature,
+    }
 }
 
 /// Surgically rewrite the JSON key `"<feature>"` to `"<pinned>"` in
@@ -637,39 +645,29 @@ mod tests {
     // =========================================================================
 
     #[test]
-    fn pinned_feature_key_replaces_existing_tag() {
-        // Common case: tag-suffixed user ID gets its tag replaced.
-        assert_eq!(
-            pinned_feature_key("ghcr.io/devcontainers/features/node:1", "1.2.3"),
-            "ghcr.io/devcontainers/features/node:1.2.3"
-        );
-    }
-
-    #[test]
-    fn pinned_feature_key_appends_tag_when_absent() {
-        // No `:` in the user ID → append `:<target_version>`. This handles
-        // the rare case of an unversioned reference (which would otherwise
-        // default to `latest` and is brittle for reproducible builds).
-        assert_eq!(
-            pinned_feature_key("ghcr.io/devcontainers/features/node", "1.2.3"),
-            "ghcr.io/devcontainers/features/node:1.2.3"
-        );
-    }
-
-    #[test]
-    fn pinned_feature_key_preserves_registry_port() {
-        // Registry hostnames may carry a port (e.g. `myregistry.io:5000/...`).
-        // The port colon lives BEFORE the last `/`, so it must NOT be treated
-        // as the tag separator.
-        assert_eq!(
-            pinned_feature_key("myregistry.io:5000/features/node:1", "1.2.3"),
-            "myregistry.io:5000/features/node:1.2.3"
-        );
-        // And the port-only case (no tag) should still get the version appended.
-        assert_eq!(
-            pinned_feature_key("myregistry.io:5000/features/node", "1.2.3"),
-            "myregistry.io:5000/features/node:1.2.3"
-        );
+    fn feature_id_without_version_strips_tag_and_digest() {
+        let cases = [
+            (
+                "ghcr.io/devcontainers/features/node:1",
+                "ghcr.io/devcontainers/features/node",
+            ),
+            (
+                "ghcr.io/devcontainers/features/node",
+                "ghcr.io/devcontainers/features/node",
+            ),
+            ("ghcr.io/a/node@sha256:abc", "ghcr.io/a/node"),
+            (
+                "myregistry.io:5000/features/node:1",
+                "myregistry.io:5000/features/node",
+            ),
+            (
+                "myregistry.io:5000/features/node",
+                "myregistry.io:5000/features/node",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(feature_id_without_version(input), expected, "{input}");
+        }
     }
 
     #[test]
@@ -780,9 +778,15 @@ mod tests {
 }"#;
         std::fs::write(&path, original).unwrap();
 
-        pin_feature_in_config_file(&path, "ghcr.io/devcontainers/features/node:1", "1.2.3")
-            .await
-            .unwrap();
+        let declared = ["ghcr.io/devcontainers/features/node:1".to_string()];
+        pin_feature_in_config_file(
+            &path,
+            &declared,
+            "ghcr.io/devcontainers/features/node:1",
+            "1.2.3",
+        )
+        .await
+        .unwrap();
 
         let updated = std::fs::read_to_string(&path).unwrap();
         // Key rewritten.
@@ -799,11 +803,43 @@ mod tests {
         let path = tmp.path().join("devcontainer.json");
         std::fs::write(&path, r#"{ "features": {} }"#).unwrap();
 
-        let err =
-            pin_feature_in_config_file(&path, "ghcr.io/devcontainers/features/node:1", "1.2.3")
-                .await
-                .unwrap_err();
+        let err = pin_feature_in_config_file(
+            &path,
+            &[],
+            "ghcr.io/devcontainers/features/node:1",
+            "1.2.3",
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("was not found"), "got: {err}");
+    }
+
+    /// #995: `--feature` matches the declared key by id without version, in
+    /// either direction, as the reference's `updateFeatureVersionInConfig` does.
+    #[tokio::test(flavor = "current_thread")]
+    async fn pin_feature_matches_the_declared_key_without_its_version() {
+        for feature in [
+            "ghcr.io/codspace/versioning/foo",
+            "ghcr.io/codspace/versioning/foo:1",
+            "ghcr.io/codspace/versioning/foo:9",
+        ] {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let path = tmp.path().join("devcontainer.json");
+            std::fs::write(
+                &path,
+                r#"{ "features": { "ghcr.io/codspace/versioning/foo:1": {} } }"#,
+            )
+            .unwrap();
+            let declared = ["ghcr.io/codspace/versioning/foo:1".to_string()];
+            pin_feature_in_config_file(&path, &declared, feature, "2")
+                .await
+                .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                r#"{ "features": { "ghcr.io/codspace/versioning/foo:2": {} } }"#,
+                "--feature {feature}"
+            );
+        }
     }
 
     #[test]
