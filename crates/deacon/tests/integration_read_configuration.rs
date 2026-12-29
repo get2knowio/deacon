@@ -1194,3 +1194,74 @@ fn the_untemplated_workspace_folder_shapes_are_unchanged() -> Result<()> {
     assert_eq!(env["CWFB"], Value::String(format!("[{basename}]")));
     Ok(())
 }
+
+/// A fake `docker` that knows no container: `inspect` fails as the real one does on
+/// an unknown id, and `ps` lists nothing. Unix-only (a shell script).
+#[cfg(unix)]
+fn fake_docker_without_containers(dir: &Path) -> Result<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-docker");
+    fs::write(
+        &path,
+        "#!/bin/sh\ncase \"$1\" in\n  inspect) echo '[]'; echo \"Error: No such container: $3\" >&2; exit 1 ;;\n  ps) exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+    )?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+    Ok(path)
+}
+
+/// #960: a `--container-id` that names no container fails the plain read (exit 1,
+/// empty stdout), as the reference's `docker inspect --type container <id>` does —
+/// not only with `--include-merged-configuration`.
+#[cfg(unix)]
+#[test]
+fn container_id_naming_no_container_fails_the_read() -> Result<()> {
+    let helper = ReadConfigurationTestHelper::new()?;
+    helper.create_config(r#"{ "image": "alpine:3.20" }"#)?;
+    let bin = TempDir::new()?;
+    let docker = fake_docker_without_containers(bin.path())?;
+    for strict in [false, true] {
+        let mut cmd = Command::cargo_bin("deacon")?;
+        cmd.current_dir(helper.temp_dir())
+            .env_remove("DEACON_STRICT")
+            .arg("--docker-path")
+            .arg(&docker);
+        if strict {
+            cmd.arg("--strict");
+        }
+        let output = cmd
+            .args(["read-configuration", "--workspace-folder"])
+            .arg(helper.temp_dir())
+            .args(["--container-id", "deadbeefdeadbeef"])
+            .output()?;
+        assert_eq!(output.status.code(), Some(1), "strict={strict}: {output:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "strict={strict}: no configuration document on stdout: {output:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #960's contrast: an `--id-label` that matches nothing is not an error in the
+/// reference, so the read still succeeds.
+#[cfg(unix)]
+#[test]
+fn id_label_matching_nothing_still_reads_the_configuration() -> Result<()> {
+    let helper = ReadConfigurationTestHelper::new()?;
+    helper.create_config(r#"{ "image": "alpine:3.20" }"#)?;
+    let bin = TempDir::new()?;
+    let docker = fake_docker_without_containers(bin.path())?;
+    let output = Command::cargo_bin("deacon")?
+        .current_dir(helper.temp_dir())
+        .env_remove("DEACON_STRICT")
+        .arg("--docker-path")
+        .arg(&docker)
+        .args(["read-configuration", "--workspace-folder"])
+        .arg(helper.temp_dir())
+        .args(["--id-label", "nope=1"])
+        .output()?;
+    assert!(output.status.success(), "{output:?}");
+    let parsed: Value = serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())?;
+    assert_eq!(parsed["configuration"]["image"], "alpine:3.20");
+    Ok(())
+}
