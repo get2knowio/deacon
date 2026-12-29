@@ -204,9 +204,11 @@ async fn test_template_apply_option_validation() -> anyhow::Result<()> {
     let workspace_dir = temp_dir.path().join("workspace");
     fs::create_dir_all(&workspace_dir)?;
 
-    // Test invalid enum value
+    // A value outside the `enum`: the reference substitutes it as given (#1036);
+    // deacon does too, with a warning. Under `--strict` it is refused, as the spec's
+    // `optionId.enum` allows no free-form value.
     let mut cmd = Command::cargo_bin("deacon")?;
-    cmd.args([
+    cmd.env_remove("DEACON_STRICT").args([
         "templates",
         "apply",
         template_dir.to_str().unwrap(),
@@ -217,17 +219,38 @@ async fn test_template_apply_option_validation() -> anyhow::Result<()> {
     ]);
 
     let output = cmd.output()?;
-    assert!(!output.status.success());
-
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Invalid value"));
-    assert!(stderr.contains("Valid choices"));
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("Valid choices"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(workspace_dir.join("config.txt"))?,
+        "mode: invalid"
+    );
+
+    let strict_workspace = temp_dir.path().join("strict-workspace");
+    let mut cmd = Command::cargo_bin("deacon")?;
+    cmd.env_remove("DEACON_STRICT").args([
+        "--strict",
+        "templates",
+        "apply",
+        template_dir.to_str().unwrap(),
+        "--output",
+        strict_workspace.to_str().unwrap(),
+        "--option",
+        "mode=invalid",
+    ]);
+    let output = cmd.output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Invalid value"), "{stderr}");
+    assert!(stderr.contains("Valid choices"), "{stderr}");
+    assert!(!strict_workspace.join("config.txt").exists());
 
     Ok(())
 }
 
 #[tokio::test]
-async fn test_template_apply_missing_required_option() -> anyhow::Result<()> {
+async fn test_template_apply_option_with_no_value_is_empty() -> anyhow::Result<()> {
     let temp_dir = TempDir::new()?;
 
     // Create template with required option (no default)
@@ -276,12 +299,16 @@ async fn test_template_apply_missing_required_option() -> anyhow::Result<()> {
         "optionalOption=custom-value",
     ]);
 
+    // No value and no default: the reference substitutes the empty string (#1036), in
+    // both modes — no spec sentence makes an option required.
     let output = cmd.output()?;
-    assert!(!output.status.success());
-
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Missing required option"));
-    assert!(stderr.contains("requiredOption"));
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("replaced with an empty string"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(workspace_dir.join("config.txt"))?,
+        "required: "
+    );
 
     Ok(())
 }

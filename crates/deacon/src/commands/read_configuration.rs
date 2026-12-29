@@ -2299,8 +2299,10 @@ pub async fn execute_read_configuration(
         let resolved = match deacon_core::container::resolve_container(&docker, &selector).await {
             Ok(opt) => opt,
             Err(e) => {
-                // In container-only mode (no merged config requested), treat discovery errors as no container
-                if args.include_merged_configuration {
+                // In container-only mode (no merged config requested), treat discovery
+                // errors as no container — except for `--container-id`, whose lookup
+                // failing fails the read in the reference (#960).
+                if args.include_merged_configuration || args.container_id.is_some() {
                     return Err(e.into());
                 } else {
                     debug!("Container discovery error (treated as no container): {}", e);
@@ -2392,7 +2394,14 @@ pub async fn execute_read_configuration(
                 // Container not found
                 debug!("Container not found for selector: {:?}", selector);
 
-                // If merged configuration is requested, we need container metadata, so fail
+                // If merged configuration is requested, we need container metadata, so
+                // fail. A `--container-id` that names no container fails the read too, as
+                // in the reference, whose `docker inspect --type container <id>` fails
+                // (`findContainerAndIdLabels`, `spec-node/utils.ts`; #960). An
+                // `--id-label` selector that matches nothing is not an error there.
+                if args.container_id.is_some() {
+                    return Err(anyhow::anyhow!("Dev container not found."));
+                }
                 if args.include_merged_configuration {
                     return Err(anyhow::anyhow!(
                         "Dev container not found. Container ID or labels did not match any running containers. \

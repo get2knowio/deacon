@@ -12,9 +12,20 @@ use anyhow::Result;
 /// - namespace/subnamespace/name (assumes default registry)
 /// - simple-name (assumes default registry and namespace)
 /// - ghcr.io/org/feature/name@sha256:digest (digest references)
+///
+/// The whole reference is lowercased first, as the reference CLI's `getRef`
+/// does (`spec-configuration/containerCollectionsOCI.ts`: `input =
+/// input.toLowerCase()`), so `ghcr.io/codspace/dependson/A:2` is requested as
+/// `…/dependson/a` (#993). OCI repository names are lowercase, and the spec
+/// says Feature identifiers "should be assumed to be case-insensitive and should
+/// be normalized to lowercase" (`devcontainer-features.md`). Only remote
+/// references reach this parser; a local `./`, `../` or absolute path is
+/// dispatched before it and keeps its case.
 pub fn parse_registry_reference(
     registry_ref: &str,
 ) -> Result<(String, String, String, Option<String>)> {
+    let lowered = registry_ref.to_lowercase();
+    let registry_ref = lowered.as_str();
     // Default values
     let default_registry = "ghcr.io";
     let default_namespace = "devcontainers";
@@ -146,6 +157,22 @@ pub fn parse_name_and_tag(name_and_tag: &str) -> (&str, Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #993: a reference with uppercase letters is requested lowercased, tag
+    /// included, as the reference's `getRef` lowercases the whole input.
+    #[test]
+    fn uppercase_reference_is_lowercased() {
+        let (registry, namespace, name, tag) =
+            parse_registry_reference("GHCR.io/Codspace/DependsOn/A:2").unwrap();
+        assert_eq!(registry, "ghcr.io");
+        assert_eq!(namespace, "codspace/dependson");
+        assert_eq!(name, "a");
+        assert_eq!(tag.as_deref(), Some("2"));
+
+        let (_, _, name, tag) = parse_registry_reference("ghcr.io/o/f/E:Latest").unwrap();
+        assert_eq!(name, "e");
+        assert_eq!(tag.as_deref(), Some("latest"));
+    }
 
     #[test]
     fn test_parse_registry_reference() {
