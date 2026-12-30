@@ -1,0 +1,4 @@
+#!/bin/sh
+# A standalone `docker-compose`, named with `--docker-compose-path`: Compose's own
+# arguments with no `compose` subcommand, served by the plugin on PATH (#951).
+exec docker compose "$@"

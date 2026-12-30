@@ -134,6 +134,7 @@ pub async fn execute_up(args: UpArgs) -> Result<UpContainerInfo> {
     let runtime = crate::commands::shared::resolve_runtime(
         args.runtime,
         &args.docker_path,
+        &args.docker_compose_path,
         &args.docker_args,
     )
     .await;

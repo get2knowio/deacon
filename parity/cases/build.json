@@ -4071,6 +4071,96 @@
         "tempdir": true
       },
       "notes": "A builder that exits non-zero is reported as the reference reports it: `message` is `Command failed: <cmd> <args>`, the rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), and `description` is `An error occurred building the image.`, the `ContainerError` `buildAndExtendImage` wraps it in (`singleContainer.ts:261`). MEASURED at oracle 0.93.0 with `--platform fake/platform` on a Dockerfile configuration, with and without a local Feature. deacon reported `message: \"Docker CLI error: Docker build failed: <builder stderr>\"` and no `description`, which failed `cli.build.test.ts` 'should fail with unsupported --platform' (it matches `/Command failed/`). The argv after `docker buildx build` is deacon's own and is not compared; the program is matched as any path ending in `docker` so a `--docker-path` does not break it. The text-mode diagnostic on stderr still carries the builder's output (`Docker build failed: …`). Same fixture as the exit-code differential `case-build-failure-reported`, which this complements: that one compares exit codes with the reference, this one pins the document. Spec-expectation for the `--output-format` reason the other `build` document cases give."
+    },
+    {
+      "id": "case-build-relative-docker-path-cwd-spec",
+      "behaviors": [
+        "bhv-docker-path-relative-resolves-against-cwd"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/ws",
+            "--docker-path",
+            "./bin/docker"
+          ],
+          "fixtures": [
+            "fx-build-relative-docker-path-cwd"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A relative `--docker-path` is resolved against the directory deacon was RUN from, once, and every engine call runs that binary ([#951](https://github.com/get2knowio/deacon/issues/951)). Operations run with the case workspace as their working directory, so `./bin/docker` names the fixture root's forwarding shim, while `ws/bin/docker` — the one the reference resolves to, because it spawns every engine call in the workspace folder — exits 97. A `spec-expectation`, not a differential: this is a documented choice (maintainer ruling 2026-12-30, on security grounds: a repository must not be able to supply the program that runs on the host), so the reference's side is not an expectation. MEASURED at oracle 0.93.0 on this fixture (`--log-level trace`): every engine call the reference makes runs `ws/bin/docker` (from `-v` on; each prints the fixture's refusal), its `compose version --short` probe therefore fails, the fallback `docker-compose` is not on PATH, and it exits 1 with `{\"outcome\":\"error\",\"message\":\"spawn docker-compose ENOENT\",\"description\":\"An error occurred retrieving the Docker Compose configuration.\"}`. PERTURBED by removing the cwd resolution in `Cli::absolutize_config_paths`: deacon's own probes still run `./bin/docker`, but the `docker compose` calls, spawned in the workspace folder, run `ws/bin/docker` and the build exits 1."
+    },
+    {
+      "id": "case-build-compose-plugin-absent-fallback-differential",
+      "behaviors": [
+        "bhv-compose-cli-selection-falls-back"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-path",
+            "${WORKSPACE}/no-compose-docker",
+            "--docker-compose-path",
+            "${WORKSPACE}/docker-compose-v1"
+          ],
+          "fixtures": [
+            "fx-build-compose-plugin-absent"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A Compose `build:` configuration on a docker without the Compose plugin (`no-compose-docker` fails every `compose` call) with `--docker-compose-path` naming a standalone Compose. The reference tries `<docker> compose version --short`, and when it fails runs every Compose call through `--docker-compose-path` with no `compose` subcommand (`dockerComposeCLIConfig`, `src/spec-node/dockerCompose.ts`); MEASURED at oracle 0.93.0: exit 0. deacon used to never read `--docker-compose-path` and exited 1 with `Docker compose command failed: docker: unknown command: docker compose` ([#951](https://github.com/get2knowio/deacon/issues/951)); it now selects Compose with the reference's rule. Absolute paths on purpose, so the case is about the selection and not about where a relative path resolves. Exit code only. PERTURBED by always selecting the plugin: deacon exits 1 and the case diverges."
     }
   ]
 }
