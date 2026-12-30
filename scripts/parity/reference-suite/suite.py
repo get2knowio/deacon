@@ -391,6 +391,18 @@ def clip(message: str) -> str:
     return message if len(message) <= 8000 else message[:2000] + "\n[...]\n" + message[-6000:]
 
 
+def error_summary(message: str) -> str:
+    """One line that says why a test failed. mocha prints a failed CLI call as a JS object
+    (`the object {` / `"error": "Error: Command failed: …"`), so skip lines that carry no reason
+    and prefer the last `Error:` line, which is the CLI's own diagnostic."""
+    text = message.replace("\\n", "\n")
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    useful = [l for l in lines if l not in ("the object {", "}", "{") and not l.startswith("to ")]
+    errors = [l for l in useful if "Error:" in l and "Command failed:" not in l]
+    pick = errors[-1] if errors else (useful[0] if useful else "")
+    return pick[:300].replace("`", "'")
+
+
 def outcomes(path: Path) -> dict[str, list[dict]]:
     """fullTitle -> list of results in suite order (a title can repeat within a file)."""
     if not path.exists():
@@ -498,9 +510,14 @@ def cmd_report(a: argparse.Namespace) -> int:
         for v in group:
             lines.append(f"- `{v['file']}`: {v['title']}")
             for side in ("deacon", "reference"):
-                e = v[f"{side}Error"].strip().splitlines()
-                if e and v[side] == "fail":
-                    lines.append(f"  - {side}: `{e[0][:300]}`")
+                if v[side] != "fail" or not v[f"{side}Error"].strip():
+                    continue
+                if k == "deacon-fails":
+                    # The inconsistencies are few and are the work queue: show the whole
+                    # (clipped) message, not a first line that is often just "the object {".
+                    lines += [f"  - {side}: `{error_summary(v[f'{side}Error'])}`", "", "    ```", *("    " + l for l in v[f"{side}Error"].strip()[:3000].splitlines()), "    ```", ""]
+                else:
+                    lines.append(f"  - {side}: `{error_summary(v[f'{side}Error'])}`")
     (out / "report.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines[:16]))
     return 0
