@@ -13,7 +13,8 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 - **Faster Compose `up`: the project's configuration is rendered once.** `up` read the
   `docker compose … config --format json` document six times — for the external volumes, the
-  profiles, the service's shape, its `user:` and its entrypoint — each a full Compose start-up;
+  profiles, the service's build plan, its shape, its `user:` and its entrypoint — each a full
+  Compose start-up;
   it now renders it once per distinct invocation, plus once to name the project, as the reference
   CLI does. `up` also inspects the image once for its metadata merge and its
   `devcontainer.metadata` label, where it inspected it twice. A Compose `up` goes from 21 engine
