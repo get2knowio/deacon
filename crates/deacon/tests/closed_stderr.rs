@@ -176,12 +176,13 @@ fn build_text_failure_report_survives_a_closed_stderr() {
     );
 }
 
-/// clap's usage error goes to stderr; clap ignores the write failure.
+/// clap's usage error goes to stderr; clap ignores the write failure. It exits 1, the
+/// reference's usage-error code (#983).
 #[test]
 fn usage_error_survives_a_closed_stderr() {
     let sb = Sandbox::new();
     let empty = sb.path("empty");
-    assert_same_outcome_with_closed_stderr(&sb, &empty, &["--no-such-flag"], 2, "--no-such-flag");
+    assert_same_outcome_with_closed_stderr(&sb, &empty, &["--no-such-flag"], 1, "--no-such-flag");
 }
 
 /// The tracing log layer writes to stderr; at trace level a successful run
