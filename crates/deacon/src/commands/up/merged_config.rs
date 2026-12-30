@@ -769,15 +769,39 @@ pub(crate) fn config_entry_omissions(omit_config_remote_env: bool) -> &'static [
 /// `sourceInformation.userFeatureId`, i.e. the key exactly as authored
 /// (`./features/conf-env`, `ghcr.io/owner/repo/feat:1`), not deacon's internal
 /// canonical id (`local:/abs/path`).
-pub(crate) fn feature_metadata_entry(feature: &ResolvedFeature) -> serde_json::Value {
+///
+/// The picked properties named in `omit` are left out — the reference's
+/// `omitPropertyOverride` for Feature entries (`getDevcontainerMetadata`,
+/// `imageMetadata.ts:291`), which `build --skip-persisting-customizations-from-features`
+/// sets to `['customizations']` (`containerFeatures.ts:251`). `id` is never omitted.
+pub(crate) fn feature_metadata_entry(
+    feature: &ResolvedFeature,
+    omit: &[&str],
+) -> serde_json::Value {
     let mut entry = serde_json::Map::new();
     entry.insert(
         "id".to_string(),
         serde_json::Value::String(feature.source.clone()),
     );
     let full = serde_json::to_value(&feature.metadata).unwrap_or(serde_json::Value::Null);
-    entry.extend(pick_nonempty(&full, FEATURE_PICK));
+    let keys: Vec<&str> = FEATURE_PICK
+        .iter()
+        .copied()
+        .filter(|k| !omit.contains(k))
+        .collect();
+    entry.extend(pick_nonempty(&full, &keys));
     serde_json::Value::Object(entry)
+}
+
+/// The Feature properties `build` leaves out of each Feature's `devcontainer.metadata`
+/// entry: `customizations` under `--skip-persisting-customizations-from-features`,
+/// nothing otherwise (`containerFeatures.ts`: `omitPropertyOverride`).
+pub(crate) fn feature_entry_omissions(skip_customizations: bool) -> &'static [&'static str] {
+    if skip_customizations {
+        &["customizations"]
+    } else {
+        &[]
+    }
 }
 
 /// The `devcontainer.metadata` entries for an image plus the config and Features
@@ -806,6 +830,7 @@ pub(crate) async fn container_metadata_entries(
     config: &DevContainerConfig,
     features: &[ResolvedFeature],
     omit: &[&str],
+    feature_omit: &[&str],
 ) -> Vec<serde_json::Value> {
     let inspected = match image_ref {
         Some(r) => docker.inspect_image(r).await,
@@ -826,7 +851,11 @@ pub(crate) async fn container_metadata_entries(
     // One entry per installed Feature, in installation order, between the image's
     // inherited entries and the config's (#373). Always non-empty (it carries at
     // least `id`), so no emptiness filter applies here.
-    entries.extend(features.iter().map(feature_metadata_entry));
+    entries.extend(
+        features
+            .iter()
+            .map(|f| feature_metadata_entry(f, feature_omit)),
+    );
 
     let cfg_entry = config_metadata_entry(config, omit);
     let cfg_nonempty = cfg_entry
@@ -859,7 +888,9 @@ pub(crate) async fn build_container_metadata_label(
     features: &[ResolvedFeature],
     omit: &[&str],
 ) -> Option<String> {
-    let entries = container_metadata_entries(docker, Some(image_ref), config, features, omit).await;
+    // `up` records every Feature property: the omission is a `build`-only flag.
+    let entries =
+        container_metadata_entries(docker, Some(image_ref), config, features, omit, &[]).await;
     serde_json::to_string(&serde_json::Value::Array(entries)).ok()
 }
 
@@ -1002,7 +1033,7 @@ mod tests {
             metadata,
         };
 
-        let entry = feature_metadata_entry(&feature);
+        let entry = feature_metadata_entry(&feature, &[]);
         let obj = entry.as_object().unwrap();
         assert_eq!(obj["id"].as_str(), Some("./features/probe"));
         assert_eq!(obj["postCreateCommand"].as_str(), Some("echo from-feature"));
@@ -1015,6 +1046,44 @@ mod tests {
         // Unset properties are absent rather than recorded as empty defaults.
         assert!(!obj.contains_key("capAdd"));
         assert!(!obj.contains_key("entrypoint"));
+    }
+
+    /// `build --skip-persisting-customizations-from-features` maps to omitting
+    /// exactly `customizations` from each Feature entry (`containerFeatures.ts:251`).
+    #[test]
+    fn feature_entry_omissions_name_customizations_only_under_the_flag() {
+        assert_eq!(feature_entry_omissions(true), ["customizations"]);
+        assert!(feature_entry_omissions(false).is_empty());
+    }
+
+    /// The omission drops a Feature's `customizations` and keeps everything else it
+    /// contributes, `id` included — what `imageMetadata.test.ts` asserts on the
+    /// produced image (`init` and `privileged` survive, `customizations` does not).
+    #[test]
+    fn feature_metadata_entry_omits_customizations_when_asked() {
+        let mut metadata = empty_metadata("a");
+        metadata.init = Some(true);
+        metadata.customizations = Some(serde_json::json!({
+            "vscode": { "extensions": ["one", "two"] }
+        }));
+        let feature = ResolvedFeature {
+            id: "local:/abs/localFeatureA".to_string(),
+            source: "./localFeatureA".to_string(),
+            options: HashMap::new(),
+            metadata,
+        };
+
+        let kept = feature_metadata_entry(&feature, feature_entry_omissions(false));
+        assert_eq!(
+            kept["customizations"]["vscode"]["extensions"],
+            serde_json::json!(["one", "two"])
+        );
+
+        let omitted = feature_metadata_entry(&feature, feature_entry_omissions(true));
+        let obj = omitted.as_object().unwrap();
+        assert!(!obj.contains_key("customizations"));
+        assert_eq!(obj["id"].as_str(), Some("./localFeatureA"));
+        assert_eq!(obj["init"].as_bool(), Some(true));
     }
 
     #[test]
