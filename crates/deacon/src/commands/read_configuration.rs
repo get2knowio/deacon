@@ -274,6 +274,15 @@ pub enum SourceInformation {
         /// The id as written, minus the `@tag`.
         user_feature_id_without_version: String,
     },
+    /// A Feature referenced by a direct `https://` tarball URL (#992), in the
+    /// reference's `DirectTarballSourceInformation` shape.
+    #[serde(rename = "direct-tarball", rename_all = "camelCase")]
+    DirectTarball {
+        /// The tarball URL, as the reference serializes it.
+        tarball_uri: String,
+        /// The id as written in `devcontainer.json`.
+        user_feature_id: String,
+    },
     /// A local (on-disk) feature.
     #[serde(rename = "file-path", rename_all = "camelCase")]
     FilePath {
@@ -581,6 +590,9 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
         String,
         (Option<deacon_core::oci::ReleaseFeatureLayout>, String),
     > = HashMap::new();
+    // Direct tarball Features (#992): canonical id -> archive digest, their
+    // `computedDigest`.
+    let mut direct_tarball_digests: HashMap<String, String> = HashMap::new();
 
     for (feature_id, feature_value) in features_map {
         let is_local = feature_id.starts_with("./")
@@ -612,6 +624,19 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
                 })?;
             let canonical_id = format!("local:{}", canonical_path.display());
             (canonical_id, feature_id.clone(), metadata)
+        } else if let deacon_core::feature_ref::RemoteFeatureSource::DirectTarball(tarball) =
+            deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
+        {
+            // A direct `https://` tarball (#992). `read-configuration` resolves
+            // with `noLockfile: true` in the reference, so nothing pins it.
+            let downloaded = fetcher
+                .fetch_direct_tarball(&tarball, None)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
+            let canonical_id =
+                crate::commands::shared::feature_resolver::direct_tarball_install_key(&tarball);
+            direct_tarball_digests.insert(canonical_id.clone(), downloaded.digest.clone());
+            (canonical_id, feature_id.clone(), downloaded.metadata)
         } else if let deacon_core::feature_ref::RemoteFeatureSource::GithubRelease(release) =
             deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
         {
@@ -785,7 +810,12 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
             // (`applyFeatureConfigToFeature`, v1 and v2 alike), so it wins (#1012).
             name: if crate::commands::shared::feature_resolver::is_github_release_install_key(
                 &resolved.id,
-            ) {
+            )
+                || crate::commands::shared::feature_resolver::direct_tarball_uri_of_install_key(
+                    &resolved.id,
+                )
+                .is_some()
+            {
                 Some(resolved.source.clone())
             } else {
                 metadata.name.clone()
@@ -824,6 +854,15 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
         let source_information = if let Some(path) = resolved.id.strip_prefix("local:") {
             SourceInformation::FilePath {
                 resolved_file_path: path.to_string(),
+                user_feature_id: resolved.source.clone(),
+            }
+        } else if let Some(tarball_uri) =
+            crate::commands::shared::feature_resolver::direct_tarball_uri_of_install_key(
+                &resolved.id,
+            )
+        {
+            SourceInformation::DirectTarball {
+                tarball_uri: tarball_uri.to_string(),
                 user_feature_id: resolved.source.clone(),
             }
         } else if crate::commands::shared::feature_resolver::is_github_release_install_key(
@@ -927,6 +966,11 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
             } => Some(manifest_digest.clone()),
             SourceInformation::GithubRepo { .. } if !is_v1 => {
                 release_set.map(|(_, digest)| digest.clone())
+            }
+            // A declared tarball reports its archive digest. A `dependsOn` target the
+            // closure fetched is not in the map and reports none.
+            SourceInformation::DirectTarball { .. } => {
+                direct_tarball_digests.get(&resolved.id).cloned()
             }
             SourceInformation::GithubRepo { .. } | SourceInformation::FilePath { .. } => None,
         };
@@ -1846,6 +1890,24 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
                                 )
                                 },
                             )?
+                    }
+                    SourceInformation::DirectTarball {
+                        user_feature_id, ..
+                    } => {
+                        let tarball = deacon_core::feature_ref::parse_direct_tarball_feature_id(
+                            user_feature_id,
+                        )?;
+                        fetcher
+                            .fetch_direct_tarball(&tarball, None)
+                            .await
+                            .map_err(|e| {
+                                anyhow::anyhow!(
+                                    "Failed to fetch feature '{}' for merged config: {}",
+                                    feature.id,
+                                    e
+                                )
+                            })?
+                            .metadata
                     }
                     SourceInformation::GithubRepo {
                         user_feature_id, ..

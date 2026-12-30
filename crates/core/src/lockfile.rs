@@ -171,11 +171,9 @@ impl LockfileFeature {
 /// - Resolution PINS from it (#571), and there the reference does nothing but
 ///   `JSON.parse` and index `lockfile.features[id].integrity`. Applying
 ///   deacon's structural validation here would fail builds the reference
-///   completes — a lockfile the reference itself wrote for a `direct-tarball`
-///   Feature has a `resolved` that is a URL, not an OCI reference with a
-///   digest, and [`read_lockfile`]'s `validate_oci_reference` rejects it. That
-///   is a surprise failure for a migrating user, on a path where deacon has no
-///   reason to be the stricter of the two.
+///   completes — a `version` that is not semver, a dangling `dependsOn`, which
+///   [`read_lockfile`] rejects. That is a surprise failure for a migrating
+///   user, on a path where deacon has no reason to be the stricter of the two.
 ///
 /// So: parse strictly (a file that is not JSON is an error on both CLIs),
 /// model loosely, and validate exactly the one field that is about to be used.
@@ -680,13 +678,26 @@ fn validate_lockfile(lockfile: &Lockfile) -> Result<()> {
             ),
         })?;
 
-        // Validate resolved is a valid OCI reference
-        validate_oci_reference(&feature.resolved).map_err(|msg| LockfileError::Validation {
-            message: format!(
-                "Invalid resolved field for feature '{}': {}",
-                feature_id, msg
-            ),
-        })?;
+        // Validate resolved: the tarball URL for a direct tarball Feature, which
+        // `generateLockfile` records as `source.tarballUri` (#992), else an OCI
+        // reference with a digest.
+        if crate::feature_ref::is_direct_tarball_feature_id(feature_id) {
+            if !crate::feature_ref::is_direct_tarball_feature_id(&feature.resolved) {
+                return Err(LockfileError::Validation {
+                    message: format!(
+                        "Invalid resolved field for feature '{}': a direct tarball Feature must resolve to its https:// URL, got '{}'",
+                        feature_id, feature.resolved
+                    ),
+                });
+            }
+        } else {
+            validate_oci_reference(&feature.resolved).map_err(|msg| LockfileError::Validation {
+                message: format!(
+                    "Invalid resolved field for feature '{}': {}",
+                    feature_id, msg
+                ),
+            })?;
+        }
 
         // Validate integrity is a valid SHA256 digest
         validate_sha256_digest(&feature.integrity).map_err(|msg| LockfileError::Validation {
@@ -1160,6 +1171,31 @@ pub fn validate_lockfile_against_config(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// #992: the reference keys a direct-tarball Feature by its URL and records the
+    /// URL as `resolved`; `read_lockfile` must accept the lockfile it writes for one
+    /// (the suite's `lockfile/expected.devcontainer-lock.json` entry), and still
+    /// reject an entry of that kind whose `resolved` is not an `https://` URL.
+    #[tokio::test]
+    async fn read_lockfile_accepts_a_direct_tarball_entry() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer-lock.json");
+        let url = "https://github.com/codspace/features/releases/download/tarball02/devcontainer-feature-docker-in-docker.tgz";
+        let entry = |resolved: &str| {
+            serde_json::json!({ "features": { url: {
+                "version": "2.0.1",
+                "resolved": resolved,
+                "integrity": "sha256:41607bd6aba3975adcd0641cc479e67b04abd21763ba8a41ea053bcc04a6a818"
+            }}})
+            .to_string()
+        };
+        std::fs::write(&path, entry(url)).unwrap();
+        let read = read_lockfile(&path).await.unwrap().unwrap();
+        assert_eq!(read.features[url].resolved, url);
+
+        std::fs::write(&path, entry("ghcr.io/x/y@sha256:41607bd6aba3975adcd0641cc479e67b04abd21763ba8a41ea053bcc04a6a818")).unwrap();
+        assert!(read_lockfile(&path).await.is_err());
+    }
 
     /// `read_lockfile_versions` on `contents`, as the reference reads it (#916).
     async fn lenient(contents: &str) -> Result<Option<LenientLockfile>> {
@@ -2269,10 +2305,9 @@ mod tests {
         assert_eq!(pins.pin_for("ghcr.io/devcontainers/features/git"), None);
     }
 
-    /// A lockfile the REFERENCE wrote for a `direct-tarball` Feature has a
-    /// `resolved` that is a URL, which [`read_lockfile`]'s structural
-    /// validation rejects. Pinning must still work on it: refusing here would
-    /// fail builds the reference completes, on a file deacon did not write.
+    /// A lockfile entry [`read_lockfile`]'s structural validation rejects (here a
+    /// `version` that is not semver) must still pin: refusing here would fail
+    /// builds the reference completes, on a file deacon did not write.
     #[tokio::test]
     async fn pins_do_not_apply_the_structural_validation_read_lockfile_does() {
         let temp = tempfile::tempdir().unwrap();

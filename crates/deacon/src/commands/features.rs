@@ -185,7 +185,10 @@ fn is_local(id: &str) -> bool {
 /// Parse an OCI Feature id into its reference; `None` for a local or GitHub Releases id.
 fn oci_ref(id: &str) -> Option<FeatureRef> {
     // A GitHub Releases id reports `userFeatureId`, as the reference's `default` arm (#1012).
-    if is_local(id) || deacon_core::feature_ref::is_github_release_feature_id(id) {
+    if is_local(id)
+        || deacon_core::feature_ref::is_github_release_feature_id(id)
+        || deacon_core::feature_ref::is_direct_tarball_feature_id(id)
+    {
         return None;
     }
     let canonical = canonicalize_user_feature_id(id).ok()?;

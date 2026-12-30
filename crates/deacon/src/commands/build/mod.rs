@@ -962,6 +962,16 @@ fn error_document(err: &anyhow::Error) -> result::BuildError {
     if let Some(sentence) = crate::commands::run_user_commands::variable_name_missing(err) {
         return result::BuildError::with_description(sentence.clone(), sentence);
     }
+    // A `--frozen-lockfile` refusal is the reference's bare sentence with its
+    // generic description (#990): `writeLockfile` throws a plain `Error`, which the
+    // reference's `build` wraps in a `ContainerError` with this description.
+    if let Some(refusal) = err.downcast_ref::<crate::commands::shared::lockfile::LockfileRefusal>()
+    {
+        return result::BuildError::with_description(
+            refusal.sentence().to_string(),
+            "An error occurred building the container.".to_string(),
+        );
+    }
     let causes: Vec<String> = err.chain().skip(1).map(|c| c.to_string()).collect();
     if causes.is_empty() {
         result::BuildError::new(err.to_string())
@@ -4187,6 +4197,25 @@ mod tests {
         let document = serde_json::to_value(error_document(&err)).unwrap();
         assert_eq!(document["message"], sentence);
         assert_eq!(document["description"], sentence);
+    }
+
+    /// #990: a frozen-lockfile refusal is the reference's `{message, description}`
+    /// pair, measured at 0.93.0.
+    #[test]
+    fn a_frozen_lockfile_refusal_is_the_references_error_document() {
+        use crate::commands::shared::lockfile::LockfileRefusal;
+        for (refusal, sentence) in [
+            (LockfileRefusal::DoesNotExist, "Lockfile does not exist."),
+            (LockfileRefusal::DoesNotMatch, "Lockfile does not match."),
+        ] {
+            let document =
+                serde_json::to_value(error_document(&anyhow::Error::new(refusal))).unwrap();
+            assert_eq!(document["message"], sentence);
+            assert_eq!(
+                document["description"],
+                "An error occurred building the container."
+            );
+        }
     }
 
     /// Other configuration errors keep their prefix (#956 changes only the one

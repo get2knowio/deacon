@@ -22,7 +22,7 @@ use super::types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, Manifest, TagList, TemplateRef,
 };
 use super::utils::{classify_network_error, get_features_cache_dir, verify_content_digest};
-use crate::feature_ref::{GithubReleaseFeatureRef, RemoteFeatureSource};
+use crate::feature_ref::{DirectTarballFeatureRef, GithubReleaseFeatureRef, RemoteFeatureSource};
 
 /// The metadata file that makes a cached FEATURE entry complete.
 pub(crate) const FEATURE_METADATA_FILE: &str = "devcontainer-feature.json";
@@ -494,7 +494,31 @@ impl<C: HttpClient> FeatureFetcher<C> {
                 self.fetch_feature_pinned(&feature_ref, pin).await
             }
             RemoteFeatureSource::GithubRelease(feature) => self.fetch_github_release(feature).await,
+            RemoteFeatureSource::DirectTarball(feature) => {
+                self.fetch_direct_tarball(feature, pin).await
+            }
         }
+    }
+
+    /// Fetch a Feature from a direct `https://` tarball URL (#992), refusing a
+    /// download whose `sha256` is not `integrity`, the lockfile's pin for the URL.
+    pub async fn fetch_direct_tarball(
+        &self,
+        feature: &DirectTarballFeatureRef,
+        integrity: Option<&str>,
+    ) -> Result<DownloadedFeature> {
+        let http: Arc<dyn ReleaseHttp> = match &self.release_http {
+            Some(http) => http.clone(),
+            None => Arc::new(ReqwestReleaseHttp::new()?),
+        };
+        super::direct_tarball::fetch_direct_tarball_feature(
+            http.as_ref(),
+            feature,
+            integrity,
+            self.github_token.as_deref(),
+            &self.cache_dir,
+        )
+        .await
     }
 
     /// Fetch a deprecated GitHub Releases Feature, after the reference's warning

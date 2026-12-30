@@ -373,6 +373,27 @@ async fn resolve_lockfile_from_config(config: &DevContainerConfig) -> Result<Loc
                 debug!(feature = %user_id, "Skipping GitHub Releases feature (no digest to lock)");
                 continue;
             }
+            // A direct tarball is recorded with its URL as `resolved` and the
+            // archive's `sha256` as `integrity` (#992).
+            deacon_core::feature_ref::RemoteFeatureSource::DirectTarball(tarball) => {
+                let downloaded = fetcher
+                    .fetch_direct_tarball(&tarball, None)
+                    .await
+                    .with_context(|| format!("Failed to fetch feature '{}'", user_id))?;
+                let mut depends_on: Vec<String> =
+                    downloaded.metadata.depends_on.keys().cloned().collect();
+                depends_on.sort();
+                entries.insert(
+                    user_id.clone(),
+                    LockfileFeature {
+                        version: downloaded.metadata.version.clone().unwrap_or_default(),
+                        resolved: tarball.tarball_uri.clone(),
+                        integrity: downloaded.manifest_digest.clone(),
+                        depends_on: (!depends_on.is_empty()).then_some(depends_on),
+                    },
+                );
+                continue;
+            }
             deacon_core::feature_ref::RemoteFeatureSource::Oci(canonical) => canonical,
         };
         let (registry, namespace, name, tag) = parse_registry_reference(&canonical_ref)

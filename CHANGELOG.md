@@ -11,6 +11,28 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
+  are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
+  reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference
+  and failed with a registry 404). The lockfile records such a Feature under its URL, with the URL
+  as `resolved` and the archive's `sha256` as `integrity`, and a locked `integrity` the download
+  does not have fails the Feature. `GITHUB_TOKEN` is sent only to `github.com`/`api.github.com`.
+- **User-visible: `outdated` reports what the reference reports**
+  ([#994](https://github.com/get2knowio/deacon/issues/994)). `wanted` is the newest published
+  version the declared tag allows (no longer the tag text when the registry lists nothing that
+  satisfies it), `current` is the locked version or else `wanted`, and a field that is not known is
+  left out of the JSON instead of being `null` — an entry can be `{}`. Keys the reference cannot
+  read as OCI references are skipped (a legacy bare id such as `terraform`, as well as local paths
+  and tarball URLs). The text report is the reference's aligned table
+  (`Feature  Current  Wanted  Latest`, two-space columns) keyed by the id without its version, in
+  place of deacon's `Feature | Current | Wanted | Latest` rows. With the registry unreachable
+  `--fail-on-outdated` therefore finds nothing to compare and exits 0.
+- **User-visible: `--frozen-lockfile` refusals are the reference's sentences**
+  ([#990](https://github.com/get2knowio/deacon/issues/990)): the result document of `up` and
+  `build` carries exactly `Lockfile does not exist.` or `Lockfile does not match.` as `message`,
+  with the reference's description, and the explanation (which file, which Features differ) goes
+  to stderr as a warning. An empty lockfile under `--frozen-lockfile` is `Lockfile does not
+  match.` (was a read failure).
 - **User-visible: a Compose devcontainer gets the configuration's and the Features'
   `privileged`, `init`, `capAdd`, `securityOpt` and Feature `entrypoint`s**
   ([#1065](https://github.com/get2knowio/deacon/issues/1065)). `up` used to warn that these

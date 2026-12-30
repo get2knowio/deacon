@@ -210,14 +210,13 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     // Prepare results vector
     let mut results: Vec<core_outdated::FeatureVersionInfo> = Vec::new();
 
-    // Collect declared refs preserving declaration order, filtering out non-OCI refs
-    // Per spec §9 and §14: Invalid/legacy feature identifiers (local paths, unknown schemes)
-    // are skipped, not errors. Outdated focuses on versionable OCI identifiers.
+    // Collect declared refs preserving declaration order, keeping only the keys the
+    // reference's `getRef` accepts: `loadVersionInfo` leaves out local paths, tarball
+    // URLs and legacy bare ids such as `terraform` entirely (#994).
     let mut declared_refs: Vec<String> = Vec::new();
     for (feature_key, _feature_value) in features_map.iter() {
-        // Skip non-OCI feature refs (local paths, direct URLs, etc.)
-        if !core_outdated::is_oci_feature_ref(feature_key) {
-            debug!(feature = %feature_key, "Skipping non-OCI feature reference");
+        if core_outdated::versionable_ref(feature_key).is_none() {
+            debug!(feature = %feature_key, "Skipping a feature reference that cannot be versioned");
             continue;
         }
         declared_refs.push(feature_key.clone());
@@ -360,14 +359,20 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         // Use serde_json::Map to preserve declaration order (requires preserve_order feature)
         use serde::Serialize;
 
+        // A field nothing could supply is left out, as the reference's
+        // `JSON.stringify` drops an `undefined` (#994): a Feature whose versions
+        // cannot be listed reports `{}`.
         #[derive(Serialize)]
         struct JsonFeatureFields {
+            #[serde(skip_serializing_if = "Option::is_none")]
             current: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             wanted: Option<String>,
-            #[serde(rename = "wantedMajor")]
+            #[serde(rename = "wantedMajor", skip_serializing_if = "Option::is_none")]
             wanted_major: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             latest: Option<String>,
-            #[serde(rename = "latestMajor")]
+            #[serde(rename = "latestMajor", skip_serializing_if = "Option::is_none")]
             latest_major: Option<String>,
         }
 
@@ -394,27 +399,8 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         write_json_report(&jr)?;
 
         // Evaluate outdated condition if fail_on_outdated
-        if args.fail_on_outdated {
-            use deacon_core::semver_utils::compare_versions;
-            let mut any_outdated = false;
-            for f in &results {
-                if let (Some(current), Some(wanted)) = (f.current.as_ref(), f.wanted.as_ref()) {
-                    if compare_versions(current, wanted) == std::cmp::Ordering::Less {
-                        any_outdated = true;
-                        break;
-                    }
-                }
-                if let (Some(wanted), Some(latest)) = (f.wanted.as_ref(), f.latest.as_ref()) {
-                    if compare_versions(wanted, latest) == std::cmp::Ordering::Less {
-                        any_outdated = true;
-                        break;
-                    }
-                }
-            }
-
-            if any_outdated {
-                std::process::exit(2);
-            }
+        if args.fail_on_outdated && any_outdated(&results) {
+            std::process::exit(2);
         }
 
         return Ok(());
@@ -425,30 +411,26 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         .context("Failed to write the outdated table")?;
 
     // Check for outdated features if fail_on_outdated is set
-    if args.fail_on_outdated {
-        use deacon_core::semver_utils::compare_versions;
-        let mut any_outdated = false;
-        for f in &results {
-            if let (Some(current), Some(wanted)) = (f.current.as_ref(), f.wanted.as_ref()) {
-                if compare_versions(current, wanted) == std::cmp::Ordering::Less {
-                    any_outdated = true;
-                    break;
-                }
-            }
-            if let (Some(wanted), Some(latest)) = (f.wanted.as_ref(), f.latest.as_ref()) {
-                if compare_versions(wanted, latest) == std::cmp::Ordering::Less {
-                    any_outdated = true;
-                    break;
-                }
-            }
-        }
-
-        if any_outdated {
-            std::process::exit(2);
-        }
+    if args.fail_on_outdated && any_outdated(&results) {
+        std::process::exit(2);
     }
 
     Ok(())
+}
+
+/// Does any Feature report a `current` older than its `wanted`, or a `wanted` older
+/// than its `latest`? The `--fail-on-outdated` gate (a deacon extension). A Feature
+/// whose versions are not known — nothing locked, or the registry unreachable —
+/// cannot be shown to be outdated and does not trip it.
+fn any_outdated(results: &[core_outdated::FeatureVersionInfo]) -> bool {
+    use deacon_core::semver_utils::compare_versions;
+    use std::cmp::Ordering;
+    results.iter().any(|f| {
+        let older = |a: &Option<String>, b: &Option<String>| {
+            matches!((a, b), (Some(a), Some(b)) if compare_versions(a, b) == Ordering::Less)
+        };
+        older(&f.current, &f.wanted) || older(&f.wanted, &f.latest)
+    })
 }
 
 /// What the registry told `outdated` about one declared reference.
@@ -473,24 +455,54 @@ fn write_json_report(report: &impl serde::Serialize) -> Result<()> {
     write_stdout_document(&document).context("Failed to write the outdated report")
 }
 
-/// Header row of the text table.
-const TABLE_HEADER: &str = "Feature | Current | Wanted | Latest";
+/// Header row of the text table, as the table renders with no rows.
+const TABLE_HEADER: &str = "Feature  Current  Wanted  Latest";
 
-/// Write the text table (header plus one row per feature) to `out`.
+/// The header cells of the text table.
+const TABLE_HEADER_CELLS: [&str; 4] = ["Feature", "Current", "Wanted", "Latest"];
+
+/// The id without its `:tag` / `@digest`: the reference's
+/// `getFeatureIdWithoutVersion` (`/[:@][^/]*$/`), which keys its text rows.
+fn feature_id_without_version(id: &str) -> &str {
+    let last_slash = id.rfind('/').map_or(0, |i| i + 1);
+    match id[last_slash..].find([':', '@']) {
+        Some(i) => &id[..last_slash + i],
+        None => id,
+    }
+}
+
+/// Write the text table (header plus one row per feature) to `out`, laid out the
+/// way the reference's `text-table` lays it out (#994): every column padded to its
+/// widest cell, columns separated by two spaces, trailing whitespace trimmed, and
+/// each row keyed by the id without its version. A missing value is `-`.
 fn write_text_table(
     out: &mut impl Write,
     results: &[core_outdated::FeatureVersionInfo],
 ) -> std::io::Result<()> {
-    writeln!(out, "{TABLE_HEADER}")?;
+    let mut rows: Vec<[String; 4]> = vec![TABLE_HEADER_CELLS.map(str::to_string)];
     for f in results {
-        writeln!(
-            out,
-            "{} | {} | {} | {}",
-            f.id,
-            f.current.as_deref().unwrap_or("-"),
-            f.wanted.as_deref().unwrap_or("-"),
-            f.latest.as_deref().unwrap_or("-")
-        )?;
+        let cell = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
+        rows.push([
+            feature_id_without_version(&f.id).to_string(),
+            cell(&f.current),
+            cell(&f.wanted),
+            cell(&f.latest),
+        ]);
+    }
+    let mut widths = [0usize; 4];
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    for row in &rows {
+        let line = row
+            .iter()
+            .zip(widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+        writeln!(out, "{}", line.trim_end())?;
     }
     out.flush()
 }
@@ -615,5 +627,117 @@ async fn load_config_with_merge_fragments(
             anyhow::bail!("Dev container config ({}) not found.", path)
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(
+        id: &str,
+        current: Option<&str>,
+        wanted: Option<&str>,
+        latest: Option<&str>,
+    ) -> core_outdated::FeatureVersionInfo {
+        let s = |v: Option<&str>| v.map(str::to_string);
+        core_outdated::FeatureVersionInfo {
+            id: id.to_string(),
+            current: s(current),
+            wanted: s(wanted),
+            latest: s(latest),
+            wanted_major: None,
+            latest_major: None,
+        }
+    }
+
+    /// The reference's own output for the suite fixture `lockfile-outdated-command`,
+    /// measured at 0.93.0 (`devcontainer outdated --output-format text`): `text-table`
+    /// columns, two-space separators, trailing spaces trimmed, ids without versions.
+    #[test]
+    fn the_text_table_is_laid_out_as_the_reference_lays_it_out() {
+        let results = [
+            info(
+                "ghcr.io/devcontainers/features/git:1.0",
+                Some("1.0.4"),
+                Some("1.0.5"),
+                Some("1.3.8"),
+            ),
+            info(
+                "ghcr.io/devcontainers/features/git-lfs@sha256:24d5802c837b2519b666a8403a9514c7296d769c9607048e9f1e040e7d7e331c",
+                Some("1.0.6"),
+                Some("1.0.6"),
+                Some("1.2.6"),
+            ),
+            info(
+                "ghcr.io/devcontainers/features/github-cli",
+                Some("1.1.3"),
+                Some("1.1.3"),
+                Some("1.1.3"),
+            ),
+            info(
+                "ghcr.io/devcontainers/features/azure-cli:0",
+                None,
+                None,
+                Some("1.3.0"),
+            ),
+            info(
+                "ghcr.io/codspace/versioning/foo:0.3.1",
+                Some("0.3.1"),
+                Some("0.3.1"),
+                Some("2.11.1"),
+            ),
+            info("ghcr.io/codspace/doesnotexist:0.1.2", None, None, None),
+        ];
+        let mut out = Vec::new();
+        write_text_table(&mut out, &results).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Feature                                    Current  Wanted  Latest\n\
+             ghcr.io/devcontainers/features/git         1.0.4    1.0.5   1.3.8\n\
+             ghcr.io/devcontainers/features/git-lfs     1.0.6    1.0.6   1.2.6\n\
+             ghcr.io/devcontainers/features/github-cli  1.1.3    1.1.3   1.1.3\n\
+             ghcr.io/devcontainers/features/azure-cli   -        -       1.3.0\n\
+             ghcr.io/codspace/versioning/foo            0.3.1    0.3.1   2.11.1\n\
+             ghcr.io/codspace/doesnotexist              -        -       -\n"
+        );
+    }
+
+    #[test]
+    fn the_id_without_version_strips_a_tag_or_digest_after_the_last_slash() {
+        assert_eq!(feature_id_without_version("ghcr.io/a/b:1.0"), "ghcr.io/a/b");
+        assert_eq!(
+            feature_id_without_version("ghcr.io/a/b@sha256:ab"),
+            "ghcr.io/a/b"
+        );
+        assert_eq!(
+            feature_id_without_version("ghcr.io:5000/a/b"),
+            "ghcr.io:5000/a/b"
+        );
+        assert_eq!(feature_id_without_version("ghcr.io/a/b"), "ghcr.io/a/b");
+    }
+
+    #[test]
+    fn only_a_known_older_version_trips_fail_on_outdated() {
+        assert!(any_outdated(&[info(
+            "x/y/z:1",
+            Some("1.0.0"),
+            Some("1.0.5"),
+            Some("1.0.5")
+        )]));
+        assert!(any_outdated(&[info(
+            "x/y/z:1",
+            Some("1.0.5"),
+            Some("1.0.5"),
+            Some("2.0.0")
+        )]));
+        assert!(!any_outdated(&[info(
+            "x/y/z:1",
+            Some("1.0.5"),
+            Some("1.0.5"),
+            Some("1.0.5")
+        )]));
+        // Nothing known: nothing to compare.
+        assert!(!any_outdated(&[info("x/y/z:1", Some("1.0.0"), None, None)]));
     }
 }

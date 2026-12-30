@@ -63,8 +63,11 @@ fn test_derive_current_version_lockfile_behavior() {
     );
     assert_eq!(current.as_deref(), Some("0.1.2"));
 
-    // No lockfile -> fallback to wanted
-    let current_no_lock =
-        derive_current_version("ghcr.io/devcontainers/features/sample:9.9.9", None, &[]);
+    // No lockfile -> fallback to wanted, which needs the version published (#994)
+    let current_no_lock = derive_current_version(
+        "ghcr.io/devcontainers/features/sample:9.9.9",
+        None,
+        &["9.9.9".to_string()],
+    );
     assert_eq!(current_no_lock.as_deref(), Some("9.9.9"));
 }

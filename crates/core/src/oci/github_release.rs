@@ -300,10 +300,12 @@ fn read_release_metadata(
 /// `Ok(None)` when the archive does not extract — the reference then tries the
 /// next URL. `Err` when it extracts but is not the Feature: the reference fails
 /// the Feature there without trying further URLs.
-fn stage_release_archive(
+pub(crate) fn stage_release_archive(
     data: &[u8],
     digest_hex: &str,
-    feature: &GithubReleaseFeatureRef,
+    user_feature_id: &str,
+    feature_id: &str,
+    cache_prefix: &str,
     cache_dir: &Path,
 ) -> Result<Option<(PathBuf, FeatureMetadata)>> {
     std::fs::create_dir_all(cache_dir).map_err(|e| FeatureError::Extraction {
@@ -326,8 +328,7 @@ fn stage_release_archive(
     let parse_failure = |detail: String| -> crate::errors::DeaconError {
         FeatureError::Parsing {
             message: format!(
-                "Failed to parse feature '{}'. Please check your devcontainer.json 'features' attribute. ({detail})",
-                feature.user_feature_id
+                "Failed to parse feature '{user_feature_id}'. Please check your devcontainer.json 'features' attribute. ({detail})"
             ),
         }
         .into()
@@ -338,14 +339,14 @@ fn stage_release_archive(
             "Failed to find {V1_FEATURES_METADATA_FILE} metadata file (v1)"
         )));
     };
-    let metadata = match read_release_metadata(&staging, layout, &feature.id) {
+    let metadata = match read_release_metadata(&staging, layout, feature_id) {
         Ok(metadata) => metadata,
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
             return Err(parse_failure(e.to_string()));
         }
     };
-    let dest = cache_dir.join(format!("github-release-{}", &digest_hex[..16]));
+    let dest = cache_dir.join(format!("{cache_prefix}-{}", &digest_hex[..16]));
     if let Err(e) = publish_cache_entry(&staging, &dest, layout.marker(), cache_dir) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
@@ -431,7 +432,14 @@ pub async fn fetch_github_release_feature(
         let cache = cache_dir.to_path_buf();
         let staged_digest = digest_hex.clone();
         let staged = tokio::task::spawn_blocking(move || {
-            stage_release_archive(&data, &staged_digest, &feature_ref, &cache)
+            stage_release_archive(
+                &data,
+                &staged_digest,
+                &feature_ref.user_feature_id,
+                &feature_ref.id,
+                "github-release",
+                &cache,
+            )
         })
         .await
         .map_err(|e| FeatureError::Extraction {
