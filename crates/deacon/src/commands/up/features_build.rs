@@ -74,6 +74,9 @@ pub(crate) struct FeatureBuildOutput {
     /// the caller asked for one (`metadata_raw_config`). `None` when it did not,
     /// or when there was nothing to record.
     pub metadata_label: Option<String>,
+    /// The persisted Compose build override the image was built with (#1080), when
+    /// Compose built it; `None` on every other path.
+    pub compose_build_override: Option<std::path::PathBuf>,
 }
 
 /// What a caller that wants a `devcontainer.metadata` label written onto the image
@@ -415,6 +418,7 @@ pub(crate) async fn build_image_with_features(
                 features: HashMap::new(),
             },
             metadata_label: None,
+            compose_build_override: None,
         });
     }
 
@@ -523,6 +527,7 @@ pub(crate) async fn build_image_with_features(
         resolved_features: staged.plan.features.clone(),
         lockfile: staged.lockfile,
         metadata_label,
+        compose_build_override: None,
     })
 }
 
@@ -999,6 +1004,7 @@ pub(crate) async fn build_image_with_features_from_dockerfile(
         resolved_features: prepared.resolved_features,
         lockfile: prepared.lockfile,
         metadata_label,
+        compose_build_override: None,
     })
 }
 

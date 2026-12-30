@@ -117,8 +117,16 @@ struct Fixture {
 impl Fixture {
     fn new(shape: Shape, fail_buildx: bool) -> Self {
         let root = TempDir::new().unwrap();
-        // Lowercase on purpose: Compose and the cleanup sweeps key on it (#442).
-        let workspace = root.path().join("ws");
+        // Lowercase on purpose: Compose and the cleanup sweeps key on it (#442). Unique per
+        // fixture, because Compose names the project after it (#997): two Compose tests
+        // sharing one basename shared one project, and one's `down` removed the other's
+        // network mid-`up`.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let workspace = root.path().join(format!(
+            "ws-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let dc = workspace.join(".devcontainer");
         let feat = dc.join("markerfeat");
         fs::create_dir_all(&feat).unwrap();

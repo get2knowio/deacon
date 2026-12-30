@@ -58,8 +58,11 @@ use serde_json::Value;
 /// properties the reference synthesizes there, so an empty value on that block is
 /// compared rather than elided. #938 set it to `"10"`: `devcontainer_id_token` gives each
 /// DISTINCT id value in a document its own token (`<ID>`, `<ID2>`, …), so two fields
-/// carrying different ids no longer compare equal to two carrying the same one.
-pub const NORMALIZER_VERSION: &str = "10";
+/// carrying different ids no longer compare equal to two carrying the same one. #1080 set
+/// it to `"11"`: `compose_override_file_token` rewrites the persisted Compose override
+/// files named in `com.docker.compose.project.config_files` — a per-side folder and a
+/// per-run clock reading — to one token per KIND, so the two sides' file sets compare.
+pub const NORMALIZER_VERSION: &str = "11";
 
 /// The `provenance.json` record — the FR-017 identity/environment elements (data-model
 /// §7, contract snapshot-provenance.md). Thirteen fields: twelve identity/environment
