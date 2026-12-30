@@ -146,6 +146,22 @@ pub enum DockerError {
     /// TTY allocation failed
     #[error("TTY allocation failed: {reason}")]
     TTYFailed { reason: String },
+
+    /// An image build (`docker buildx build`, `docker build` or `docker compose
+    /// build`) ran and exited non-zero.
+    ///
+    /// Carries the command that failed because the reference CLI reports a failed
+    /// build as `Command failed: <cmd> <args>` (`spec-common/commonUtils.ts:151`), and a
+    /// caller rendering a result document needs it (#1062). `Display` is the
+    /// `CLIError` text this replaced, so a consumer that only prints the error sees
+    /// what it always saw.
+    #[error("Docker CLI error: {detail}")]
+    BuildFailed {
+        /// The program and its arguments, joined by single spaces.
+        command: String,
+        /// What went wrong, the builder's stderr included.
+        detail: String,
+    },
 }
 
 /// Git-related errors

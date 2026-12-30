@@ -382,6 +382,22 @@ impl UpResult {
             );
         }
 
+        // A builder that exited non-zero is the reference's `Command failed: <cmd>
+        // <args>` (`spec-common/commonUtils.ts:151`), described by the stage it failed
+        // in (#1062). A build with no stage recorded is one the reference reaches from
+        // its single-container setup — an image extended with Features, the
+        // `updateRemoteUserUID` image — and `createSetupError` describes those
+        // (`singleContainer.ts:64`).
+        if let Some(command) = failed_build_command(&error) {
+            let description = error
+                .downcast_ref::<BuildStage>()
+                .map_or(SETTING_UP_THE_CONTAINER, |stage| stage.0);
+            return UpResult::error(
+                format!("Command failed: {command}"),
+                description.to_string(),
+            );
+        }
+
         // Try to downcast to DeaconError for specific handling
         if let Some(deacon_error) = error.downcast_ref::<DeaconError>() {
             match deacon_error {
@@ -488,6 +504,11 @@ impl UpResult {
                     DockerError::TTYFailed { reason } => {
                         UpResult::error("TTY allocation failed".to_string(), reason.clone())
                     }
+                    // Mapped above, by `failed_build_command`.
+                    DockerError::BuildFailed { command, .. } => UpResult::error(
+                        format!("Command failed: {command}"),
+                        SETTING_UP_THE_CONTAINER.to_string(),
+                    ),
                 },
                 DeaconError::Network { message } => {
                     UpResult::error("Network error".to_string(), message.clone())
@@ -508,6 +529,55 @@ impl UpResult {
             let description = format!("{:?}", error);
             UpResult::error(message, description)
         }
+    }
+}
+
+/// The reference's description of a failure in its single-container setup
+/// (`createSetupError`, `singleContainer.ts:64`).
+const SETTING_UP_THE_CONTAINER: &str = "An error occurred setting up the container.";
+
+/// The stage of `up` an image build failed in, as the reference's `ContainerError`
+/// describes it (#1062).
+///
+/// Attached with [`describe_build_failure`] as anyhow context, so it rides the error
+/// to [`UpResult::from_error`] through any further context the call chain adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BuildStage(&'static str);
+
+impl BuildStage {
+    /// A Dockerfile configuration's build, with or without Features
+    /// (`buildAndExtendImage`, `singleContainer.ts:261`).
+    pub(crate) const IMAGE: BuildStage = BuildStage("An error occurred building the image.");
+    /// A Compose configuration's build (`buildAndExtendDockerCompose`,
+    /// `dockerCompose.ts:302`).
+    pub(crate) const COMPOSE_IMAGES: BuildStage =
+        BuildStage("An error occurred building the Docker Compose images.");
+}
+
+impl std::fmt::Display for BuildStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Record the stage a failed image build happened in, when `error` is one.
+///
+/// Any other error passes through untouched, so a stage never relabels a failure
+/// that is not the builder's.
+pub(crate) fn describe_build_failure(error: anyhow::Error, stage: BuildStage) -> anyhow::Error {
+    if failed_build_command(&error).is_some() && error.downcast_ref::<BuildStage>().is_none() {
+        error.context(stage)
+    } else {
+        error
+    }
+}
+
+/// The command of the image build `error` reports, if it is a failed build.
+fn failed_build_command(error: &anyhow::Error) -> Option<&str> {
+    use deacon_core::errors::{DeaconError, DockerError};
+    match error.downcast_ref::<DeaconError>() {
+        Some(DeaconError::Docker(DockerError::BuildFailed { command, .. })) => Some(command),
+        _ => None,
     }
 }
 
@@ -821,5 +891,81 @@ mod result_document_843_tests {
     fn an_error_without_a_container_has_no_container_id_key() {
         let json = serde_json::to_value(UpResult::error("m".into(), "d".into())).unwrap();
         assert!(json.get("containerId").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deacon_core::errors::{DeaconError, DockerError};
+
+    fn failed_build() -> anyhow::Error {
+        DeaconError::Docker(DockerError::BuildFailed {
+            command: "docker buildx build --load -f Dockerfile .".to_string(),
+            detail: "Image build failed: exit code: 17".to_string(),
+        })
+        .into()
+    }
+
+    fn message_and_description(result: UpResult) -> (String, String) {
+        match result {
+            UpResult::Error(e) => (e.message, e.description),
+            UpResult::Success(_) => panic!("expected an error result"),
+        }
+    }
+
+    /// #1062: a failed image build is the reference's `Command failed: <cmd> <args>`,
+    /// described by the stage it failed in — through any context the call chain adds
+    /// after the stage is recorded — and by `createSetupError` when none was.
+    #[test]
+    fn a_failed_build_reports_the_command_and_the_stage() {
+        let (message, description) = message_and_description(UpResult::from_error(
+            describe_build_failure(
+                failed_build().context("image build failed"),
+                BuildStage::IMAGE,
+            )
+            .context("outer context"),
+        ));
+        assert_eq!(
+            message,
+            "Command failed: docker buildx build --load -f Dockerfile ."
+        );
+        assert_eq!(description, "An error occurred building the image.");
+
+        let (_, description) = message_and_description(UpResult::from_error(
+            describe_build_failure(failed_build(), BuildStage::COMPOSE_IMAGES),
+        ));
+        assert_eq!(
+            description,
+            "An error occurred building the Docker Compose images."
+        );
+
+        // The innermost stage wins: a Compose build reached through a nested build
+        // keeps the stage recorded first.
+        let (_, description) =
+            message_and_description(UpResult::from_error(describe_build_failure(
+                describe_build_failure(failed_build(), BuildStage::IMAGE),
+                BuildStage::COMPOSE_IMAGES,
+            )));
+        assert_eq!(description, "An error occurred building the image.");
+
+        let (message, description) = message_and_description(UpResult::from_error(failed_build()));
+        assert_eq!(
+            message,
+            "Command failed: docker buildx build --load -f Dockerfile ."
+        );
+        assert_eq!(description, "An error occurred setting up the container.");
+    }
+
+    /// A stage never relabels a failure that is not the builder's.
+    #[test]
+    fn a_build_stage_leaves_other_errors_alone() {
+        let other: anyhow::Error =
+            DeaconError::Docker(DockerError::CLIError("no such image".to_string())).into();
+        let wrapped = describe_build_failure(other, BuildStage::IMAGE);
+        assert!(wrapped.downcast_ref::<BuildStage>().is_none());
+        let (message, description) = message_and_description(UpResult::from_error(wrapped));
+        assert_eq!(message, "Docker CLI operation failed");
+        assert_eq!(description, "no such image");
     }
 }
