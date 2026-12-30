@@ -612,6 +612,10 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`--log-level trace` writes the reference's `LifecycleCommandExecutionMap:` line**
+  ([#1071](https://github.com/get2knowio/deacon/issues/1071)). Before any lifecycle hook runs, `up`,
+  `run-user-commands` and `set-up` log each hook's commands with their origin (a Feature's id, or
+  `devcontainer.json`) as the reference does, masked like every other log line.
 - The classic-builder Feature-content image's Dockerfile is written into a private
   temporary directory, so concurrent builds no longer fail intermittently with `failed to
   read dockerfile: open deacon-feature-content-….Dockerfile: no such file or directory`
