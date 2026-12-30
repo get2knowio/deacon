@@ -1,0 +1,9 @@
+{
+	"name": "ConformanceUpComposeFeatureContainerSettings",
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "app",
+	"workspaceFolder": "/workspace",
+	"shutdownAction": "stopCompose",
+	"features": { "./features/starter": {} },
+	"postCreateCommand": "echo post-create > /workspace/post-create.txt"
+}

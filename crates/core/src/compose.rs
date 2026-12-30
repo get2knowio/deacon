@@ -5,7 +5,6 @@
 
 use crate::config::DevContainerConfig;
 use crate::errors::{ConfigError, DockerError, Result};
-use crate::security::SecurityOptions;
 use crate::strict::Strictness;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -483,45 +482,11 @@ impl ComposeCommand {
         self.execute_with_stdin(&args, injection_override).await
     }
 
-    /// Warn about security options that cannot be applied dynamically in Docker Compose
-    pub fn warn_security_options_for_compose(config: &DevContainerConfig) {
-        // TODO: In the future, this should accept features parameter to check feature-derived options too
-
-        // For now, only check config options. Features would require access to resolved features.
-        let security = SecurityOptions {
-            privileged: config.privileged.unwrap_or(false),
-            cap_add: SecurityOptions::normalize_capabilities(config.cap_add()),
-            security_opt: SecurityOptions::normalize_security_opts(config.security_opt()),
-            conflicts: Vec::new(),
-        };
-
-        if security.has_security_options() {
-            warn!("Security options detected in configuration for Docker Compose:");
-
-            if security.privileged {
-                warn!("  - privileged mode must be defined in docker-compose.yml file");
-            }
-
-            if !security.cap_add.is_empty() {
-                warn!(
-                    "  - capabilities ({:?}) must be defined in docker-compose.yml file",
-                    security.cap_add
-                );
-            }
-
-            if !security.security_opt.is_empty() {
-                warn!(
-                    "  - security options ({:?}) must be defined in docker-compose.yml file",
-                    security.security_opt
-                );
-            }
-
-            warn!(
-                "Security options from devcontainer.json cannot be applied dynamically to Docker Compose services."
-            );
-            warn!("Please add these options to your docker-compose.yml service definition.");
-        }
-
+    /// Warn about configuration Docker Compose mode ignores: `runArgs`, which only
+    /// apply to a single-container `docker run`. `privileged`, `init`, `capAdd` and
+    /// `securityOpt` are NOT among them — they reach the primary service through the
+    /// injected override ([`ComposeServiceOptions`]), as they do in the reference.
+    pub fn warn_ignored_options_for_compose(config: &DevContainerConfig) {
         if !config.run_args().is_empty() {
             warn!(
                 "runArgs ({:?}) are ignored in Docker Compose mode. These flags only apply to single-container (docker run) workflows.",
@@ -1221,7 +1186,7 @@ pub struct ComposeManager {
     /// Whether Compose builds on the classic builder (`DOCKER_BUILDKIT=0`).
     classic_builder: bool,
     /// How the primary service's `environment:` is rendered into the injected
-    /// override (#996); see [`ComposeProject::generate_injection_override_with`].
+    /// override (#996); see [`ComposeProject::generate_injection_override_with_options`].
     strictness: Strictness,
 }
 
@@ -1263,7 +1228,7 @@ impl ComposeManager {
 
     /// Render the injected override's `environment:` for `strictness` (#996): the
     /// reference's form by default, real line breaks kept under `--strict`. See
-    /// [`ComposeProject::generate_injection_override_with`].
+    /// [`ComposeProject::generate_injection_override_with_options`].
     #[must_use]
     pub fn with_strictness(mut self, strictness: Strictness) -> Self {
         self.strictness = strictness;
@@ -1534,6 +1499,7 @@ impl ComposeManager {
         &self,
         project: &ComposeProject,
         gpu_mode: crate::gpu::GpuMode,
+        service_options: &ComposeServiceOptions,
     ) -> Result<()> {
         let command = self.get_command(project);
         // Per spec, `runServices` defaults to all services: an empty selection
@@ -1578,9 +1544,10 @@ impl ComposeManager {
         {
             warn!("{message}");
         }
-        let injection_override = project.generate_injection_override_with(
+        let injection_override = project.generate_injection_override_with_options(
             service_entrypoint.as_deref(),
             gpu_mode == crate::gpu::GpuMode::All,
+            service_options,
             self.strictness,
         );
 
@@ -1929,6 +1896,28 @@ impl Default for ComposeManager {
     }
 }
 
+/// What the merged configuration — `devcontainer.json` plus every installed
+/// Feature — asks of the primary service's container, beyond mounts and
+/// environment: the reference renders all of it into the override it hands
+/// `docker compose up` (`dockerCompose.ts` 0.93.0, `getDockerComposeOverride`,
+/// :534 and :556-573). A Feature such as `docker-in-docker` depends on it: its
+/// `privileged: true` and its `entrypoint` (which starts the inner daemon) are
+/// how it works at all (#1065).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComposeServiceOptions {
+    /// `privileged: true`, when the configuration or any Feature asks for it.
+    pub privileged: bool,
+    /// `init: true`, when the configuration or any Feature asks for it.
+    pub init: bool,
+    /// `cap_add:`, the union of the configuration's and the Features' `capAdd`.
+    pub cap_add: Vec<String>,
+    /// `security_opt:`, the union of the configuration's and the Features' `securityOpt`.
+    pub security_opt: Vec<String>,
+    /// The Features' `entrypoint`s, in installation order, run by the keep-alive
+    /// wrapper ahead of the service's own entrypoint and command.
+    pub entrypoints: Vec<String>,
+}
+
 impl ComposeProject {
     /// The names, in order, of the injected variables whose value holds a line break
     /// that the default rendering does not deliver as authored (#996): a newline (sent
@@ -2040,18 +2029,30 @@ impl ComposeProject {
     /// infinity` falls back to `tail -f /dev/null` for BusyBox/Alpine.
     ///
     /// `$` is doubled (`$$@`, `$$!`) because compose interpolates `$` in the override YAML.
-    fn keepalive_entrypoint(service_entrypoint: Option<&[String]>) -> String {
+    fn keepalive_entrypoint(
+        service_entrypoint: Option<&[String]>,
+        feature_entrypoints: &[String],
+    ) -> String {
         // deacon's existing single-container keep-alive, with `exec "$@"` inserted ahead of
         // it. When a command is declared `exec` replaces this shell and the keep-alive is
         // never reached (correct: the service's own process owns the container's lifetime,
         // and its own SIGTERM handling applies — the reference behaves identically). When
         // nothing is declared `exec` no-ops and the trap + backgrounded sleep take over.
-        const WRAPPER: &str = "trap \\\"exit 0\\\" TERM INT; exec \\\"$$@\\\"; \
-                               (sleep infinity || tail -f /dev/null) & wait $$!";
+        //
+        // The Features' entrypoints run first, one per line, after the trap and before
+        // `exec "$@"` — where the reference's wrapper runs its `customEntrypoints`
+        // (`dockerCompose.ts:558-561`). Their `$` is doubled with the rest of the script,
+        // so the shell sees what the Feature wrote rather than what Compose interpolates.
+        let mut script = String::from("trap \"exit 0\" TERM INT; ");
+        for ep in feature_entrypoints {
+            script.push_str(ep);
+            script.push('\n');
+        }
+        script.push_str("exec \"$@\"; (sleep infinity || tail -f /dev/null) & wait $!");
         let mut parts = vec![
             "\"/bin/sh\"".to_string(),
             "\"-c\"".to_string(),
-            format!("\"{WRAPPER}\""),
+            escape_compose_value(&script),
             "\"-\"".to_string(),
         ];
         for arg in service_entrypoint.unwrap_or(&[]) {
@@ -2093,15 +2094,18 @@ impl ComposeProject {
         service_entrypoint: Option<&[String]>,
         request_gpu: bool,
     ) -> Option<String> {
-        self.generate_injection_override_with(
+        self.generate_injection_override_with_options(
             service_entrypoint,
             request_gpu,
+            &ComposeServiceOptions::default(),
             Strictness::default(),
         )
     }
 
     /// [`generate_injection_override_with_gpu`](Self::generate_injection_override_with_gpu),
-    /// with the primary service's `environment:` rendered for `strictness` (#996).
+    /// plus what the merged configuration asks of the primary service's container
+    /// ([`ComposeServiceOptions`]): `init`, `privileged`, `cap_add`, `security_opt`, and
+    /// the Features' entrypoints in the keep-alive wrapper; and the primary service's `environment:` rendered for `strictness` (#996).
     ///
     /// - [`Strictness::Reference`] (the default) writes each variable as the reference
     ///   CLI does (`dockerCompose.ts` 0.93.0, `getDockerComposeOverride`, :566-567): see
@@ -2110,10 +2114,11 @@ impl ComposeProject {
     /// - [`Strictness::Strict`] writes each as a double-quoted YAML scalar
     ///   ([`escape_compose_value`]), so the container receives the value's bytes as
     ///   authored, line breaks included — what the single-container path delivers.
-    pub fn generate_injection_override_with(
+    pub fn generate_injection_override_with_options(
         &self,
         service_entrypoint: Option<&[String]>,
         request_gpu: bool,
+        options: &ComposeServiceOptions,
         strictness: Strictness,
     ) -> Option<String> {
         // Spec default for `overrideCommand` is `true` for an image/Dockerfile and
@@ -2146,7 +2151,10 @@ impl ComposeProject {
             yaml.push_str(&format!("    image: {}\n", escape_yaml_value(image)));
         }
 
-        yaml.push_str(&Self::keepalive_entrypoint(service_entrypoint));
+        yaml.push_str(&Self::keepalive_entrypoint(
+            service_entrypoint,
+            &options.entrypoints,
+        ));
 
         if override_cmd {
             // `overrideCommand: true` on the compose path means "do NOT run the service's
@@ -2157,6 +2165,25 @@ impl ComposeProject {
             // therefore the whole of the override; the keep-alive itself lives in the
             // entrypoint either way.
             yaml.push_str("    command: []\n");
+        }
+
+        if options.init {
+            yaml.push_str("    init: true\n");
+        }
+        if options.privileged {
+            yaml.push_str("    privileged: true\n");
+        }
+        if !options.cap_add.is_empty() {
+            yaml.push_str("    cap_add:\n");
+            for cap in &options.cap_add {
+                yaml.push_str(&format!("      - {}\n", escape_compose_value(cap)));
+            }
+        }
+        if !options.security_opt.is_empty() {
+            yaml.push_str("    security_opt:\n");
+            for opt in &options.security_opt {
+                yaml.push_str(&format!("      - {}\n", escape_compose_value(opt)));
+            }
         }
 
         if !self.additional_env.is_empty() {
@@ -3079,13 +3106,13 @@ mod tests {
         };
 
         // This should log warnings - in a real test we'd capture logs
-        ComposeCommand::warn_security_options_for_compose(&config);
+        ComposeCommand::warn_ignored_options_for_compose(&config);
 
         // Test config without security options
         let empty_config = DevContainerConfig::default();
 
         // This should not log any warnings
-        ComposeCommand::warn_security_options_for_compose(&empty_config);
+        ComposeCommand::warn_ignored_options_for_compose(&empty_config);
     }
 
     #[test]
@@ -3553,6 +3580,92 @@ mod tests {
         );
     }
 
+    fn bare_project() -> ComposeProject {
+        ComposeProject {
+            name: "test".to_string(),
+            base_path: PathBuf::from("/test"),
+            compose_files: vec![PathBuf::from("docker-compose.yml")],
+            service: "app".to_string(),
+            run_services: Vec::new(),
+            env_files: Vec::new(),
+            additional_mounts: Vec::new(),
+            profiles: Vec::new(),
+            additional_env: IndexMap::new(),
+            external_volumes: Vec::new(),
+            override_command: Some(false),
+            service_image_override: None,
+            deacon_labels: IndexMap::new(),
+        }
+    }
+
+    /// The merged configuration's `privileged`, `init`, `capAdd` and `securityOpt`
+    /// reach the primary service, and a Feature's entrypoint runs in the keep-alive
+    /// wrapper ahead of `exec "$@"` — the reference's override
+    /// (`dockerCompose.ts:556-573`). `docker-in-docker` needs both to start its daemon.
+    #[test]
+    fn the_override_carries_the_merged_security_settings_and_feature_entrypoints() {
+        let options = ComposeServiceOptions {
+            privileged: true,
+            init: true,
+            cap_add: vec!["SYS_PTRACE".to_string()],
+            security_opt: vec!["seccomp=unconfined".to_string()],
+            entrypoints: vec![
+                "/usr/local/share/docker-init.sh".to_string(),
+                "/opt/other/$init.sh".to_string(),
+            ],
+        };
+        let yaml = bare_project()
+            .generate_injection_override_with_options(None, false, &options, Strictness::default())
+            .unwrap();
+        for line in [
+            "    init: true\n",
+            "    privileged: true\n",
+            "    cap_add:\n      - \"SYS_PTRACE\"\n",
+            "    security_opt:\n      - \"seccomp=unconfined\"\n",
+        ] {
+            assert!(yaml.contains(line), "missing {line:?} in:\n{yaml}");
+        }
+        // The entrypoints run after the trap and before `exec`, one per line (YAML
+        // `\n`), with `$` doubled for Compose like the rest of the script.
+        assert!(
+            yaml.contains(
+                "\"trap \\\"exit 0\\\" TERM INT; /usr/local/share/docker-init.sh\\n\
+                 /opt/other/$$init.sh\\nexec \\\"$$@\\\"; \
+                 (sleep infinity || tail -f /dev/null) & wait $$!\""
+            ),
+            "{yaml}"
+        );
+    }
+
+    /// With nothing asked of the container the override is byte-for-byte what it was:
+    /// no `privileged`, `init`, `cap_add` or `security_opt` keys, the bare wrapper.
+    #[test]
+    fn the_override_without_options_adds_no_container_settings() {
+        let yaml = bare_project()
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::default(),
+            )
+            .unwrap();
+        for key in ["privileged", "init:", "cap_add", "security_opt"] {
+            assert!(!yaml.contains(key), "{key} in:\n{yaml}");
+        }
+        assert!(
+            yaml.contains(
+                "[\"/bin/sh\", \"-c\", \"trap \\\"exit 0\\\" TERM INT; exec \\\"$$@\\\"; \
+                 (sleep infinity || tail -f /dev/null) & wait $$!\", \"-\"]"
+            ),
+            "{yaml}"
+        );
+        assert_eq!(
+            Some(yaml),
+            bare_project().generate_injection_override(None),
+            "the plain entry point renders the same document"
+        );
+    }
+
     #[test]
     fn test_generate_injection_override_with_env() {
         let mut additional_env: IndexMap<String, String> = IndexMap::new();
@@ -3882,7 +3995,12 @@ mod tests {
 
         // `--strict`: double-quoted scalars, the newline a real one once parsed.
         let override_yaml = project
-            .generate_injection_override_with(None, false, Strictness::Strict)
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
             .unwrap();
         assert!(override_yaml.contains("MULTILINE: \"line1\\nline2\""));
         assert!(override_yaml.contains("QUOTED: \"value with \\\"quotes\\\"\""));
@@ -4032,7 +4150,7 @@ mod tests {
     #[test]
     fn keepalive_entrypoint_prepends_to_a_declared_entrypoint() {
         let declared = vec!["/usr/bin/tini".to_string(), "--".to_string()];
-        let line = ComposeProject::keepalive_entrypoint(Some(&declared));
+        let line = ComposeProject::keepalive_entrypoint(Some(&declared), &[]);
         assert!(
             line.contains("\"/usr/bin/tini\", \"--\"]"),
             "the declared entrypoint must survive, appended after the wrapper: {line}"
@@ -4041,7 +4159,7 @@ mod tests {
         assert!(line.contains("\"-\", \"/usr/bin/tini\""), "{line}");
 
         // With nothing declared the wrapper stands alone and the keep-alive loop is reached.
-        let bare = ComposeProject::keepalive_entrypoint(None);
+        let bare = ComposeProject::keepalive_entrypoint(None, &[]);
         assert!(bare.trim_end().ends_with("\"-\"]"), "{bare}");
     }
 
@@ -4431,7 +4549,12 @@ mod tests {
         // single-quoted, where a backslash is never an escape at all — covered by
         // `default_env_rendering_is_the_reference_bytes`.
         let yaml = project
-            .generate_injection_override_with(None, false, Strictness::Strict)
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
             .unwrap();
         let line = yaml
             .lines()
@@ -4504,7 +4627,12 @@ mod tests {
         for yaml in [
             project.generate_injection_override(None).unwrap(),
             project
-                .generate_injection_override_with(None, false, Strictness::Reference)
+                .generate_injection_override_with_options(
+                    None,
+                    false,
+                    &ComposeServiceOptions::default(),
+                    Strictness::Reference,
+                )
                 .unwrap(),
         ] {
             assert_eq!(
@@ -4530,7 +4658,12 @@ mod tests {
         let authored = "-----BEGIN KEY-----\nabc\n-----END KEY-----\n";
         let project = env_project(&[("PEM", authored)]);
         let yaml = project
-            .generate_injection_override_with(None, false, Strictness::Strict)
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
             .unwrap();
         let block = env_block(&yaml);
         assert_eq!(block.len(), 1, "{yaml}");
