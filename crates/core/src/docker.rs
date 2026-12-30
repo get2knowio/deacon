@@ -725,7 +725,7 @@ impl Drop for TerminalResizeGuard {
 
 /// Result of executing a command in a container
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecResult {
     /// Exit code of the command
     pub exit_code: i32,
@@ -837,6 +837,25 @@ pub trait Docker {
         Err(crate::errors::DeaconError::NotImplemented {
             feature: "exec_with_stdin".to_string(),
         })
+    }
+
+    /// Open a [`ShellSession`](crate::shell_session::ShellSession) in `container_id`
+    /// as `user`, for deacon's own short internal scripts (the completion-marker
+    /// checks): the reference CLI's `shellServer`.
+    ///
+    /// The default runs each script as its own [`exec`](Self::exec), which is what
+    /// the test doubles want (their exec history keeps recording every script). The
+    /// real runtime ([`CliRuntime`]) keeps one shell open instead, and every wrapper
+    /// runtime forwards it.
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        Ok(crate::shell_session::ShellSession::per_exec(
+            container_id,
+            user.map(str::to_string),
+        ))
     }
 
     /// Stop a container with optional timeout
@@ -1038,6 +1057,14 @@ impl<T: Docker> Docker for &T {
         config: ExecConfig,
     ) -> Result<ExecResult> {
         (*self).exec(container_id, command, config).await
+    }
+
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        (*self).open_shell_session(container_id, user).await
     }
 
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
@@ -2818,6 +2845,33 @@ impl Docker for CliRuntime {
                 stderr: String::new(),
             })
         }
+    }
+
+    #[instrument(skip(self))]
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        // The argv a per-script `exec … sh -c <script>` would have had, with `-i` so
+        // the scripts can arrive on stdin and no `-c` so `sh` reads them from there.
+        let mut config = crate::shell_session::internal_exec_config(user.map(str::to_string));
+        config.interactive = true;
+        let args = build_exec_args(container_id, &["sh".to_string()], &config);
+        debug!(
+            "Runtime shell session args: {:?}",
+            sanitize_runtime_args(&args)
+        );
+        let mut cmd = self.command();
+        cmd.args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let child = cmd
+            .spawn()
+            .map_err(|e| DockerError::CLIError(format!("Failed to execute runtime exec: {}", e)))?;
+        crate::shell_session::ShellSession::persistent(child)
     }
 
     #[instrument(skip(self, command, stdin, config))]

@@ -434,6 +434,17 @@ impl Docker for ContainerRuntimeImpl {
         }
     }
 
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        match self {
+            Self::Docker(runtime) => runtime.open_shell_session(container_id, user).await,
+            Self::Podman(runtime) => runtime.open_shell_session(container_id, user).await,
+        }
+    }
+
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         match self {
             Self::Docker(runtime) => runtime.stop_container(container_id, timeout).await,
@@ -650,6 +661,14 @@ impl Docker for DockerRuntime {
             .await
     }
 
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        self.docker.open_shell_session(container_id, user).await
+    }
+
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         self.docker.stop_container(container_id, timeout).await
     }
@@ -821,6 +840,14 @@ impl Docker for PodmanRuntime {
         self.runtime
             .exec_with_stdin(container_id, command, stdin, config)
             .await
+    }
+
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        self.runtime.open_shell_session(container_id, user).await
     }
 
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {

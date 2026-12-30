@@ -41,12 +41,15 @@
 //! container after `docker rm -f` or `down --remove`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 
-use crate::docker::{Docker, ExecConfig};
+use crate::docker::Docker;
 use crate::errors::{DeaconError, Result};
 use crate::lifecycle::LifecyclePhase;
+use crate::shell_session::ShellSession;
 
 /// The reference's default `--container-data-folder`, resolved against the remote
 /// user's home directory.
@@ -144,6 +147,10 @@ pub struct ContainerMarkers {
     folder: String,
     created: Option<String>,
     started_at: Option<String>,
+    /// The shell every check-and-set of this run goes through, opened on the first
+    /// one: the reference sends all of them down its one `shellServer`, where a
+    /// separate exec per hook cost a whole `docker exec` round trip each.
+    session: Arc<OnceCell<ShellSession>>,
 }
 
 impl ContainerMarkers {
@@ -162,6 +169,7 @@ impl ContainerMarkers {
             folder: format!("{home}/{CONTAINER_DATA_FOLDER}"),
             created,
             started_at,
+            session: Arc::new(OnceCell::new()),
         }
     }
 
@@ -227,6 +235,19 @@ impl ContainerMarkers {
         )))
     }
 
+    /// Run one internal script through this run's shell session, opening it first.
+    async fn run_in_session<D: Docker>(
+        &self,
+        docker: &D,
+        script: &str,
+    ) -> Result<crate::docker::ExecResult> {
+        let session = self
+            .session
+            .get_or_try_init(|| docker.open_shell_session(&self.container_id, self.user.as_deref()))
+            .await?;
+        session.run(docker, script).await
+    }
+
     /// The marker directory in the container (`<home>/.devcontainer`).
     pub fn folder(&self) -> &str {
         &self.folder
@@ -271,29 +292,12 @@ impl ContainerMarkers {
             },
             Some(value) => {
                 let script = check_and_set_script(&path, value);
-                let result = docker
-                    .exec(
-                        &self.container_id,
-                        &["sh".to_string(), "-c".to_string(), script],
-                        ExecConfig {
-                            user: self.user.clone(),
-                            working_dir: None,
-                            env: HashMap::new(),
-                            tty: false,
-                            interactive: false,
-                            detach: false,
-                            silent: true,
-                            stdout_to_stderr: true,
-                            terminal_size: None,
-                        },
-                    )
-                    .await
-                    .map_err(|e| {
-                        DeaconError::Lifecycle(format!(
-                            "Failed to check the {} completion marker in the container: {e}",
-                            phase.as_str()
-                        ))
-                    })?;
+                let result = self.run_in_session(docker, &script).await.map_err(|e| {
+                    DeaconError::Lifecycle(format!(
+                        "Failed to check the {} completion marker in the container: {e}",
+                        phase.as_str()
+                    ))
+                })?;
                 if result.success {
                     MarkerDecision::Run
                 } else if result.stderr.trim().is_empty() {

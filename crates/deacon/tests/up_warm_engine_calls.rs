@@ -179,12 +179,15 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
         "inspect", // the one inspect of the found container
         "exec",    // /etc/profile patch (root)
         "exec",    // shell detection + userEnvProbe, one script
-        "exec", // postCreateCommand completion marker (#1017: the in-container marker is the gate)
-        "exec", // postStartCommand completion marker
+        // ONE shell for every completion-marker check (postCreateCommand's and
+        // postStartCommand's, #1017: the in-container marker is the gate), as the
+        // reference's `shellServer`; each used to be an exec of its own.
+        "exec",
     ];
     assert_eq!(
         warm.calls, expected_warm,
-        "warm `up` engine calls changed (was 17 before the reattach stopped re-asking)"
+        "warm `up` engine calls changed (was 17 before the reattach stopped re-asking, 8 \
+         before the markers shared one shell)"
     );
     assert_eq!(
         in_container(&id, "wc -l < /tmp/post-start.log"),
@@ -204,10 +207,10 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
     assert_eq!(count(&stopped.calls, "start"), 1, "{:?}", stopped.calls);
     assert_eq!(count(&stopped.calls, "inspect"), 2, "{:?}", stopped.calls);
     assert_eq!(count(&stopped.calls, "ps"), 1, "{:?}", stopped.calls);
-    // patch, detection + probe, the postCreateCommand marker (#1017), the
-    // postStartCommand marker, and the hook itself.
-    assert_eq!(count(&stopped.calls, "exec"), 5, "{:?}", stopped.calls);
-    assert_eq!(stopped.calls.len(), 11, "{:?}", stopped.calls);
+    // patch, detection + probe, the one shell both completion markers (#1017) are
+    // checked through, and the hook itself.
+    assert_eq!(count(&stopped.calls, "exec"), 4, "{:?}", stopped.calls);
+    assert_eq!(stopped.calls.len(), 10, "{:?}", stopped.calls);
     // No GPU probe on any path, the create included: the configuration has no
     // `hostRequirements.gpu`, and the reference probes only for a container it is
     // creating, and only when the configuration asks.
@@ -229,4 +232,140 @@ fn warm_and_stopped_up_stay_within_their_engine_call_budget() {
         "1",
         "postCreateCommand runs once per container"
     );
+}
+
+fn deacon_calls(shim: &Path, log: &Path, args: &[&str]) -> Vec<String> {
+    let _ = fs::remove_file(log);
+    let out = Command::cargo_bin("deacon")
+        .unwrap()
+        .arg("--docker-path")
+        .arg(shim)
+        .args(args)
+        .env("DEACON_LOG", "warn")
+        .env("ENGINE_CALL_LOG", log)
+        .output()
+        .expect("spawn deacon");
+    assert!(
+        out.status.success(),
+        "{args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// `run-user-commands` and `set-up` check every create-time hook's completion marker
+/// and `postStartCommand`'s through ONE shell kept open in the container, as the
+/// reference does with its `shellServer`; with four gated hooks that was four
+/// `docker exec`s of their own. `run-user-commands` also inspects the container it found
+/// once, for every reader (the host-CA label, the workspace mount, the metadata label,
+/// the markers' timestamps), where it used to inspect it three more times.
+#[test]
+fn run_user_commands_and_set_up_stay_within_their_engine_call_budget() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping run_user_commands_and_set_up_stay_within_their_engine_call_budget: Docker not available"
+        );
+        return;
+    }
+
+    let temp = TempDir::new().unwrap();
+    let workspace = temp.path().join("ws");
+    fs::create_dir_all(workspace.join(".devcontainer")).unwrap();
+    let config = workspace.join(".devcontainer/devcontainer.json");
+    fs::write(
+        &config,
+        r#"{
+  "image": "alpine:3.20",
+  "onCreateCommand": "echo oc >> /tmp/on-create.log",
+  "postCreateCommand": "echo pc >> /tmp/post-create.log",
+  "postStartCommand": "echo ps >> /tmp/post-start.log",
+  "postAttachCommand": "echo pa >> /tmp/post-attach.log"
+}"#,
+    )
+    .unwrap();
+    let shim = write_shim(temp.path());
+    let log = temp.path().join("calls.log");
+    let hooks_ran = |id: &str| {
+        in_container(
+            id,
+            "for f in on-create post-create post-start post-attach; do wc -l < /tmp/$f.log; done | tr '\\n' ' '",
+        )
+    };
+
+    let created = up(&workspace, &shim, &log);
+    let id = created.stdout["containerId"]
+        .as_str()
+        .expect("containerId")
+        .to_string();
+    let _guard = ContainerGuard(id.clone());
+    assert_eq!(hooks_ran(&id), "1 1 1 1");
+
+    let ruc = deacon_calls(
+        &shim,
+        &log,
+        &[
+            "run-user-commands",
+            "--workspace-folder",
+            workspace.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        ruc,
+        [
+            "-v",      // runtime version check
+            "ps",      // the workspace's containers, by id label
+            "inspect", // the id-label lookup's inspect of the candidate
+            "inspect", // the one inspect every later reader shares
+            "exec",    // shell detection + userEnvProbe, one script
+            "exec",    // the one shell all four completion markers are checked through
+            "exec",    // postAttachCommand, which has no marker
+        ],
+        "run-user-commands engine calls changed (was 12 with a marker exec per hook)"
+    );
+    // Every marker was current: only postAttachCommand ran again.
+    assert_eq!(hooks_ran(&id), "1 1 1 2");
+
+    // `set-up` on a container deacon did not create.
+    let run = std::process::Command::new("docker")
+        .args(["run", "-d", "alpine:3.20", "sleep", "300"])
+        .output()
+        .expect("docker run");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let foreign = String::from_utf8_lossy(&run.stdout).trim().to_string();
+    let _foreign_guard = ContainerGuard(foreign.clone());
+    let set_up_args = [
+        "set-up",
+        "--container-id",
+        foreign.as_str(),
+        "--config",
+        config.to_str().unwrap(),
+    ];
+    let first = deacon_calls(&shim, &log, &set_up_args);
+    assert_eq!(
+        first,
+        [
+            "-v", "inspect", // the container
+            "exec",    // /etc/environment + /etc/profile patch (root)
+            "exec",    // shell detection + userEnvProbe
+            "exec",    // the one shell for the four completion markers
+            "exec", "exec", "exec", "exec", // the four hooks
+        ],
+        "set-up engine calls changed (was 12 with a marker exec per hook)"
+    );
+    assert_eq!(hooks_ran(&foreign), "1 1 1 1");
+    let second = deacon_calls(&shim, &log, &set_up_args);
+    assert_eq!(
+        second,
+        ["-v", "inspect", "exec", "exec", "exec", "exec"],
+        "a second set-up checks the markers through one shell and runs only postAttachCommand"
+    );
+    assert_eq!(hooks_ran(&foreign), "1 1 1 2");
 }
