@@ -52,6 +52,10 @@ pub struct RunUserCommandsArgs {
     /// of the container workspace folder at the Git root. Only consulted where the
     /// running container's own workspace mount does not already answer.
     pub mount_workspace_git_root: bool,
+    /// `--mount-git-worktree-common-dir`: with `mount_workspace_git_root`, that
+    /// derivation follows the re-based mount a relative-path worktree gets (#985),
+    /// as the reference's `run-user-commands` does.
+    pub mount_git_worktree_common_dir: bool,
     /// `--dotfiles-repository`; dotfiles are installed only when this is set.
     pub dotfiles_repository: Option<String>,
     /// `--dotfiles-install-command`.
@@ -803,6 +807,7 @@ async fn execute_lifecycle_commands(
         workspace_folder,
         &mounts,
         args.mount_workspace_git_root,
+        args.mount_git_worktree_common_dir,
     );
     let container_workspace_folder = match resolved_workspace_folder.clone() {
         Some(folder) => folder,
@@ -1223,6 +1228,7 @@ mod tests {
             id_label: vec![],
             remote_env: IndexMap::new(),
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             dotfiles_repository: repository.map(str::to_string),
             dotfiles_install_command: Some("setup.sh".to_string()),
             dotfiles_target_path: Some("~/dots".to_string()),
@@ -1382,6 +1388,7 @@ mod tests {
             id_label: vec![],
             remote_env: IndexMap::new(),
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             dotfiles_repository: None,
             dotfiles_install_command: None,
             dotfiles_target_path: None,
@@ -1425,6 +1432,7 @@ mod tests {
             id_label: vec!["devcontainer.local_folder=/x".to_string()],
             remote_env: IndexMap::new(),
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             dotfiles_repository: None,
             dotfiles_install_command: None,
             dotfiles_target_path: None,

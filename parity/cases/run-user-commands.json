@@ -2024,6 +2024,108 @@
         "tempdir": true
       },
       "notes": "#959. `up` stamps the container's `containerEnv` `CID` with `${devcontainerId}` hashed over `{devcontainer.local_folder, devcontainer.config_file}`; the reference's `run-user-commands` substitutes the same id in the hooks it runs. The `postAttachCommand` compares the two inside the container, so the observable is side-independent (`same`/`differ`) rather than an id the normalizer would have to collapse. `op-clear` removes the file `op-up`'s own `postAttachCommand` wrote, so the artifact is `run-user-commands`'s. Before the fix deacon's hook hashed the workspace label alone and wrote `differ`. Image pinned to alpine:3.19. Same in strict mode."
+    },
+    {
+      "id": "case-run-user-commands-accepts-mount-git-worktree-common-dir",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--mount-git-worktree-common-dir"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Dev container config ("
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#985](https://github.com/get2knowio/deacon/issues/985): `run-user-commands` ACCEPTS `--mount-git-worktree-common-dir`, a flag the reference CLI declares on this subcommand (`runUserCommandsOptions`, oracle 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again. What the flag does is pinned by unit tests; this case pins only that it is accepted."
+    },
+    {
+      "id": "case-run-user-commands-accepts-skip-feature-auto-mapping",
+      "behaviors": [
+        "bhv-run-user-commands-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/path-that-does-not-exist",
+            "--skip-feature-auto-mapping"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-ruc",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-ruc",
+          "assertion": {
+            "contains": "Dev container config ("
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#985](https://github.com/get2knowio/deacon/issues/985): `run-user-commands` ACCEPTS the hidden `--skip-feature-auto-mapping`, a flag the reference CLI declares on this subcommand (`runUserCommandsOptions`, oracle 0.93.0) and deacon used to refuse with clap's `error: unexpected argument` — exit 2, nothing on stdout. The run is pointed at a workspace that does not exist so it fails AFTER argument parsing and BEFORE any daemon contact, which keeps the case hermetic: the `outcome: error` document on stdout and exit 1 are only reachable once the flag parsed, so all three assertions go red if it is refused again. What the flag does is pinned by unit tests; this case pins only that it is accepted."
     }
   ]
 }

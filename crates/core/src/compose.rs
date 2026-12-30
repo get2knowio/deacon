@@ -399,6 +399,7 @@ impl ComposeCommand {
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
+        let rendered = crate::runtime_cli::render(command.as_std());
         let mut child = command.spawn().map_err(|e| {
             DockerError::CLIError(format!("Failed to execute docker compose command: {}", e))
         })?;
@@ -419,11 +420,7 @@ impl ComposeCommand {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(DockerError::CLIError(format!(
-                "Docker compose command failed: {}",
-                stderr
-            ))
-            .into());
+            return Err(compose_failure(args, rendered, &stderr).into());
         }
 
         let stdout = String::from_utf8(output.stdout).map_err(|e| {
@@ -480,6 +477,7 @@ impl ComposeCommand {
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
+        let rendered = crate::runtime_cli::render(command.as_std());
         let mut child = command.spawn().map_err(|e| {
             DockerError::CLIError(format!("Failed to execute docker compose command: {}", e))
         })?;
@@ -499,11 +497,7 @@ impl ComposeCommand {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(DockerError::CLIError(format!(
-                "Docker compose command failed: {}",
-                stderr
-            ))
-            .into());
+            return Err(compose_failure(args, rendered, &stderr).into());
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -721,6 +715,23 @@ impl ComposeCommand {
     ) -> Result<Option<Vec<String>>> {
         let output = self.rendered_config().await?;
         parse_service_entrypoint_from_config(&output, service_name)
+    }
+}
+
+/// The error a failed `docker compose <args>` invocation is reported as.
+///
+/// A failed `build` is a [`DockerError::BuildFailed`] naming the command, which `up`
+/// reports as the reference does, `Command failed: <cmd> <args>` (#1062). Every other
+/// subcommand keeps its `CLIError`; the text is the same either way.
+fn compose_failure(args: &[&str], rendered: String, stderr: &str) -> DockerError {
+    let detail = format!("Docker compose command failed: {}", stderr);
+    if args.first() == Some(&"build") {
+        DockerError::BuildFailed {
+            command: rendered,
+            detail,
+        }
+    } else {
+        DockerError::CLIError(detail)
     }
 }
 

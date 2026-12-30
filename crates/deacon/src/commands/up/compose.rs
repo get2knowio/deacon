@@ -529,6 +529,12 @@ pub(crate) async fn execute_compose_up(
                     .await
                     .with_context(|| {
                         format!("Failed to build Compose service '{}'", project.service)
+                    })
+                    .map_err(|e| {
+                        super::result::describe_build_failure(
+                            e,
+                            super::result::BuildStage::COMPOSE_IMAGES,
+                        )
                     })?;
                 built_service =
                     Some((plan.built_image_name(&project.name, &project.service), base));
@@ -552,7 +558,10 @@ pub(crate) async fn execute_compose_up(
                 LockfilePolicy::from_flags(args.no_lockfile, args.frozen_lockfile),
                 args.control_manifest.as_ref(),
             )
-            .await?
+            .await
+            .map_err(|e| {
+                super::result::describe_build_failure(e, super::result::BuildStage::COMPOSE_IMAGES)
+            })?
         };
 
         // Fold feature-contributed `containerEnv` into the compose service environment,
@@ -1315,6 +1324,7 @@ async fn execute_compose_lifecycle(
         workspace_folder,
         &mounts,
         args.mount_workspace_git_root,
+        args.mount_git_worktree_common_dir,
     )
     .unwrap_or_else(|| "/".to_string());
 
