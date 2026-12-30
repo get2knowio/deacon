@@ -152,9 +152,14 @@ pub async fn execute_down(
     let target = resolve_down_target(
         saved_state,
         async || {
-            crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-                .await
-                .cli_docker()
+            crate::commands::shared::resolve_runtime(
+                runtime,
+                &args.docker_path,
+                &args.docker_compose_path,
+                &args.docker_args,
+            )
+            .await
+            .cli_docker()
         },
         &identity,
         config.service.as_deref(),
@@ -428,10 +433,14 @@ async fn execute_down_all(
 ) -> Result<()> {
     debug!("Finding all containers with matching labels");
 
-    let docker =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await
-            .cli_docker();
+    let docker = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     let label_selector = sweep_selector(identity);
 
@@ -639,6 +648,7 @@ async fn compose_down_by_name(docker_path: &str, project: &str, args: &DownArgs)
     let command =
         deacon_core::compose::ComposeCommand::new(scratch.path().to_path_buf(), Vec::new())
             .with_docker_path(docker_path.to_string())
+            .with_compose_path(args.docker_compose_path.clone())
             .with_docker_args(args.docker_args.clone())
             .with_project_name(project.to_string());
     let flags: &[&str] = if args.volumes { &["--volumes"] } else { &[] };
@@ -725,10 +735,14 @@ async fn execute_container_down(
         );
     }
 
-    let docker =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await
-            .cli_docker();
+    let docker = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // Determine if we should remove based on flags
     let should_remove = args.remove || args.force;
@@ -848,9 +862,14 @@ async fn execute_compose_down(
     // under `--runtime podman` the flag still reads "docker". Tearing a project down
     // with a different client than `up` created it with finds nothing to remove.
     let compose_manager = ComposeManager::for_runtime(
-        &crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await
-            .cli_docker(),
+        &crate::commands::shared::resolve_runtime(
+            runtime,
+            &args.docker_path,
+            &args.docker_compose_path,
+            &args.docker_args,
+        )
+        .await
+        .cli_docker(),
     );
 
     // Create project from saved state
@@ -966,9 +985,14 @@ async fn execute_down_with_auto_discovery(
     let target = resolve_down_target(
         saved_state,
         async || {
-            crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-                .await
-                .cli_docker()
+            crate::commands::shared::resolve_runtime(
+                runtime,
+                &args.docker_path,
+                &args.docker_compose_path,
+                &args.docker_args,
+            )
+            .await
+            .cli_docker()
         },
         &identity,
         None,

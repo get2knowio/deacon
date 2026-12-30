@@ -72,6 +72,9 @@ pub struct RunUserCommandsArgs {
     pub secret_registry: deacon_core::redaction::SecretRegistry,
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
     pub docker_path: String,
+    /// The standalone Compose (`--docker-compose-path`) to fall back to when the
+    /// runtime has no `compose` plugin; reached on a Compose configuration.
+    pub docker_compose_path: String,
     /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
     /// of every runtime invocation; see `deacon_core::runtime_cli`.
     pub docker_args: Vec<String>,
@@ -356,9 +359,14 @@ async fn execute_run_user_commands_inner(
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would talk to docker while the container
     // lives in podman → "Dev container not found" (mirrors the up/exec/down fix).
-    let cli = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-        .await
-        .cli_docker();
+    let cli = resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // Container-only mode: a selector named the target and nothing named a
     // configuration, so there is no document to discover — the container's own
@@ -529,6 +537,7 @@ async fn execute_run_user_commands_inner(
                 &target_config_dir,
                 None,
                 &args.docker_path,
+                &args.docker_compose_path,
                 &args.docker_args,
                 &[],
             )
@@ -1235,6 +1244,7 @@ mod tests {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker: std::sync::Arc::new(std::sync::Mutex::new(progress_tracker)),
             docker_path: "docker".to_string(),
+            docker_compose_path: "docker-compose".to_string(),
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
@@ -1394,6 +1404,7 @@ mod tests {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker,
             docker_path: "docker".to_string(),
+            docker_compose_path: "docker-compose".to_string(),
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
@@ -1437,6 +1448,7 @@ mod tests {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker,
             docker_path: "docker".to_string(),
+            docker_compose_path: "docker-compose".to_string(),
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,

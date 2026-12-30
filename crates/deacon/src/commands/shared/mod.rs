@@ -24,13 +24,25 @@ use deacon_core::runtime::{ContainerRuntimeImpl, RuntimeFactory, RuntimeKind};
 /// invocation the runtime makes — the flavor probe here included — carries them
 /// ahead of its subcommand. A caller that spawns the binary some other way must
 /// take them from [`deacon_core::docker::CliRuntime::global_args`].
+///
+/// `docker_compose_path` (`--docker-compose-path`) rides on it too: it is the
+/// standalone Compose every Compose client built from the runtime
+/// ([`deacon_core::compose::ComposeManager::for_runtime`]) falls back to when the
+/// runtime has no `compose` plugin. A command that runs no Compose passes
+/// [`deacon_core::compose::DEFAULT_COMPOSE_PATH`].
+///
+/// Both paths arrive already absolute when they are paths ([`crate::cli::Cli::absolutize_config_paths`]),
+/// so every call runs the same binary whatever directory it is spawned in (#951).
 pub(crate) async fn resolve_runtime(
     cli_runtime: Option<RuntimeKind>,
     docker_path: &str,
+    docker_compose_path: &str,
     docker_args: &[String],
 ) -> ContainerRuntimeImpl {
     let (kind, binary) = RuntimeFactory::resolve(cli_runtime, docker_path, docker_args).await;
-    RuntimeFactory::create_runtime_with_path(kind, &binary).with_global_args(docker_args.to_vec())
+    RuntimeFactory::create_runtime_with_path(kind, &binary)
+        .with_global_args(docker_args.to_vec())
+        .with_compose_path(docker_compose_path.to_string())
 }
 
 pub(crate) mod build_resolution;

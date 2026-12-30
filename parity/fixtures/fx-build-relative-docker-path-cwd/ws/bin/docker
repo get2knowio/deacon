@@ -1,0 +1,5 @@
+#!/bin/sh
+# The docker inside the workspace folder. A relative `--docker-path` must never
+# resolve to it: a repository must not supply the program that runs on the host (#951).
+echo "ws/bin/docker ran: a relative --docker-path resolved against the workspace folder" >&2
+exit 97

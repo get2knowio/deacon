@@ -310,6 +310,23 @@ impl ContainerRuntimeImpl {
         }
     }
 
+    /// The standalone Compose executable (`--docker-compose-path`) the Compose
+    /// clients built from this runtime fall back to; see
+    /// [`CliRuntime::with_compose_path`].
+    #[must_use]
+    pub fn with_compose_path(self, compose_path: String) -> Self {
+        match self {
+            Self::Docker(mut runtime) => {
+                runtime.docker = runtime.docker.with_compose_path(compose_path);
+                Self::Docker(runtime)
+            }
+            Self::Podman(mut runtime) => {
+                runtime.runtime = runtime.runtime.with_compose_path(compose_path);
+                Self::Podman(runtime)
+            }
+        }
+    }
+
     /// Get the underlying CliDocker/CliRuntime instance for feature installation
     pub fn cli_docker(&self) -> CliRuntime {
         match self {

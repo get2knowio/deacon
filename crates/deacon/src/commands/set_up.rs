@@ -307,9 +307,15 @@ async fn execute_set_up_inner(args: SetUpArgs, runtime: Option<RuntimeKind>) -> 
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would inspect/exec via docker while the
     // container lives in podman → "Dev container not found" (mirrors up/exec/down).
-    let docker = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-        .await
-        .cli_docker();
+    let docker = resolve_runtime(
+        runtime,
+        &args.docker_path,
+        // Runs no Compose: it reaches its container by id or label.
+        deacon_core::compose::DEFAULT_COMPOSE_PATH,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // Phase 2: Inspect the target container. Per spec §9, a missing container
     // produces the upstream-aligned summary "Dev container not found."

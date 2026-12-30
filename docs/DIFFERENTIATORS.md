@@ -154,6 +154,14 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
   workspace past it. A protection the upstream spec does not mandate. See
   `SECURITY.md` and `crates/core/src/trust.rs`. Recorded in
   `parity/SPEC_STATUS.md` as a deacon extension (behavior `bhv-trust-host-hook-gate`).
+- **A relative `--docker-path` / `--docker-compose-path` runs a program beside you, not
+  one in the repository** ([#951](https://github.com/get2knowio/deacon/issues/951)). The
+  reference resolves a relative path such as `./bin/docker` against the workspace folder,
+  so a repository that ships `bin/docker` decides what runs on your machine, before any
+  container exists. deacon resolves it once against the directory you ran it from, and
+  every engine call runs that one binary. A bare name (`docker`, `podman`) is still looked
+  up on `PATH`, as in the reference. Recorded in `parity/SPEC_STATUS.md` as a documented
+  choice (`build` area).
 
 ## Performance & deployment
 

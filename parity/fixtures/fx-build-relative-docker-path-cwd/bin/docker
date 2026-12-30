@@ -1,0 +1,4 @@
+#!/bin/sh
+# The docker beside the user: the case runs deacon from the fixture root with
+# `--docker-path ./bin/docker`, and this forwards to the `docker` on PATH (#951).
+exec docker "$@"

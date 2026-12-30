@@ -1,0 +1,9 @@
+#!/bin/sh
+# A docker without the Compose plugin: `compose` fails as it does on an engine
+# with no plugin installed, and everything else runs on the `docker` on PATH.
+# Cases name it with `--docker-path ${WORKSPACE}/no-compose-docker` (#951).
+if [ "$1" = compose ]; then
+  echo "docker: unknown command: docker compose" >&2
+  exit 1
+fi
+exec docker "$@"

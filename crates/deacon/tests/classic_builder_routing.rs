@@ -532,7 +532,13 @@ fn compose_buildkit_never_builds_on_the_classic_builder() {
         let host = Host::new(Shape::ComposeBuild, true, 0);
         let (_, said, recorded, overrides) = host.run(sub, &["--buildkit", "never"]);
         let what = format!("{sub} --buildkit never compose build:");
-        let compose: Vec<&str> = argv_lines(&recorded, "compose ");
+        // The once-per-run `compose version --short` that selects the plugin over
+        // `--docker-compose-path` (#951) builds nothing, so it is not one of the
+        // invocations the builder switch is about.
+        let compose: Vec<&str> = argv_lines(&recorded, "compose ")
+            .into_iter()
+            .filter(|l| !l.ends_with("compose version --short"))
+            .collect();
         assert!(!compose.is_empty(), "{what}: Compose never ran:\n{said}");
         assert!(
             compose.iter().all(|l| l.starts_with("BK=0 ")),

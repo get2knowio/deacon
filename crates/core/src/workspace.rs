@@ -39,6 +39,50 @@ pub fn absolutize(path: &Path) -> PathBuf {
     normalize_lexically(&absolute)
 }
 
+/// Resolve a program named on the command line (`--docker-path`,
+/// `--docker-compose-path`) against the current directory, if it is a path.
+///
+/// A bare name — no directory separator, like `docker` or `podman` — is returned
+/// unchanged, so it is still looked up on `PATH` when it runs; that is the line the
+/// reference draws too (a command containing `/`, or `\` on Windows, is a path, any
+/// other is a `PATH` lookup). A relative path like `./bin/docker` or `bin/docker`
+/// becomes absolute against the directory deacon was RUN from, lexically, as
+/// [`absolutize`] does.
+///
+/// The reference resolves such a path against the workspace folder instead,
+/// because it spawns every engine call there. deacon deliberately does not (#951):
+/// a repository should not be able to supply the program that runs on the user's
+/// machine, before any container exists. Resolving once, at ingress, also means
+/// every call runs the same binary, whatever directory that call is spawned in.
+///
+/// A path that cannot be represented as UTF-8 once joined to the current directory
+/// is returned as typed, with a warning.
+///
+/// # Examples
+///
+/// ```
+/// use deacon_core::workspace::absolutize_program;
+/// assert_eq!(absolutize_program("docker"), "docker");
+/// assert_eq!(absolutize_program("/usr/bin/docker"), "/usr/bin/docker");
+/// assert!(std::path::Path::new(&absolutize_program("./bin/docker")).is_absolute());
+/// ```
+pub fn absolutize_program(program: &str) -> String {
+    let path = Path::new(program);
+    if path.is_absolute() || path.components().count() <= 1 {
+        return program.to_string();
+    }
+    match absolutize(path).into_os_string().into_string() {
+        Ok(absolute) => absolute,
+        Err(_) => {
+            tracing::warn!(
+                "`{program}` could not be made absolute as UTF-8; running it as typed, \
+                 relative to each call's working directory"
+            );
+            program.to_string()
+        }
+    }
+}
+
 /// Collapse `.` and `..` components textually, touching no filesystem.
 fn normalize_lexically(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
@@ -520,6 +564,26 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    /// #951: a bare program name stays a `PATH` lookup; anything with a directory
+    /// in it is resolved against the cwd, never left for a child's `current_dir`.
+    #[test]
+    fn a_program_path_is_resolved_against_the_cwd_and_a_bare_name_is_not() {
+        let cwd = std::env::current_dir().unwrap();
+        for bare in ["docker", "podman", "docker-compose"] {
+            assert_eq!(absolutize_program(bare), bare);
+        }
+        let absolute = cwd.join("bin").join("docker");
+        let absolute = absolute.to_str().unwrap();
+        assert_eq!(absolutize_program(absolute), absolute);
+        assert_eq!(absolutize_program("./bin/docker"), absolute);
+        assert_eq!(absolutize_program("bin/docker"), absolute);
+        assert_eq!(absolutize_program("bin/../bin/./docker"), absolute);
+        assert_eq!(
+            Path::new(&absolutize_program("./docker")),
+            cwd.join("docker")
+        );
+    }
 
     #[test]
     fn test_resolve_workspace_root_regular_dir() -> anyhow::Result<()> {

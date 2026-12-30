@@ -188,13 +188,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -467,7 +467,7 @@ Options:
           External cache destination (e.g. type=registry,ref=<image>)
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
@@ -480,7 +480,7 @@ Options:
           - never: Never use BuildKit, force legacy docker build
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -841,7 +841,7 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
@@ -850,7 +850,7 @@ Options:
           Override feature installation order (comma-separated list of IDs)
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1169,13 +1169,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1435,13 +1435,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1665,13 +1665,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1926,13 +1926,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2167,13 +2167,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2404,13 +2404,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2644,13 +2644,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2923,13 +2923,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3165,13 +3165,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3673,13 +3673,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3943,13 +3943,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4208,13 +4208,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4451,13 +4451,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4696,13 +4696,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4947,13 +4947,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5198,13 +5198,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5442,13 +5442,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5687,13 +5687,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5936,13 +5936,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -6178,13 +6178,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -6423,13 +6423,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -6687,13 +6687,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -6930,13 +6930,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -7178,13 +7178,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
