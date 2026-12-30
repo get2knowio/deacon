@@ -17,6 +17,7 @@ fn make_args(container_id: Option<String>, id_label: Vec<String>) -> ExecArgs {
         container_id,
         id_label,
         mount_workspace_git_root: true,
+        mount_git_worktree_common_dir: false,
         service: None,
         command: vec!["echo".to_string(), "hi".to_string()],
         workspace_folder: None,

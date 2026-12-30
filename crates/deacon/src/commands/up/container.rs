@@ -369,7 +369,13 @@ pub(crate) async fn execute_container_up(
                             &build_config.dockerfile_build_options(build_options),
                             &runtime.cli_docker(),
                         )
-                        .await?
+                        .await
+                        .map_err(|e| {
+                            super::result::describe_build_failure(
+                                e,
+                                super::result::BuildStage::IMAGE,
+                            )
+                        })?
                     };
                     info!("Successfully built image: {}", built_image_id);
                     config.image = Some(built_image_id);
@@ -519,7 +525,13 @@ pub(crate) async fn execute_container_up(
                                 args.control_manifest.as_ref(),
                             )
                             .await
-                            .with_context(|| "Failed to build feature-extended image")?
+                            .with_context(|| "Failed to build feature-extended image")
+                            .map_err(|e| {
+                                super::result::describe_build_failure(
+                                    e,
+                                    super::result::BuildStage::IMAGE,
+                                )
+                            })?
                         }
                         None => build_image_with_features(
                             &config,
