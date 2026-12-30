@@ -1790,6 +1790,7 @@ mod tests {
 
         let build_options = BuildOptions {
             no_cache: false,
+            pull: false,
             cache_from: vec![
                 "type=registry,ref=myrepo/cache:v1".to_string(),
                 "type=local,src=/tmp/cache".to_string(),
