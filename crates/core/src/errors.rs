@@ -254,6 +254,15 @@ pub enum FeatureError {
     /// Generic authentication/authorization error (for backward compatibility)
     #[error("Authentication error: {message}")]
     Authentication { message: String },
+
+    /// A registry Feature whose manifest could not be fetched, for any reason
+    /// (#991). Wording is the reference's (`processFeatureIdentifier`,
+    /// `containerFeaturesConfiguration.ts`); the registry's own answer follows
+    /// after it, in parentheses.
+    #[error(
+        "Could not resolve Feature '{feature}'.  Ensure the Feature is published and accessible from your current environment. ({cause})"
+    )]
+    Unresolvable { feature: String, cause: String },
 }
 
 /// Template-related errors

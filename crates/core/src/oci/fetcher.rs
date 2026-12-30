@@ -612,15 +612,15 @@ impl<C: HttpClient> FeatureFetcher<C> {
             // `Manifest` and its `sha256:`-prefixed digest from it (the
             // digest the reference CLI records in lockfile `resolved`/
             // `integrity` fields — see #264).
+            // The reference's `fetchOCIManifestIfExists` answers "no manifest" for
+            // ANY failure (a 404, an anonymous token refused for a repository that
+            // does not exist, a network error), warns, and then fails the Feature
+            // with "Could not resolve Feature" (#991). deacon appends the
+            // registry's answer to that error.
             let manifest_data = self
                 .fetch_manifest_bytes(feature_ref, pin)
                 .await
-                .map_err(|e| match e {
-                    crate::errors::DeaconError::Feature(f) => f,
-                    _ => FeatureError::Oci {
-                        message: format!("Get manifest error: {}", e),
-                    },
-                })?;
+                .map_err(|e| unresolvable_feature(feature_ref, &e))?;
             let manifest_digest =
                 Self::manifest_digest(feature_ref, &manifest_data, pin).map_err(|e| match e {
                     crate::errors::DeaconError::Feature(f) => f,
@@ -2229,6 +2229,23 @@ mod localhost_scheme_tests {
     }
 }
 
+/// The error a registry Feature fails with when its manifest cannot be fetched
+/// (#991): the reference's warning, then its error, which deacon follows with
+/// the registry's answer.
+fn unresolvable_feature(
+    feature_ref: &FeatureRef,
+    cause: &crate::errors::DeaconError,
+) -> FeatureError {
+    let feature = feature_ref.reference();
+    warn!(
+        "Could not resolve Feature manifest for '{feature}'.  If necessary, provide registry credentials with 'docker login <registry>'."
+    );
+    FeatureError::Unresolvable {
+        feature,
+        cause: cause.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2508,6 +2525,44 @@ mod tests {
         assert!(
             !unpinned.contains("No mock response"),
             "an unpinned fetch should have found the tag manifest; got: {unpinned}"
+        );
+    }
+
+    /// A manifest the registry will not serve — a 404, or an anonymous token
+    /// refused for a repository that does not exist, which is what ghcr.io answers
+    /// for `ghcr.io/devcontainers/features/myfakefeature:1` — fails the Feature
+    /// with the reference's "Could not resolve Feature" (#991), keeping the
+    /// registry's answer after it.
+    #[tokio::test]
+    async fn an_unfetchable_manifest_fails_with_could_not_resolve_feature() {
+        let temp = TempDir::new().unwrap();
+        let fetcher = FeatureFetcher::with_retry_config(
+            crate::oci::client::MockHttpClient::new(),
+            temp.path().to_path_buf(),
+            RetryConfig {
+                max_attempts: 1,
+                ..RetryConfig::network()
+            },
+        );
+        let err = fetcher.fetch_feature(&git_ref()).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                crate::errors::DeaconError::Feature(FeatureError::Unresolvable { .. })
+            ),
+            "unexpected error kind: {err:?}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!(
+                "Could not resolve Feature '{}'.  Ensure the Feature is published and accessible from your current environment.",
+                git_ref().reference()
+            )),
+            "unexpected error: {text}"
+        );
+        assert!(
+            text.contains("No mock response"),
+            "the registry's answer should follow: {text}"
         );
     }
 }

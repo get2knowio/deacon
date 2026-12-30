@@ -1301,6 +1301,13 @@ pub const DEACON_ONLY_COMMANDS: &[&str] = &[
 pub const DEACON_ONLY_LEGEND: &str =
     "[deacon] marks commands the reference Dev Containers CLI (@devcontainers/cli) does not have.";
 
+mod reference_spellings;
+use reference_spellings::ReferenceSpellings;
+
+/// The exit code of a command-line usage error: the reference's (a yargs failure exits 1),
+/// not clap's 2 (#983).
+pub const USAGE_ERROR_EXIT_CODE: i32 = 1;
+
 /// Builder extension applied from `Cli`'s `#[command(...)]` attribute, so the markers are
 /// present on every `Cli::command()` — the one parsing uses, the one `--help` renders, and
 /// the one `docs/CLI_REFERENCE.md` is generated from.
@@ -1350,7 +1357,8 @@ fn mark_command_path(mut cmd: clap::Command, path: &[&str]) -> clap::Command {
     about = "Development container CLI",
     long_about = "Development container CLI\n\nImplements the Development Containers specification for creating and managing development environments.",
     color = clap::ColorChoice::Auto,
-    mark_deacon_only()
+    mark_deacon_only(),
+    reference_spellings()
 )]
 pub struct Cli {
     /// Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
@@ -1843,6 +1851,13 @@ impl Cli {
     pub fn parse_with_sources() -> Self {
         match Self::try_parse_with_sources(std::env::args_os()) {
             Ok(cli) => cli,
+            // A usage error exits 1, as a yargs one does in the reference (#983); `--help`
+            // and `--version` keep clap's exit 0.
+            Err(err) if err.use_stderr() => {
+                // Nowhere is left to report a failed write of the usage error itself.
+                let _ = err.print();
+                std::process::exit(USAGE_ERROR_EXIT_CODE);
+            }
             Err(err) => err.exit(),
         }
     }
@@ -1855,6 +1870,14 @@ impl Cli {
     {
         use clap::{CommandFactory, FromArgMatches};
         let mut command = Self::command();
+        // The reference's yargs spellings of a boolean (`--push true`, `--push=false`)
+        // become the one clap parses (#983); the camelCase names are aliases
+        // on the command itself.
+        command.build();
+        let args = reference_spellings::normalize_args(
+            &command,
+            args.into_iter().map(Into::into).collect(),
+        );
         let matches = command.try_get_matches_from_mut(args)?;
         let mut cli = Self::from_arg_matches(&matches).map_err(|e| e.format(&mut command))?;
         cli.workspace_folder_from_command_line = matches.value_source("workspace_folder")
@@ -4647,5 +4670,207 @@ mod tests {
                 "{subcommand} --env-file"
             );
         }
+    }
+}
+
+/// The reference's yargs spellings (#983): camelCase names, booleans with a value, `--no-*`.
+#[cfg(test)]
+mod reference_spelling_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_with_sources(args.iter().copied())
+            .unwrap_or_else(|e| panic!("{args:?} should parse: {e}"))
+    }
+
+    fn up(cli: Cli) -> (bool, bool, bool) {
+        match cli.command {
+            Some(Commands::Up {
+                remove_existing_container,
+                mount_workspace_git_root,
+                skip_feature_auto_mapping,
+                ..
+            }) => (
+                remove_existing_container,
+                mount_workspace_git_root,
+                skip_feature_auto_mapping,
+            ),
+            other => panic!("expected `up`, got {other:?}"),
+        }
+    }
+
+    fn build_push(cli: Cli) -> bool {
+        match cli.command {
+            Some(Commands::Build { push, .. }) => push,
+            other => panic!("expected `build`, got {other:?}"),
+        }
+    }
+
+    /// Every kebab-case long option of every subcommand has its camelCase spelling, so a
+    /// flag added later cannot miss it.
+    #[test]
+    fn every_kebab_case_option_has_its_camel_case_alias() {
+        fn walk(cmd: &clap::Command, path: &str, checked: &mut usize) {
+            for arg in cmd.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                let Some(camel) = reference_spellings::camel_case(long) else {
+                    continue;
+                };
+                let aliases = arg.get_all_aliases().unwrap_or_default();
+                assert!(
+                    aliases.contains(&camel.as_str()),
+                    "`{path} --{long}` has no `--{camel}` alias"
+                );
+                *checked += 1;
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), checked);
+            }
+        }
+        let mut checked = 0;
+        walk(
+            &<Cli as clap::CommandFactory>::command(),
+            "deacon",
+            &mut checked,
+        );
+        assert!(checked > 50, "only {checked} options checked");
+    }
+
+    #[test]
+    fn camel_case_options_parse_like_kebab_case_ones() {
+        let cli = parse(&[
+            "deacon",
+            "up",
+            "--workspaceFolder",
+            "/w",
+            "--skipFeatureAutoMapping",
+            "--removeExistingContainer",
+        ]);
+        assert_eq!(cli.workspace_folder, Some(PathBuf::from("/w")));
+        assert!(cli.workspace_folder_from_command_line);
+        assert_eq!(up(cli), (true, true, true));
+    }
+
+    #[test]
+    fn a_switch_takes_an_optional_true_or_false() {
+        for (args, expected) in [
+            (&["deacon", "build", "--push"][..], true),
+            (&["deacon", "build", "--push", "true"][..], true),
+            (&["deacon", "build", "--push=true"][..], true),
+            (&["deacon", "build", "--push", "false"][..], false),
+            (&["deacon", "build", "--push=false"][..], false),
+            (&["deacon", "build"][..], false),
+        ] {
+            assert_eq!(build_push(parse(args)), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_valued_boolean_takes_its_bare_and_valued_forms() {
+        for (args, expected) in [
+            (&["deacon", "up"][..], true),
+            (&["deacon", "up", "--mount-workspace-git-root"][..], true),
+            (
+                &["deacon", "up", "--mount-workspace-git-root", "false"][..],
+                false,
+            ),
+            (
+                &["deacon", "up", "--mount-workspace-git-root=false"][..],
+                false,
+            ),
+            (
+                &["deacon", "up", "--mountWorkspaceGitRoot", "false"][..],
+                false,
+            ),
+            (
+                &[
+                    "deacon",
+                    "up",
+                    "--mount-workspace-git-root",
+                    "--remove-existing-container",
+                ][..],
+                true,
+            ),
+        ] {
+            assert_eq!(up(parse(args)).1, expected, "{args:?}");
+        }
+    }
+
+    /// The reference turns yargs' boolean negation off (`'boolean-negation': false`), so
+    /// `--no-<flag>` is an unknown argument there and must be one here too, a usage error
+    /// rather than a silent `false`.
+    #[test]
+    fn a_no_prefixed_boolean_is_an_unknown_argument() {
+        for args in [
+            &["deacon", "build", "--no-push"][..],
+            &["deacon", "up", "--no-mount-workspace-git-root"][..],
+            &[
+                "deacon",
+                "read-configuration",
+                "--no-include-features-configuration",
+            ][..],
+        ] {
+            let err = Cli::try_parse_with_sources(args.iter().copied())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} should be rejected"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
+    }
+
+    /// A boolean followed by something that is not `true`/`false` leaves it alone: the
+    /// next argument is the next option (or a value clap rejects as written).
+    #[test]
+    fn a_non_boolean_value_is_not_swallowed() {
+        let cli = parse(&[
+            "deacon",
+            "up",
+            "--remove-existing-container",
+            "--workspace-folder",
+            "/w",
+        ]);
+        assert_eq!(cli.workspace_folder, Some(PathBuf::from("/w")));
+        assert!(Cli::try_parse_with_sources(["deacon", "build", "--push=maybe"]).is_err());
+    }
+
+    /// Nothing after the container command of `exec` is rewritten: it belongs to the
+    /// command, not to deacon.
+    #[test]
+    fn the_exec_command_line_is_left_verbatim() {
+        let cli = parse(&[
+            "deacon",
+            "exec",
+            "--workspaceFolder",
+            "/w",
+            "--mount-workspace-git-root",
+            "false",
+            "env",
+            "--no-push",
+            "--push",
+            "true",
+            "--",
+            "x",
+        ]);
+        match cli.command {
+            Some(Commands::Exec {
+                command,
+                mount_workspace_git_root,
+                ..
+            }) => {
+                assert!(!mount_workspace_git_root);
+                assert_eq!(command, ["env", "--no-push", "--push", "true", "--", "x"]);
+            }
+            other => panic!("expected `exec`, got {other:?}"),
+        }
+    }
+
+    /// An option that takes a value keeps its value even when it reads `true`.
+    #[test]
+    fn an_option_value_is_never_rewritten() {
+        let cli = parse(&["deacon", "up", "--workspace-folder", "true", "--prebuild"]);
+        assert_eq!(cli.workspace_folder, Some(PathBuf::from("true")));
     }
 }
