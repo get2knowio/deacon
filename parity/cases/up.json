@@ -2664,6 +2664,81 @@
       "notes": "The boundary of the supersede sweep, and the counterpart to `case-up-stale-config-reentry`: same channel, same census, opposite answer. That case brings up ONE document twice with its content changed and asserts `{total: 2, running: 1}` — two generations, one live, which is what #371 bought. This one brings up TWO DIFFERENT documents in one workspace via `--config` and asserts `{total: 2, running: 2}`, because a second document is not a later generation of the first. Read together the pair says what the sweep is actually scoped to; either one alone reads as a policy about the workspace.\n\nRED BEFORE THE FIX, watched rather than assumed: against `main` at 14ec091 this case failed on `chan-temporal` with `workspaceContainers.running: 1` — `stop_superseded_containers` selected on `devcontainer.source=deacon` AND `devcontainer.local_folder` alone, so the primary container was stopped the moment the sibling came up. deacon's own trace named it (`Stopped 1 superseded container(s) for this workspace count=1`). The failure is on the census and NOT on `chan-exit-code`, which stayed 0 throughout: `up` reported success while stopping a container the user did not ask it to stop, and a case that only checked the exit code would have passed. That is why the census is the assertion.\n\nMEASURED AGAINST THE REFERENCE at oracle 0.87.0 on this exact sequence before the case was written ([#584](https://github.com/get2knowio/deacon/issues/584)): the reference leaves BOTH containers running, and `devcontainer exec --workspace-folder $W echo hi` still succeeds against the primary afterwards, where deacon answered `No running container found for workspace … with config 'ParityUpSiblingPrimary'`. It is nonetheless a `spec-expectation` rather than a `live-differential`: what deacon owes here is a property of its OWN sweep, the reference has no supersede sweep to compare against (it reattaches and never creates a superseded container at all), and this lane gates every pull request where the differential lane runs nightly and gates nothing. The reference measurement is what established the expectation; it is not what enforces it.\n\nThe fixture's two documents are deliberately identical apart from `name`, so nothing but the config path distinguishes them. Both are plain `image` documents with no Features: the sweep's candidate selection is the subject, and a build would only add time and failure modes that have nothing to do with it.\n\nWHY THE SUBFOLDER SHAPE. `--config` pointing at `.devcontainer/subfolder/devcontainer.json` is the reference's own e2e shape (`src/test/cli.exec.base.ts` at v0.87.0, 'should exec with config in subfolder'), which is how mining #480 for the `exec` surface surfaced this at all. A sibling config elsewhere in the workspace would exercise the same selector; matching upstream's layout keeps the case recognizable to anyone who arrives from their suite."
     },
     {
+      "id": "case-up-override-config-reattach-spares-sibling",
+      "behaviors": [
+        "bhv-up-supersede-stop"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up-override",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/override.json"
+          ],
+          "fixtures": [
+            "fx-up-override-sibling"
+          ]
+        },
+        {
+          "id": "op-up-sibling",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/b/devcontainer.json"
+          ]
+        },
+        {
+          "id": "op-up-override-again",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/override.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-override-again",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-temporal",
+          "operation": "op-up-override-again",
+          "assertion": {
+            "jsonSubset": {
+              "running": true,
+              "status": "running",
+              "workspaceContainers": {
+                "total": 2,
+                "running": 2
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#978](https://github.com/get2knowio/deacon/issues/978): an `up --override-config` that REATTACHES leaves a sibling document's container running, as the reference does. The sequence is the issue's case 2: `up --override-config override.json` creates the workspace document's container (since #884 an override keeps `.devcontainer/devcontainer.json` as `devcontainer.config_file`), `up --config .devcontainer/b/devcontainer.json` creates the sibling's, and the second `up --override-config` reattaches to the first. Before the fix `--override-config` widened the supersede sweep to the whole workspace, and that reattach STOPPED the sibling: the census read `{total: 2, running: 1}` while every exit code stayed 0, which is why the census is the assertion. MEASURED at oracle 0.93.0 on this sequence (issue #978): the reference leaves both running; it runs no sweep at all on `up`. A `spec-expectation` like its neighbour `case-up-sibling-config-both-running`, for the same reason: the property is one of deacon's own sweep, and this lane gates every pull request. The override file differs from the workspace document only by a `containerEnv`, so the override is a real one but changes nothing the census sees."
+    },
+    {
       "id": "case-up-identical-documents-two-containers",
       "behaviors": [
         "bhv-up-identical-documents-two-containers"

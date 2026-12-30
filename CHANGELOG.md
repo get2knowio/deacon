@@ -39,6 +39,34 @@ The 1.0 release is being assembled across a series of PRs tracked in
   ([#973](https://github.com/get2knowio/deacon/issues/973)). `build` creates no container, so
   it no longer reports `GPU: required, not available` (which it printed even on a GPU host);
   `up` decides the GPU when it creates the container, as before.
+- **User-visible: a warm `up` on a running Compose project goes through the lifecycle**
+  ([#968](https://github.com/get2knowio/deacon/issues/968)). It used to return without any
+  `docker exec`, so `postAttachCommand` never ran on a second `up`, hooks deferred by
+  `up --skip-post-create` never ran, `initializeCommand` was skipped and no state was
+  recorded for `down` ([#941](https://github.com/get2knowio/deacon/issues/941)). It now takes
+  the reattach path a stopped project takes, without starting anything, as the reference CLI
+  does; completed hooks are still skipped by their in-container markers.
+- **User-visible: `up --override-config` stops no other container of the workspace**
+  ([#978](https://github.com/get2knowio/deacon/issues/978)). A reattaching
+  `up --override-config` stopped a sibling `--config` document's container and an override
+  container from a deacon before v0.6.0-rc.3. The workspace-wide supersede scope is gone; every
+  sweep is pinned to the document, and the reference stops nothing on `up`.
+- **User-visible: a plain `down` finds a container the reference CLI created**
+  ([#941](https://github.com/get2knowio/deacon/issues/941)) when no state is recorded: one with
+  no `devcontainer.source` whose `devcontainer.config_file` names this configuration, which is
+  what `up` adopts.
+- **A Compose `build:` service with no Features is built with `devcontainer.metadata`**
+  ([#943](https://github.com/get2knowio/deacon/issues/943)) by `up`, as by `build` and the
+  reference; its container inherits the label instead of getting one stamped. The
+  configuration used for the lifecycle and the result document is read from that label, as
+  the reference reads it. So a `devcontainer.metadata` `LABEL` written by the service's own
+  Dockerfile (not by its base image) now counts only when the configuration contributes
+  nothing to the label; otherwise it is replaced, as in the reference. Metadata on the base
+  image is kept either way.
+- **No "created from an earlier version of this configuration" warning for a container the
+  reference CLI created** ([#942](https://github.com/get2knowio/deacon/issues/942)), on `up`
+  (single and Compose) and `exec`. Only a `devcontainer.configHash` that is present and
+  differs is stale.
 - **User-visible: an object in `forwardPorts`, or an object `containerEnv` value, fails `up`**
   ([#955](https://github.com/get2knowio/deacon/issues/955)), before anything is created, as
   the reference CLI's `up` fails with `Cannot convert object to primitive value`. An object

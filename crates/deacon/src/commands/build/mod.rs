@@ -2185,7 +2185,8 @@ async fn execute_compose_build(
     // The reference inspects the service's base before it builds, and fails the run
     // when it cannot be inspected or pulled (#929).
     crate::commands::up::merged_config::require_base_image(cli, base_image.as_deref()).await?;
-    let metadata_label = compose_metadata_label(docker, base_image.as_deref(), raw_config).await;
+    let metadata_label =
+        compose_metadata_label(docker, base_image.as_deref(), raw_config, &[]).await;
 
     // A service with no `build:` builds nothing, so there is nothing for the label
     // to ride and nothing but the pulled base to report. Supply both halves, as
@@ -2402,10 +2403,15 @@ pub(crate) async fn resolve_compose_base_image(
 /// Serialize the `devcontainer.metadata` a Features-free Compose build should
 /// write, or `None` when there is nothing to record — the reference writes no
 /// label at all in that case.
-async fn compose_metadata_label(
+///
+/// Shared with `up`'s Features-free `build:` service (#943), which passes the
+/// omissions `--omit-config-remote-env-from-metadata` asks for; `build` has no such
+/// flag, and the reference's build path never omits a config property (#987).
+pub(crate) async fn compose_metadata_label(
     docker: &deacon_core::docker::CliDocker,
     base_image: Option<&str>,
     raw_config: &DevContainerConfig,
+    omit: &[&str],
 ) -> Option<String> {
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         docker,
@@ -2414,9 +2420,7 @@ async fn compose_metadata_label(
         // No Features on this path, by construction: the caller routes a config
         // that declares any to `execute_compose_build_with_features`.
         &[],
-        // `build` has no `--omit-config-remote-env-from-metadata`; the reference's
-        // build path never omits a config property (#987).
-        &[],
+        omit,
     )
     .await;
     if entries.is_empty() {
