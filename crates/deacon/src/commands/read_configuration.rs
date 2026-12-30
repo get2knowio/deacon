@@ -743,6 +743,12 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
     // Create dependency resolver
     let override_order = config.override_feature_install_order.clone();
     let resolver = FeatureDependencyResolver::new(override_order);
+    crate::commands::shared::feature_resolver::process_unmatched_override_entries(
+        &resolver,
+        &resolved_features,
+        fetcher,
+    )
+    .await?;
 
     // Resolve dependencies into an installation plan. The plan is in install
     // order — a feature's dependencies come before it (topological sort). The
@@ -1220,14 +1226,30 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
 /// (`drop_shadowed_extra`), and the configuration — the reference's LAST entry — is
 /// folded back in after it. A merged value that is already a list with no set-aside
 /// value behind it is left alone.
+///
+/// A `forwardPorts` holding an object fails, as the reference's merge does (#955), and
+/// a set-aside `containerEnv` is merged with `Object.assign`, so a string spreads to
+/// index keys (#954).
 pub(crate) fn merge_set_aside_array_properties(
     document: &mut serde_json::Value,
     config: &deacon_core::config::DevContainerConfig,
-) {
-    use deacon_core::reference_merge::{merge_concatenated, merge_forward_ports, merge_mounts};
-    let Some(obj) = document.as_object_mut() else {
-        return;
+) -> Result<()> {
+    use deacon_core::reference_merge::{
+        merge_concatenated, merge_container_env, merge_forward_ports, merge_mounts,
     };
+    let Some(obj) = document.as_object_mut() else {
+        return Ok(());
+    };
+    if let Some(set_aside) = config.extra.get("containerEnv") {
+        let entries: Vec<serde_json::Value> = match obj.get("containerEnv") {
+            Some(current) if current != set_aside => vec![current.clone(), set_aside.clone()],
+            _ => vec![set_aside.clone()],
+        };
+        obj.insert(
+            "containerEnv".to_string(),
+            serde_json::Value::Object(merge_container_env(&entries)),
+        );
+    }
     for key in ["forwardPorts", "capAdd", "securityOpt", "mounts"] {
         let set_aside = config.extra.get(key);
         let current = obj.get(key);
@@ -1242,7 +1264,12 @@ pub(crate) fn merge_set_aside_array_properties(
             _ => continue,
         };
         let merged = match key {
-            "forwardPorts" => merge_forward_ports(&entries),
+            "forwardPorts" => merge_forward_ports(&entries).map_err(|e| {
+                anyhow::anyhow!(
+                    "`forwardPorts` holds an object, which is not a port; the reference CLI \
+                     fails on it too: {e}"
+                )
+            })?,
             "mounts" => merge_mounts(&entries),
             _ => merge_concatenated(&entries),
         };
@@ -1255,6 +1282,7 @@ pub(crate) fn merge_set_aside_array_properties(
             }
         }
     }
+    Ok(())
 }
 
 /// Properties upstream's `mergeConfiguration` recomputes from the metadata entries, or
@@ -2293,8 +2321,10 @@ pub async fn execute_read_configuration(
         let resolved = match deacon_core::container::resolve_container(&docker, &selector).await {
             Ok(opt) => opt,
             Err(e) => {
-                // In container-only mode (no merged config requested), treat discovery errors as no container
-                if args.include_merged_configuration {
+                // In container-only mode (no merged config requested), treat discovery
+                // errors as no container — except for `--container-id`, whose lookup
+                // failing fails the read in the reference (#960).
+                if args.include_merged_configuration || args.container_id.is_some() {
                     return Err(e.into());
                 } else {
                     debug!("Container discovery error (treated as no container): {}", e);
@@ -2386,7 +2416,14 @@ pub async fn execute_read_configuration(
                 // Container not found
                 debug!("Container not found for selector: {:?}", selector);
 
-                // If merged configuration is requested, we need container metadata, so fail
+                // If merged configuration is requested, we need container metadata, so
+                // fail. A `--container-id` that names no container fails the read too, as
+                // in the reference, whose `docker inspect --type container <id>` fails
+                // (`findContainerAndIdLabels`, `spec-node/utils.ts`; #960). An
+                // `--id-label` selector that matches nothing is not an error there.
+                if args.container_id.is_some() {
+                    return Err(anyhow::anyhow!("Dev container not found."));
+                }
                 if args.include_merged_configuration {
                     return Err(anyhow::anyhow!(
                         "Dev container not found. Container ID or labels did not match any running containers. \
@@ -2605,127 +2642,133 @@ pub async fn execute_read_configuration(
         //      where `config.image` is None — at read-config time we
         //      don't know the built image tag, but we can find it via
         //      the container that `up` created.
-        let image_metadata_entries: Vec<deacon_core::config::DevContainerConfig> =
-            if container_info.is_none() {
-                use deacon_core::docker::Docker;
-                let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone())
-                    .with_global_args(args.docker_args.clone());
+        let image_metadata_entries: Vec<deacon_core::config::DevContainerConfig> = if container_info
+            .is_none()
+        {
+            use deacon_core::docker::Docker;
+            let docker = deacon_core::docker::CliDocker::with_path(args.docker_path.clone())
+                .with_global_args(args.docker_args.clone());
 
-                // The config file backing this read (CLI `--config` or the
-                // auto-discovered path); its parent anchors compose files and the
-                // Dockerfile, mirroring the feature-anchor logic above.
-                let config_path_for_build = args
-                    .config_path
-                    .as_deref()
-                    .or(resolved_config_path.as_deref());
-                let config_dir = config_path_for_build
-                    .and_then(|p| p.parent())
-                    .unwrap_or(workspace_folder);
+            // The config file backing this read (CLI `--config` or the
+            // auto-discovered path); its parent anchors compose files and the
+            // Dockerfile, mirroring the feature-anchor logic above.
+            let config_path_for_build = args
+                .config_path
+                .as_deref()
+                .or(resolved_config_path.as_deref());
+            let config_dir = config_path_for_build
+                .and_then(|p| p.parent())
+                .unwrap_or(workspace_folder);
 
-                // Resolve the base image whose `devcontainer.metadata` label seeds
-                // the merged config, matching the reference CLI's precedence:
-                //   1. WARM — a running container for this workspace. Its image is the
-                //      actual built/pulled one, carrying the true baked metadata (e.g.
-                //      a Dockerfile build's own `devcontainer.metadata` LABEL), which
-                //      cold static resolution cannot see. The reference reads the
-                //      running container's image metadata when one exists, so we must
-                //      too — otherwise a warm `--include-merged-configuration` drops
-                //      the image-layer metadata (regression from #339).
-                //   2. COLD (no container) — resolve the base image statically from the
-                //      config shape: literal `config.image`, else the compose primary
-                //      service's resolved `image:`, else the Dockerfile `FROM` base
-                //      (multi-stage + ARG). This keeps a cold read reflecting the base
-                //      image's baked-in feature metadata (#307/#339); corpus fixtures
-                //      have no running container, so they fall through to here.
-                let mut image_ref: Option<String> = None;
+            // Resolve the base image whose `devcontainer.metadata` label seeds
+            // the merged config, matching the reference CLI's precedence:
+            //   1. WARM — a running container for this workspace. Its image is the
+            //      actual built/pulled one, carrying the true baked metadata (e.g.
+            //      a Dockerfile build's own `devcontainer.metadata` LABEL), which
+            //      cold static resolution cannot see. The reference reads the
+            //      running container's image metadata when one exists, so we must
+            //      too — otherwise a warm `--include-merged-configuration` drops
+            //      the image-layer metadata (regression from #339).
+            //   2. COLD (no container) — resolve the base image statically from the
+            //      config shape: literal `config.image`, else the compose primary
+            //      service's resolved `image:`, else the Dockerfile `FROM` base
+            //      (multi-stage + ARG). This keeps a cold read reflecting the base
+            //      image's baked-in feature metadata (#307/#339); corpus fixtures
+            //      have no running container, so they fall through to here.
+            let mut image_ref: Option<String> = None;
 
-                // (1) Warm: find the workspace's container via the spec-mandated
-                // `devcontainer.local_folder` label (#80) — the workspaceHash/configHash
-                // pair drifts whenever `up` mutates the config mid-flight (workspace_mount
-                // injection, image-metadata merge, etc.), so read-config can never
-                // reconstruct an identical hash. The path label is stable.
-                if let Ok(canonical_workspace) = workspace_folder.canonicalize() {
-                    let label_selector = format!(
-                        "devcontainer.source=deacon,devcontainer.local_folder={}",
-                        canonical_workspace.display()
-                    );
-                    if let Ok(containers) = docker.list_containers(Some(&label_selector)).await {
-                        if let Some(first) = containers.first() {
-                            if let Ok(Some(info)) = docker.inspect_container(&first.id).await {
-                                image_ref = Some(info.image);
-                            }
+            // (1) Warm: find the workspace's container via the spec-mandated
+            // `devcontainer.local_folder` label (#80) — the workspaceHash/configHash
+            // pair drifts whenever `up` mutates the config mid-flight (workspace_mount
+            // injection, image-metadata merge, etc.), so read-config can never
+            // reconstruct an identical hash. The path label is stable.
+            if let Ok(canonical_workspace) = workspace_folder.canonicalize() {
+                let label_selector = format!(
+                    "devcontainer.source=deacon,devcontainer.local_folder={}",
+                    canonical_workspace.display()
+                );
+                if let Ok(containers) = docker.list_containers(Some(&label_selector)).await {
+                    if let Some(first) = containers.first() {
+                        if let Ok(Some(info)) = docker.inspect_container(&first.id).await {
+                            image_ref = Some(info.image);
                         }
                     }
                 }
+            }
 
-                // (2) Cold: no running container — resolve the base image statically.
-                if image_ref.is_none() {
-                    image_ref = if let Some(image) = config.image.as_deref() {
-                        Some(image.to_string())
-                    } else if config.uses_compose() {
-                        use deacon_core::compose::{ComposeManager, ServiceShape};
-                        let manager = ComposeManager::with_docker_path(args.docker_path.clone())
-                            .with_docker_args(args.docker_args.clone());
-                        // Resolve to absolute paths so the compose files (anchored to
-                        // `config_dir`) are opened correctly regardless of the child
-                        // process CWD — a relative `config_dir` otherwise gets joined
-                        // twice and the `-f` file is not found.
-                        let abs_workspace = workspace_folder
-                            .canonicalize()
-                            .unwrap_or_else(|_| workspace_folder.to_path_buf());
-                        let abs_config_dir = config_dir
-                            .canonicalize()
-                            .unwrap_or_else(|_| config_dir.to_path_buf());
-                        match manager
-                            .create_project(&config, &abs_workspace, &abs_config_dir, &[])
-                            .await
-                        {
-                            Ok(project) => {
-                                match manager
-                                    .get_command(&project)
-                                    .extract_service_shape(&project.service)
-                                    .await
-                                {
-                                    Ok(ServiceShape::Image(img)) => Some(img),
-                                    // Build-shaped or unresolvable services contribute
-                                    // no base-image metadata (best-effort, like #91).
-                                    _ => None,
-                                }
+            // (2) Cold: no running container — resolve the base image statically.
+            if image_ref.is_none() {
+                // A Dockerfile beats `image` (`isDockerFileConfig`, #1034).
+                image_ref = if let Some(image) = config
+                    .image
+                    .as_deref()
+                    .filter(|_| !config.is_dockerfile_config())
+                {
+                    Some(image.to_string())
+                } else if config.uses_compose() {
+                    use deacon_core::compose::{ComposeManager, ServiceShape};
+                    let manager = ComposeManager::with_docker_path(args.docker_path.clone())
+                        .with_docker_args(args.docker_args.clone());
+                    // Resolve to absolute paths so the compose files (anchored to
+                    // `config_dir`) are opened correctly regardless of the child
+                    // process CWD — a relative `config_dir` otherwise gets joined
+                    // twice and the `-f` file is not found.
+                    let abs_workspace = workspace_folder
+                        .canonicalize()
+                        .unwrap_or_else(|_| workspace_folder.to_path_buf());
+                    let abs_config_dir = config_dir
+                        .canonicalize()
+                        .unwrap_or_else(|_| config_dir.to_path_buf());
+                    match manager
+                        .create_project(&config, &abs_workspace, &abs_config_dir, &[])
+                        .await
+                    {
+                        Ok(project) => {
+                            match manager
+                                .get_command(&project)
+                                .extract_service_shape(&project.service)
+                                .await
+                            {
+                                Ok(ServiceShape::Image(img)) => Some(img),
+                                // Build-shaped or unresolvable services contribute
+                                // no base-image metadata (best-effort, like #91).
+                                _ => None,
+                            }
+                        }
+                        Err(_) => None,
+                    }
+                } else if let Some(cfg_path) = config_path_for_build {
+                    // Dockerfile-based (`build.dockerfile` / legacy `dockerFile`).
+                    match resolve_devcontainer_build_config(&config, cfg_path, args.strictness) {
+                        Ok(Some(rb)) => match std::fs::read_to_string(&rb.dockerfile_path) {
+                            Ok(content) => {
+                                resolve_dockerfile_base_image_on_engine(
+                                    &docker,
+                                    &content,
+                                    &rb.build_args,
+                                    rb.target.as_deref(),
+                                )
+                                .await
                             }
                             Err(_) => None,
-                        }
-                    } else if let Some(cfg_path) = config_path_for_build {
-                        // Dockerfile-based (`build.dockerfile` / legacy `dockerFile`).
-                        match resolve_devcontainer_build_config(&config, cfg_path) {
-                            Ok(Some(rb)) => match std::fs::read_to_string(&rb.dockerfile_path) {
-                                Ok(content) => {
-                                    resolve_dockerfile_base_image_on_engine(
-                                        &docker,
-                                        &content,
-                                        &rb.build_args,
-                                        rb.target.as_deref(),
-                                    )
-                                    .await
-                                }
-                                Err(_) => None,
-                            },
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
-                }
-                // The reference inspects this image, and fails the run on `scratch`
-                // (#916).
-                deacon_core::dockerfile_utils::ensure_inspectable_base_image(image_ref.as_deref())?;
-                if let Some(image_ref) = image_ref {
-                    parse_image_metadata_entries(&docker, &image_ref).await
+                        },
+                        _ => None,
+                    }
                 } else {
-                    Vec::new()
-                }
+                    None
+                };
+            }
+            // The reference inspects this image, and fails the run on `scratch`
+            // (#916).
+            deacon_core::dockerfile_utils::ensure_inspectable_base_image(image_ref.as_deref())?;
+            if let Some(image_ref) = image_ref {
+                parse_image_metadata_entries(&docker, &image_ref).await
             } else {
                 Vec::new()
-            };
+            }
+        } else {
+            Vec::new()
+        };
 
         let mut merged = compute_merged_configuration(
             &config,
@@ -2738,7 +2781,7 @@ pub async fn execute_read_configuration(
         )
         .await?;
         normalize_merged_configuration_shape(&mut merged);
-        merge_set_aside_array_properties(&mut merged, &config);
+        merge_set_aside_array_properties(&mut merged, &config)?;
         // An authored `null` on a property the merge does not recompute rides through
         // the reference's `{...config}` spread into this block too (#916).
         config.insert_authored_nulls(&mut merged, skip_in_merged_configuration);
@@ -3189,7 +3232,7 @@ mod tests {
             "securityOpt": "",
             "mounts": "type=volume,source=v,target=/v"
         });
-        merge_set_aside_array_properties(&mut alone, &config);
+        merge_set_aside_array_properties(&mut alone, &config).unwrap();
         assert_eq!(
             alone,
             serde_json::json!({
@@ -3205,7 +3248,7 @@ mod tests {
             "capAdd": ["NET_ADMIN"],
             "mounts": ["type=volume,source=w,target=/v"]
         });
-        merge_set_aside_array_properties(&mut shadowed, &config);
+        merge_set_aside_array_properties(&mut shadowed, &config).unwrap();
         assert_eq!(
             shadowed,
             serde_json::json!({
@@ -3220,8 +3263,74 @@ mod tests {
         merge_set_aside_array_properties(
             &mut typed,
             &deacon_core::config::DevContainerConfig::default(),
-        );
+        )
+        .unwrap();
         assert_eq!(typed, serde_json::json!({"capAdd": ["A", "A"]}));
+    }
+
+    /// #954 / #955, MEASURED at oracle 0.93.0 on `read-configuration
+    /// --include-merged-configuration`: a set-aside `containerEnv` is merged with
+    /// `Object.assign` (a string spreads to index keys, a number contributes nothing,
+    /// a wrongly-typed value inside an object is kept as authored), and an object in
+    /// `forwardPorts` fails the merge.
+    #[test]
+    fn test_set_aside_container_env_and_forward_ports_merge_like_the_reference() {
+        for (set_aside, expected) in [
+            (
+                serde_json::json!("ab"),
+                serde_json::json!({"0": "a", "1": "b"}),
+            ),
+            (serde_json::json!(7), serde_json::json!({})),
+            (
+                serde_json::json!({"A": 1, "B": "x", "C": true}),
+                serde_json::json!({"A": 1, "B": "x", "C": true}),
+            ),
+        ] {
+            let mut config = deacon_core::config::DevContainerConfig::default();
+            config
+                .extra
+                .insert("containerEnv".to_string(), set_aside.clone());
+            let mut merged = serde_json::json!({ "containerEnv": set_aside.clone() });
+            merge_set_aside_array_properties(&mut merged, &config).unwrap();
+            assert_eq!(
+                merged,
+                serde_json::json!({ "containerEnv": expected }),
+                "{set_aside}"
+            );
+        }
+
+        // Another entry's typed `containerEnv` comes first; the configuration is last.
+        let mut config = deacon_core::config::DevContainerConfig::default();
+        config
+            .extra
+            .insert("containerEnv".to_string(), serde_json::json!("ab"));
+        let mut merged = serde_json::json!({ "containerEnv": {"0": "z", "F": "f"} });
+        merge_set_aside_array_properties(&mut merged, &config).unwrap();
+        assert_eq!(
+            merged,
+            serde_json::json!({ "containerEnv": {"0": "a", "F": "f", "1": "b"} })
+        );
+
+        for value in [
+            serde_json::json!({"a": 3000}),
+            serde_json::json!([{"a": 1}]),
+            serde_json::json!([[3000, {"a": 1}]]),
+        ] {
+            let mut config = deacon_core::config::DevContainerConfig::default();
+            config
+                .extra
+                .insert("forwardPorts".to_string(), value.clone());
+            let mut merged = serde_json::json!({ "forwardPorts": value.clone() });
+            let err = merge_set_aside_array_properties(&mut merged, &config).unwrap_err();
+            assert!(err.to_string().contains("forwardPorts"), "{value}: {err}");
+        }
+        let mut config = deacon_core::config::DevContainerConfig::default();
+        config
+            .extra
+            .insert("forwardPorts".to_string(), serde_json::json!([[3000]]));
+        let mut merged = serde_json::json!({ "forwardPorts": [[3000]] });
+        merge_set_aside_array_properties(&mut merged, &config).unwrap();
+        assert_eq!(merged, serde_json::json!({ "forwardPorts": [[3000]] }));
     }
 
     #[test]

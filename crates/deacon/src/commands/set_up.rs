@@ -256,7 +256,10 @@ fn merged_configuration_document(
     let mut shaped = apply_upstream_merge_shape(merged_json, &entries);
     shaped = apply_customizations_shape(shaped, &customizations_entries);
     normalize_merged_configuration_shape(&mut shaped);
-    crate::commands::read_configuration::merge_set_aside_array_properties(&mut shaped, base_config);
+    crate::commands::read_configuration::merge_set_aside_array_properties(
+        &mut shaped,
+        base_config,
+    )?;
     // An authored `null` the merge does not recompute survives the reference's
     // `{...config}` spread (#916).
     base_config.insert_authored_nulls(&mut shaped, skip_in_merged_configuration);

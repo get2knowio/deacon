@@ -1655,168 +1655,6 @@
       "notes": "The cross-CLI half of FR-047 for the form that has room to disagree: the object form's named commands. The two spec-expectation twins pin deacon's side outright, so a difference that stops reproducing cannot quietly take the evidence with it."
     },
     {
-      "id": "case-up-compose-feature-container-settings",
-      "behaviors": [
-        "bhv-up-compose-feature-container-settings",
-        "bhv-up-lifecycle-hook-headers"
-      ],
-      "context": [],
-      "oracleType": "spec-expectation",
-      "resourceGroup": "docker-shared",
-      "operations": [
-        {
-          "id": "op-up",
-          "subcommand": "up",
-          "argv": [
-            "--workspace-folder",
-            "${WORKSPACE}"
-          ],
-          "fixtures": [
-            "fx-up-compose-feature-container-settings"
-          ]
-        }
-      ],
-      "expected": [
-        {
-          "channel": "chan-exit-code",
-          "operation": "op-up",
-          "assertion": {
-            "equals": 0
-          }
-        },
-        {
-          "channel": "chan-file-content",
-          "operation": "op-up",
-          "assertion": {
-            "jsonSubset": {
-              "entrypoint-ran.txt": "privileged\n",
-              "post-create.txt": "post-create\n"
-            }
-          }
-        },
-        {
-          "channel": "chan-stderr",
-          "operation": "op-up",
-          "assertion": {
-            "contains": "Running the postCreateCommand from devcontainer.json..."
-          }
-        }
-      ],
-      "fsAllowlist": [
-        "entrypoint-ran.txt",
-        "post-create.txt"
-      ],
-      "cleanup": {
-        "containers": true,
-        "images": false,
-        "networks": true,
-        "volumes": true,
-        "tempdir": true
-      },
-      "notes": "#1065. On Compose deacon used to drop what a Feature asks of the container: `privileged: true` was only warned about and the Feature's `entrypoint` never ran, so `docker-in-docker` could not start its daemon. The reference renders both into the override it hands `compose up` (`dockerCompose.ts` `getDockerComposeOverride`, :524-573). The local `starter` Feature declares the two things `docker-in-docker` needs and nothing else; its entrypoint writes `privileged` or `unprivileged` (from whether `/proc/sys` is mounted read-only) into the workspace, so one file shows both that the entrypoint ran and that the container is privileged. Measured against oracle 0.93.0 on the same shape: the reference writes `privileged`; deacon before the fix wrote nothing. The stderr assertion pins the lifecycle header (#998, `injectHeadless.ts:544`). This is the spec-expectation half, on the Docker lane; its differential twin adds the comparison."
-    },
-    {
-      "id": "case-up-compose-feature-container-settings-differential",
-      "behaviors": [
-        "bhv-up-compose-feature-container-settings"
-      ],
-      "context": [],
-      "oracleType": "live-differential",
-      "resourceGroup": "docker-shared",
-      "operations": [
-        {
-          "id": "op-up",
-          "subcommand": "up",
-          "argv": [
-            "--workspace-folder",
-            "${WORKSPACE}"
-          ],
-          "fixtures": [
-            "fx-up-compose-feature-container-settings"
-          ]
-        }
-      ],
-      "expected": [
-        {
-          "channel": "chan-exit-code",
-          "operation": "op-up"
-        },
-        {
-          "channel": "chan-file-content",
-          "operation": "op-up"
-        }
-      ],
-      "fsAllowlist": [
-        "entrypoint-ran.txt",
-        "post-create.txt"
-      ],
-      "cleanup": {
-        "containers": true,
-        "images": false,
-        "networks": true,
-        "volumes": true,
-        "tempdir": true
-      },
-      "notes": "The cross-CLI half of `case-up-compose-feature-container-settings` (#1065): both CLIs must leave the same marker files — `privileged`, written by the Feature's entrypoint, and the postCreate marker."
-    },
-    {
-      "id": "case-up-lifecycle-hook-headers-object-form",
-      "behaviors": [
-        "bhv-up-lifecycle-hook-headers"
-      ],
-      "context": [],
-      "oracleType": "spec-expectation",
-      "resourceGroup": "docker-shared",
-      "operations": [
-        {
-          "id": "op-up",
-          "subcommand": "up",
-          "argv": [
-            "--workspace-folder",
-            "${WORKSPACE}"
-          ],
-          "fixtures": [
-            "fx-us5-lifecycle-object"
-          ]
-        }
-      ],
-      "expected": [
-        {
-          "channel": "chan-exit-code",
-          "operation": "op-up",
-          "assertion": {
-            "equals": 0
-          }
-        },
-        {
-          "channel": "chan-stderr",
-          "operation": "op-up",
-          "assertion": {
-            "contains": "Running first of postCreateCommand from devcontainer.json..."
-          }
-        },
-        {
-          "channel": "chan-stderr",
-          "operation": "op-up",
-          "assertion": {
-            "contains": "Running second of postCreateCommand from devcontainer.json..."
-          }
-        }
-      ],
-      "fsAllowlist": [
-        "lifecycle-object-first.txt",
-        "lifecycle-object-second.txt"
-      ],
-      "cleanup": {
-        "containers": true,
-        "images": false,
-        "networks": true,
-        "volumes": true,
-        "tempdir": true
-      },
-      "notes": "#998. Each named command of an object-form hook gets its own header, `Running <key> of <hook> from <origin>...` (`injectHeadless.ts:524`); deacon used to print none. Whole stderr is not compared across CLIs (progress output differs), so this pins deacon's side outright."
-    },
-    {
       "id": "case-up-lifecycle-object-form",
       "behaviors": [
         "bhv-up-lifecycle-command-forms"
@@ -2824,6 +2662,81 @@
         "tempdir": true
       },
       "notes": "The boundary of the supersede sweep, and the counterpart to `case-up-stale-config-reentry`: same channel, same census, opposite answer. That case brings up ONE document twice with its content changed and asserts `{total: 2, running: 1}` — two generations, one live, which is what #371 bought. This one brings up TWO DIFFERENT documents in one workspace via `--config` and asserts `{total: 2, running: 2}`, because a second document is not a later generation of the first. Read together the pair says what the sweep is actually scoped to; either one alone reads as a policy about the workspace.\n\nRED BEFORE THE FIX, watched rather than assumed: against `main` at 14ec091 this case failed on `chan-temporal` with `workspaceContainers.running: 1` — `stop_superseded_containers` selected on `devcontainer.source=deacon` AND `devcontainer.local_folder` alone, so the primary container was stopped the moment the sibling came up. deacon's own trace named it (`Stopped 1 superseded container(s) for this workspace count=1`). The failure is on the census and NOT on `chan-exit-code`, which stayed 0 throughout: `up` reported success while stopping a container the user did not ask it to stop, and a case that only checked the exit code would have passed. That is why the census is the assertion.\n\nMEASURED AGAINST THE REFERENCE at oracle 0.87.0 on this exact sequence before the case was written ([#584](https://github.com/get2knowio/deacon/issues/584)): the reference leaves BOTH containers running, and `devcontainer exec --workspace-folder $W echo hi` still succeeds against the primary afterwards, where deacon answered `No running container found for workspace … with config 'ParityUpSiblingPrimary'`. It is nonetheless a `spec-expectation` rather than a `live-differential`: what deacon owes here is a property of its OWN sweep, the reference has no supersede sweep to compare against (it reattaches and never creates a superseded container at all), and this lane gates every pull request where the differential lane runs nightly and gates nothing. The reference measurement is what established the expectation; it is not what enforces it.\n\nThe fixture's two documents are deliberately identical apart from `name`, so nothing but the config path distinguishes them. Both are plain `image` documents with no Features: the sweep's candidate selection is the subject, and a build would only add time and failure modes that have nothing to do with it.\n\nWHY THE SUBFOLDER SHAPE. `--config` pointing at `.devcontainer/subfolder/devcontainer.json` is the reference's own e2e shape (`src/test/cli.exec.base.ts` at v0.87.0, 'should exec with config in subfolder'), which is how mining #480 for the `exec` surface surfaced this at all. A sibling config elsewhere in the workspace would exercise the same selector; matching upstream's layout keeps the case recognizable to anyone who arrives from their suite."
+    },
+    {
+      "id": "case-up-override-config-reattach-spares-sibling",
+      "behaviors": [
+        "bhv-up-supersede-stop"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up-override",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/override.json"
+          ],
+          "fixtures": [
+            "fx-up-override-sibling"
+          ]
+        },
+        {
+          "id": "op-up-sibling",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/b/devcontainer.json"
+          ]
+        },
+        {
+          "id": "op-up-override-again",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/override.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-override-again",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-temporal",
+          "operation": "op-up-override-again",
+          "assertion": {
+            "jsonSubset": {
+              "running": true,
+              "status": "running",
+              "workspaceContainers": {
+                "total": 2,
+                "running": 2
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#978](https://github.com/get2knowio/deacon/issues/978): an `up --override-config` that REATTACHES leaves a sibling document's container running, as the reference does. The sequence is the issue's case 2: `up --override-config override.json` creates the workspace document's container (since #884 an override keeps `.devcontainer/devcontainer.json` as `devcontainer.config_file`), `up --config .devcontainer/b/devcontainer.json` creates the sibling's, and the second `up --override-config` reattaches to the first. Before the fix `--override-config` widened the supersede sweep to the whole workspace, and that reattach STOPPED the sibling: the census read `{total: 2, running: 1}` while every exit code stayed 0, which is why the census is the assertion. MEASURED at oracle 0.93.0 on this sequence (issue #978): the reference leaves both running; it runs no sweep at all on `up`. A `spec-expectation` like its neighbour `case-up-sibling-config-both-running`, for the same reason: the property is one of deacon's own sweep, and this lane gates every pull request. The override file differs from the workspace document only by a `containerEnv`, so the override is a real one but changes nothing the census sees."
     },
     {
       "id": "case-up-identical-documents-two-containers",
@@ -7769,6 +7682,416 @@
       "notes": "Strict mode rejects a `hostRequirements.gpu` value the spec does not define (a boolean, `\"optional\"` or an object) before any container is looked up or created, with the validation error deacon has always given. Default mode treats it as the reference does (`case-up-gpu-undefined-value-treated-as-required`)."
     },
     {
+      "id": "case-up-mounts-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-mounts-string"
+          ]
+        },
+        {
+          "id": "op-exec-mount",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "grep ' /bdiffdata ' /proc/mounts | cut -d' ' -f1-3"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-mount",
+          "assertion": {
+            "equals": "tmpfs /bdiffdata tmpfs\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`mounts: \"type=tmpfs,target=/bdiffdata\"` (one string, not a list) is mounted by `up` on both CLIs: the reference's mount merge (`mergeMounts`, `hU` in the bundle) is `[].concat`, so a string is one mount. MEASURED at oracle 0.93.0 ([#952](https://github.com/get2knowio/deacon/issues/952)): deacon set the property aside with a warning and mounted only the workspace. Perturbed: with the `mounts` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-mounts-string-strict-rejected`."
+    },
+    {
+      "id": "case-up-mounts-string-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-mounts-string"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a sequence"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#952](https://github.com/get2knowio/deacon/issues/952)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-mounts-string-differential`)."
+    },
+    {
+      "id": "case-up-container-env-scalars-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-scalars"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^(A|B|C)=' | sort"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "A=1\nB=x\nC=true\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: {\"A\": 1, \"B\": \"x\", \"C\": true}` reaches the container with every entry, stringified, on both CLIs: the reference interpolates each value into `-e NAME=${value}`. MEASURED at oracle 0.93.0 ([#953](https://github.com/get2knowio/deacon/issues/953)): deacon set the whole property aside on the number and the container got none of it, `B` included. Perturbed: with the `containerEnv` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-container-env-scalars-strict-rejected`."
+    },
+    {
+      "id": "case-up-container-env-scalars-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-scalars"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#953](https://github.com/get2knowio/deacon/issues/953)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-container-env-scalars-differential`)."
+    },
+    {
+      "id": "case-up-container-env-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^[01]=' | sort"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "0=a\n1=b\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: \"ab\"` sets `0=a` and `1=b` in the container on both CLIs: the reference's merge is `Object.assign`, which spreads a string to its index keys. MEASURED at oracle 0.93.0 ([#954](https://github.com/get2knowio/deacon/issues/954)): deacon set the string aside and the container got neither. Perturbed: with the `containerEnv` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-container-env-string-strict-rejected`."
+    },
+    {
+      "id": "case-up-container-env-string-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a map"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#954](https://github.com/get2knowio/deacon/issues/954)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-container-env-string-differential`)."
+    },
+    {
+      "id": "case-up-forward-ports-object-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`forwardPorts: [{\"a\": 1}]` fails `up` on both CLIs: the reference's `forwardPorts` merge (`mergeForwardPorts`, `fU`) tests each value against a regular expression, which stringifies it, and its configuration objects throw `Cannot convert object to primitive value`. MEASURED at oracle 0.93.0 ([#955](https://github.com/get2knowio/deacon/issues/955)): deacon set the property aside with a warning and created the container, at exit 0. deacon now fails before creating anything. Exit code only: the messages differ by construction. Perturbed: with the `forwardPorts` check in `adopt_set_aside_container_properties` disabled, deacon exits 0. The strict-mode rejection is `case-up-forward-ports-object-strict-rejected`."
+    },
+    {
+      "id": "case-up-forward-ports-object-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "did not match any variant of untagged enum PortSpec"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#955](https://github.com/get2knowio/deacon/issues/955)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-forward-ports-object-differential`)."
+    },
+    {
       "id": "case-up-lifecycle-hook-runs-in-bin-sh",
       "behaviors": [
         "bhv-lifecycle-hook-bin-sh"
@@ -7818,6 +8141,168 @@
         "tempdir": true
       },
       "notes": "#966. The reference runs every string-form lifecycle hook as `/bin/sh -c <command>` (`runLifecycleCommand` in `src/spec-common/injectHeadless.ts`), with the probed environment as `-e` flags; startup files are sourced by the probe only. On Debian `/bin/sh` is dash and `$-` is empty. Before the fix deacon ran the hook in the detected shell with the probe mode's flags, `/bin/bash -l -i -c`: `shell=[/usr/bin/bash] flags=[hiBHc]`. Image pinned to debian:bookworm-slim. Same in strict mode."
+    },
+    {
+      "id": "case-up-compose-feature-container-settings",
+      "behaviors": [
+        "bhv-up-compose-feature-container-settings",
+        "bhv-up-lifecycle-hook-headers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-feature-container-settings"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "entrypoint-ran.txt": "privileged\n",
+              "post-create.txt": "post-create\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running the postCreateCommand from devcontainer.json..."
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "entrypoint-ran.txt",
+        "post-create.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#1065. On Compose deacon used to drop what a Feature asks of the container: `privileged: true` was only warned about and the Feature's `entrypoint` never ran, so `docker-in-docker` could not start its daemon. The reference renders both into the override it hands `compose up` (`dockerCompose.ts` `getDockerComposeOverride`, :524-573). The local `starter` Feature declares the two things `docker-in-docker` needs and nothing else; its entrypoint writes `privileged` or `unprivileged` (from whether `/proc/sys` is mounted read-only) into the workspace, so one file shows both that the entrypoint ran and that the container is privileged. Measured against oracle 0.93.0 on the same shape: the reference writes `privileged`; deacon before the fix wrote nothing. The stderr assertion pins the lifecycle header (#998, `injectHeadless.ts:544`). This is the spec-expectation half, on the Docker lane; its differential twin adds the comparison."
+    },
+    {
+      "id": "case-up-compose-feature-container-settings-differential",
+      "behaviors": [
+        "bhv-up-compose-feature-container-settings"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-feature-container-settings"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up"
+        }
+      ],
+      "fsAllowlist": [
+        "entrypoint-ran.txt",
+        "post-create.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The cross-CLI half of `case-up-compose-feature-container-settings` (#1065): both CLIs must leave the same marker files — `privileged`, written by the Feature's entrypoint, and the postCreate marker."
+    },
+    {
+      "id": "case-up-lifecycle-hook-headers-object-form",
+      "behaviors": [
+        "bhv-up-lifecycle-hook-headers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-us5-lifecycle-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running first of postCreateCommand from devcontainer.json..."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running second of postCreateCommand from devcontainer.json..."
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "lifecycle-object-first.txt",
+        "lifecycle-object-second.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#998. Each named command of an object-form hook gets its own header, `Running <key> of <hook> from <origin>...` (`injectHeadless.ts:524`); deacon used to print none. Whole stderr is not compared across CLIs (progress output differs), so this pins deacon's side outright."
     }
   ]
 }

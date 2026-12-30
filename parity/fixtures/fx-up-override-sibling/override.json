@@ -1,0 +1,7 @@
+{
+	"name": "ParityUpOverridePrimary",
+	"image": "alpine:3.19",
+	"containerEnv": {
+		"OVERRIDDEN": "1"
+	}
+}

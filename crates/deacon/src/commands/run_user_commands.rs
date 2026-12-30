@@ -251,7 +251,7 @@ struct RunUserCommandsSuccess {
 
 /// The reference's own sentence, when `err` is a variable lookup that names no
 /// variable (#916, #930).
-fn variable_name_missing(err: &anyhow::Error) -> Option<String> {
+pub(crate) fn variable_name_missing(err: &anyhow::Error) -> Option<String> {
     err.chain().find_map(|cause| {
         match cause.downcast_ref::<deacon_core::errors::DeaconError>()? {
             deacon_core::errors::DeaconError::Config(

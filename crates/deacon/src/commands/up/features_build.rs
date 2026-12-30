@@ -1869,6 +1869,12 @@ async fn resolve_and_stage_features(
     deacon_core::features::validate_feature_dependency_references(&resolved_features)?;
 
     let resolver = FeatureDependencyResolver::new(override_order);
+    crate::commands::shared::feature_resolver::process_unmatched_override_entries(
+        &resolver,
+        &resolved_features,
+        &fetcher,
+    )
+    .await?;
     let installation_plan = resolver.resolve(&resolved_features)?;
 
     debug!(
@@ -2279,12 +2285,16 @@ pub(crate) fn classic_feature_build_option_args(
                 .into());
             }
         }
+        // With `--no-cache`, no `--cache-from` and no `--pull`: the reference adds
+        // `--pull` only when BuildKit runs the build or no Feature stage is built
+        // (`singleContainer.ts:217-222`), and this build is neither (#949).
         if opts.no_cache {
             args.push("--no-cache".to_string());
-        }
-        for source in &opts.cache_from {
-            args.push("--cache-from".to_string());
-            args.push(source.clone());
+        } else {
+            for source in &opts.cache_from {
+                args.push("--cache-from".to_string());
+                args.push(source.clone());
+            }
         }
     }
     Ok(args)

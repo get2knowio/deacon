@@ -395,6 +395,17 @@ pub struct BuildConfig {
     /// discrete argv elements (#492).
     #[serde(default)]
     pub options: Vec<String>,
+    /// `build.cacheFrom`, in authored order: passed after the CLI's
+    /// `--cache-from`s, and not at all with `--no-cache` (#949). Omitted from the
+    /// serialized form when empty, so it does not move an existing build hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache_from: Vec<String>,
+    /// `true` for a Dockerfile configuration's own build: `--no-cache` then also
+    /// passes `--pull` when BuildKit runs the build or no Feature stage is built
+    /// (`singleContainer.ts:217-222`, #949). An image configuration's build is the
+    /// reference's `extendImage`, which never pulls. Not part of the build hash.
+    #[serde(skip)]
+    pub pull_on_no_cache: bool,
 }
 
 /// Build result summary
@@ -895,7 +906,14 @@ pub async fn execute_build(
 /// lives (`Configuration file not found: …`, a builder's stderr, a lockfile's
 /// parse error). Neither alone is enough: the outermost is too vague to act on
 /// and the innermost has lost the operation it belongs to.
+///
+/// A variable lookup that names no variable is the exception: the reference
+/// reports its sentence bare, as both fields, with no `Configuration error: `
+/// prefix (#956), as `up`, `exec`, `set-up` and `run-user-commands` already do.
 fn error_document(err: &anyhow::Error) -> result::BuildError {
+    if let Some(sentence) = crate::commands::run_user_commands::variable_name_missing(err) {
+        return result::BuildError::with_description(sentence.clone(), sentence);
+    }
     let causes: Vec<String> = err.chain().skip(1).map(|c| c.to_string()).collect();
     if causes.is_empty() {
         result::BuildError::new(err.to_string())
@@ -1017,6 +1035,10 @@ async fn execute_build_inner(
     .await?;
 
     let mut config = load_result.config;
+    // A Dockerfile configuration builds its Dockerfile even when `image` is also
+    // set, as the reference's `isDockerFileConfig` decides (#1033, #1034). The
+    // loader already warned (strict: refused).
+    config.drop_image_for_dockerfile();
     let workspace_folder = load_result.workspace_folder;
     let config_path = load_result.config_path;
 
@@ -1099,8 +1121,9 @@ async fn execute_build_inner(
 
         // Advisory per spec: the evaluator warns when unmet and proceeds (never
         // errors); --ignore-host-requirements downgrades the warning to debug.
+        // Without the GPU: `build` creates no container (#973).
         match evaluator.validate_requirements(
-            host_requirements,
+            &host_requirements_build_evaluates(host_requirements),
             Some(&workspace_folder),
             args.ignore_host_requirements,
         ) {
@@ -1167,7 +1190,7 @@ async fn execute_build_inner(
     debug!("Validated features - no disallowed features found");
 
     // Extract build configuration
-    let build_config = extract_build_config(&config, &config_path)?;
+    let build_config = extract_build_config(&config, &config_path, args.strictness)?;
     // Field by field rather than `{:?}`: `build_args` values are often
     // `${localEnv:…}`-substituted credentials (`NPM_TOKEN`), so only their names
     // go to the log (#999).
@@ -1474,8 +1497,27 @@ async fn execute_build_inner(
     Ok(())
 }
 
+/// The part of `hostRequirements` that `build` evaluates: everything but `gpu`
+/// (#973). The reference reads `hostRequirements.gpu` only on `up`'s create path
+/// (its `docker run` and Compose-override builders); `build` creates no container,
+/// has no `--gpu-availability`, and never probes for a GPU, so evaluating it here
+/// could only print an unmet-GPU warning the reference never prints. The value's
+/// shape is still checked (`GpuRequirement::from_config`) before this.
+fn host_requirements_build_evaluates(
+    host_requirements: &deacon_core::config::HostRequirements,
+) -> deacon_core::config::HostRequirements {
+    deacon_core::config::HostRequirements {
+        gpu: None,
+        ..host_requirements.clone()
+    }
+}
+
 /// Extract build configuration from DevContainer config
-fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Result<BuildConfig> {
+fn extract_build_config(
+    config: &DevContainerConfig,
+    config_path: &Path,
+    strictness: deacon_core::strict::Strictness,
+) -> Result<BuildConfig> {
     let config_folder = config_path.parent().unwrap_or_else(|| Path::new("."));
 
     // Check if this is a compose-based configuration
@@ -1496,10 +1538,12 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         });
     }
 
-    if let Some(resolved) = resolve_devcontainer_build_config(config, config_path)? {
+    if let Some(resolved) = resolve_devcontainer_build_config(config, config_path, strictness)? {
         resolved.warn_on_defaulted_context();
         return Ok(BuildConfig {
             dockerfile: resolved.dockerfile,
@@ -1509,6 +1553,8 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
             target: resolved.target,
             build_args: resolved.build_args,
             options: resolved.options,
+            cache_from: resolved.cache_from,
+            pull_on_no_cache: true,
         });
     }
 
@@ -1526,6 +1572,8 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         })
     } else {
         // No dockerfile or image specified
@@ -1973,6 +2021,8 @@ fn create_build_inputs(
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         },
     })
 }
@@ -2135,7 +2185,8 @@ async fn execute_compose_build(
     // The reference inspects the service's base before it builds, and fails the run
     // when it cannot be inspected or pulled (#929).
     crate::commands::up::merged_config::require_base_image(cli, base_image.as_deref()).await?;
-    let metadata_label = compose_metadata_label(docker, base_image.as_deref(), raw_config).await;
+    let metadata_label =
+        compose_metadata_label(docker, base_image.as_deref(), raw_config, &[]).await;
 
     // A service with no `build:` builds nothing, so there is nothing for the label
     // to ride and nothing but the pulled base to report. Supply both halves, as
@@ -2352,10 +2403,15 @@ pub(crate) async fn resolve_compose_base_image(
 /// Serialize the `devcontainer.metadata` a Features-free Compose build should
 /// write, or `None` when there is nothing to record — the reference writes no
 /// label at all in that case.
-async fn compose_metadata_label(
+///
+/// Shared with `up`'s Features-free `build:` service (#943), which passes the
+/// omissions `--omit-config-remote-env-from-metadata` asks for; `build` has no such
+/// flag, and the reference's build path never omits a config property (#987).
+pub(crate) async fn compose_metadata_label(
     docker: &deacon_core::docker::CliDocker,
     base_image: Option<&str>,
     raw_config: &DevContainerConfig,
+    omit: &[&str],
 ) -> Option<String> {
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         docker,
@@ -2364,9 +2420,7 @@ async fn compose_metadata_label(
         // No Features on this path, by construction: the caller routes a config
         // that declares any to `execute_compose_build_with_features`.
         &[],
-        // `build` has no `--omit-config-remote-env-from-metadata`; the reference's
-        // build path never omits a config property (#987).
-        &[],
+        omit,
     )
     .await;
     if entries.is_empty() {
@@ -2671,6 +2725,8 @@ async fn execute_single_container_build(
                     target: None,
                     build_args: HashMap::new(),
                     options: Vec::new(),
+                    cache_from: Vec::new(),
+                    pull_on_no_cache: false,
                 },
                 config_hash.to_string(),
             )
@@ -3190,9 +3246,15 @@ async fn execute_docker_build(
                 .to_string(),
         );
 
-        // Add no-cache flag
+        // `--no-cache`, and `--pull` beside it on a Dockerfile configuration when
+        // BuildKit runs the build or no Feature stage is built — the reference's
+        // `if (buildKitVersion || !extendImageBuildInfo) push('--pull')`
+        // (`singleContainer.ts:217-222`, #949).
         if args.no_cache {
             build_args.push("--no-cache".to_string());
+            if build_config.pull_on_no_cache && (use_buildx || overlay.dockerfile_path.is_none()) {
+                build_args.push("--pull".to_string());
+            }
         }
 
         // Add platform
@@ -3247,10 +3309,13 @@ async fn execute_docker_build(
             build_args.push(build_arg.clone());
         }
 
-        // Add cache-from options
-        for cache_from in &args.cache_from {
-            build_args.push("--cache-from".to_string());
-            build_args.push(cache_from.clone());
+        // `--cache-from`: the CLI's, then the configuration's `build.cacheFrom`, and
+        // none at all with `--no-cache` (`singleContainer.ts:223-231`, #949).
+        if !args.no_cache {
+            for cache_from in args.cache_from.iter().chain(&build_config.cache_from) {
+                build_args.push("--cache-from".to_string());
+                build_args.push(cache_from.clone());
+            }
         }
 
         // Add cache-to options
@@ -3996,6 +4061,41 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// #956: a lookup that names no variable is reported as the reference reports
+    /// it, the sentence as both fields and no `Configuration error: ` prefix.
+    #[test]
+    fn a_variable_name_missing_is_reported_bare() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::VariableNameMissing {
+                token: "${localEnv}".to_string(),
+                file: Some("devcontainer.json".to_string()),
+            },
+        ));
+        let sentence = "'${localEnv}' in devcontainer.json can not be resolved because \
+                        no environment variable name is given.";
+        let document = serde_json::to_value(error_document(&err)).unwrap();
+        assert_eq!(document["message"], sentence);
+        assert_eq!(document["description"], sentence);
+    }
+
+    /// Other configuration errors keep their prefix (#956 changes only the one
+    /// sentence).
+    #[test]
+    fn other_configuration_errors_keep_their_prefix() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::Validation {
+                message: "x".to_string(),
+            },
+        ));
+        let document = serde_json::to_value(error_document(&err)).unwrap();
+        assert!(
+            document["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Configuration error: ")
+        );
+    }
+
     #[test]
     fn test_defers_publish_covers_push_but_never_output() {
         // #440: a single-platform `--push` is issued from the daemon after the
@@ -4106,7 +4206,11 @@ mod tests {
         std::fs::write(&dockerfile_path, "FROM alpine:3.19\nLABEL test=1\n").unwrap();
         let config_path = temp_dir.path().join("devcontainer.json");
 
-        let result = extract_build_config(&config, &config_path);
+        let result = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        );
         assert!(result.is_ok());
         let build_config = result.unwrap();
         assert_eq!(build_config.dockerfile, "Dockerfile");
@@ -4121,7 +4225,11 @@ mod tests {
             "options": [ "--label", "test_build_options=success" ]
         }));
 
-        let result = extract_build_config(&config, &config_path);
+        let result = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        );
         assert!(result.is_ok());
         let build_config = result.unwrap();
         assert_eq!(build_config.context, "docker");
@@ -4154,7 +4262,11 @@ mod tests {
             "args": { "FOO": "bar" }
         }));
 
-        let result = extract_build_config(&config, &config_path);
+        let result = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        );
         assert!(
             result.is_ok(),
             "build.dockerfile should be recognized: {:?}",
@@ -4183,7 +4295,12 @@ mod tests {
             "context": ".."
         }));
 
-        let build_config = extract_build_config(&config, &config_path).unwrap();
+        let build_config = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        )
+        .unwrap();
         assert_eq!(build_config.dockerfile_path, config_dir.join("Dockerfile"));
         assert_eq!(build_config.context_folder, config_dir);
         assert_eq!(build_config.context, "..");
@@ -4226,6 +4343,8 @@ mod tests {
                 map
             },
             options: vec!["--label".to_string(), "x=y".to_string()],
+            cache_from: Vec::new(),
+            pull_on_no_cache: true,
         };
 
         let dockerfile_path = temp_dir.path().join("Dockerfile");
@@ -4301,6 +4420,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         let digest_a = feature_set_digest_value(&serde_json::json!({
@@ -4989,6 +5110,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         // Create Dockerfile
@@ -5032,6 +5155,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         // Create Dockerfile
@@ -5073,6 +5198,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         // Create Dockerfile
@@ -5149,6 +5276,8 @@ mod tests {
                 target: None,
                 build_args: HashMap::new(),
                 options: Vec::new(),
+                cache_from: Vec::new(),
+                pull_on_no_cache: false,
             },
         };
 

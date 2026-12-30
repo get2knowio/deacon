@@ -52,6 +52,112 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `{devcontainer.local_folder, devcontainer.config_file}` (or of `--id-label`), not of the
   workspace label alone. A resource a hook keyed on the old id under `run-user-commands` is
   not reused afterwards; nothing is deleted.
+- **User-visible: a Dockerfile beside `image` is built, as the reference CLI does**
+  ([#1033](https://github.com/get2knowio/deacon/issues/1033),
+  [#1034](https://github.com/get2knowio/deacon/issues/1034)). A configuration that sets
+  `image` and a top-level `dockerFile` used to fail every subcommand with `Cannot specify
+  both 'image' and 'dockerFile' - choose one`; one that set `image` and `build.dockerfile`
+  silently built from the image. Both are now Dockerfile configurations (the reference's
+  `isDockerFileConfig`): `build` and `up` build the Dockerfile and ignore `image`, with one
+  warning, and `read-configuration` echoes both. `--strict` refuses either document (the
+  schema's root `oneOf`).
+- **User-visible: `build.options` of `null` or `""` means no options**
+  ([#1037](https://github.com/get2knowio/deacon/issues/1037)), with one warning, where it
+  used to fail the build. Every other non-array shape still fails. `--strict` keeps the
+  refusal.
+- **User-visible: an `overrideFeatureInstallOrder` entry that names no Feature in the set is
+  ignored** ([#1035](https://github.com/get2knowio/deacon/issues/1035)), with one warning,
+  where it used to fail with `does not exist in feature set`. An OCI entry is still fetched,
+  as the reference does, and one that cannot be fetched fails with `Feature '<id>' in
+  'overrideFeatureInstallOrder' could not be processed.` `--strict` keeps the refusal.
+- **User-visible: `build --no-cache` / `up --build-no-cache` add `--pull` and drop
+  `--cache-from`, and `build.cacheFrom` reaches the builder**
+  ([#949](https://github.com/get2knowio/deacon/issues/949)). On a Dockerfile configuration
+  `--no-cache` now also passes `--pull` (when BuildKit runs the build or no Feature stage is
+  built) and no `--cache-from`, so the base image is fetched fresh. Without it, the
+  configuration's `build.cacheFrom` (string or array) follows the CLI's `--cache-from`s.
+- **User-visible: `build` no longer warns about `hostRequirements.gpu`**
+  ([#973](https://github.com/get2knowio/deacon/issues/973)). `build` creates no container, so
+  it no longer reports `GPU: required, not available` (which it printed even on a GPU host);
+  `up` decides the GPU when it creates the container, as before.
+- **User-visible: a command-line usage error exits 1, and every option takes the reference
+  CLI's spellings** ([#983](https://github.com/get2knowio/deacon/issues/983)). The camelCase
+  name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true`/`false`
+  (`--push true`, `--push=false`) and a bare valued boolean (`--mount-workspace-git-root`)
+  all parse, as they do under the reference's yargs parser. A `--no-` negation
+  (`--no-push`) does not: the reference turns yargs' negation off, so it is an unknown
+  argument on both.
+  A usage error exits 1 (was clap's 2); `--help`, `--version` and
+  `outdated --fail-on-outdated` are unchanged.
+- **User-visible: a Feature whose manifest cannot be fetched fails with the reference CLI's
+  sentence** ([#991](https://github.com/get2knowio/deacon/issues/991)). `Could not resolve
+  Feature '<id>'.  Ensure the Feature is published and accessible from your current
+  environment.`, followed by the registry's answer in parentheses, after the reference's
+  warning that suggests `docker login`. It used to be `Authentication error: Failed to
+  authenticate for manifest: …` or `Failed to download manifest: …`.
+- **User-visible: a warm `up` on a running Compose project goes through the lifecycle**
+  ([#968](https://github.com/get2knowio/deacon/issues/968)). It used to return without any
+  `docker exec`, so `postAttachCommand` never ran on a second `up`, hooks deferred by
+  `up --skip-post-create` never ran, `initializeCommand` was skipped and no state was
+  recorded for `down` ([#941](https://github.com/get2knowio/deacon/issues/941)). It now takes
+  the reattach path a stopped project takes, without starting anything, as the reference CLI
+  does; completed hooks are still skipped by their in-container markers.
+- **User-visible: `up --override-config` stops no other container of the workspace**
+  ([#978](https://github.com/get2knowio/deacon/issues/978)). A reattaching
+  `up --override-config` stopped a sibling `--config` document's container and an override
+  container from a deacon before v0.6.0-rc.3. The workspace-wide supersede scope is gone; every
+  sweep is pinned to the document, and the reference stops nothing on `up`.
+- **User-visible: a plain `down` finds a container the reference CLI created**
+  ([#941](https://github.com/get2knowio/deacon/issues/941)) when no state is recorded: one with
+  no `devcontainer.source` whose `devcontainer.config_file` names this configuration, which is
+  what `up` adopts.
+- **A Compose `build:` service with no Features is built with `devcontainer.metadata`**
+  ([#943](https://github.com/get2knowio/deacon/issues/943)) by `up`, as by `build` and the
+  reference; its container inherits the label instead of getting one stamped. The
+  configuration used for the lifecycle and the result document is read from that label, as
+  the reference reads it. So a `devcontainer.metadata` `LABEL` written by the service's own
+  Dockerfile (not by its base image) now counts only when the configuration contributes
+  nothing to the label; otherwise it is replaced, as in the reference. Metadata on the base
+  image is kept either way.
+- **No "created from an earlier version of this configuration" warning for a container the
+  reference CLI created** ([#942](https://github.com/get2knowio/deacon/issues/942)), on `up`
+  (single and Compose) and `exec`. Only a `devcontainer.configHash` that is present and
+  differs is stale.
+- **User-visible: an object in `forwardPorts`, or an object `containerEnv` value, fails `up`**
+  ([#955](https://github.com/get2knowio/deacon/issues/955)), before anything is created, as
+  the reference CLI's `up` fails with `Cannot convert object to primitive value`. An object
+  anywhere in `forwardPorts` (`{"a": 3000}`, `[{"a": 1}]`, `[[3000, {"a": 1}]]`) also fails
+  `read-configuration --include-merged-configuration`. deacon used to warn and continue. A
+  plain `read-configuration` still exits 0, as the reference's does.
+- **User-visible: `templates apply` accepts any option value, as the reference CLI does**
+  ([#1036](https://github.com/get2knowio/deacon/issues/1036)). An option the template does not
+  declare, a value outside a declared `enum` and a non-`true`/`false` value for a boolean option
+  are substituted as given with one warning each, and an option with no value and no default
+  becomes the empty string (was: exit 1, nothing written). An unset boolean option whose default
+  is `false` now substitutes as the empty string, as in the reference (was `false`). Under
+  `--strict` the out-of-`enum` and non-boolean values are still refused, as the templates spec
+  forbids them.
+- **User-visible: `templates apply` writes the template's own file modes**
+  ([#977](https://github.com/get2knowio/deacon/issues/977)). Directories and files take the
+  mode the template archive records, filtered by the umask, as the reference does: under umask
+  `002` that is `755`/`644`, where deacon wrote `775`/`664`, and a templated executable keeps
+  its execute bit. Unix only.
+- **User-visible: OCI Feature and Template references are lowercased before they are fetched**
+  ([#993](https://github.com/get2knowio/deacon/issues/993)), as the reference CLI does, tag
+  included. `ghcr.io/codspace/dependson/A:2` now resolves instead of failing with 404. Lockfile
+  keys keep the id as written.
+- **User-visible: `upgrade --feature` matches a declared Feature by its id without version**
+  ([#995](https://github.com/get2knowio/deacon/issues/995)), as the reference does:
+  `--feature ghcr.io/x/foo --target-version 2` rewrites a declared `ghcr.io/x/foo:1` to
+  `ghcr.io/x/foo:2` (was: `Feature … was not found`).
+- **User-visible: `read-configuration --container-id <id>` fails when `<id>` names no
+  container** ([#960](https://github.com/get2knowio/deacon/issues/960)): exit 1, `Dev container
+  not found.`, nothing on stdout, as the reference does (was exit 0 with the configuration).
+  An `--id-label` that matches nothing still reads the configuration.
+- **`build` reports a variable lookup with no name bare**
+  ([#956](https://github.com/get2knowio/deacon/issues/956)): the result document's `message`
+  is the reference's sentence with no `Configuration error: ` prefix, as on the other
+  subcommands.
 - **User-visible: a missing configuration fails every subcommand with the reference CLI's
   sentence** ([#988](https://github.com/get2knowio/deacon/issues/988)). `Dev container config
   (<path>) not found.`, bare (no `Configuration error: ` prefix), naming `--config` when given
@@ -520,6 +626,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `capAdd`/`securityOpt` and fails on a `null` inside `capAdd`, `securityOpt`, `runArgs`
   or `appPort`, as the reference does, where it used to drop the property. `--strict`
   rejects the `containerEnv` null.
+- **`up` uses a set-aside `mounts` and `containerEnv` as the reference does**, where it used
+  to drop the property with a warning. A `mounts` written as one string (or one object) is
+  one mount ([#952](https://github.com/get2knowio/deacon/issues/952)). A `containerEnv`
+  number or boolean reaches the container stringified (`A=1`, `C=true`), and every other
+  entry with it ([#953](https://github.com/get2knowio/deacon/issues/953)). A string
+  `containerEnv` is spread to index keys, `"ab"` setting `0=a` and `1=b`, on `up` and in
+  `mergedConfiguration` ([#954](https://github.com/get2knowio/deacon/issues/954)). The warning
+  line stays, and `--strict` still rejects each at load.
 - **`shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd` and
   `securityOpt` are variable-substituted**, as the reference substitutes them, and the
   `shutdownAction`/`userEnvProbe` checks run on the substituted value, so `--strict` no

@@ -1494,12 +1494,49 @@ impl FeatureIdResolver {
 pub struct FeatureDependencyResolver {
     /// Override install order if present
     override_order: Option<Vec<String>>,
+    /// How an `overrideFeatureInstallOrder` entry that names no resolved Feature
+    /// is treated (#1035).
+    strictness: crate::strict::Strictness,
 }
 
 impl FeatureDependencyResolver {
-    /// Create a new dependency resolver
+    /// Create a new dependency resolver. The strictness is the invocation's
+    /// ([`crate::strict::Strictness::invocation`]); see [`Self::with_strictness`].
     pub fn new(override_order: Option<Vec<String>>) -> Self {
-        Self { override_order }
+        Self {
+            override_order,
+            strictness: crate::strict::Strictness::invocation(),
+        }
+    }
+
+    /// Use `strictness` instead of the invocation's mode.
+    pub fn with_strictness(mut self, strictness: crate::strict::Strictness) -> Self {
+        self.strictness = strictness;
+        self
+    }
+
+    /// The `overrideFeatureInstallOrder` entries that name no Feature in
+    /// `features`, in the order written. The reference raises nothing for these
+    /// as long as it can process the entry (#1035), which for an OCI reference
+    /// means fetching it: callers that can reach a registry check these before
+    /// [`Self::resolve`].
+    pub fn unmatched_override_entries(&self, features: &[ResolvedFeature]) -> Vec<String> {
+        let Some(order) = self.override_order.as_ref() else {
+            return Vec::new();
+        };
+        let id_resolver = FeatureIdResolver::new(features);
+        let feature_ids: HashSet<&str> = features.iter().map(|f| f.id.as_str()).collect();
+        order
+            .iter()
+            .filter(|entry| {
+                let resolved = id_resolver.resolve(entry);
+                !resolved
+                    .as_deref()
+                    .is_some_and(|id| feature_ids.contains(id))
+                    && !feature_ids.contains(entry.as_str())
+            })
+            .cloned()
+            .collect()
     }
 
     /// Resolve feature dependencies and return installation plan
@@ -1540,6 +1577,15 @@ impl FeatureDependencyResolver {
             }
             self.validate_override_order(features, override_order)?;
         }
+        // Entries that matched nothing raise no Feature's priority, as in the
+        // reference (`applyOverrideFeatureInstallOrder`), so they are dropped here.
+        let override_order = override_order.map(|order| {
+            let feature_ids: HashSet<&str> = features.iter().map(|f| f.id.as_str()).collect();
+            order
+                .into_iter()
+                .filter(|entry| feature_ids.contains(entry.as_str()))
+                .collect::<Vec<_>>()
+        });
 
         // Build dependency graph
         let graph = self.build_dependency_graph(features)?;
@@ -1580,7 +1626,17 @@ impl FeatureDependencyResolver {
         ))
     }
 
-    /// Validate that all features in override order exist
+    /// An override entry that names no Feature in the set (#1035).
+    ///
+    /// The reference turns each entry into a temporary node and raises the
+    /// priority of every worklist Feature that satisfies it, which may be none
+    /// (`applyOverrideFeatureInstallOrder`,
+    /// `src/spec-configuration/containerFeaturesOrder.ts:296-340`): an unmatched
+    /// entry is ignored. Default mode does the same with one warning; strict mode
+    /// keeps the refusal the spec allows: "If a Feature is indicated in
+    /// `overrideFeatureInstallOrder` but not a member of the dependency graph (i.e.
+    /// it is not queued to be installed), the orchestrating tool may fail the
+    /// dependency resolution step." (`parity/spec/c95ffeed/devcontainer-features.md:353`).
     fn validate_override_order(
         &self,
         features: &[ResolvedFeature],
@@ -1590,12 +1646,17 @@ impl FeatureDependencyResolver {
 
         for feature_id in override_order {
             if !feature_ids.contains(feature_id) {
-                return Err(FeatureError::DependencyResolution {
-                    message: format!(
-                        "Feature '{}' in overrideFeatureInstallOrder does not exist in feature set",
-                        feature_id
-                    ),
-                });
+                let problem = format!(
+                    "Feature '{}' in overrideFeatureInstallOrder does not exist in feature set",
+                    feature_id
+                );
+                self.strictness
+                    .tolerate(format!(
+                        "{problem}; ignoring the entry, as the reference CLI does"
+                    ))
+                    .map_err(|_| FeatureError::DependencyResolution {
+                        message: crate::strict::StrictViolation { message: problem }.to_string(),
+                    })?;
             }
         }
 
@@ -3472,16 +3533,49 @@ mod tests {
         ];
 
         let override_order = vec!["feature-a".to_string(), "nonexistent".to_string()];
-        let resolver = FeatureDependencyResolver::new(Some(override_order));
+        let resolver = FeatureDependencyResolver::new(Some(override_order))
+            .with_strictness(crate::strict::Strictness::Strict);
         let result = resolver.resolve(&features);
 
         assert!(result.is_err());
         if let Err(FeatureError::DependencyResolution { message }) = result {
             assert!(message.contains("nonexistent"));
             assert!(message.contains("overrideFeatureInstallOrder"));
+            assert!(message.contains("rejected because strict mode is on"));
         } else {
             panic!("Expected dependency resolution error");
         }
+    }
+
+    /// #1035: the reference ignores an override entry that names no Feature in
+    /// the set (`applyOverrideFeatureInstallOrder` raises no node's priority);
+    /// the remaining entries still order the plan.
+    #[test]
+    fn override_entry_outside_the_set_is_ignored_by_default() {
+        let features = vec![
+            create_test_feature("feature-a", vec![], HashMap::new()),
+            create_test_feature("feature-b", vec![], HashMap::new()),
+        ];
+        let resolver = FeatureDependencyResolver::new(Some(vec![
+            "./notthere".to_string(),
+            "feature-b".to_string(),
+            "ghcr.io/devcontainers/features/git:1".to_string(),
+        ]))
+        .with_strictness(crate::strict::Strictness::Reference);
+        assert_eq!(
+            resolver.unmatched_override_entries(&features),
+            vec![
+                "./notthere".to_string(),
+                "ghcr.io/devcontainers/features/git:1".to_string()
+            ]
+        );
+        let ids = resolver.resolve(&features).unwrap().feature_ids();
+        assert_eq!(ids, vec!["feature-b", "feature-a"]);
+
+        // An absolute entry is still refused in both modes (#495).
+        let resolver = FeatureDependencyResolver::new(Some(vec!["/abs/feature".to_string()]))
+            .with_strictness(crate::strict::Strictness::Reference);
+        assert!(resolver.resolve(&features).is_err());
     }
 
     #[test]
