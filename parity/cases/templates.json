@@ -940,7 +940,7 @@
           "channel": "chan-exit-code",
           "operation": "op-apply",
           "assertion": {
-            "equals": 2
+            "equals": 1
           }
         },
         {
@@ -957,7 +957,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "#899: `--output` (deacon's) and `--workspace-folder` (the reference's) both name the target folder, so both together is a usage error and nothing is written. `--workspace-folder` is a GLOBAL deacon flag, which clap's `conflicts_with` cannot see from inside the subcommand; the refusal is raised by `Cli::try_parse_with_sources` with the same exit code (2) clap gives `--output` beside `-w`. Only a TYPED `--workspace-folder` conflicts: `DEACON_WORKSPACE_FOLDER` never redirected `templates apply` and still does not."
+      "notes": "#899: `--output` (deacon's) and `--workspace-folder` (the reference's) both name the target folder, so both together is a usage error and nothing is written. `--workspace-folder` is a GLOBAL deacon flag, which clap's `conflicts_with` cannot see from inside the subcommand; the refusal is raised by `Cli::try_parse_with_sources` with the same exit code clap's own `--output`-beside-`-w` refusal gets: 1, the reference's usage-error code (#983). Only a TYPED `--workspace-folder` conflicts: `DEACON_WORKSPACE_FOLDER` never redirected `templates apply` and still does not."
     },
     {
       "id": "case-templates-apply-template-args-not-object",
@@ -1039,7 +1039,7 @@
           "channel": "chan-exit-code",
           "operation": "op-apply",
           "assertion": {
-            "equals": 2
+            "equals": 1
           }
         },
         {
@@ -1056,7 +1056,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "#899: the positional TEMPLATE and `--template-id` name the same input, so giving both is a usage error (clap's, exit 2) rather than a precedence question, and nothing is written. Same template both times on purpose: the refusal is about the input being given twice, not about the two values disagreeing."
+      "notes": "#899: the positional TEMPLATE and `--template-id` name the same input, so giving both is a usage error (clap's, exit 1 as the reference's yargs usage errors are, #983) rather than a precedence question, and nothing is written. Same template both times on purpose: the refusal is about the input being given twice, not about the two values disagreeing."
     },
     {
       "id": "case-templates-apply-tmp-dir",
