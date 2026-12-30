@@ -1,0 +1,5 @@
+{
+	"name": "ConformanceBuildFeatureCustomizations",
+	"image": "alpine:3.19",
+	"features": { "./features/custom": {} }
+}

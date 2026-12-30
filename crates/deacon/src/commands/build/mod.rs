@@ -103,6 +103,11 @@ pub struct BuildArgs {
     /// `--omit-syntax-directive`: head the generated Feature Dockerfile with no
     /// `# syntax=` line at all, dropping the base Dockerfile's own (#732).
     pub omit_syntax_directive: bool,
+    /// `--skip-persisting-customizations-from-features`: leave each Feature's
+    /// `customizations` out of the `devcontainer.metadata` label the build writes.
+    /// The reference's `omitPropertyOverride` (`containerFeatures.ts`), a `build`-only
+    /// flag: `up` always records them.
+    pub skip_persisting_customizations_from_features: bool,
 
     /// Resolved host-CA injection activation (016). Resolved at the CLI tier
     /// from `--inject-host-ca` > `DEACON_INJECT_HOST_CA` > `settings.json`
@@ -164,6 +169,7 @@ impl Default for BuildArgs {
             no_lockfile: false,
             frozen_lockfile: false,
             omit_syntax_directive: false,
+            skip_persisting_customizations_from_features: false,
             host_ca_activation: deacon_core::host_ca::HostCaActivation::Off,
             user_data_folder: None,
         }
@@ -514,6 +520,39 @@ impl std::fmt::Display for ReportedFailure {
 }
 
 impl std::error::Error for ReportedFailure {}
+
+/// The builder invocation itself exited non-zero.
+///
+/// The reference reports this as `message: "Command failed: <cmd> <args>"`, the
+/// rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), with the
+/// `description` of the `ContainerError` that wraps it: `An error occurred building
+/// the image.` for a Dockerfile (`singleContainer.ts:261`), and `An error occurred
+/// building the container.` for an image reference with Features, whose
+/// `extendImage` failure reaches `doBuild`'s catch unwrapped
+/// (`devContainersSpecCLI.ts:828`). `Display` keeps the builder's own output, which
+/// is what the text-mode diagnostic prints.
+#[derive(Debug)]
+struct BuildInvocationFailed {
+    /// The program and its arguments, joined by single spaces.
+    command: String,
+    /// The builder's stderr, or its exit status when stderr was not captured.
+    detail: String,
+    /// The reference's `ContainerError` description for this build shape.
+    description: &'static str,
+}
+
+/// [`BuildInvocationFailed::description`] for a build whose base is a Dockerfile.
+const BUILD_IMAGE_FAILED: &str = "An error occurred building the image.";
+/// [`BuildInvocationFailed::description`] for an image reference extended with Features.
+const BUILD_CONTAINER_FAILED: &str = "An error occurred building the container.";
+
+impl std::fmt::Display for BuildInvocationFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Docker build failed: {}", self.detail)
+    }
+}
+
+impl std::error::Error for BuildInvocationFailed {}
 
 /// Write a build failure the way the requested output format asks for.
 ///
@@ -911,6 +950,15 @@ pub async fn execute_build(
 /// reports its sentence bare, as both fields, with no `Configuration error: `
 /// prefix (#956), as `up`, `exec`, `set-up` and `run-user-commands` already do.
 fn error_document(err: &anyhow::Error) -> result::BuildError {
+    if let Some(failed) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<BuildInvocationFailed>())
+    {
+        return result::BuildError::with_description(
+            format!("Command failed: {}", failed.command),
+            failed.description,
+        );
+    }
     if let Some(sentence) = crate::commands::run_user_commands::variable_name_missing(err) {
         return result::BuildError::with_description(sentence.clone(), sentence);
     }
@@ -2430,7 +2478,11 @@ pub(crate) async fn compose_metadata_label(
         // No Features on this path, by construction: the caller routes a config
         // that declares any to `execute_compose_build_with_features`.
         &[],
+        // The omissions `up`'s `--omit-config-remote-env-from-metadata` asks for;
+        // `build` passes none (#987).
         omit,
+        // No Feature entries to omit anything from.
+        &[],
     )
     .await;
     if entries.is_empty() {
@@ -2544,7 +2596,12 @@ async fn execute_compose_build_with_features(
         // `--builder default` and override the user's builder (#595). `raw_config`
         // is the configuration as authored, because the label travels with the
         // image (#373).
-        Some(raw_config),
+        Some(crate::commands::up::features_build::MetadataLabelSource {
+            raw_config,
+            feature_omissions: crate::commands::up::merged_config::feature_entry_omissions(
+                args.skip_persisting_customizations_from_features,
+            ),
+        }),
         args.control_manifest.as_ref(),
     )
     .await?
@@ -2939,6 +2996,9 @@ async fn execute_single_container_build(
         // `build` has no `--omit-config-remote-env-from-metadata`; the reference's
         // build path never omits a config property (#987).
         &[],
+        crate::commands::up::merged_config::feature_entry_omissions(
+            args.skip_persisting_customizations_from_features,
+        ),
     )
     .await;
     if entries.is_empty() {
@@ -2960,7 +3020,17 @@ async fn execute_single_container_build(
         labels,
         &overlay,
     )
-    .await;
+    .await
+    .map_err(|err| match err.downcast::<BuildInvocationFailed>() {
+        // An image reference has no Dockerfile of the user's: the reference reports
+        // the failed build with `doBuild`'s own description.
+        Ok(mut failed) if config.image.is_some() => {
+            failed.description = BUILD_CONTAINER_FAILED;
+            failed.into()
+        }
+        Ok(failed) => failed.into(),
+        Err(other) => other,
+    });
 
     // Reclaim the staged content image on BOTH paths — a failed build leaves one
     // behind just as surely as a successful one, and `?` above would have skipped it.
@@ -3627,6 +3697,15 @@ async fn execute_docker_build(
             args.build_output_mode,
             overlay.feature_ids.iter().map(String::as_str),
         );
+        // What a failure reports as the command that failed, as the reference does.
+        let command = {
+            let std_cmd = cmd.as_std();
+            std::iter::once(std_cmd.get_program())
+                .chain(std_cmd.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let output = deacon_core::docker_retry::run_build_once(
             cmd,
             crate::ui::build_render::io_for(&renderer),
@@ -3645,7 +3724,12 @@ async fn execute_docker_build(
             } else {
                 stderr.to_string()
             };
-            return Err(DockerError::CLIError(format!("Docker build failed: {}", detail)).into());
+            return Err(BuildInvocationFailed {
+                command,
+                detail,
+                description: BUILD_IMAGE_FAILED,
+            }
+            .into());
         }
 
         // When using --push or --output, we may not get a local image ID; use a
@@ -4070,6 +4154,33 @@ async fn execute_scan_command(command: &str, args: &BuildArgs) -> Result<i32> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// A builder that exits non-zero is reported as the reference reports it:
+    /// `Command failed: <cmd> <args>` with the shape's `ContainerError` description,
+    /// even under the contexts the build wraps it in, while the text-mode chain still
+    /// carries the builder's own output.
+    #[test]
+    fn a_failed_build_invocation_reports_the_command_that_failed() {
+        let failed = BuildInvocationFailed {
+            command: "docker buildx build --platform fake/platform -f Dockerfile .".to_string(),
+            detail: "no match for platform in manifest".to_string(),
+            description: BUILD_IMAGE_FAILED,
+        };
+        let err = anyhow::Error::from(failed).context("Failed to build the image");
+        let doc = error_document(&err);
+        assert_eq!(
+            doc.message(),
+            "Command failed: docker buildx build --platform fake/platform -f Dockerfile ."
+        );
+        assert_eq!(
+            doc.description(),
+            Some("An error occurred building the image.")
+        );
+        assert!(
+            format!("{err:#}").contains("Docker build failed: no match for platform in manifest"),
+            "the diagnostic keeps the builder's output"
+        );
+    }
 
     /// #956: a lookup that names no variable is reported as the reference reports
     /// it, the sentence as both fields and no `Configuration error: ` prefix.

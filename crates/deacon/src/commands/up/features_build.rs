@@ -75,6 +75,16 @@ pub(crate) struct FeatureBuildOutput {
     pub metadata_label: Option<String>,
 }
 
+/// What a caller that wants a `devcontainer.metadata` label written onto the image
+/// hands the Feature build: the configuration as authored, and the Feature
+/// properties to leave out of each Feature's entry
+/// ([`super::merged_config::feature_entry_omissions`]).
+#[derive(Clone, Copy)]
+pub(crate) struct MetadataLabelSource<'a> {
+    pub raw_config: &'a DevContainerConfig,
+    pub feature_omissions: &'a [&'a str],
+}
+
 /// Compute the `devcontainer.metadata` label a Feature build should write, from
 /// the base image's own entries plus one per installed Feature plus the config
 /// pick — the same construction every other deacon build shape uses (#436).
@@ -88,18 +98,19 @@ pub(crate) struct FeatureBuildOutput {
 async fn compute_metadata_label(
     cli: &deacon_core::docker::CliRuntime,
     base_image_ref: Option<&str>,
-    raw_config: Option<&DevContainerConfig>,
+    source: Option<MetadataLabelSource<'_>>,
     features: &[ResolvedFeature],
 ) -> Option<String> {
-    let raw_config = raw_config?;
+    let source = source?;
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         cli,
         base_image_ref,
-        raw_config,
+        source.raw_config,
         features,
         // Only `build` asks for an image label here (`up` stamps its container
         // instead), and `build` never omits a config property (#987).
         &[],
+        source.feature_omissions,
     )
     .await;
     if entries.is_empty() {
@@ -372,7 +383,7 @@ pub(crate) async fn build_image_with_features(
     cli: &deacon_core::docker::CliRuntime,
     builder: FeatureBuilder,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
     control_manifest: Option<&ControlManifestSource>,
     image_name: Option<&str>,
 ) -> Result<FeatureBuildOutput> {
@@ -533,7 +544,7 @@ async fn build_generated_feature_image(
     base_image: &str,
     build_options: Option<&BuildOptions>,
     classic_option_args: Option<Vec<String>>,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
 ) -> Result<Option<String>> {
     // No Dockerfile of the user's on this path, so the reference's prefix is
     // either nothing or its injected default frontend (#732). Without build
@@ -725,7 +736,7 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     host_ca_set: Option<&CorporateCaSet>,
     cli: &deacon_core::docker::CliRuntime,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
     control_manifest: Option<&ControlManifestSource>,
     content_image_builder: Option<&deacon_core::docker::CliDocker>,
     omit_syntax_directive: bool,
@@ -918,7 +929,7 @@ pub(crate) async fn build_image_with_features_from_dockerfile(
     cli: &deacon_core::docker::CliRuntime,
     builder: FeatureBuilder,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
     extra_build_args: &[String],
     control_manifest: Option<&ControlManifestSource>,
 ) -> Result<FeatureBuildOutput> {
