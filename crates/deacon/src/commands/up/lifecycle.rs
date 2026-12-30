@@ -189,6 +189,7 @@ pub(crate) async fn execute_lifecycle_commands(
             config,
             workspace_folder,
             args.mount_workspace_git_root,
+            args.mount_git_worktree_common_dir,
         ),
     };
 

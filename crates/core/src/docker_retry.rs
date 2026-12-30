@@ -369,7 +369,27 @@ pub async fn run_build_with_retry(
     )
     .await;
 
-    result.map_err(|e| DockerError::CLIError(format!("Image build failed: {}", e.stderr())).into())
+    result.map_err(|e| {
+        let detail = format!("Image build failed: {}", e.stderr());
+        // `-1` is this module's marker for a builder that never ran (spawn or I/O
+        // failure): there is no exited command to report, so it stays a `CLIError`.
+        if e.exit_code() == -1 {
+            DockerError::CLIError(detail).into()
+        } else {
+            DockerError::BuildFailed {
+                command: rendered_build_command(runtime_path, global_args, args),
+                detail,
+            }
+            .into()
+        }
+    })
+}
+
+/// The build invocation as the reference's `Command failed: <cmd> <args>` names it.
+fn rendered_build_command(runtime_path: &Path, global_args: &[String], args: &[String]) -> String {
+    let mut command = crate::runtime_cli::std_command(runtime_path, global_args);
+    command.args(args);
+    crate::runtime_cli::render(&command)
 }
 
 /// Run a single build with the child inheriting the parent's stdio, so
@@ -393,13 +413,16 @@ async fn run_build_inherited(
         .map_err(|e| DockerError::CLIError(format!("Failed to execute docker build: {}", e)))?;
 
     if !status.success() {
-        return Err(DockerError::CLIError(format!(
-            "Image build failed: docker build exited with {}",
-            status
-                .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "signal".to_string())
-        ))
+        return Err(DockerError::BuildFailed {
+            command: rendered_build_command(runtime_path, global_args, args),
+            detail: format!(
+                "Image build failed: docker build exited with {}",
+                status
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_string())
+            ),
+        }
         .into());
     }
 
@@ -1035,5 +1058,58 @@ mod tests {
 
         let err = result.expect_err("non-zero exit should error");
         assert!(err.to_string().contains("Image build failed"));
+    }
+
+    /// A builder that ran and exited non-zero is a typed `BuildFailed` naming the
+    /// command, which is what `up` reports as `Command failed: <cmd> <args>` (#1062).
+    /// Global arguments come first, as they do on the real invocation.
+    // Unix-only: spawns `/bin/sh`, absent on Windows.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_build_names_the_command_that_failed() {
+        let _guard = HOOK_LOCK.lock().await;
+        clear_fail_hook();
+
+        let global = vec!["-e".to_string()];
+        let args = vec!["-c".to_string(), "echo boom >&2; exit 17".to_string()];
+        for io in [BuildIo::Captured(None), BuildIo::Inherited] {
+            let err = run_build_with_retry(std::path::Path::new("/bin/sh"), &global, &args, io)
+                .await
+                .expect_err("non-zero exit should error");
+            match err {
+                crate::errors::DeaconError::Docker(DockerError::BuildFailed {
+                    command,
+                    detail,
+                }) => {
+                    assert_eq!(command, "/bin/sh -e -c echo boom >&2; exit 17");
+                    assert!(detail.starts_with("Image build failed: "), "{detail}");
+                }
+                other => panic!("expected BuildFailed, got {other:?}"),
+            }
+        }
+    }
+
+    /// A builder that never started has no exited command to name: it stays a
+    /// `CLIError`.
+    #[tokio::test]
+    async fn a_builder_that_cannot_start_is_not_a_failed_build() {
+        let _guard = HOOK_LOCK.lock().await;
+        clear_fail_hook();
+
+        let err = run_build_with_retry(
+            std::path::Path::new("/nonexistent/deacon-test-builder"),
+            &[],
+            &[] as &[String],
+            BuildIo::Captured(None),
+        )
+        .await
+        .expect_err("a missing program should error");
+        assert!(
+            matches!(
+                err,
+                crate::errors::DeaconError::Docker(DockerError::CLIError(_))
+            ),
+            "{err:?}"
+        );
     }
 }

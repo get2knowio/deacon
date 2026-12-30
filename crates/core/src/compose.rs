@@ -120,11 +120,176 @@ pub struct ComposeService {
     pub status: String,
 }
 
+/// The standalone Compose executable used when the runtime has no `compose`
+/// plugin and `--docker-compose-path` was not given — the reference's default.
+pub const DEFAULT_COMPOSE_PATH: &str = "docker-compose";
+
+/// How Compose is invoked for a run: the program, and the arguments that precede
+/// Compose's own (`<docker-arg>… compose` for the plugin, nothing for a
+/// standalone executable).
+///
+/// Chosen once per run by [`select_compose_cli`], with the reference's rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeCli {
+    program: String,
+    leading_args: Vec<String>,
+    version: String,
+}
+
+impl ComposeCli {
+    /// The Compose plugin of `docker_path`: `<docker_path> <docker_args>… compose`.
+    pub fn plugin(docker_path: &str, docker_args: &[String]) -> Self {
+        let mut leading_args = docker_args.to_vec();
+        leading_args.push("compose".to_string());
+        Self {
+            program: docker_path.to_string(),
+            leading_args,
+            version: String::new(),
+        }
+    }
+
+    /// A standalone Compose executable, run with no leading arguments. The
+    /// reference does not hand it the `--docker-arg` values either: they are the
+    /// Docker CLI's own options, and `docker-compose` is not the Docker CLI.
+    pub fn standalone(compose_path: &str) -> Self {
+        Self {
+            program: compose_path.to_string(),
+            leading_args: Vec::new(),
+            version: String::new(),
+        }
+    }
+
+    /// The program this runs.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// Whether this is the runtime's `compose` plugin rather than a standalone executable.
+    pub fn uses_plugin(&self) -> bool {
+        self.leading_args.last().map(String::as_str) == Some("compose")
+    }
+
+    /// What `version --short` reported when this was selected; empty for a
+    /// [`ComposeCli`] built directly rather than by [`select_compose_cli`].
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// A command for this Compose with its leading arguments in place; the caller
+    /// appends Compose's own.
+    pub fn command(&self) -> tokio::process::Command {
+        crate::runtime_cli::command(&self.program, &self.leading_args)
+    }
+}
+
+/// One selection per `(docker, docker args, compose)` triple per process: the
+/// reference memoizes its choice for the run (`dockerComposeCLIConfig`), so a run
+/// that issues many Compose calls probes once.
+type ComposeSelectionKey = (String, Vec<String>, String);
+
+static COMPOSE_SELECTIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<ComposeSelectionKey, ComposeCli>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Choose how to run Compose, as the reference does (`dockerComposeCLIConfig`,
+/// `src/spec-node/dockerCompose.ts`): run `<docker_path> <docker_args>… compose
+/// version --short`; if that fails, run `<compose_path> version --short` and use
+/// `compose_path` with no `compose` subcommand. If both fail, Compose is not
+/// available and the error names both attempts.
+///
+/// There is no podman special case, in the reference or here: under podman
+/// `docker_path` is the podman binary, so the plugin probe is `podman compose
+/// version --short`, and the fallback is the same `--docker-compose-path`.
+///
+/// The decision is made once per process for each triple and reused; a failure is
+/// not remembered, so a later call probes again.
+pub async fn select_compose_cli(
+    docker_path: &str,
+    docker_args: &[String],
+    compose_path: &str,
+) -> Result<ComposeCli> {
+    let key = (
+        docker_path.to_string(),
+        docker_args.to_vec(),
+        compose_path.to_string(),
+    );
+    if let Some(selected) = COMPOSE_SELECTIONS
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
+    {
+        return Ok(selected);
+    }
+
+    let plugin = ComposeCli::plugin(docker_path, docker_args);
+    let selected = match compose_version_short(&plugin).await {
+        Ok(version) => ComposeCli { version, ..plugin },
+        Err(plugin_error) => {
+            debug!(
+                "`{docker_path} compose version --short` failed ({plugin_error}); \
+                 falling back to `{compose_path}`"
+            );
+            let standalone = ComposeCli::standalone(compose_path);
+            match compose_version_short(&standalone).await {
+                Ok(version) => ComposeCli {
+                    version,
+                    ..standalone
+                },
+                Err(standalone_error) => {
+                    return Err(DockerError::CLIError(format!(
+                        "Docker Compose is not available: `{docker_path} compose version \
+                         --short` failed ({plugin_error}), and so did `{compose_path} version \
+                         --short` ({standalone_error})"
+                    ))
+                    .into());
+                }
+            }
+        }
+    };
+    debug!(
+        "Docker Compose version: {} (via `{}`{})",
+        selected.version,
+        selected.program,
+        if selected.uses_plugin() {
+            " compose"
+        } else {
+            ""
+        }
+    );
+    if let Ok(mut cache) = COMPOSE_SELECTIONS.lock() {
+        cache.insert(key, selected.clone());
+    }
+    Ok(selected)
+}
+
+/// Run `<cli> version --short` and return its trimmed stdout, or why it failed.
+async fn compose_version_short(cli: &ComposeCli) -> std::result::Result<String, String> {
+    let mut command = cli.command();
+    command
+        .args(["version", "--short"])
+        .stdin(std::process::Stdio::null());
+    let output = command.output().await.map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        Err(if stderr.is_empty() {
+            output.status.to_string()
+        } else {
+            format!("{}: {stderr}", output.status)
+        })
+    }
+}
+
 /// Docker Compose command builder
 #[derive(Debug)]
 pub struct ComposeCommand {
     /// Docker binary path
     docker_path: String,
+    /// The standalone Compose executable to fall back to when `docker_path`
+    /// has no `compose` plugin; see [`select_compose_cli`].
+    compose_path: String,
     /// Global Docker CLI arguments (`--docker-arg`), placed before `compose`;
     /// see [`crate::runtime_cli`].
     docker_args: Vec<String>,
@@ -155,6 +320,7 @@ impl ComposeCommand {
     pub fn new(base_path: PathBuf, compose_files: Vec<PathBuf>) -> Self {
         Self {
             docker_path: "docker".to_string(),
+            compose_path: DEFAULT_COMPOSE_PATH.to_string(),
             docker_args: Vec::new(),
             compose_files,
             project_name: None,
@@ -168,6 +334,13 @@ impl ComposeCommand {
     /// Set custom docker binary path
     pub fn with_docker_path(mut self, docker_path: String) -> Self {
         self.docker_path = docker_path;
+        self
+    }
+
+    /// The standalone Compose executable (`--docker-compose-path`) to run when
+    /// `docker_path` has no `compose` plugin; see [`select_compose_cli`].
+    pub fn with_compose_path(mut self, compose_path: String) -> Self {
+        self.compose_path = compose_path;
         self
     }
 
@@ -208,12 +381,22 @@ impl ComposeCommand {
         self
     }
 
-    /// Build docker compose command with given arguments.
+    /// Build docker compose command with given arguments, as it runs through the
+    /// runtime's `compose` plugin.
     ///
     /// Returns a `tokio::process::Command` for async-safe process spawning.
     /// For test inspection (e.g., `get_args()`), use `.as_std().get_args()`.
+    /// The `execute*` methods do not use this: they first choose between the
+    /// plugin and `--docker-compose-path` ([`select_compose_cli`]).
     pub fn build_command(&self, args: &[&str]) -> tokio::process::Command {
-        self.build_command_maybe_stdin(args, false)
+        let plugin = ComposeCli::plugin(&self.docker_path, &self.docker_args);
+        self.build_command_maybe_stdin(&plugin, args, false)
+    }
+
+    /// The Compose this command runs through, chosen once per run; see
+    /// [`select_compose_cli`].
+    pub async fn compose_cli(&self) -> Result<ComposeCli> {
+        select_compose_cli(&self.docker_path, &self.docker_args, &self.compose_path).await
     }
 
     /// The one place a `docker compose` argv is assembled.
@@ -226,11 +409,11 @@ impl ComposeCommand {
     /// transcribed copy of every flag.
     fn build_command_maybe_stdin(
         &self,
+        cli: &ComposeCli,
         args: &[&str],
         with_stdin: bool,
     ) -> tokio::process::Command {
-        let mut command = crate::runtime_cli::command(&self.docker_path, &self.docker_args);
-        command.arg("compose");
+        let mut command = cli.command();
 
         // `--buildkit never` reaching Compose. `DOCKER_BUILDKIT=0` is the switch
         // Compose itself reads to build with the classic builder; set on every
@@ -317,11 +500,13 @@ impl ComposeCommand {
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
 
-        let mut command = self.build_command_maybe_stdin(args, stdin_input.is_some());
+        let cli = self.compose_cli().await?;
+        let mut command = self.build_command_maybe_stdin(&cli, args, stdin_input.is_some());
 
         debug!(
-            "Executing docker compose command: {} compose {} {} {}",
-            self.docker_path,
+            "Executing docker compose command: {}{} {} {} {}",
+            cli.program(),
+            if cli.uses_plugin() { " compose" } else { "" },
             self.compose_files
                 .iter()
                 .map(|f| format!("-f {}", f.display()))
@@ -342,6 +527,7 @@ impl ComposeCommand {
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
+        let rendered = crate::runtime_cli::render(command.as_std());
         let mut child = command.spawn().map_err(|e| {
             DockerError::CLIError(format!("Failed to execute docker compose command: {}", e))
         })?;
@@ -362,11 +548,7 @@ impl ComposeCommand {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(DockerError::CLIError(format!(
-                "Docker compose command failed: {}",
-                stderr
-            ))
-            .into());
+            return Err(compose_failure(args, rendered, &stderr).into());
         }
 
         let stdout = String::from_utf8(output.stdout).map_err(|e| {
@@ -416,13 +598,15 @@ impl ComposeCommand {
             sink.reset();
         }
 
-        let mut command = self.build_command_maybe_stdin(args, stdin_input.is_some());
+        let cli = self.compose_cli().await?;
+        let mut command = self.build_command_maybe_stdin(&cli, args, stdin_input.is_some());
         if stdin_input.is_some() {
             command.stdin(Stdio::piped());
         }
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
+        let rendered = crate::runtime_cli::render(command.as_std());
         let mut child = command.spawn().map_err(|e| {
             DockerError::CLIError(format!("Failed to execute docker compose command: {}", e))
         })?;
@@ -442,11 +626,7 @@ impl ComposeCommand {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(DockerError::CLIError(format!(
-                "Docker compose command failed: {}",
-                stderr
-            ))
-            .into());
+            return Err(compose_failure(args, rendered, &stderr).into());
         }
 
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
@@ -664,6 +844,23 @@ impl ComposeCommand {
     ) -> Result<Option<Vec<String>>> {
         let output = self.execute(&["config", "--format", "json"]).await?;
         parse_service_entrypoint_from_config(&output, service_name)
+    }
+}
+
+/// The error a failed `docker compose <args>` invocation is reported as.
+///
+/// A failed `build` is a [`DockerError::BuildFailed`] naming the command, which `up`
+/// reports as the reference does, `Command failed: <cmd> <args>` (#1062). Every other
+/// subcommand keeps its `CLIError`; the text is the same either way.
+fn compose_failure(args: &[&str], rendered: String, stderr: &str) -> DockerError {
+    let detail = format!("Docker compose command failed: {}", stderr);
+    if args.first() == Some(&"build") {
+        DockerError::BuildFailed {
+            command: rendered,
+            detail,
+        }
+    } else {
+        DockerError::CLIError(detail)
     }
 }
 
@@ -1181,6 +1378,9 @@ fn parse_service_build_plan(
 pub struct ComposeManager {
     /// Docker binary path
     docker_path: String,
+    /// The standalone Compose executable (`--docker-compose-path`) to fall back to;
+    /// see [`select_compose_cli`].
+    compose_path: String,
     /// Global Docker CLI arguments (`--docker-arg`) for every invocation.
     docker_args: Vec<String>,
     /// Whether Compose builds on the classic builder (`DOCKER_BUILDKIT=0`).
@@ -1195,6 +1395,7 @@ impl ComposeManager {
     pub fn new() -> Self {
         Self {
             docker_path: "docker".to_string(),
+            compose_path: DEFAULT_COMPOSE_PATH.to_string(),
             docker_args: Vec::new(),
             classic_builder: false,
             strictness: Strictness::default(),
@@ -1205,17 +1406,29 @@ impl ComposeManager {
     pub fn with_docker_path(docker_path: String) -> Self {
         Self {
             docker_path,
+            compose_path: DEFAULT_COMPOSE_PATH.to_string(),
             docker_args: Vec::new(),
             classic_builder: false,
             strictness: Strictness::default(),
         }
     }
 
-    /// A manager that drives `cli`'s binary with `cli`'s global arguments — the
-    /// way to build one from a resolved runtime, so neither half can be dropped.
+    /// A manager that drives `cli`'s binary with `cli`'s global arguments and
+    /// Compose fallback — the way to build one from a resolved runtime, so none of
+    /// the three can be dropped.
     pub fn for_runtime(cli: &crate::docker::CliRuntime) -> Self {
         Self::with_docker_path(cli.runtime_path().to_string())
+            .with_compose_path(cli.compose_path().to_string())
             .with_docker_args(cli.global_args().to_vec())
+    }
+
+    /// The standalone Compose executable (`--docker-compose-path`) this manager's
+    /// commands fall back to when the runtime has no `compose` plugin; see
+    /// [`select_compose_cli`].
+    #[must_use]
+    pub fn with_compose_path(mut self, compose_path: String) -> Self {
+        self.compose_path = compose_path;
+        self
     }
 
     /// Global Docker CLI arguments (`--docker-arg`) for every invocation this
@@ -1289,9 +1502,7 @@ impl ComposeManager {
         let process_env_project_name = std::env::var("COMPOSE_PROJECT_NAME").ok();
 
         project.name = derive_project_name(
-            &self.docker_path,
-            &self.docker_args,
-            self.classic_builder,
+            self,
             base_path,
             &project.compose_files,
             env_files,
@@ -1455,6 +1666,7 @@ impl ComposeManager {
     pub fn get_command(&self, project: &ComposeProject) -> ComposeCommand {
         ComposeCommand::new(project.base_path.clone(), project.compose_files.clone())
             .with_docker_path(self.docker_path.clone())
+            .with_compose_path(self.compose_path.clone())
             .with_docker_args(self.docker_args.clone())
             .with_project_name(project.name.clone())
             .with_env_files(project.env_files.clone())
@@ -2667,19 +2879,18 @@ fn equal_paths(a: &Path, b: &Path) -> bool {
 /// `docker compose config` is a client-side call: it needs the `docker` binary and its
 /// Compose plugin but no daemon.
 async fn derive_project_name(
-    docker_path: &str,
-    docker_args: &[String],
-    classic_builder: bool,
+    manager: &ComposeManager,
     workspace_folder: &Path,
     compose_files: &[PathBuf],
     env_files: &[PathBuf],
     process_env_project_name: Option<&str>,
 ) -> Result<String> {
     let command = ComposeCommand::new(workspace_folder.to_path_buf(), compose_files.to_vec())
-        .with_docker_path(docker_path.to_string())
-        .with_docker_args(docker_args.to_vec())
+        .with_docker_path(manager.docker_path.clone())
+        .with_compose_path(manager.compose_path.clone())
+        .with_docker_args(manager.docker_args.clone())
         .with_env_files(env_files.to_vec())
-        .with_classic_builder(classic_builder);
+        .with_classic_builder(manager.classic_builder);
     let output = command
         .execute(&["config", "--format", "json"])
         .await
@@ -3439,10 +3650,10 @@ mod tests {
         let compose_file = temp_dir.path().join("docker-compose.yml");
         std::fs::write(&compose_file, "services:\n  app:\n    image: alpine:3.18\n").unwrap();
 
+        let manager = ComposeManager::with_docker_path("deacon-no-such-docker-binary".to_string())
+            .with_compose_path("deacon-no-such-compose-binary".to_string());
         let err = derive_project_name(
-            "deacon-no-such-docker-binary",
-            &[],
-            false,
+            &manager,
             temp_dir.path(),
             &[compose_file],
             &[],

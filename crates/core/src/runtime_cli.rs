@@ -22,8 +22,9 @@
 //! The arguments apply to the runtime binary whichever flavor it is: the
 //! reference passes them to whatever `--docker-path` names, podman included,
 //! and to the Compose PLUGIN (`docker <args> compose`). A separate
-//! `--docker-compose-path` executable never receives them in the reference;
-//! deacon never spawns one.
+//! `--docker-compose-path` executable — the fallback when the plugin is absent
+//! ([`crate::compose::select_compose_cli`]) — never receives them, in the
+//! reference or in deacon.
 
 use std::ffi::OsStr;
 
@@ -41,6 +42,18 @@ pub fn std_command(program: impl AsRef<OsStr>, global_args: &[String]) -> std::p
     let mut command = std::process::Command::new(program);
     command.args(global_args);
     command
+}
+
+/// A command as one line, its program and arguments joined by single spaces.
+///
+/// The reference CLI's wording for a failed invocation, `Command failed: <cmd> <args>`
+/// (`spec-common/commonUtils.ts:151`), joins them the same way, with no quoting.
+pub fn render(command: &std::process::Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

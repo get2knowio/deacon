@@ -53,6 +53,10 @@ pub struct RunUserCommandsArgs {
     /// of the container workspace folder at the Git root. Only consulted where the
     /// running container's own workspace mount does not already answer.
     pub mount_workspace_git_root: bool,
+    /// `--mount-git-worktree-common-dir`: with `mount_workspace_git_root`, that
+    /// derivation follows the re-based mount a relative-path worktree gets (#985),
+    /// as the reference's `run-user-commands` does.
+    pub mount_git_worktree_common_dir: bool,
     /// `--dotfiles-repository`; dotfiles are installed only when this is set.
     pub dotfiles_repository: Option<String>,
     /// `--dotfiles-install-command`.
@@ -73,6 +77,9 @@ pub struct RunUserCommandsArgs {
     pub secret_registry: deacon_core::redaction::SecretRegistry,
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
     pub docker_path: String,
+    /// The standalone Compose (`--docker-compose-path`) to fall back to when the
+    /// runtime has no `compose` plugin; reached on a Compose configuration.
+    pub docker_compose_path: String,
     /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
     /// of every runtime invocation; see `deacon_core::runtime_cli`.
     pub docker_args: Vec<String>,
@@ -357,9 +364,14 @@ async fn execute_run_user_commands_inner(
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would talk to docker while the container
     // lives in podman → "Dev container not found" (mirrors the up/exec/down fix).
-    let cli = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-        .await
-        .cli_docker();
+    let cli = resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // Container-only mode: a selector named the target and nothing named a
     // configuration, so there is no document to discover — the container's own
@@ -530,6 +542,7 @@ async fn execute_run_user_commands_inner(
                 &target_config_dir,
                 None,
                 &args.docker_path,
+                &args.docker_compose_path,
                 &args.docker_args,
                 &[],
             )
@@ -827,6 +840,7 @@ async fn execute_lifecycle_commands(
         workspace_folder,
         &mounts,
         args.mount_workspace_git_root,
+        args.mount_git_worktree_common_dir,
     );
     let container_workspace_folder = match resolved_workspace_folder.clone() {
         Some(folder) => folder,
@@ -1249,6 +1263,7 @@ mod tests {
             id_label: vec![],
             remote_env: IndexMap::new(),
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             dotfiles_repository: repository.map(str::to_string),
             dotfiles_install_command: Some("setup.sh".to_string()),
             dotfiles_target_path: Some("~/dots".to_string()),
@@ -1261,6 +1276,7 @@ mod tests {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker: std::sync::Arc::new(std::sync::Mutex::new(progress_tracker)),
             docker_path: "docker".to_string(),
+            docker_compose_path: "docker-compose".to_string(),
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
@@ -1408,6 +1424,7 @@ mod tests {
             id_label: vec![],
             remote_env: IndexMap::new(),
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             dotfiles_repository: None,
             dotfiles_install_command: None,
             dotfiles_target_path: None,
@@ -1420,6 +1437,7 @@ mod tests {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker,
             docker_path: "docker".to_string(),
+            docker_compose_path: "docker-compose".to_string(),
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
@@ -1451,6 +1469,7 @@ mod tests {
             id_label: vec!["devcontainer.local_folder=/x".to_string()],
             remote_env: IndexMap::new(),
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             dotfiles_repository: None,
             dotfiles_install_command: None,
             dotfiles_target_path: None,
@@ -1463,6 +1482,7 @@ mod tests {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             progress_tracker,
             docker_path: "docker".to_string(),
+            docker_compose_path: "docker-compose".to_string(),
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,

@@ -16,6 +16,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
   per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`
   goes from 12 engine calls to 7 and `set-up` from 13 to 9; `run-user-commands` also inspects the
   container once where it inspected it four times. Nothing the hooks see or print changes.
+- **User-visible: a relative `--docker-path` / `--docker-compose-path` is resolved against
+  the directory deacon was run from, once, and every engine call runs that binary**
+  ([#951](https://github.com/get2knowio/deacon/issues/951)). It used to name a different
+  binary per call: the cwd one for most calls, the workspace folder's for `buildx build` and
+  every `docker compose` call. The reference resolves both against the workspace folder;
+  deacon deliberately does not, so that a repository cannot supply the program that runs on
+  the user's machine. A bare name (`docker`, `podman`, `docker-compose`) is still looked up
+  on `PATH`, as in the reference.
+- **User-visible: Compose falls back to `--docker-compose-path` when the engine has no Compose
+  plugin** ([#951](https://github.com/get2knowio/deacon/issues/951)), as the reference does:
+  `<docker> compose version --short` is tried once per run, and when it fails every Compose
+  call runs `--docker-compose-path` (default `docker-compose`) with no `compose` subcommand and
+  no `--docker-arg` values. deacon used to ignore the flag and fail with `Docker compose
+  command failed` when the plugin was missing. When neither answers, the error names both
+  attempts.
 - **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
   are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
   reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference
@@ -67,8 +82,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `An error occurred building the container.` (image reference with Features). It was
   `Docker CLI error: Docker build failed: <builder stderr>` with no `description`. The builder's
   output is still streamed, and the text-mode diagnostic on stderr still ends with
-  `Docker build failed: <builder stderr>`. `up` is unchanged
-  ([#1062](https://github.com/get2knowio/deacon/issues/1062)).
+  `Docker build failed: <builder stderr>`.
+- **User-visible: a failed image build during `up` reports the command that failed, as the
+  reference CLI does** ([#1062](https://github.com/get2knowio/deacon/issues/1062)). The JSON
+  result's `message` is now `Command failed: <cmd> <args>` and its `description` names the stage:
+  `An error occurred building the image.` (Dockerfile configurations, with or without Features),
+  `An error occurred building the Docker Compose images.` (Compose configurations) or
+  `An error occurred setting up the container.` (an image extended with Features). It was
+  `message: "Docker CLI operation failed"` with the builder's whole stderr as the `description`.
+  The builder's output is still streamed to stderr. Only the builder exiting non-zero changes;
+  every other Docker failure is reported as before.
 - **User-visible: lifecycle hooks run as `/bin/sh -c <command>`**
   ([#966](https://github.com/get2knowio/deacon/issues/966)). `up`, `run-user-commands` and
   `set-up` used to run each string-form hook in the detected shell (the user's `$SHELL`,
@@ -403,6 +426,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and
+  `exec` take the hidden `--skip-feature-auto-mapping`**
+  ([#985](https://github.com/get2knowio/deacon/issues/985)), as the reference CLI does. Both
+  used to be refused (`run-user-commands`: `unexpected argument`, exit 2), and `exec` took
+  `--skip-feature-auto-mapping` as the command to run. `--mount-git-worktree-common-dir` (with
+  `--mount-workspace-git-root`, as on `up`) moves the derived container workspace folder of a
+  worktree created with relative paths to where `up` mounts it, on `exec` as well;
+  `--skip-feature-auto-mapping` has no effect and says so, as on `up`.
 - **`build --skip-persisting-customizations-from-features`**
   ([#984](https://github.com/get2knowio/deacon/issues/984)). The reference CLI's hidden flag:
   each Feature's `customizations` are left out of the image's `devcontainer.metadata` label,

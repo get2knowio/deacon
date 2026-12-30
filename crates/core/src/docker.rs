@@ -1103,6 +1103,10 @@ pub struct CliRuntime {
     /// Global CLI arguments (`--docker-arg`) placed before the subcommand of
     /// EVERY invocation of `runtime_path`; see [`crate::runtime_cli`].
     global_args: Vec<String>,
+    /// The standalone Compose executable (`--docker-compose-path`) to fall back
+    /// to when `<runtime_path> compose` is unavailable; see
+    /// [`crate::compose::select_compose_cli`].
+    compose_path: String,
 }
 
 impl CliRuntime {
@@ -1112,6 +1116,7 @@ impl CliRuntime {
             runtime_path: "docker".to_string(),
             flavor: RuntimeFlavor::Docker,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -1121,6 +1126,7 @@ impl CliRuntime {
             runtime_path: "podman".to_string(),
             flavor: RuntimeFlavor::Podman,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -1144,6 +1150,7 @@ impl CliRuntime {
             runtime_path,
             flavor,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -1153,6 +1160,7 @@ impl CliRuntime {
             runtime_path,
             flavor,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -1182,6 +1190,20 @@ impl CliRuntime {
     /// The global CLI arguments every invocation carries; see [`Self::with_global_args`].
     pub fn global_args(&self) -> &[String] {
         &self.global_args
+    }
+
+    /// The standalone Compose executable (`--docker-compose-path`) every Compose
+    /// client built from this runtime falls back to when `<runtime> compose` is
+    /// unavailable, as the reference does; see [`crate::compose::select_compose_cli`].
+    #[must_use]
+    pub fn with_compose_path(mut self, compose_path: String) -> Self {
+        self.compose_path = compose_path;
+        self
+    }
+
+    /// The Compose fallback executable; see [`Self::with_compose_path`].
+    pub fn compose_path(&self) -> &str {
+        &self.compose_path
     }
 
     /// A command for this runtime's binary with the global arguments in place;
