@@ -148,8 +148,9 @@ pub(crate) async fn execute_compose_up(
     // and the Feature build below stages its content as an image, since the
     // classic builder has no named build contexts.
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager =
-        ComposeManager::for_runtime(&runtime_cli).with_classic_builder(buildkit_off.is_some());
+    let compose_manager = ComposeManager::for_runtime(&runtime_cli)
+        .with_classic_builder(buildkit_off.is_some())
+        .with_strictness(args.strictness);
     // Compose files resolve relative to the directory containing devcontainer.json
     // (the `.devcontainer` dir for the standard layout), not the workspace folder.
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
