@@ -15,7 +15,7 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
-use tracing::{debug, error, info, instrument, warn};
+use tracing::{debug, error, info, instrument, trace, warn};
 
 /// Source attribution for a lifecycle command.
 ///
@@ -274,6 +274,24 @@ impl LifecycleCommandValue {
                     .collect();
                 LifecycleCommandValue::Parallel(substituted_map)
             }
+        }
+    }
+}
+
+impl LifecycleCommandValue {
+    /// The command as JSON, in the shape it was authored: a string, an array of
+    /// strings, or an object of named commands.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            LifecycleCommandValue::Shell(s) => serde_json::Value::String(s.clone()),
+            LifecycleCommandValue::Exec(args) => serde_json::Value::Array(
+                args.iter()
+                    .map(|a| serde_json::Value::String(a.clone()))
+                    .collect(),
+            ),
+            LifecycleCommandValue::Parallel(map) => serde_json::Value::Object(
+                map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect(),
+            ),
         }
     }
 }
@@ -790,6 +808,10 @@ where
         "Starting container lifecycle execution in container: {}",
         config.container_id
     );
+    // The reference writes this before running any hook, and its own suite checks that a
+    // secret inside it comes out masked (`lifecycleHooks.test.ts`, #1071). It goes through
+    // tracing, so the same redaction as every other log line applies.
+    trace!("{}", commands.execution_map_line());
 
     let mut result = ContainerLifecycleResult::new();
 
@@ -2666,6 +2688,55 @@ pub struct ContainerLifecycleCommands {
 }
 
 impl ContainerLifecycleCommands {
+    /// The reference's `LifecycleCommandExecutionMap`: each hook, in the reference's key
+    /// order, mapped to the commands that will run for it, each as `{ origin, command }`
+    /// (`imageMetadata.ts` `lifecycleCommandOriginMapFromMetadata`, 0.93.0). `origin` is
+    /// a Feature's id as authored, or `devcontainer.json`.
+    pub fn execution_map(&self) -> serde_json::Value {
+        let hooks = [
+            ("onCreateCommand", &self.on_create),
+            ("updateContentCommand", &self.update_content),
+            ("postCreateCommand", &self.post_create),
+            ("postStartCommand", &self.post_start),
+            ("postAttachCommand", &self.post_attach),
+            ("initializeCommand", &self.initialize),
+        ];
+        let mut map = serde_json::Map::new();
+        for (name, list) in hooks {
+            let entries = list
+                .iter()
+                .flat_map(|list| list.commands.iter())
+                .map(|entry| {
+                    let origin = match &entry.source {
+                        LifecycleCommandSource::Feature { id }
+                        | LifecycleCommandSource::ImageMetadata { id: Some(id), .. } => id.clone(),
+                        LifecycleCommandSource::Config
+                        | LifecycleCommandSource::ImageMetadata { id: None, .. } => {
+                            "devcontainer.json".to_string()
+                        }
+                    };
+                    serde_json::json!({ "origin": origin, "command": entry.command.to_json() })
+                })
+                .collect();
+            map.insert(name.to_string(), serde_json::Value::Array(entries));
+        }
+        serde_json::Value::Object(map)
+    }
+
+    /// The reference's trace line naming every hook command before any runs
+    /// (`injectHeadless.ts` `runLifecycleHooks`, 0.93.0, :375): `LifecycleCommandExecutionMap: `
+    /// and the map as JSON indented by four spaces, as `JSON.stringify(map, undefined, 4)`.
+    pub fn execution_map_line(&self) -> String {
+        let mut out = Vec::new();
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
+        let json = match serde::Serialize::serialize(&self.execution_map(), &mut ser) {
+            Ok(()) => String::from_utf8_lossy(&out).into_owned(),
+            Err(e) => format!("<unserializable: {e}>"),
+        };
+        format!("LifecycleCommandExecutionMap: {json}")
+    }
+
     /// Create new empty lifecycle commands
     pub fn new() -> Self {
         Self::default()
@@ -5835,5 +5906,64 @@ mod tests {
             }
             _ => panic!("Expected Parallel variant from JSON object"),
         }
+    }
+
+    /// The trace line the reference writes before any hook runs (#1071): its key order,
+    /// `{ origin, command }` entries with the Feature id as authored, four-space JSON.
+    #[test]
+    fn execution_map_line_is_the_reference_shape() {
+        let feature = AggregatedLifecycleCommand {
+            command: LifecycleCommandValue::Shell("touch a".into()),
+            source: LifecycleCommandSource::Feature {
+                id: "./rabbit".into(),
+            },
+        };
+        let config = AggregatedLifecycleCommand {
+            command: LifecycleCommandValue::Exec(vec!["echo".into(), "b".into()]),
+            source: LifecycleCommandSource::Config,
+        };
+        let mut parallel = IndexMap::new();
+        parallel.insert("x".to_string(), LifecycleCommandValue::Shell("y".into()));
+        let metadata = AggregatedLifecycleCommand {
+            command: LifecycleCommandValue::Parallel(parallel),
+            source: LifecycleCommandSource::ImageMetadata { index: 0, id: None },
+        };
+        let commands = ContainerLifecycleCommands::new()
+            .with_on_create(LifecycleCommandList {
+                commands: vec![feature, config],
+            })
+            .with_post_start(LifecycleCommandList {
+                commands: vec![metadata],
+            });
+
+        let line = commands.execution_map_line();
+        let expected = r#"LifecycleCommandExecutionMap: {
+    "onCreateCommand": [
+        {
+            "origin": "./rabbit",
+            "command": "touch a"
+        },
+        {
+            "origin": "devcontainer.json",
+            "command": [
+                "echo",
+                "b"
+            ]
+        }
+    ],
+    "updateContentCommand": [],
+    "postCreateCommand": [],
+    "postStartCommand": [
+        {
+            "origin": "devcontainer.json",
+            "command": {
+                "x": "y"
+            }
+        }
+    ],
+    "postAttachCommand": [],
+    "initializeCommand": []
+}"#;
+        assert_eq!(line, expected);
     }
 }
