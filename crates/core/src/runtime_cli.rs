@@ -22,8 +22,9 @@
 //! The arguments apply to the runtime binary whichever flavor it is: the
 //! reference passes them to whatever `--docker-path` names, podman included,
 //! and to the Compose PLUGIN (`docker <args> compose`). A separate
-//! `--docker-compose-path` executable never receives them in the reference;
-//! deacon never spawns one.
+//! `--docker-compose-path` executable — the fallback when the plugin is absent
+//! ([`crate::compose::select_compose_cli`]) — never receives them, in the
+//! reference or in deacon.
 
 use std::ffi::OsStr;
 

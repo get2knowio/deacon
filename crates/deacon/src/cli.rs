@@ -1502,7 +1502,8 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, env = "DEACON_CONTAINER_RUNTIME")]
     pub runtime: Option<RuntimeOption>,
 
-    /// Path to docker executable.
+    /// Path to docker executable. A relative path is resolved against the
+    /// current directory, not the workspace folder; a bare name is looked up on PATH.
     /// Also settable via the `DEACON_DOCKER_PATH` environment variable.
     #[arg(
         long,
@@ -1512,7 +1513,9 @@ pub struct Cli {
     )]
     pub docker_path: String,
 
-    /// Path to docker-compose executable.
+    /// Path to docker-compose executable, used when `<docker> compose` is unavailable.
+    /// A relative path is resolved against the current directory, not the workspace
+    /// folder; a bare name is looked up on PATH.
     /// Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable.
     #[arg(
         long,
@@ -1970,9 +1973,14 @@ impl Cli {
     /// let cli = deacon::cli::Cli::parse_from(&["deacon"]);
     /// assert!(cli.validate().is_ok());
     /// ```
-    /// Absolutize every configuration-FILE path the invocation named, and every
-    /// `--env-file` (#934), against the current directory, before any subcommand
-    /// sees it (#847).
+    /// Absolutize every configuration-FILE path the invocation named, every
+    /// `--env-file` (#934), and a `--docker-path` / `--docker-compose-path` that is a
+    /// path rather than a bare name (#951), against the current directory, before
+    /// any subcommand sees it (#847).
+    ///
+    /// The two program paths are a deliberate difference from the reference, which
+    /// resolves them against the workspace folder: see
+    /// [`deacon_core::workspace::absolutize_program`].
     ///
     /// A relative `--config` is written relative to where the user ran deacon, and
     /// the reference CLI resolves it there (`path.resolve(process.cwd(), …)`). Kept
@@ -1995,12 +2003,18 @@ impl Cli {
     /// assert!(cli.config.unwrap().is_absolute());
     /// ```
     pub fn absolutize_config_paths(&mut self) {
-        use deacon_core::workspace::absolutize;
+        use deacon_core::workspace::{absolutize, absolutize_program};
         let absolutize_opt = |p: &mut Option<PathBuf>| {
             if let Some(path) = p.as_mut() {
                 *path = absolutize(path);
             }
         };
+        // A relative program path used to run a different binary per call: the
+        // calls deacon spawns itself resolved it against the cwd, `buildx build`
+        // and every `docker compose` call (spawned with `current_dir(workspace)`)
+        // against the workspace folder (#951).
+        self.docker_path = absolutize_program(&self.docker_path);
+        self.docker_compose_path = absolutize_program(&self.docker_compose_path);
         absolutize_opt(&mut self.config);
         absolutize_opt(&mut self.override_config);
         for path in &mut self.merge_config {
@@ -2008,6 +2022,14 @@ impl Cli {
         }
         match self.command.as_mut() {
             Some(Commands::SetUp { config, .. }) => absolutize_opt(config),
+            Some(Commands::Upgrade {
+                docker_path,
+                docker_compose_path,
+                ..
+            }) => {
+                *docker_path = absolutize_program(docker_path);
+                *docker_compose_path = absolutize_program(docker_compose_path);
+            }
             // `--env-file` is handed to `docker compose`, which runs from the
             // workspace folder: a relative path left as typed named a file there
             // instead of the one beside the user (#934). The flag is deacon's own
@@ -2697,6 +2719,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                     env_file,
                     docker_path: self.docker_path.clone(),
+                    docker_compose_path: self.docker_compose_path.clone(),
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     terminal_dimensions,
                     image_names,
@@ -2975,6 +2998,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                     progress_tracker: progress_tracker.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_compose_path: self.docker_compose_path.clone(),
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     container_data_folder: self.container_data_folder.clone(),
                     user_data_folder: self.user_data_folder.clone(),
@@ -4761,6 +4785,47 @@ mod tests {
             Strictness::Strict
         );
         assert_eq!(parse_strictness(&[], Some("1"), off), Strictness::Strict);
+    }
+
+    /// #951: a `--docker-path` / `--docker-compose-path` that is a path is resolved
+    /// against the directory deacon was run from, once, so every call runs the same
+    /// binary; a bare name stays a `PATH` lookup.
+    #[test]
+    fn program_paths_are_absolutized_against_the_cwd_and_bare_names_are_kept() {
+        let cwd = std::env::current_dir().unwrap();
+        // Join component by component so the expectation uses the host's
+        // separator, as the absolutized path does (`bin\docker` on Windows).
+        let in_cwd = |rel: &str| {
+            rel.split('/')
+                .fold(cwd.clone(), |path, part| path.join(part))
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let mut cli = Cli::parse_from([
+            "deacon",
+            "--docker-path",
+            "./bin/docker",
+            "--docker-compose-path",
+            "bin/compose",
+            "build",
+        ]);
+        cli.absolutize_config_paths();
+        assert_eq!(cli.docker_path, in_cwd("bin/docker"));
+        assert_eq!(cli.docker_compose_path, in_cwd("bin/compose"));
+
+        let mut cli = Cli::parse_from([
+            "deacon",
+            "--docker-path",
+            "podman",
+            "--docker-compose-path",
+            "docker-compose",
+            "build",
+        ]);
+        cli.absolutize_config_paths();
+        assert_eq!(cli.docker_path, "podman");
+        assert_eq!(cli.docker_compose_path, "docker-compose");
     }
 
     /// #934: a relative `--env-file` is resolved against the directory deacon was

@@ -72,6 +72,9 @@ pub struct BuildArgs {
     pub env_file: Vec<PathBuf>,
     #[allow(dead_code)] // Future: Will be used for custom docker executable path
     pub docker_path: String,
+    /// The standalone Compose (`--docker-compose-path`) a Compose configuration's
+    /// build falls back to when the runtime has no `compose` plugin.
+    pub docker_compose_path: String,
     /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
     /// of every runtime invocation; see `deacon_core::runtime_cli`.
     pub docker_args: Vec<String>,
@@ -159,6 +162,7 @@ impl Default for BuildArgs {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             env_file: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_compose_path: deacon_core::compose::DEFAULT_COMPOSE_PATH.to_string(),
             docker_args: Vec::new(),
             terminal_dimensions: None,
             image_names: Vec::new(),
@@ -1040,10 +1044,14 @@ async fn execute_build_inner(
     //
     // Resolved before the flag validation below, because what a flag needs
     // depends on which builder will run it (#775).
-    let cli =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await
-            .cli_docker();
+    let cli = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // WHICH BUILDER runs the primary invocation, decided once: the flag
     // validation below and the build itself must agree on it. A docker without

@@ -213,6 +213,7 @@ pub async fn resolve_target_container<D>(
     config_dir: &Path,
     target_service: Option<&str>,
     docker_path: &str,
+    docker_compose_path: &str,
     docker_args: &[String],
     env_files: &[PathBuf],
 ) -> Result<String>
@@ -225,6 +226,7 @@ where
     if config.uses_compose() {
         debug!("Configuration uses Docker Compose, resolving via compose manager");
         let compose_manager = ComposeManager::with_docker_path(docker_path.to_string())
+            .with_compose_path(docker_compose_path.to_string())
             .with_docker_args(docker_args.to_vec());
         return resolve_compose_target_container(
             docker_client,
@@ -596,9 +598,13 @@ pub async fn execute_exec(
     mut args: ExecArgs,
     runtime: Option<deacon_core::runtime::RuntimeKind>,
 ) -> Result<()> {
-    let docker =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await;
+    let docker = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await;
     // Downstream, `args.docker_path` names the container CLI to RUN — the compose
     // client is built from it (`resolve_target_container` → `ComposeManager`). The
     // raw flag is not that: `binary_for` maps an untouched default to the flavor's
@@ -756,6 +762,7 @@ where
                 config_dir,
                 args.service.as_deref(),
                 &args.docker_path,
+                &args.docker_compose_path,
                 &args.docker_args,
                 &args.env_file,
             )
@@ -1555,14 +1562,15 @@ services:
 
         // Resolving the project name asks `docker compose config` (#997), so the
         // test brings its own `docker`: hosts in the fast lane may have none
-        // (the macOS runner). The shim answers only the `config` query.
+        // (the macOS runner). The shim answers only the `config` query and the
+        // `compose version --short` probe that selects the Compose plugin (#951).
         #[cfg(unix)]
         let docker_path = {
             use std::os::unix::fs::PermissionsExt;
             let shim = workspace.join("docker-shim");
             fs::write(
                 &shim,
-                "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = config ] && { echo '{\"name\":\"from-env-file\",\"services\":{\"app\":{\"image\":\"alpine:3.18\"}}}'; exit 0; }; done\nexit 1\n",
+                "#!/bin/sh\n[ \"$*\" = 'compose version --short' ] && { echo 2.29.0; exit 0; }\nfor a in \"$@\"; do [ \"$a\" = config ] && { echo '{\"name\":\"from-env-file\",\"services\":{\"app\":{\"image\":\"alpine:3.18\"}}}'; exit 0; }; done\nexit 1\n",
             )
             .unwrap();
             fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();

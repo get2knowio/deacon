@@ -2147,12 +2147,16 @@ pub async fn execute_read_configuration(
     // flavor's own name, so under `--runtime podman` it still reads "docker" and the
     // command inspected the wrong daemon (#710, same class as #708). Resolve once,
     // here, so every consumer below agrees on the binary.
-    args.docker_path =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await
-            .cli_docker()
-            .runtime_path()
-            .to_string();
+    args.docker_path = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker()
+    .runtime_path()
+    .to_string();
 
     // Keep startup message at debug to avoid noisy INFO output for simple queries
     debug!("Starting read-configuration command execution");
@@ -2742,6 +2746,7 @@ pub async fn execute_read_configuration(
                 } else if config.uses_compose() {
                     use deacon_core::compose::{ComposeManager, ServiceShape};
                     let manager = ComposeManager::with_docker_path(args.docker_path.clone())
+                        .with_compose_path(args.docker_compose_path.clone())
                         .with_docker_args(args.docker_args.clone());
                     // Resolve to absolute paths so the compose files (anchored to
                     // `config_dir`) are opened correctly regardless of the child
@@ -2987,6 +2992,7 @@ async fn adopt_running_container_for_substitution(
         &config_dir,
         None,
         &args.docker_path,
+        &args.docker_compose_path,
         &args.docker_args,
         &[],
     )
