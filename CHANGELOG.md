@@ -11,6 +11,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a failed `build` reports the command that failed, as the reference CLI
+  does** ([#1061](https://github.com/get2knowio/deacon/issues/1061)). When the builder exits
+  non-zero, the JSON result's `message` is now `Command failed: <cmd> <args>` and its
+  `description` `An error occurred building the image.` (Dockerfile configurations) or
+  `An error occurred building the container.` (image reference with Features). It was
+  `Docker CLI error: Docker build failed: <builder stderr>` with no `description`. The builder's
+  output is still streamed, and the text-mode diagnostic on stderr still ends with
+  `Docker build failed: <builder stderr>`. `up` is unchanged
+  ([#1062](https://github.com/get2knowio/deacon/issues/1062)).
 - **User-visible: lifecycle hooks run as `/bin/sh -c <command>`**
   ([#966](https://github.com/get2knowio/deacon/issues/966)). `up`, `run-user-commands` and
   `set-up` used to run each string-form hook in the detected shell (the user's `$SHELL`,
@@ -345,6 +354,10 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **`build --skip-persisting-customizations-from-features`**
+  ([#984](https://github.com/get2knowio/deacon/issues/984)). The reference CLI's hidden flag:
+  each Feature's `customizations` are left out of the image's `devcontainer.metadata` label,
+  while its other properties are kept. `build` only, as in the reference.
 - **Strict mode: `up` refuses a `updateRemoteUserUID` remap the image cannot honour**
   ([#1048](https://github.com/get2knowio/deacon/issues/1048)). When another `/etc/passwd`
   entry already owns the host uid, or another `/etc/group` entry the host gid, the

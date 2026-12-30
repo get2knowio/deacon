@@ -1439,7 +1439,7 @@ pub(crate) async fn resolve_compose_feature_image(
     cli: &deacon_core::docker::CliRuntime,
     buildkit_off: Option<&'static str>,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<Option<FeatureBuildOutput>> {
     // Nothing to install when features is missing or an empty object.
@@ -1613,7 +1613,7 @@ async fn build_compose_service_with_features(
     cli: &deacon_core::docker::CliRuntime,
     buildkit_off: Option<&'static str>,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<FeatureBuildOutput> {
     // Compose semantics: `build.context` and `build.dockerfile` are resolved

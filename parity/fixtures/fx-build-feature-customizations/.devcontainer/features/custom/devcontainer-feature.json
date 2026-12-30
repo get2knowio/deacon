@@ -1,0 +1,9 @@
+{
+	"id": "custom",
+	"version": "1.0.0",
+	"name": "Conformance Feature with customizations",
+	"init": true,
+	"customizations": {
+		"vscode": { "extensions": ["parity.extension-a", "parity.extension-b"] }
+	}
+}
