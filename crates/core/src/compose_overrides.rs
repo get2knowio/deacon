@@ -260,10 +260,10 @@ mod tests {
             parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
             [8, 4, 4, 4, 12]
         );
-        assert!(parts[2].starts_with('4'), "{uuid}");
+        assert!(parts[2].starts_with('4'), "the version nibble is 4");
         assert!(
             matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'),
-            "{uuid}"
+            "the variant bits are 10"
         );
         assert_ne!(uuid, random_uuid());
     }
