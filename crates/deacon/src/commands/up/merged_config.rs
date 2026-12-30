@@ -833,11 +833,23 @@ pub(crate) async fn container_metadata_entries(
     feature_omit: &[&str],
 ) -> Vec<serde_json::Value> {
     let inspected = match image_ref {
-        Some(r) => docker.inspect_image(r).await,
-        None => Ok(None),
+        Some(r) => docker.inspect_image(r).await.ok().flatten(),
+        None => None,
     };
+    metadata_entries_for_image(inspected.as_ref(), config, features, omit, feature_omit)
+}
+
+/// [`container_metadata_entries`] over an inspect of the image the caller already
+/// holds (`None`: no image, or none could be inspected — nothing is inherited).
+pub(crate) fn metadata_entries_for_image(
+    inspected: Option<&deacon_core::docker::ImageInfo>,
+    config: &DevContainerConfig,
+    features: &[ResolvedFeature],
+    omit: &[&str],
+    feature_omit: &[&str],
+) -> Vec<serde_json::Value> {
     let mut entries: Vec<serde_json::Value> = match inspected {
-        Ok(Some(info)) => match info.labels.get("devcontainer.metadata") {
+        Some(info) => match info.labels.get("devcontainer.metadata") {
             Some(label) => match serde_json::from_str::<serde_json::Value>(label) {
                 Ok(serde_json::Value::Array(a)) => a,
                 Ok(other) => vec![other], // single-object legacy form
@@ -845,7 +857,7 @@ pub(crate) async fn container_metadata_entries(
             },
             None => Vec::new(),
         },
-        _ => Vec::new(),
+        None => Vec::new(),
     };
 
     // One entry per installed Feature, in installation order, between the image's
@@ -881,16 +893,24 @@ pub(crate) async fn container_metadata_entries(
 /// exactly the one where no inherited label exists — the container ended up with no
 /// `devcontainer.metadata` label at all where the reference has `[]`. Measured against the
 /// pinned oracle 0.87.0 by the declarative `chan-container-state` differential (024).
+///
+/// `inspected` is an inspect of `image_ref` the caller already holds, taken since the
+/// image last changed; `None` inspects it here.
 pub(crate) async fn build_container_metadata_label(
     docker: &impl Docker,
     image_ref: &str,
+    inspected: Option<&deacon_core::docker::ImageInfo>,
     config: &DevContainerConfig,
     features: &[ResolvedFeature],
     omit: &[&str],
 ) -> Option<String> {
     // `up` records every Feature property: the omission is a `build`-only flag.
-    let entries =
-        container_metadata_entries(docker, Some(image_ref), config, features, omit, &[]).await;
+    let entries = match inspected {
+        Some(info) => metadata_entries_for_image(Some(info), config, features, omit, &[]),
+        None => {
+            container_metadata_entries(docker, Some(image_ref), config, features, omit, &[]).await
+        }
+    };
     serde_json::to_string(&serde_json::Value::Array(entries)).ok()
 }
 
@@ -2053,7 +2073,7 @@ mod cold_store_tests {
         )
         .unwrap();
 
-        let with = super::build_container_metadata_label(&store, "img:1", &config, &[], &[])
+        let with = super::build_container_metadata_label(&store, "img:1", None, &config, &[], &[])
             .await
             .expect("a label");
         let with: serde_json::Value = serde_json::from_str(&with).unwrap();
@@ -2062,6 +2082,7 @@ mod cold_store_tests {
         let without = super::build_container_metadata_label(
             &store,
             "img:1",
+            None,
             &config,
             &[],
             super::config_entry_omissions(true),
@@ -2088,6 +2109,7 @@ mod cold_store_tests {
         let label = super::build_container_metadata_label(
             &store,
             "img:1",
+            None,
             &config,
             &[],
             super::config_entry_omissions(true),

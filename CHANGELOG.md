@@ -11,6 +11,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **Faster Compose `up`: the project's configuration is rendered once.** `up` read the
+  `docker compose … config --format json` document six times — for the external volumes, the
+  profiles, the service's shape, its `user:` and its entrypoint — each a full Compose start-up;
+  it now renders it once per distinct invocation, plus once to name the project, as the reference
+  CLI does. `up` also inspects the image once for its metadata merge and its
+  `devcontainer.metadata` label, where it inspected it twice. A Compose `up` goes from 21 engine
+  calls to 15, an image `up` from 13 to 12.
 - **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
   are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
   reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference
