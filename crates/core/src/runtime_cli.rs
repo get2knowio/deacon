@@ -43,6 +43,18 @@ pub fn std_command(program: impl AsRef<OsStr>, global_args: &[String]) -> std::p
     command
 }
 
+/// A command as one line, its program and arguments joined by single spaces.
+///
+/// The reference CLI's wording for a failed invocation, `Command failed: <cmd> <args>`
+/// (`spec-common/commonUtils.ts:151`), joins them the same way, with no quoting.
+pub fn render(command: &std::process::Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

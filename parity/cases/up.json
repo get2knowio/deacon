@@ -8349,6 +8349,160 @@
       "notes": "#998. Each named command of an object-form hook gets its own header, `Running <key> of <hook> from <origin>...` (`injectHeadless.ts:524`); deacon used to print none. Whole stderr is not compared across CLIs (progress output differs), so this pins deacon's side outright."
     },
     {
+      "id": "case-up-build-failure-reported",
+      "behaviors": [
+        "bhv-up-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` over a Dockerfile whose `RUN` exits 17 fails in the build on both sides with exit 1 (MEASURED at oracle 0.93.0, [#1062](https://github.com/get2knowio/deacon/issues/1062)). Exit code only: the result document's `message` names each CLI's own builder argv (temp paths, deacon's `--iidfile`), so the two cannot be compared whole; `case-up-build-failure-command-failed-document` pins the document's shape on deacon's side. The `up` twin of `case-build-failure-reported`."
+    },
+    {
+      "id": "case-up-build-failure-command-failed-document",
+      "behaviors": [
+        "bhv-up-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "description": "An error occurred building the image."
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"message\"\\s*:\\s*\"Command failed: \\S*docker (buildx )?build "
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1062](https://github.com/get2knowio/deacon/issues/1062). An `up` whose image build exits non-zero is reported as the reference reports it: `message` is `Command failed: <cmd> <args>`, the rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), and `description` is `An error occurred building the image.`, the `ContainerError` `buildAndExtendImage` wraps it in (`singleContainer.ts:261`). MEASURED at oracle 0.93.0 on this fixture, both with BuildKit (`Command failed: docker buildx build --load …`) and with `--buildkit never` (`Command failed: docker build -f …`), same description. deacon reported `message: \"Docker CLI operation failed\"` and `description: \"Image build failed: <the builder's whole stderr>\"`. The argv after the program is deacon's own and is not compared (deacon's Features-free `up` build runs `docker build`, so `buildx ` is optional in the pattern); the program is matched as any path ending in `docker` so a `--docker-path` does not break it. Spec-expectation because the two `message`s name different argv; `case-up-build-failure-reported` compares the exit code with the reference. The `up` twin of `case-build-failure-command-failed-document`."
+    },
+    {
+      "id": "case-up-compose-build-failure-command-failed-document",
+      "behaviors": [
+        "bhv-up-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "description": "An error occurred building the Docker Compose images."
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"message\"\\s*:\\s*\"Command failed: \\S*docker compose .* build "
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1062](https://github.com/get2knowio/deacon/issues/1062), Compose shape: a `build:` service whose Dockerfile `RUN` exits 17. The reference reports `message: \"Command failed: docker compose --project-name <p> -f <files> build\"` and `description: \"An error occurred building the Docker Compose images.\"`, the `ContainerError` `buildAndExtendDockerCompose` wraps it in (`dockerCompose.ts:302`). MEASURED at oracle 0.93.0 on an equivalent workspace. deacon reported `message: \"Docker CLI operation failed\"` and `description: \"Docker compose command failed: <compose stderr>\"`. deacon's argv (`-f <file> -p <p> build <service>`, and `-f -` when it layers an override) is its own and is not compared, so the pattern requires only the program, `compose`, and the `build` subcommand. The same description covers a Compose configuration whose Feature build fails (measured on both CLIs)."
+    },
+    {
       "id": "case-up-feature-false-value-installs-both-instances",
       "behaviors": [
         "bhv-features-false-value-is-a-distinct-instance"
