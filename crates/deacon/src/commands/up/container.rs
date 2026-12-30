@@ -596,6 +596,7 @@ pub(crate) async fn execute_container_up(
             // the image may not be local yet; the helper pulls it first (#840), so the
             // first `up` on a cold image store merges exactly what the second would.
             let mut image_info = None;
+            let mut image_info_ref = None;
             if let Some(image_ref) = config.image.clone() {
                 let (merged, info) = super::merged_config::merge_image_metadata_and_inspect(
                     docker, &image_ref, config,
@@ -603,6 +604,7 @@ pub(crate) async fn execute_container_up(
                 .await?;
                 config = merged;
                 image_info = Some(info);
+                image_info_ref = Some(image_ref);
             }
 
             // Merge security options from config and features
@@ -883,6 +885,11 @@ pub(crate) async fn execute_container_up(
                     match super::merged_config::build_container_metadata_label(
                         docker,
                         image_ref,
+                        // The inspect the metadata merge took of this same image; nothing
+                        // has built over it since.
+                        image_info
+                            .as_ref()
+                            .filter(|_| image_info_ref.as_deref() == Some(image_ref)),
                         raw_config,
                         resolved_features.as_deref().unwrap_or(&[]),
                         super::merged_config::config_entry_omissions(

@@ -11,6 +11,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **Faster Compose `up`: the project's configuration is rendered once.** `up` read the
+  `docker compose … config --format json` document six times — for the external volumes, the
+  profiles, the service's build plan, its shape, its `user:` and its entrypoint — each a full
+  Compose start-up;
+  it now renders it once per distinct invocation, plus once to name the project, as the reference
+  CLI does. `up` also inspects the image once for its metadata merge and its
+  `devcontainer.metadata` label, where it inspected it twice. A Compose `up` goes from 21 engine
+  calls to 15, an image `up` from 13 to 12.
 - **User-visible: a relative `--docker-path` / `--docker-compose-path` is resolved against
   the directory deacon was run from, once, and every engine call runs that binary**
   ([#951](https://github.com/get2knowio/deacon/issues/951)). It used to name a different
