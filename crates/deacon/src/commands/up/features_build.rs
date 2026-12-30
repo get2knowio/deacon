@@ -30,7 +30,8 @@ use deacon_core::feature_ref::{
     RemoteFeatureSource, canonicalize_user_feature_id, classify_remote_feature_id,
 };
 use deacon_core::features::{
-    FeatureDependencyResolver, InstallationPlan, OptionSetKey, OptionValue, ResolvedFeature,
+    FeatureDependencyResolver, InstallationPlan, OptionSetKey, OptionValue, OptionsForm,
+    ResolvedFeature, options_from_json,
 };
 use deacon_core::host_ca::{CorporateCaSet, build_install_script};
 use deacon_core::lockfile::{Lockfile, LockfileFeature, LockfilePins};
@@ -1227,28 +1228,6 @@ pub(crate) async fn feature_syntax_directive(
     directive
 }
 
-/// Convert a `devcontainer.json` feature-options JSON value (the value side of
-/// a `features` entry, or of a `dependsOn` entry) into the internal option map.
-/// A non-object value (e.g. `true`) yields no options.
-fn parse_feature_options(value: &serde_json::Value) -> HashMap<String, OptionValue> {
-    let Some(obj) = value.as_object() else {
-        return HashMap::new();
-    };
-    obj.iter()
-        .map(|(k, v)| {
-            let opt = match v {
-                serde_json::Value::Bool(b) => OptionValue::Boolean(*b),
-                serde_json::Value::String(s) => OptionValue::String(s.clone()),
-                serde_json::Value::Number(n) => OptionValue::Number(n.clone()),
-                serde_json::Value::Array(a) => OptionValue::Array(a.clone()),
-                serde_json::Value::Object(o) => OptionValue::Object(o.clone()),
-                serde_json::Value::Null => OptionValue::Null,
-            };
-            (k.clone(), opt)
-        })
-        .collect()
-}
-
 /// One requested Feature instance: the resource it names plus the options it was
 /// requested with. Both halves are the Feature's identity per
 /// `feature-dependencies.md` §Definition: Feature Equality, so the set is a `Vec` and not
@@ -1261,6 +1240,8 @@ struct RequestedFeature {
     /// Options AS AUTHORED. Declared defaults are applied downstream, at the point they
     /// are consumed, so they cannot blur two differently-authored instances together.
     options: HashMap<String, OptionValue>,
+    /// The JSON type the options were authored as — `false` is not `{}` (#1006).
+    options_form: OptionsForm,
 }
 
 /// Is this exact Feature — same resource AND same option set — already requested?
@@ -1278,13 +1259,12 @@ struct RequestedFeature {
 fn already_installed(
     requested: &[RequestedFeature],
     dep_install_key: &str,
-    dep_options: &HashMap<String, OptionValue>,
+    dep_option_set: &OptionSetKey,
 ) -> bool {
     let dep_resource = deacon_core::features::canonical_feature_id(dep_install_key);
-    let dep_option_set = OptionSetKey::of(dep_options);
     requested.iter().any(|r| {
         deacon_core::features::canonical_feature_id(&r.canonical_id) == dep_resource
-            && OptionSetKey::of(&r.options) == dep_option_set
+            && OptionSetKey::of_authored(&r.options_form, &r.options) == *dep_option_set
     })
 }
 
@@ -1644,7 +1624,8 @@ async fn resolve_and_stage_features(
         requested.push(RequestedFeature {
             canonical_id,
             feature_ref,
-            options: parse_feature_options(feature_options),
+            options: options_from_json(feature_options),
+            options_form: OptionsForm::of(feature_options),
         });
     }
 
@@ -1724,7 +1705,9 @@ async fn resolve_and_stage_features(
             prefetch_dependencies(&fetcher, &deps, &downloaded_features, &pins).await;
 
         for (dep_key, dep_options_value) in deps {
-            let dep_options = parse_feature_options(&dep_options_value);
+            let dep_options = options_from_json(&dep_options_value);
+            let dep_options_form = OptionsForm::of(&dep_options_value);
+            let dep_option_set = OptionSetKey::of_authored(&dep_options_form, &dep_options);
             // Absolute stays classified local so `resolve_local_feature_dir`
             // rejects it per #495 — see the declared-features loop above.
             let is_local =
@@ -1743,7 +1726,7 @@ async fn resolve_and_stage_features(
                     ))
                 })?;
                 let dep_canonical = format!("local:{}", canonical_path.display());
-                if already_installed(&requested, &dep_canonical, &dep_options) {
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
                     continue;
                 }
                 if !downloaded_features.contains_key(&dep_canonical) {
@@ -1781,7 +1764,7 @@ async fn resolve_and_stage_features(
                 classify_remote_feature_id(&dep_key)
             {
                 let dep_canonical = direct_tarball_install_key(&tarball);
-                if already_installed(&requested, &dep_canonical, &dep_options) {
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
                     continue;
                 }
                 if !downloaded_features.contains_key(&dep_canonical) {
@@ -1801,7 +1784,7 @@ async fn resolve_and_stage_features(
                 classify_remote_feature_id(&dep_key)
             {
                 let dep_canonical = github_release_install_key(&release);
-                if already_installed(&requested, &dep_canonical, &dep_options) {
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
                     continue;
                 }
                 if !downloaded_features.contains_key(&dep_canonical) {
@@ -1830,7 +1813,7 @@ async fn resolve_and_stage_features(
                     })?;
                 let dep_ref = FeatureRef::new(registry_url, namespace, name, tag);
                 let dep_canonical = dep_ref.reference();
-                if already_installed(&requested, &dep_canonical, &dep_options) {
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
                     continue;
                 }
                 info!(
@@ -1858,6 +1841,7 @@ async fn resolve_and_stage_features(
                 canonical_id: dep_canonical,
                 feature_ref: dep_ref,
                 options: dep_options,
+                options_form: dep_options_form,
             });
         }
     }
@@ -1890,6 +1874,7 @@ async fn resolve_and_stage_features(
                 .cloned()
                 .unwrap_or_else(|| reference.clone()),
             options,
+            options_form: entry.options_form.clone(),
             metadata: downloaded.metadata.clone(),
         });
     }
@@ -2472,10 +2457,10 @@ mod lockfile_assembly_tests {
     use deacon_core::features::FeatureMetadata;
 
     #[test]
-    fn parse_feature_options_handles_object_and_non_object() {
+    fn options_from_json_handles_object_and_non_object() {
         // Object → typed options (the `dependsOn` value side and the `features`
         // value side share this shape).
-        let opts = parse_feature_options(&serde_json::json!({
+        let opts = options_from_json(&serde_json::json!({
             "version": "22",
             "moby": true,
             "count": 3
@@ -2487,9 +2472,10 @@ mod lockfile_assembly_tests {
         assert_eq!(opts.get("moby"), Some(&OptionValue::Boolean(true)));
         assert!(matches!(opts.get("count"), Some(OptionValue::Number(_))));
 
-        // Non-object (e.g. `dependsOn: { "ref": true }`) → no options.
-        assert!(parse_feature_options(&serde_json::Value::Bool(true)).is_empty());
-        assert!(parse_feature_options(&serde_json::json!("str")).is_empty());
+        // Non-object (e.g. `dependsOn: { "ref": true }`) → no option entries; what it
+        // authors is its `OptionsForm` (#1006).
+        assert!(options_from_json(&serde_json::Value::Bool(true)).is_empty());
+        assert!(options_from_json(&serde_json::json!("str")).is_empty());
     }
 
     fn make_downloaded(version: Option<&str>, digest: &str) -> DownloadedFeature {
@@ -2550,6 +2536,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2613,6 +2600,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2661,6 +2649,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2704,6 +2693,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2742,6 +2732,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2774,6 +2765,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref: github_release_placeholder_ref(&release),
                 options: HashMap::new(),
@@ -2800,6 +2792,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref: direct_tarball_placeholder_ref(&tarball),
                 options: HashMap::new(),

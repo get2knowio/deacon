@@ -23,6 +23,7 @@ use deacon_core::features::{
 /// are set to sensible defaults (empty collections, None values).
 fn make_feature(id: &str, entrypoint: Option<&str>) -> ResolvedFeature {
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("ghcr.io/test/{}", id),
         options: HashMap::new(),

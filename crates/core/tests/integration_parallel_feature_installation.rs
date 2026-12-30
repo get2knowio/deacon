@@ -49,6 +49,7 @@ fn create_test_feature(id: &str, dependencies: Vec<String>) -> ResolvedFeature {
     };
 
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("test://features/{}", id),
         options: HashMap::new(),
@@ -83,6 +84,7 @@ fn create_test_feature_with_mount(id: &str, mounts: Vec<String>) -> ResolvedFeat
     };
 
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("test://features/{}", id),
         options: HashMap::new(),

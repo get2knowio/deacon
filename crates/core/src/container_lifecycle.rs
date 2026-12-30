@@ -4742,6 +4742,7 @@ mod tests {
 
         // Create two features in installation order
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4753,6 +4754,7 @@ mod tests {
         };
 
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "python".to_string(),
             source: "ghcr.io/devcontainers/features/python".to_string(),
             options: HashMap::new(),
@@ -4810,6 +4812,7 @@ mod tests {
 
         // Feature with null onCreate command
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4822,6 +4825,7 @@ mod tests {
 
         // Feature with valid onCreate command
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "python".to_string(),
             source: "ghcr.io/devcontainers/features/python".to_string(),
             options: HashMap::new(),
@@ -4867,6 +4871,7 @@ mod tests {
 
         // Feature with null onCreate command
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4879,6 +4884,7 @@ mod tests {
 
         // Feature with empty array onCreate command
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "python".to_string(),
             source: "ghcr.io/devcontainers/features/python".to_string(),
             options: HashMap::new(),
@@ -4943,6 +4949,7 @@ mod tests {
 
         // Single feature with onCreate command
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4985,6 +4992,7 @@ mod tests {
 
         // Feature with object command (parallel commands)
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -5041,6 +5049,7 @@ mod tests {
 
         // Feature with commands for all phases
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -5131,6 +5140,7 @@ mod tests {
         use std::collections::HashMap;
 
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -5212,6 +5222,7 @@ mod tests {
         use serde_json::json;
 
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/.devcontainer/rabbit".to_string(),
             source: "./rabbit".to_string(),
             options: HashMap::new(),
@@ -5271,6 +5282,7 @@ mod tests {
 
         // Feature (features don't have initialize commands)
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -5314,6 +5326,7 @@ mod tests {
 
         // Feature with onCreate command
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -5352,6 +5365,7 @@ mod tests {
 
         // Create multiple features to test ordering
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "first".to_string(),
             source: "first-source".to_string(),
             options: HashMap::new(),
@@ -5363,6 +5377,7 @@ mod tests {
         };
 
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "second".to_string(),
             source: "second-source".to_string(),
             options: HashMap::new(),
@@ -5374,6 +5389,7 @@ mod tests {
         };
 
         let feature3 = ResolvedFeature {
+            options_form: Default::default(),
             id: "third".to_string(),
             source: "third-source".to_string(),
             options: HashMap::new(),
@@ -5434,6 +5450,7 @@ mod tests {
 
         // Feature 1 with valid command
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature1".to_string(),
             source: "source1".to_string(),
             options: HashMap::new(),
@@ -5446,6 +5463,7 @@ mod tests {
 
         // Feature 2 with null command
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature2".to_string(),
             source: "source2".to_string(),
             options: HashMap::new(),
@@ -5458,6 +5476,7 @@ mod tests {
 
         // Feature 3 with empty string
         let feature3 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature3".to_string(),
             source: "source3".to_string(),
             options: HashMap::new(),
@@ -5470,6 +5489,7 @@ mod tests {
 
         // Feature 4 with valid command
         let feature4 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature4".to_string(),
             source: "source4".to_string(),
             options: HashMap::new(),
@@ -5482,6 +5502,7 @@ mod tests {
 
         // Feature 5 with empty array
         let feature5 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature5".to_string(),
             source: "source5".to_string(),
             options: HashMap::new(),
@@ -5535,6 +5556,7 @@ mod tests {
 
         // Features with onCreate commands
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature1".to_string(),
             source: "source1".to_string(),
             options: HashMap::new(),
@@ -5546,6 +5568,7 @@ mod tests {
         };
 
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature2".to_string(),
             source: "source2".to_string(),
             options: HashMap::new(),
@@ -5595,6 +5618,7 @@ mod tests {
 
         // Feature with whitespace command (should NOT be filtered)
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
