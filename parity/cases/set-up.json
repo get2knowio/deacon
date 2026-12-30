@@ -928,6 +928,54 @@
         "tempdir": true
       },
       "notes": "#964, the negative of `case-set-up-user-env-probe-default` on the same fixture: the overlay authors `userEnvProbe: none`, so no probe runs and the interactive-only `FROMRC` never reaches the hook. Before the fix deacon's `set-up` probed with `-lc` whatever the configuration said. Image pinned to debian:bookworm-slim. Same in strict mode."
+    },
+    {
+      "id": "case-set-up-secrets-file-refused",
+      "behaviors": [
+        "bhv-setup-secrets-file-refused"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "deacon-no-such-container-1010",
+            "--secrets-file",
+            "${WORKSPACE}/secrets.env"
+          ],
+          "fixtures": [
+            "fx-set-up-secrets-file-refused"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-set-up",
+          "assertion": {
+            "matches": "unexpected argument '--secrets-file' found"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1010](https://github.com/get2knowio/deacon/issues/1010). The reference declares `--secrets-file` on `up` and `run-user-commands` only (`devContainersSpecCLI.ts`), so its strict parser refuses it on `set-up`. MEASURED 2026-12-30 at oracle 0.93.0: `devcontainer set-up --container-id abc --secrets-file <file>` prints the command's help and `Unknown arguments: secrets-file, secretsFile` and exits 1, before touching any container. deacon's `--secrets-file` is global, so clap accepted it on `set-up`, which dropped it; it is now refused at argument parsing with a usage error (exit 1, the reference's usage-error exit). The stderr regex is what makes the case discriminate: the container id names no container, so before the fix `set-up` also exited 1, on the missing container. `docker-shared` because V16 requires a Docker group for every `set-up` case, although the refusal happens before any Docker call. A spec-expectation because the two CLIs' usage-error wording differs. PERTURBED: with the refusal disabled, the stderr assertion fails."
     }
   ]
 }

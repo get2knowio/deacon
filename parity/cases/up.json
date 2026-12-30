@@ -8501,6 +8501,70 @@
         "tempdir": true
       },
       "notes": "Fixes [#1062](https://github.com/get2knowio/deacon/issues/1062), Compose shape: a `build:` service whose Dockerfile `RUN` exits 17. The reference reports `message: \"Command failed: docker compose --project-name <p> -f <files> build\"` and `description: \"An error occurred building the Docker Compose images.\"`, the `ContainerError` `buildAndExtendDockerCompose` wraps it in (`dockerCompose.ts:302`). MEASURED at oracle 0.93.0 on an equivalent workspace. deacon reported `message: \"Docker CLI operation failed\"` and `description: \"Docker compose command failed: <compose stderr>\"`. deacon's argv (`-f <file> -p <p> build <service>`, and `-f -` when it layers an override) is its own and is not compared, so the pattern requires only the program, `compose`, and the `build` subcommand. The same description covers a Compose configuration whose Feature build fails (measured on both CLIs)."
+    },
+    {
+      "id": "case-up-feature-false-value-installs-both-instances",
+      "behaviors": [
+        "bhv-features-false-value-is-a-distinct-instance"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-false-and-depends-on-empty"
+          ]
+        },
+        {
+          "id": "op-exec-installs",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "cat",
+            "/usr/local/share/lib-installs"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-installs",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-installs",
+          "assertion": {
+            "equals": "false\nd\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1006](https://github.com/get2knowio/deacon/issues/1006), the install half of `case-features-resolve-dependencies-false-and-empty-object`. A `false` Feature value is NOT a request to skip the Feature: the reference installs it, and its `getFeatureValueObject` overlays a bare value onto the declared defaults as the `version` option when the Feature declares one (`getFeatureMainProperty`), so the `false` instance runs `install.sh` with `VERSION=false`. The `{}` instance `app` depends on installs too, with the declared default `d`. `lib`'s `install.sh` appends `$VERSION` to a marker, so the file records how many times it ran, with what, and in which order. MEASURED 2026-12-30 at oracle 0.93.0 on this fixture: `devcontainer up` then `devcontainer exec cat` prints `false\\nd\\n`; deacon prints the same after the fix and printed `d\\n` before it (one install, defaults only). A spec-expectation over deacon's own answer, on `case-exec-feature-path-ordering`'s precedent, so the claim runs wherever a daemon does rather than only on the nightly. PERTURBED: with `OptionsForm::main_value` returning `None` (both instances then install with the default) the case diverges on `chan-stdout`; without the authored-type key the marker is `d\\n`, the pre-fix measurement above."
     }
   ]
 }

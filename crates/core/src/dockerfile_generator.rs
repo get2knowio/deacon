@@ -669,6 +669,16 @@ impl DockerfileGenerator {
             env_vars.insert(env_key, env_value);
         }
 
+        // A bare `true`/`false`/string authored in place of an object sets the
+        // Feature's `version` option, when it declares one — the reference's
+        // `getFeatureValueObject` (#1006). `"x": false` is NOT a request to skip the
+        // Feature: the reference installs it, with `VERSION="false"`.
+        if let Some(main_value) = feature.options_form.main_value() {
+            if feature.metadata.options.contains_key("version") {
+                env_vars.insert(Self::sanitize_option_key("version"), main_value);
+            }
+        }
+
         env_vars
     }
 
@@ -922,6 +932,7 @@ mod tests {
                 post_start_command: None,
                 post_attach_command: None,
             },
+            options_form: Default::default(),
         }
     }
 
@@ -933,6 +944,46 @@ mod tests {
         let mut feature = create_test_feature(id, options);
         feature.metadata.container_env = container_env;
         feature
+    }
+
+    /// #1006 — the reference's `getFeatureValueObject`: a bare `true`/`false`/string in
+    /// place of an options object sets the `version` option when the Feature declares
+    /// one, and is dropped (defaults only) when it does not. MEASURED at oracle 0.93.0:
+    /// `"./lib": false` installs with `VERSION="false"`, `true` with `VERSION="true"`,
+    /// `"1.2"` with `VERSION="1.2"`.
+    #[test]
+    fn a_bare_authored_value_sets_the_version_option_only_when_declared() {
+        use crate::features::{FeatureOption, OptionsForm};
+        let with_version = |form: OptionsForm| {
+            let mut f = create_test_feature("lib", HashMap::new());
+            let version: FeatureOption =
+                serde_json::from_value(serde_json::json!({ "type": "string", "default": "d" }))
+                    .expect("option definition");
+            f.metadata.options.insert("version".to_string(), version);
+            f.options_form = form;
+            DockerfileGenerator::build_environment_variables(&f)
+        };
+        for (form, expected) in [
+            (OptionsForm::Boolean(false), "false"),
+            (OptionsForm::Boolean(true), "true"),
+            (OptionsForm::String("1.2".to_string()), "1.2"),
+            (OptionsForm::Object, "d"),
+        ] {
+            assert_eq!(
+                with_version(form.clone())
+                    .get("VERSION")
+                    .map(String::as_str),
+                Some(expected),
+                "{form:?}"
+            );
+        }
+
+        let mut f = create_test_feature("app", HashMap::new());
+        f.options_form = OptionsForm::String("zzz".to_string());
+        assert!(
+            !DockerfileGenerator::build_environment_variables(&f).contains_key("VERSION"),
+            "no `version` option declared: the bare value sets nothing"
+        );
     }
 
     /// A feature's `containerEnv` must be emitted as `ENV` lines BEFORE its own

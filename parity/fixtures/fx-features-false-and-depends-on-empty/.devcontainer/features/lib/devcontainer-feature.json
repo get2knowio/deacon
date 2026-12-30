@@ -1,0 +1,1 @@
+{ "id": "lib", "version": "1.0.0", "name": "Lib", "options": { "version": { "type": "string", "default": "d" } } }

@@ -16,6 +16,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
   per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`
   goes from 12 engine calls to 7 and `set-up` from 13 to 9; `run-user-commands` also inspects the
   container once where it inspected it four times. Nothing the hooks see or print changes.
+- **User-visible: a Feature value of `false`, `true` or a string is kept as written**
+  ([#1006](https://github.com/get2knowio/deacon/issues/1006)), as in the reference CLI. `false` is a
+  different Feature instance from `{}`, so `"x": false` plus another Feature's `dependsOn: {"x": {}}`
+  installs `x` twice (was: once), in `features resolve-dependencies`, `read-configuration` and
+  `up`/`build` alike, and a string `"1.2"` is likewise a different instance from `{"version": "1.2"}`; and `false` installs the Feature (it never skipped it). On a Feature that
+  declares a `version` option, a bare `true`/`false`/string sets that option, so `"x": false` installs
+  with `VERSION="false"` and `"x": "1.2"` now reaches `up`/`build` as `VERSION="1.2"` (it used to
+  be dropped there). `read-configuration` now uses the shared option conversion.
+- **User-visible: `set-up` refuses `--secrets-file`**
+  ([#1010](https://github.com/get2knowio/deacon/issues/1010)) with a usage error (exit 1), as the
+  reference does; it used to accept and ignore it. `DEACON_SECRETS_FILE` is not refused.
 - **Faster Compose `up`: the project's configuration is rendered once.** `up` read the
   `docker compose … config --format json` document six times — for the external volumes, the
   profiles, the service's build plan, its shape, its `user:` and its entrypoint — each a full

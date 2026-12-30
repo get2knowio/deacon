@@ -176,6 +176,7 @@ fn create_feature(
     };
 
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("test://features/{}", id),
         options: HashMap::new(),

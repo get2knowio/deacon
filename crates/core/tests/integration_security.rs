@@ -54,6 +54,7 @@ fn test_security_options_merge_with_features() -> anyhow::Result<()> {
     use deacon_core::features::{FeatureMetadata, ResolvedFeature};
 
     let feature = ResolvedFeature {
+        options_form: Default::default(),
         id: "test-feature".to_string(),
         source: "test://features/test-feature".to_string(),
         options: HashMap::new(),

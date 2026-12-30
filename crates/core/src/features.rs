@@ -1053,6 +1053,12 @@ pub struct ResolvedFeature {
     /// on exactly that map. Defaults are applied where options are *consumed*
     /// (`DockerfileGenerator::build_environment_variables`), not here.
     pub options: HashMap<String, OptionValue>,
+    /// The JSON TYPE the options were authored as: an object (whose entries are
+    /// [`ResolvedFeature::options`]), or a bare `true`/`false`, string or number,
+    /// which the reference keeps as written rather than normalizing to `{}` (#1006).
+    /// Part of the Feature's identity (see [`OptionSetKey`]) and of the install
+    /// environment (see [`OptionsForm::main_value`]).
+    pub options_form: OptionsForm,
     /// Feature metadata
     pub metadata: FeatureMetadata,
 }
@@ -1060,7 +1066,7 @@ pub struct ResolvedFeature {
 impl ResolvedFeature {
     /// The option-set half of this Feature's identity — see [`OptionSetKey`].
     pub fn option_set(&self) -> OptionSetKey {
-        OptionSetKey::of(&self.options)
+        OptionSetKey::of_authored(&self.options_form, &self.options)
     }
 
     /// A human-readable instance identity (`<id>` plus its option set), used in
@@ -1097,36 +1103,65 @@ impl ResolvedFeature {
 /// requires the options to be "compared value by value" — so the wider comparison is the
 /// conformant side, and narrowing it to match the reference would reintroduce exactly the
 /// silent substitution #489 was about.
+///
+/// The JSON TYPE of the authored value comes first (#1006). The reference keeps a
+/// `features` / `dependsOn` value as written — `false`, `true`, a string or an object —
+/// and its `optionsCompareTo` compares two values of different types by the NAME of
+/// their JavaScript type (`(typeof a).localeCompare(typeof b)`), so `false` and `{}` are
+/// two instances, and so are `"1.2"` and `{"version": "1.2"}`. [`OptionsForm`]'s variant
+/// order is that `typeof` order. Within one type: `false` before `true`, strings by
+/// their text, objects as described above.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct OptionSetKey {
-    /// Number of authored options. Leads the ordering, so it must stay first.
+    /// The authored JSON type. Leads the ordering, so it must stay first.
+    form: OptionsForm,
+    /// Number of authored options. Leads the ordering among objects.
     count: usize,
     /// `(key, rendered value)` sorted by key.
     entries: Vec<(String, String)>,
 }
 
 impl OptionSetKey {
-    /// Derive the key from an authored option map.
+    /// Derive the key from an option map authored as an OBJECT.
     pub fn of(options: &HashMap<String, OptionValue>) -> Self {
+        Self::of_authored(&OptionsForm::Object, options)
+    }
+
+    /// Derive the key from an authored value's form and its object entries (empty
+    /// unless `form` is [`OptionsForm::Object`]).
+    pub fn of_authored(form: &OptionsForm, options: &HashMap<String, OptionValue>) -> Self {
         let mut entries: Vec<(String, String)> = options
             .iter()
             .map(|(k, v)| (k.clone(), render_option_value(v)))
             .collect();
         entries.sort();
         Self {
+            form: form.clone(),
             count: entries.len(),
             entries,
         }
     }
 
-    /// Whether no options were authored.
+    /// Derive the key from a `features` / `dependsOn` map VALUE as authored.
+    pub fn of_json(value: &serde_json::Value) -> Self {
+        Self::of_authored(&OptionsForm::of(value), &options_from_json(value))
+    }
+
+    /// Whether no options were authored: an empty OBJECT. A bare `false` is not empty —
+    /// it is a distinct instance from `{}` (#1006).
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.form == OptionsForm::Object && self.count == 0
     }
 }
 
 impl std::fmt::Display for OptionSetKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.form {
+            OptionsForm::Object => {}
+            OptionsForm::Boolean(b) => return write!(f, "{b}"),
+            OptionsForm::Number(n) => return f.write_str(n),
+            OptionsForm::String(s) => return write!(f, "{s:?}"),
+        }
         f.write_str("{")?;
         for (idx, (key, value)) in self.entries.iter().enumerate() {
             if idx > 0 {
@@ -1138,10 +1173,66 @@ impl std::fmt::Display for OptionSetKey {
     }
 }
 
+/// The JSON type a `features` / `dependsOn` map VALUE was authored as.
+///
+/// The reference keeps the value as written (`DevContainerFeature.options`, typed
+/// `string | boolean | Record<…>`) and both keys instances on it and derives the
+/// install environment from it (`getFeatureValueObject`), so deacon carries it rather
+/// than normalizing a bare `true`/`false`/string into an option map (#1006).
+///
+/// The variants are declared in the order of the JavaScript `typeof` names the
+/// reference compares two differently-typed values by (`boolean` < `number` <
+/// `object` < `string`); `null` and arrays are `typeof` `object` there, so they are
+/// [`OptionsForm::Object`] here, with the entries [`options_from_json`] gives them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum OptionsForm {
+    /// A bare `true` or `false`.
+    Boolean(bool),
+    /// A bare number, as its JSON text.
+    Number(String),
+    /// An object (the usual form); its entries are the option map.
+    #[default]
+    Object,
+    /// A bare string.
+    String(String),
+}
+
+impl OptionsForm {
+    /// Classify an authored value.
+    pub fn of(value: &serde_json::Value) -> Self {
+        match value {
+            serde_json::Value::Bool(b) => OptionsForm::Boolean(*b),
+            serde_json::Value::Number(n) => OptionsForm::Number(n.to_string()),
+            serde_json::Value::String(s) => OptionsForm::String(s.clone()),
+            serde_json::Value::Object(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Null => OptionsForm::Object,
+        }
+    }
+
+    /// The value a non-object form sets the Feature's `version` option to, when the
+    /// Feature declares one: the reference's `getFeatureValueObject` overlays a bare
+    /// value onto the declared defaults as `{[mainProperty]: value}`, where the main
+    /// property is `version` if the Feature has that option and nothing otherwise
+    /// (`getFeatureMainProperty`). So `"x": false` installs with `VERSION="false"`,
+    /// `"x": "1.2"` with `VERSION="1.2"`, and on a Feature with no `version` option
+    /// either installs with its defaults. `None` for an object.
+    pub fn main_value(&self) -> Option<String> {
+        match self {
+            OptionsForm::Object => None,
+            OptionsForm::Boolean(b) => Some(b.to_string()),
+            OptionsForm::Number(n) => Some(n.clone()),
+            OptionsForm::String(s) => Some(s.clone()),
+        }
+    }
+}
+
 /// Convert a `features` / `dependsOn` map VALUE into a typed option map.
 ///
-/// An object yields its entries; a bare string is the documented shorthand for
-/// `{"version": <string>}`; anything else (`true`, `null`) authors no options.
+/// An object yields its entries; anything else (`true`, `false`, a string, `null`)
+/// authors no option ENTRIES — what it does author is its [`OptionsForm`], which keeps
+/// `false` distinct from `{}` and carries a bare string to the `version` option where
+/// the Feature declares one (#1006).
 pub fn options_from_json(value: &serde_json::Value) -> HashMap<String, OptionValue> {
     match value {
         serde_json::Value::Object(map) => map
@@ -1158,9 +1249,6 @@ pub fn options_from_json(value: &serde_json::Value) -> HashMap<String, OptionVal
                 (k.clone(), option_value)
             })
             .collect(),
-        serde_json::Value::String(s) => {
-            HashMap::from([("version".to_string(), OptionValue::String(s.clone()))])
-        }
         _ => HashMap::new(),
     }
 }
@@ -1746,7 +1834,7 @@ impl FeatureDependencyResolver {
             // `./b` with `{optA: a}` must be ordered behind that instance and not behind
             // whichever `./b` somebody else requested (#489).
             for (depend_id, depend_options) in &feature.metadata.depends_on {
-                let requested = OptionSetKey::of(&options_from_json(depend_options));
+                let requested = OptionSetKey::of_json(depend_options);
                 match id_resolver.hard_dependency_instance(features, depend_id, &requested) {
                     Some(instance) => {
                         dependencies.insert(instance);
@@ -3588,6 +3676,7 @@ mod tests {
         // with "does not exist in feature set" — including when a local feature
         // (canonical `local:/abs/path`) coexists.
         let common_utils = ResolvedFeature {
+            options_form: Default::default(),
             id: "common-utils".to_string(),
             source: "ghcr.io/devcontainers/features/common-utils:2".to_string(),
             options: HashMap::new(),
@@ -3597,6 +3686,7 @@ mod tests {
             },
         };
         let node = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node:1".to_string(),
             options: HashMap::new(),
@@ -3606,6 +3696,7 @@ mod tests {
             },
         };
         let apache = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/path/apache-config".to_string(),
             source: "./local-features/apache-config".to_string(),
             options: HashMap::new(),
@@ -3655,6 +3746,7 @@ mod tests {
 
         // lib: canonical id `local:/abs/feature-lib`, source `./feature-lib`.
         let lib = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-lib".to_string(),
             source: "./feature-lib".to_string(),
             metadata: FeatureMetadata {
@@ -3665,6 +3757,7 @@ mod tests {
         };
         // app depends on lib by its local path reference.
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3709,6 +3802,7 @@ mod tests {
         let oci = |name: &str, depends_on: HashMap<String, serde_json::Value>| {
             let source = format!("ghcr.io/codspace/dependson/{name}:latest");
             ResolvedFeature {
+                options_form: Default::default(),
                 id: source.clone(),
                 source,
                 metadata: FeatureMetadata {
@@ -3736,6 +3830,7 @@ mod tests {
         let mut local_dep = HashMap::new();
         local_dep.insert("./Feature-Lib".to_string(), serde_json::json!({}));
         let lib = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-lib".to_string(),
             source: "./feature-lib".to_string(),
             metadata: FeatureMetadata {
@@ -3745,6 +3840,7 @@ mod tests {
             options: HashMap::new(),
         };
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3770,6 +3866,7 @@ mod tests {
             serde_json::Value::Bool(true),
         );
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3800,6 +3897,7 @@ mod tests {
         // installsAfter is a SOFT dependency: an unresolvable entry is warned and
         // skipped, not an error. Per #155.
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3829,6 +3927,7 @@ mod tests {
     #[test]
     fn test_absolute_installs_after_is_rejected_not_soft_skipped() {
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -4034,6 +4133,7 @@ mod tests {
             source: canonical_id.to_string(),
             options: HashMap::new(),
             metadata,
+            options_form: Default::default(),
         }
     }
 
@@ -4169,6 +4269,29 @@ mod tests {
         );
     }
 
+    /// #1006 — the authored JSON TYPE leads the key, in the order of the JavaScript
+    /// `typeof` names the reference's `optionsCompareTo` falls back to.
+    #[test]
+    fn option_set_key_distinguishes_and_orders_the_authored_type() {
+        let of = |v: serde_json::Value| OptionSetKey::of_json(&v);
+        assert_ne!(of(serde_json::json!(false)), of(serde_json::json!({})));
+        assert_ne!(of(serde_json::json!(true)), of(serde_json::json!({})));
+        assert_ne!(
+            of(serde_json::json!("1.2")),
+            of(serde_json::json!({ "version": "1.2" }))
+        );
+        assert!(of(serde_json::json!(false)) < of(serde_json::json!(true)));
+        assert!(of(serde_json::json!(true)) < of(serde_json::json!(1)));
+        assert!(of(serde_json::json!(1)) < of(serde_json::json!({})));
+        assert!(of(serde_json::json!({ "z": "z" })) < of(serde_json::json!("a")));
+        assert!(of(serde_json::json!("a")) < of(serde_json::json!("b")));
+        assert_eq!(of(serde_json::json!(false)), of(serde_json::json!(false)));
+        assert!(of(serde_json::json!({})).is_empty());
+        assert!(!of(serde_json::json!(false)).is_empty());
+        assert_eq!(of(serde_json::json!(false)).to_string(), "false");
+        assert_eq!(of(serde_json::json!("1.2")).to_string(), "\"1.2\"");
+    }
+
     /// #489 — the option set is part of a Feature's identity, so one Feature requested
     /// with five different option sets is five nodes that all install, ordered by
     /// §Round Stable Sort. Measured against oracle 0.87.0 on the reference's own
@@ -4292,6 +4415,7 @@ mod tests {
             source: format!("test://features/{}", id),
             options: HashMap::new(),
             metadata,
+            options_form: Default::default(),
         }
     }
 
@@ -4623,6 +4747,7 @@ mod security_merge_tests {
             source: format!("test://features/{}", id),
             options: HashMap::new(),
             metadata,
+            options_form: Default::default(),
         }
     }
 
@@ -5521,6 +5646,7 @@ mod entrypoint_tests {
     /// Helper to create a ResolvedFeature with an optional entrypoint.
     fn make_feature(id: &str, entrypoint: Option<&str>) -> ResolvedFeature {
         ResolvedFeature {
+            options_form: Default::default(),
             id: id.to_string(),
             source: format!("test://features/{}", id),
             options: HashMap::new(),

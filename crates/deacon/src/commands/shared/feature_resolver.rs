@@ -18,8 +18,8 @@ use deacon_core::feature_ref::{
     classify_remote_feature_id,
 };
 use deacon_core::features::{
-    FeatureDependencyResolver, ResolvedFeature, canonical_feature_id, options_from_json,
-    parse_feature_metadata, resolve_local_feature_dir,
+    FeatureDependencyResolver, OptionsForm, ResolvedFeature, canonical_feature_id,
+    options_from_json, parse_feature_metadata, resolve_local_feature_dir,
 };
 use deacon_core::oci::{FeatureFetcher, FeatureRef, HttpClient};
 use deacon_core::registry_parser::parse_registry_reference;
@@ -122,6 +122,7 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
         id: canonical_id,
         source: source_string,
         options: options_from_json(feature_value),
+        options_form: OptionsForm::of(feature_value),
         metadata,
     })
 }
@@ -695,6 +696,61 @@ mod tests {
             "nine nodes, five of them `./b` — one per distinct option set requested \
              (measured at oracle 0.87.0)"
         );
+    }
+
+    /// #1006 — a Feature declared as `false` and depended on with `{}` is TWO instances:
+    /// the reference keys instances on the value as authored and compares two values of
+    /// different JSON types as different (`optionsCompareTo`). `false` is not a request
+    /// to skip the Feature either; both instances install. MEASURED at oracle 0.93.0
+    /// (`features resolve-dependencies`, `read-configuration
+    /// --include-features-configuration` and `build`) on this layout: `./lib false`,
+    /// `./lib {}`, `./app {}`. Before the fix deacon collapsed the two `./lib`s into one.
+    #[tokio::test]
+    async fn a_declared_false_and_a_depends_on_empty_object_are_two_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        write_local_features(
+            dir.path(),
+            &[
+                (
+                    "app",
+                    r#"{ "id": "app", "version": "1.0.0", "dependsOn": { "./lib": {} } }"#,
+                ),
+                ("lib", r#"{ "id": "lib", "version": "1.0.0" }"#),
+            ],
+        );
+
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "features": { "./lib": false, "./app": {} }
+        }))
+        .unwrap();
+
+        let fetcher = default_fetcher().unwrap();
+        let resolved =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                .await
+                .expect("resolves");
+
+        assert_eq!(
+            plan_shape(&resolved),
+            vec!["./lib false", "./lib {}", "./app {}"],
+            "`false` sorts before `{{}}` (the reference orders by `typeof` name)"
+        );
+        // A bare `true` is a third type again, and a string a fourth.
+        for (value, shape) in [
+            (serde_json::json!(true), "./lib true"),
+            (serde_json::json!("1.2"), "./lib \"1.2\""),
+        ] {
+            let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+                "features": { "./lib": value, "./app": {} }
+            }))
+            .unwrap();
+            let resolved =
+                resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                    .await
+                    .expect("resolves");
+            assert_eq!(resolved.len(), 3, "{value}: {:?}", plan_shape(&resolved));
+            assert!(plan_shape(&resolved).contains(&shape.to_string()));
+        }
     }
 
     /// The other half of the equality rule: IDENTICAL option sets are the same Feature and

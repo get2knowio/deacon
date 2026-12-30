@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 use deacon_core::config::ConfigLoader;
 use deacon_core::errors::{ConfigError, DeaconError};
 use deacon_core::feature_ref::canonicalize_user_feature_id;
-use deacon_core::features::{ResolvedFeature, canonical_feature_id, options_from_json};
+use deacon_core::features::{OptionSetKey, ResolvedFeature, canonical_feature_id};
 use deacon_core::lockfile::{LockfilePins, get_lockfile_path, read_lockfile_pins};
 use deacon_core::oci::{FeatureFetcher, FeatureRef, HttpClient};
 use deacon_core::registry_parser::parse_registry_reference;
@@ -357,9 +357,10 @@ impl<'a> Graph<'a> {
 }
 
 /// Is `feature` the instance the authored reference `id: value` names? Same
-/// resolved source and the same option set — the spec's Feature Equality.
+/// resolved source and the same option set, authored type included (`false` is
+/// not `{}`, #1006) — the spec's Feature Equality.
 fn matches(feature: &ResolvedFeature, id: &str, value: &serde_json::Value) -> bool {
-    source_key(id) == feature.source && options_from_json(value) == feature.options
+    source_key(id) == feature.source && OptionSetKey::of_json(value) == feature.option_set()
 }
 
 /// The reference's `satisfiesSoftDependency`: the same resource, tag ignored.
