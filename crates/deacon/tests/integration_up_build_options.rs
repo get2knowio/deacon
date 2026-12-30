@@ -100,15 +100,18 @@ fn test_build_options_generates_all_cache_args() {
 
     let args = options.to_docker_args();
 
-    // Should include: --no-cache, --cache-from <val>, --cache-to <val>, --builder <val>
-    assert_eq!(args.len(), 7);
-    assert_eq!(args[0], "--no-cache");
-    assert_eq!(args[1], "--cache-from");
-    assert_eq!(args[2], "type=registry,ref=cache:latest");
-    assert_eq!(args[3], "--cache-to");
-    assert_eq!(args[4], "type=registry,ref=cache:build");
-    assert_eq!(args[5], "--builder");
-    assert_eq!(args[6], "cloud-builder");
+    // `--no-cache` drops every `--cache-from`, as the reference does (#949):
+    // --no-cache, --cache-to <val>, --builder <val>.
+    assert_eq!(
+        args,
+        [
+            "--no-cache",
+            "--cache-to",
+            "type=registry,ref=cache:build",
+            "--builder",
+            "cloud-builder",
+        ]
+    );
 }
 
 /// Test that BuildOptions::default() generates no extra args (FR-003)

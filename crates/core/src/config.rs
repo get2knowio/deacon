@@ -2209,6 +2209,33 @@ impl DevContainerConfig {
         self.docker_compose_file.is_some() && self.service.is_some()
     }
 
+    /// Whether this is a Dockerfile configuration: a top-level `dockerFile` or a
+    /// `build.dockerfile` is set, whatever else the document says. The reference's
+    /// `isDockerFileConfig` (`src/spec-configuration/configuration.ts:221-223`,
+    /// `'dockerFile' in config || ('build' in config && 'dockerfile' in
+    /// config.build)`), so a Dockerfile wins over `image` (#1033, #1034).
+    pub fn is_dockerfile_config(&self) -> bool {
+        self.dockerfile.is_some()
+            || self
+                .build
+                .as_ref()
+                .and_then(|build| build.as_object())
+                .is_some_and(|build| build.contains_key("dockerfile"))
+    }
+
+    /// Drop `image` when the document is a Dockerfile configuration, so every
+    /// site that branches on `image` builds the Dockerfile, as the reference does
+    /// (#1033, #1034). Returns the dropped image reference. The loader has already
+    /// warned (strict: refused) per document; `build` and `up` call this on the
+    /// configuration they act on, never on what `read-configuration` echoes.
+    pub fn drop_image_for_dockerfile(&mut self) -> Option<String> {
+        if self.is_dockerfile_config() {
+            self.image.take()
+        } else {
+            None
+        }
+    }
+
     /// Get all services to start (primary service + run services)
     ///
     /// ## Returns
@@ -4330,22 +4357,37 @@ impl ConfigLoader {
         path: &Path,
         strictness: Strictness,
     ) -> Result<()> {
-        // Validate that either image or dockerfile is specified (but not both)
-        match (&config.image, &config.dockerfile) {
-            (Some(_), Some(_)) => {
-                return Err(DeaconError::Config(ConfigError::Validation {
-                    message: "Cannot specify both 'image' and 'dockerFile' - choose one"
-                        .to_string(),
-                }));
-            }
-            (None, None) => {
-                debug!(
-                    "Neither 'image' nor 'dockerFile' specified - this may be intended for extends or compose configurations"
-                );
-            }
-            _ => {
-                // Valid: exactly one is specified
-            }
+        // A document naming both an image and a Dockerfile (#1033, #1034). The
+        // reference decides the configuration type with `isDockerFileConfig`
+        // (`src/spec-configuration/configuration.ts:221-223`): a Dockerfile makes
+        // it a Dockerfile configuration and `image` is ignored. Default mode does
+        // the same with one warning; strict mode refuses it, because the schema's
+        // root `oneOf [dockerfileContainer, imageContainer]`
+        // (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no
+        // document that matches both.
+        if config.image.is_some() && config.is_dockerfile_config() {
+            let dockerfile_key = if config.dockerfile.is_some() {
+                "dockerFile"
+            } else {
+                "build.dockerfile"
+            };
+            let problem = format!(
+                "{}: `image` and `{dockerfile_key}` are both set; a configuration is either \
+                 an image or a Dockerfile configuration",
+                path.display()
+            );
+            tolerate_once(
+                strictness,
+                format!(
+                    "{problem} (the Dockerfile is built and `image` is ignored, as the \
+                     reference CLI does)"
+                ),
+            )
+            .map_err(|_| {
+                DeaconError::Config(ConfigError::Validation {
+                    message: crate::strict::StrictViolation { message: problem }.to_string(),
+                })
+            })?;
         }
 
         // A template is checked once it is substituted (#939).
@@ -5081,12 +5123,65 @@ mod tests {
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
-                assert!(message.contains("Cannot specify both 'image' and 'dockerFile'"));
+                assert!(
+                    message.contains("`image` and `dockerFile` are both set"),
+                    "{message}"
+                );
+                assert!(message.contains("rejected because strict mode is on"));
             }
             _ => panic!("Expected Config(Validation) error"),
         }
 
         Ok(())
+    }
+
+    /// #1033/#1034: the reference picks the Dockerfile (`isDockerFileConfig`) and
+    /// ignores `image`; default mode loads the document, keeping both properties
+    /// for `read-configuration` to echo, and `drop_image_for_dockerfile` is what
+    /// `build`/`up` act on.
+    #[tokio::test]
+    async fn image_beside_a_dockerfile_loads_by_default_and_the_dockerfile_wins() {
+        for (content, key) in [
+            (
+                r#"{"image": "alpine:3.19", "dockerFile": "Dockerfile"}"#,
+                "dockerFile",
+            ),
+            (
+                r#"{"image": "alpine:3.19", "build": {"dockerfile": "Dockerfile"}}"#,
+                "build.dockerfile",
+            ),
+        ] {
+            let (_temp_dir, config_path) = write_devcontainer_json(content);
+            let mut config = ConfigLoader::load_from_path(&config_path, Strictness::Reference)
+                .await
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert_eq!(config.image.as_deref(), Some("alpine:3.19"), "{key}");
+            assert!(config.is_dockerfile_config(), "{key}");
+            assert_eq!(
+                config.drop_image_for_dockerfile().as_deref(),
+                Some("alpine:3.19"),
+                "{key}"
+            );
+            assert!(config.image.is_none(), "{key}");
+
+            let err = ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+                .await
+                .expect_err(key);
+            assert!(
+                err.to_string()
+                    .contains(&format!("`image` and `{key}` are both set")),
+                "{key}: {err}"
+            );
+        }
+
+        // An image configuration keeps its image.
+        let (_temp_dir, config_path) = write_devcontainer_json(r#"{"image": "alpine:3.19"}"#);
+        let mut config = ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+            .await
+            .unwrap();
+        assert!(!config.is_dockerfile_config());
+        assert!(config.drop_image_for_dockerfile().is_none());
+        assert_eq!(config.image.as_deref(), Some("alpine:3.19"));
     }
 
     #[tokio::test]
