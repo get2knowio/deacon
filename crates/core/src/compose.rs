@@ -8,7 +8,7 @@ use crate::errors::{ConfigError, DockerError, Result};
 use crate::strict::Strictness;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use tracing::{debug, instrument, warn};
 
@@ -306,6 +306,35 @@ pub struct ComposeCommand {
     /// Run Compose's builds on the classic (non-BuildKit) builder; see
     /// [`ComposeManager::with_classic_builder`].
     classic_builder: bool,
+    /// The manager's record of the documents `config --format json` rendered; see
+    /// [`Self::rendered_config`]. `None` renders every time.
+    rendered_configs: Option<RenderedConfigs>,
+}
+
+/// The `docker compose … config --format json` documents one [`ComposeManager`] has
+/// rendered, by the exact invocation that rendered each (program, every argument,
+/// the environment it set, the working directory).
+///
+/// `up` reads the rendered document for the external volumes, the profiles, the
+/// service's shape, its build plan, its `user:` and its entrypoint — six separate
+/// renders of one unchanged document, each a full Compose start-up (about 0.1 s
+/// apiece). The reference renders it twice. The invocation is the key, so a project
+/// whose files, env-files, name or profiles differ renders afresh; deacon writes none
+/// of a project's own files during a run, and the stdin override is never part of a
+/// cached render.
+pub type RenderedConfigs = std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>;
+
+/// Everything that decides what `command` does: its program, its arguments, the
+/// environment it sets and removes, and its working directory.
+fn invocation_key(command: &tokio::process::Command) -> String {
+    let std = command.as_std();
+    format!(
+        "{:?}\0{:?}\0{:?}\0{:?}",
+        std.get_program(),
+        std.get_args().collect::<Vec<_>>(),
+        std.get_envs().collect::<Vec<_>>(),
+        std.get_current_dir()
+    )
 }
 
 /// Buildx knob that suppresses the default provenance/SBOM attestations.
@@ -328,7 +357,35 @@ impl ComposeCommand {
             env_files: Vec::new(),
             profiles: Vec::new(),
             classic_builder: false,
+            rendered_configs: None,
         }
+    }
+
+    /// Reuse `cache` for this command's rendered-config reads; see
+    /// [`RenderedConfigs`].
+    pub fn with_rendered_configs(mut self, cache: RenderedConfigs) -> Self {
+        self.rendered_configs = Some(cache);
+        self
+    }
+
+    /// `config --format json`: the project's resolved document, rendered once per
+    /// distinct invocation for the manager that built this command (see
+    /// [`RenderedConfigs`]). A failed render is not recorded.
+    pub async fn rendered_config(&self) -> Result<String> {
+        const ARGS: &[&str] = &["config", "--format", "json"];
+        let Some(cache) = &self.rendered_configs else {
+            return self.execute(ARGS).await;
+        };
+        let key = invocation_key(&self.build_command(ARGS));
+        if let Some(rendered) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            debug!("Reusing the rendered compose configuration");
+            return Ok(rendered);
+        }
+        let rendered = self.execute(ARGS).await?;
+        if let Ok(mut c) = cache.lock() {
+            c.insert(key, rendered.clone());
+        }
+        Ok(rendered)
     }
 
     /// Set custom docker binary path
@@ -777,7 +834,7 @@ impl ComposeCommand {
     /// produces invalid JSON output.
     #[instrument(skip(self))]
     pub async fn extract_external_volumes(&self) -> Result<Vec<String>> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
+        let output = self.rendered_config().await?;
         parse_external_volumes_from_config(&output)
     }
 
@@ -793,7 +850,7 @@ impl ComposeCommand {
         &self,
         target_services: &[String],
     ) -> Result<Vec<String>> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
+        let output = self.rendered_config().await?;
         parse_service_profiles_from_config(&output, target_services)
     }
 
@@ -805,7 +862,7 @@ impl ComposeCommand {
     /// error without crashing.
     #[instrument(skip(self))]
     pub async fn extract_service_shape(&self, service_name: &str) -> Result<ServiceShape> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
+        let output = self.rendered_config().await?;
         parse_service_shape_from_config(&output, service_name)
     }
 
@@ -818,7 +875,7 @@ impl ComposeCommand {
         &self,
         service_name: &str,
     ) -> Result<Option<ServiceBuildPlan>> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
+        let output = self.rendered_config().await?;
         parse_service_build_plan(&output, service_name)
     }
 
@@ -826,7 +883,7 @@ impl ComposeCommand {
     /// it declares none, or when the service is absent). The reference's `service.user`,
     /// which `updateRemoteUserUID` falls back to after `remoteUser` (`dockerCompose.ts:413`).
     pub async fn extract_service_user(&self, service_name: &str) -> Result<Option<String>> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
+        let output = self.rendered_config().await?;
         parse_service_user_from_config(&output, service_name)
     }
 
@@ -842,7 +899,7 @@ impl ComposeCommand {
         &self,
         service_name: &str,
     ) -> Result<Option<Vec<String>>> {
-        let output = self.execute(&["config", "--format", "json"]).await?;
+        let output = self.rendered_config().await?;
         parse_service_entrypoint_from_config(&output, service_name)
     }
 }
@@ -1388,6 +1445,9 @@ pub struct ComposeManager {
     /// How the primary service's `environment:` is rendered into the injected
     /// override (#996); see [`ComposeProject::generate_injection_override_with_options`].
     strictness: Strictness,
+    /// The rendered configurations this manager's commands have read; see
+    /// [`RenderedConfigs`].
+    rendered_configs: RenderedConfigs,
 }
 
 impl ComposeManager {
@@ -1399,6 +1459,7 @@ impl ComposeManager {
             docker_args: Vec::new(),
             classic_builder: false,
             strictness: Strictness::default(),
+            rendered_configs: RenderedConfigs::default(),
         }
     }
 
@@ -1410,6 +1471,7 @@ impl ComposeManager {
             docker_args: Vec::new(),
             classic_builder: false,
             strictness: Strictness::default(),
+            rendered_configs: RenderedConfigs::default(),
         }
     }
 
@@ -1672,6 +1734,7 @@ impl ComposeManager {
             .with_env_files(project.env_files.clone())
             .with_profiles(project.profiles.clone())
             .with_classic_builder(self.classic_builder)
+            .with_rendered_configs(self.rendered_configs.clone())
     }
 
     /// Check if project containers are running

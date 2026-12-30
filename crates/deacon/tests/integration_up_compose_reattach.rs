@@ -362,3 +362,65 @@ fn up_and_down_handle_a_reference_made_compose_project() {
         "a plain down stops the project up adopted (#941)"
     );
 }
+
+/// Compose `up` renders the project's configuration (`docker compose … config --format
+/// json`) once for the project name and once for everything after it — the external
+/// volumes, the profiles, the service's shape, its `user:` and its entrypoint all read the
+/// same document — where it used to render it six times, about 0.1 s each. The reference
+/// renders it twice too. The service image is inspected once, for the metadata merge and
+/// the `devcontainer.metadata` label alike.
+#[test]
+fn up_compose_renders_the_configuration_once_per_invocation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let (workspace, config_dir) = workspace(
+        root.path(),
+        "renderonce",
+        HOOKS_CONFIG,
+        "    image: alpine:3.20\n",
+    );
+    let _project = ComposeProject(config_dir);
+    let shim = root.path().join("docker-shim");
+    fs::write(
+        &shim,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$ENGINE_CALL_LOG\"\nexec docker \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let log = root.path().join("calls.log");
+
+    let output = Command::cargo_bin("deacon")
+        .unwrap()
+        .arg("--docker-path")
+        .arg(&shim)
+        .args(["up", "--workspace-folder"])
+        .arg(&workspace)
+        .env("ENGINE_CALL_LOG", &log)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "up failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let calls = fs::read_to_string(&log).unwrap();
+    let renders: Vec<&str> = calls
+        .lines()
+        .filter(|c| c.starts_with("compose ") && c.ends_with(" config --format json"))
+        .collect();
+    assert_eq!(renders.len(), 2, "{calls}");
+    assert!(
+        !renders[0].contains(" -p ") && renders[1].contains(" -p "),
+        "one render names the project, the other renders it: {renders:?}"
+    );
+    let image_inspects = calls
+        .lines()
+        .filter(|c| *c == "image inspect alpine:3.20")
+        .count();
+    assert_eq!(image_inspects, 1, "{calls}");
+}
