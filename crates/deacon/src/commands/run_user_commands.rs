@@ -79,6 +79,9 @@ pub struct RunUserCommandsArgs {
     /// Host user-data folder (`--user-data-folder`); `None` → `~/.deacon`.
     /// Roots lifecycle markers outside the project (#280).
     pub user_data_folder: Option<std::path::PathBuf>,
+    /// `--default-user-env-probe`: the probe mode when the merged configuration
+    /// authors no `userEnvProbe` (#964).
+    pub default_user_env_probe: deacon_core::container_env_probe::ContainerProbeMode,
 }
 
 /// Validate and collect `--remote-env` values with the reference CLI's own rule.
@@ -125,15 +128,10 @@ fn lifecycle_environment(
     secrets: &IndexMap<String, String>,
 ) -> IndexMap<String, String> {
     let mut env = config.container_env().clone();
-    for (name, value) in cli_remote_env {
-        env.insert(name.clone(), value.clone());
-    }
-    for (name, value) in config.remote_env() {
-        env.insert(
-            name.clone(),
-            deacon_core::config::remote_env_value(value.as_deref()),
-        );
-    }
+    env.extend(crate::commands::shared::remote_env::hook_remote_env(
+        config,
+        cli_remote_env,
+    ));
     crate::commands::shared::secrets::overlay_secrets(&mut env, secrets);
     env
 }
@@ -390,6 +388,10 @@ async fn execute_run_user_commands_inner(
     // `devcontainer.config_file`, and so what finds its container again after the
     // document is edited (#798) or replaced by `--override-config` (#882). None in
     // container-only mode, which loads no document.
+    // `${devcontainerId}` is resolved during the load and computed from the caller's
+    // id-labels when given (#670); the hooks' own value is recomputed once the
+    // container is found (#959).
+    let ruc_id_labels = deacon_core::container::ContainerSelector::parse_labels(&args.id_label)?;
     let (mut config, workspace_folder, loaded_config_path, document_path, secrets) =
         if container_only_mode {
             debug!(
@@ -409,10 +411,6 @@ async fn execute_run_user_commands_inner(
             };
             (DevContainerConfig::default(), cwd, None, None, secrets)
         } else {
-            // `${devcontainerId}` is resolved during this load and computed from the
-            // caller's id-labels when given (#670).
-            let ruc_id_labels =
-                deacon_core::container::ContainerSelector::parse_labels(&args.id_label)?;
             let ConfigLoadResult {
                 config,
                 workspace_folder,
@@ -586,6 +584,10 @@ async fn execute_run_user_commands_inner(
             config_hash: &config_hash,
             path: document_path.as_deref(),
             secrets: &lifecycle_secrets,
+            identity: (!container_only_mode).then_some(HookIdentity {
+                id_labels: &ruc_id_labels,
+                config_file: loaded_config_path.as_deref(),
+            }),
         },
     )
     .await?;
@@ -632,6 +634,51 @@ struct LoadedDocument<'a> {
     path: Option<&'a Path>,
     /// `--secrets-file` values, laid over the hooks' environment last.
     secrets: &'a IndexMap<String, String>,
+    /// What the hooks' `${devcontainerId}` is computed from once the container is
+    /// found; `None` in container-only mode, whose context already holds its answer
+    /// (#765).
+    identity: Option<HookIdentity<'a>>,
+}
+
+/// The inputs to the hooks' `${devcontainerId}` outside container-only mode (#959).
+#[derive(Debug, Clone, Copy)]
+struct HookIdentity<'a> {
+    /// `--id-label` pairs, which replace the default label set outright.
+    id_labels: &'a [(String, String)],
+    /// The IDENTITY document, the one `up` stamped as `devcontainer.config_file`.
+    config_file: Option<&'a Path>,
+}
+
+/// The hooks' substitution context with `${devcontainerId}` computed from the label set
+/// the reference hashes for a FOUND container (#959): `--id-label` when given, else
+/// `devcontainer.local_folder` plus `devcontainer.config_file` — the pair `up` stamped
+/// and hashed into the container's `containerEnv` — dropping the config half when the
+/// container carries no such label. See
+/// [`crate::commands::shared::identity::devcontainer_id_labels_for_found_container`],
+/// the same rule `read-configuration` follows (#938).
+///
+/// The context used to keep `SubstitutionContext::new`'s workspace-only hash, so a hook
+/// run by `run-user-commands` saw a different id from the one the same hook saw under
+/// `up`, and from the container's own `containerEnv`.
+fn with_found_container_id(
+    base: &SubstitutionContext,
+    identity: HookIdentity<'_>,
+    workspace_folder: &Path,
+    container_labels: &std::collections::HashMap<String, String>,
+) -> SubstitutionContext {
+    let mut context = base.clone();
+    match crate::commands::shared::identity::devcontainer_id_labels_for_found_container(
+        identity.id_labels,
+        Some(workspace_folder),
+        identity.config_file,
+        container_labels,
+    ) {
+        Some(labels) => {
+            context.devcontainer_id = deacon_core::container::compute_dev_container_id(&labels)
+        }
+        None => context.resolve_devcontainer_id = false,
+    }
+    context
 }
 
 /// Names the secrets but never prints their values: this struct is a field of the
@@ -643,6 +690,7 @@ impl std::fmt::Debug for LoadedDocument<'_> {
             .field("config_hash", &self.config_hash)
             .field("path", &self.path)
             .field("secrets", &self.secrets.keys().collect::<Vec<_>>())
+            .field("identity", &self.identity)
             .finish()
     }
 }
@@ -667,6 +715,7 @@ async fn execute_lifecycle_commands(
         config_hash,
         path: config_file,
         secrets,
+        identity,
     } = document;
 
     // Determine the container workspace folder = the lifecycle cwd. Prefer the
@@ -687,6 +736,20 @@ async fn execute_lifecycle_commands(
         .as_ref()
         .map(|info| info.mounts.clone())
         .unwrap_or_default();
+
+    // The hooks' `${devcontainerId}` follows the container just found (#959).
+    let found_container_context = match (identity, container_info.as_ref()) {
+        (Some(identity), Some(info)) => Some(with_found_container_id(
+            substitution_context,
+            identity,
+            workspace_folder,
+            &info.labels,
+        )),
+        _ => None,
+    };
+    let substitution_context = found_container_context
+        .as_ref()
+        .unwrap_or(substitution_context);
 
     // #405: fold the running container's `devcontainer.metadata` label into the
     // workspace config, exactly as `exec` does — otherwise a `remoteUser`,
@@ -794,8 +857,11 @@ async fn execute_lifecycle_commands(
         skip_post_create: args.skip_post_create,
         skip_non_blocking_commands: args.skip_non_blocking_commands,
         non_blocking_timeout: Duration::from_secs(300), // 5 minutes default timeout
-        use_login_shell: true, // Default: use login shell for lifecycle commands
-        user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::LoginShell,
+        // The merged configuration's `userEnvProbe` (container metadata included),
+        // else `--default-user-env-probe`: the reference's `getUserEnvProb` (#964).
+        user_env_probe: config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         cache_folder: args.container_data_folder.clone(),
         user_data_folder: args.user_data_folder.clone(),
         // Per FR-006: force_pty toggle only applies to 'up' workflow lifecycle exec,
@@ -1172,6 +1238,8 @@ mod tests {
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
+            default_user_env_probe:
+                deacon_core::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
         }
     }
 
@@ -1329,6 +1397,8 @@ mod tests {
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
+            default_user_env_probe:
+                deacon_core::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
         };
 
         assert!(!args.skip_post_create);
@@ -1370,6 +1440,8 @@ mod tests {
             docker_args: Vec::new(),
             container_data_folder: None,
             user_data_folder: None,
+            default_user_env_probe:
+                deacon_core::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
         };
 
         assert_eq!(args.container_id.as_deref(), Some("deadbeef"));
@@ -1394,6 +1466,56 @@ mod tests {
         ] {
             assert_eq!(substitute(&context, token), token);
         }
+    }
+
+    /// #959: once the container is found, the hooks' `${devcontainerId}` is the hash
+    /// `up` stamped — `{local_folder, config_file}` — not the workspace label alone;
+    /// `--id-label` replaces the pair; a container without the config-file label
+    /// drops that half.
+    #[test]
+    fn found_container_id_hashes_the_pair_up_stamped() {
+        use deacon_core::container::{
+            LABEL_CONFIG_FILE, LABEL_LOCAL_FOLDER, compute_dev_container_id,
+        };
+        let ws = tempfile::tempdir().unwrap();
+        let workspace = ws.path();
+        let config_file = workspace.join(".devcontainer/devcontainer.json");
+        let base = SubstitutionContext::new(workspace).unwrap();
+        let local = (
+            LABEL_LOCAL_FOLDER.to_string(),
+            deacon_core::label_path::for_path(workspace),
+        );
+        let config_label = (
+            LABEL_CONFIG_FILE.to_string(),
+            deacon_core::label_path::for_path(&config_file),
+        );
+        let stamped: std::collections::HashMap<String, String> =
+            [local.clone(), config_label.clone()].into_iter().collect();
+        let no_labels: Vec<(String, String)> = Vec::new();
+        let cli = vec![("probe".to_string(), "959".to_string())];
+        let identity = |id_labels| HookIdentity {
+            id_labels,
+            config_file: Some(config_file.as_path()),
+        };
+
+        let found = with_found_container_id(&base, identity(&no_labels), workspace, &stamped);
+        assert_eq!(
+            found.devcontainer_id,
+            compute_dev_container_id(&[local.clone(), config_label])
+        );
+        assert_ne!(
+            found.devcontainer_id, base.devcontainer_id,
+            "the workspace-only hash is not what `up` stamped"
+        );
+        assert!(found.resolve_devcontainer_id);
+
+        let unlabelled: std::collections::HashMap<String, String> =
+            [local.clone()].into_iter().collect();
+        let found = with_found_container_id(&base, identity(&no_labels), workspace, &unlabelled);
+        assert_eq!(found.devcontainer_id, compute_dev_container_id(&[local]));
+
+        let found = with_found_container_id(&base, identity(&cli), workspace, &stamped);
+        assert_eq!(found.devcontainer_id, compute_dev_container_id(&cli));
     }
 
     /// #765: `--id-label` identifies the container, so `${devcontainerId}` is the hash

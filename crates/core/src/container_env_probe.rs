@@ -99,8 +99,7 @@ pub struct ContainerProbeResult {
 /// container is not probed again.
 ///
 /// `up` resolves the environment once (for its result and `remoteEnv`) and then
-/// runs the lifecycle hooks, which need the same login shell and the same probed
-/// environment. Probing a second time cost a `docker exec` per shell candidate
+/// runs the lifecycle hooks, which need the same probed environment. Probing a second time cost a `docker exec` per shell candidate
 /// plus another login-shell `env`, on every `up`. The reference probes once per
 /// invocation too. A consumer uses it only when it would have probed as the same
 /// `user` in the same `mode`; anything else probes afresh.
@@ -110,9 +109,6 @@ pub struct PriorProbe {
     pub user: Option<String>,
     /// Probe mode it ran in.
     pub mode: ContainerProbeMode,
-    /// Shell it detected, or `None` when the result came from the on-disk cache,
-    /// which records the environment but not the shell.
-    pub shell: Option<String>,
     /// Environment it captured.
     pub env_vars: HashMap<String, String>,
 }
@@ -128,23 +124,11 @@ impl PriorProbe {
         if mode == ContainerProbeMode::None {
             return None;
         }
-        let shell = match result.shell_used.as_str() {
-            "cache" | "none" | "" => None,
-            shell => Some(shell.to_string()),
-        };
         Some(Self {
             user: user.map(String::from),
             mode,
-            shell,
             env_vars: result.env_vars.clone(),
         })
-    }
-
-    /// The shell detected for `user`, if this probe ran as that user.
-    pub fn shell_for(&self, user: Option<&str>) -> Option<&str> {
-        (self.user.as_deref() == user)
-            .then_some(self.shell.as_deref())
-            .flatten()
     }
 
     /// The environment captured for `user` in `mode`, if this probe matches both.
@@ -816,47 +800,17 @@ impl ContainerEnvironmentProber {
     }
 }
 
-/// Get shell command for lifecycle execution.
+/// The argv a string-form lifecycle hook runs with: `/bin/sh -c <command>`.
 ///
-/// The shell's login/interactive flags follow the `userEnvProbe` `mode`, so a
-/// lifecycle command sources exactly the startup files the reference CLI would
-/// for that mode:
-///
-/// | mode                    | shell invocation        | sources                       |
-/// |-------------------------|-------------------------|-------------------------------|
-/// | `none`                  | `sh -c`                 | nothing (minimal env)         |
-/// | `loginShell`            | `<shell> -l -c`         | `/etc/profile`, `~/.profile`  |
-/// | `interactiveShell`      | `<shell> -i -c`         | `~/.bashrc` (interactive rc)  |
-/// | `loginInteractiveShell` | `<shell> -l -i -c`      | both (the default)            |
-///
-/// Login+interactive is what puts feature-installed tools (nvm/node, which hook
-/// the *interactive* startup files) on `PATH`, so it stays the default; the
-/// other modes are honored verbatim for parity (deacon previously always used
-/// `-l -i`, ignoring `none`/`loginShell`/`interactiveShell`).
-pub fn get_shell_command_for_lifecycle(
-    shell: &str,
-    command: &str,
-    mode: ContainerProbeMode,
-) -> Vec<String> {
-    // `none` opts out of startup-file sourcing entirely: a plain `sh -c` with no
-    // probed env injected (the caller skips the probe for `none`).
-    if mode == ContainerProbeMode::None {
-        return vec!["sh".to_string(), "-c".to_string(), command.to_string()];
-    }
-
-    let flags: &[&str] = match mode {
-        ContainerProbeMode::None => unreachable!("handled above"),
-        ContainerProbeMode::LoginShell => &["-l", "-c"],
-        ContainerProbeMode::InteractiveShell => &["-i", "-c"],
-        ContainerProbeMode::LoginInteractiveShell => &["-l", "-i", "-c"],
-        ContainerProbeMode::PlainShell => &["-c"],
-    };
-
-    let mut args = Vec::with_capacity(flags.len() + 2);
-    args.push(shell.to_string());
-    args.extend(flags.iter().map(|f| f.to_string()));
-    args.push(command.to_string());
-    args
+/// The reference's own invocation for every string-form hook, in `up`,
+/// `run-user-commands` and `set-up` alike (`runLifecycleCommand` in
+/// `src/spec-common/injectHeadless.ts`: `['/bin/sh', '-c', postCommand]`). The hook
+/// shell is neither a login nor an interactive shell, and it is always `/bin/sh`,
+/// whatever shell the user has: the `userEnvProbe` result is what carries the
+/// startup files' environment, passed to the exec as `-e` flags, so the startup
+/// files are sourced once, by the probe, and not again inside every hook (#966).
+pub fn lifecycle_hook_argv(command: &str) -> Vec<String> {
+    vec!["/bin/sh".to_string(), "-c".to_string(), command.to_string()]
 }
 
 /// Resolve the container user's home directory.
@@ -1100,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn prior_probe_records_the_shell_only_when_it_was_detected() {
+    fn prior_probe_matches_only_its_own_user_and_mode() {
         let result = |shell: &str| ContainerProbeResult {
             env_vars: HashMap::from([("A".to_string(), "1".to_string())]),
             shell_used: shell.to_string(),
@@ -1108,14 +1062,12 @@ mod tests {
         };
         let mode = ContainerProbeMode::LoginShell;
         let fresh = PriorProbe::from_result(Some("dev"), mode, &result("/bin/zsh")).unwrap();
-        assert_eq!(fresh.shell_for(Some("dev")), Some("/bin/zsh"));
-        assert_eq!(fresh.shell_for(Some("root")), None, "another user");
-        assert_eq!(
-            fresh.shell_for(None),
-            None,
+        assert!(fresh.env_for(Some("dev"), mode).is_some());
+        assert!(fresh.env_for(Some("root"), mode).is_none(), "another user");
+        assert!(
+            fresh.env_for(None, mode).is_none(),
             "the default user is another user"
         );
-        assert!(fresh.env_for(Some("dev"), mode).is_some());
         assert!(
             fresh
                 .env_for(Some("dev"), ContainerProbeMode::LoginInteractiveShell)
@@ -1123,64 +1075,20 @@ mod tests {
             "another mode captures another environment"
         );
 
-        // The on-disk cache stores the environment but not the shell.
         let cached = PriorProbe::from_result(Some("dev"), mode, &result("cache")).unwrap();
-        assert_eq!(cached.shell_for(Some("dev")), None);
         assert!(cached.env_for(Some("dev"), mode).is_some());
 
         assert!(PriorProbe::from_result(None, ContainerProbeMode::None, &result("none")).is_none());
     }
 
+    /// #966: whatever the probe mode, a hook is `/bin/sh -c`, never a login or
+    /// interactive shell and never the user's own shell.
     #[test]
-    fn test_get_shell_command_none_is_plain() {
-        // `none` opts out of startup-file sourcing: plain `sh -c`, no shell rc.
-        let cmd =
-            get_shell_command_for_lifecycle("/bin/bash", "echo hello", ContainerProbeMode::None);
-        assert_eq!(cmd, vec!["sh", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_bash_login_interactive() {
-        // The default mode keeps login + interactive so feature-installed tools
-        // hooked into interactive bashrc (nvm/node) are on PATH for lifecycle.
-        let cmd = get_shell_command_for_lifecycle(
-            "/bin/bash",
-            "echo hello",
-            ContainerProbeMode::LoginInteractiveShell,
+    fn a_lifecycle_hook_runs_in_plain_bin_sh() {
+        assert_eq!(
+            lifecycle_hook_argv("echo hello"),
+            vec!["/bin/sh", "-c", "echo hello"]
         );
-        assert_eq!(cmd, vec!["/bin/bash", "-l", "-i", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_login_shell_only() {
-        // loginShell sources /etc/profile (+ ~/.profile), not the interactive rc.
-        let cmd = get_shell_command_for_lifecycle(
-            "/bin/bash",
-            "echo hello",
-            ContainerProbeMode::LoginShell,
-        );
-        assert_eq!(cmd, vec!["/bin/bash", "-l", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_interactive_shell_only() {
-        // interactiveShell sources ~/.bashrc, not the login profile.
-        let cmd = get_shell_command_for_lifecycle(
-            "/bin/bash",
-            "echo hello",
-            ContainerProbeMode::InteractiveShell,
-        );
-        assert_eq!(cmd, vec!["/bin/bash", "-i", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_zsh_login_interactive() {
-        let cmd = get_shell_command_for_lifecycle(
-            "/usr/bin/zsh",
-            "echo hello",
-            ContainerProbeMode::LoginInteractiveShell,
-        );
-        assert_eq!(cmd, vec!["/usr/bin/zsh", "-l", "-i", "-c", "echo hello"]);
     }
 
     #[test]

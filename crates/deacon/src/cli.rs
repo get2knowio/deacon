@@ -2935,6 +2935,7 @@ impl Cli {
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     container_data_folder: self.container_data_folder.clone(),
                     user_data_folder: self.user_data_folder.clone(),
+                    default_user_env_probe: self.default_user_env_probe.into(),
                 };
 
                 execute_run_user_commands(args, self.runtime.map(|r| r.into())).await
@@ -2977,6 +2978,7 @@ impl Cli {
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     progress_tracker: progress_tracker.clone(),
                     user_data_folder: self.user_data_folder.clone(),
+                    default_user_env_probe: self.default_user_env_probe.into(),
                 };
 
                 execute_set_up(args, self.runtime.map(|r| r.into())).await
