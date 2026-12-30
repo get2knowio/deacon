@@ -175,8 +175,18 @@ pub(crate) async fn execute_compose_up(
     )
     .await?;
     if let Some(existing) = &existing_project {
+        if existing.config_hash.is_none() {
+            debug!(
+                project = %existing.project,
+                "The existing Compose project carries no configHash label (deacon did not \
+                 create it)"
+            );
+        }
         if !args.remove_existing_container
-            && existing.config_hash.as_deref() != Some(identity.config_hash.as_str())
+            && deacon_core::container::config_hash_is_stale(
+                existing.config_hash.as_deref(),
+                &identity.config_hash,
+            )
         {
             warn!(
                 project = %existing.project,
@@ -322,143 +332,26 @@ pub(crate) async fn execute_compose_up(
         }
     }
 
-    // Check if project is already running
-    if !args.remove_existing_container {
-        match compose_manager.is_project_running(&project).await {
-            Ok(true) => {
-                debug!("Compose project {} is already running", project.name);
-                // Get the primary container ID for potential exec operations
-                let short_id = compose_manager
-                    .get_primary_container_id(&project)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "Failed to get primary container ID for running compose project"
-                        )
-                    })?;
-                // `compose ps` reports the short id; the document names the full one (#842).
-                let primary_inspect =
-                    super::helpers::inspect_full_container(runtime, &short_id).await?;
-                let container_id = primary_inspect.id.clone();
-                *container_in_hand = Some(container_id.clone());
-                debug!("Primary service container ID: {}", container_id);
-
-                // #371: this project is the workspace's live generation, so any
-                // OTHER project this workspace still has running is superseded.
-                // Reached by editing the configuration and editing it back — the
-                // original project name is restored and reconnected to, leaving
-                // the intermediate generation running. Same sweep, same ruling as
-                // the created-project path below.
-                deacon_core::container::stop_superseded_containers(
-                    runtime,
-                    identity,
-                    deacon_core::container::CurrentContainer {
-                        container_id: Some(&container_id),
-                        compose_project: Some(&project.name),
-                    },
-                    args.supersede_scope(),
-                )
-                .await;
-
-                // Return container info for already-running project. The user
-                // comes from the configuration folded over the metadata the
-                // container carries, as the reference reads it on reattach (#842);
-                // the fold is used for the user alone, because a label deacon
-                // stamped already holds the configuration's own entry.
-                // Both read the inspect that canonicalized the id: labels and
-                // `Config.User` are fixed at create time.
-                let with_metadata = super::merged_config::merge_inspected_container_metadata(
-                    &primary_inspect,
-                    config.clone(),
-                );
-                let remote_user = super::helpers::reported_remote_user(
-                    with_metadata
-                        .remote_user
-                        .as_deref()
-                        .or(with_metadata.container_user.as_deref()),
-                    &primary_inspect,
-                );
-
-                // Spec default is `/workspaces/${localWorkspaceFolderBasename}`,
-                // not a bare `/workspaces`.
-                let remote_workspace_folder = super::helpers::default_remote_workspace_folder(
-                    workspace_folder,
-                    config.workspace_folder.as_deref(),
-                    args.mount_workspace_git_root,
-                );
-
-                // Reported document gets the container-aware substitution pass
-                // (#608) — same rule as the single-container path.
-                let reported_config = if args.include_configuration
-                    || args.include_merged_configuration
-                {
-                    crate::commands::shared::container_substitution::container_substituted_config(
-                        config,
-                        workspace_folder,
-                        &deacon_core::container::compute_dev_container_id(
-                            &identity.id_hash_labels(),
-                        ),
-                        Some(&primary_inspect.env),
-                        &remote_workspace_folder,
-                    )
-                } else {
-                    config.clone()
-                };
-
-                // Serialize configuration if requested
-                let configuration = if args.include_configuration {
-                    Some(serde_json::to_value(&reported_config)?)
-                } else {
-                    None
-                };
-
-                // Existing container reconnect - no resolved features available
-                let merged_configuration = if args.include_merged_configuration {
-                    // Use shared helper with injected runtime (respects --docker-path)
-                    let options = inspect_for_merged_configuration(
-                        runtime,
-                        &primary_inspect,
-                        reported_config.image.as_deref(),
-                        Some(project.service.clone()),
-                        None, // No resolved features for reconnect
-                    )
-                    .await;
-                    Some(build_merged_configuration_with_options(
-                        &reported_config,
-                        config_path,
-                        options,
-                    )?)
-                } else {
-                    None
-                };
-
-                return Ok(UpContainerInfo {
-                    container_id,
-                    remote_user,
-                    remote_workspace_folder,
-                    compose_project_name: Some(project.name.clone()),
-                    // For existing container reconnect, we don't have injection data
-                    effective_mounts: None,
-                    effective_env: None,
-                    profiles_applied: None,
-                    external_volumes_preserved: None,
-                    configuration,
-                    merged_configuration,
-                    injected_ca_subjects: host_ca_set
-                        .map(|s| s.subjects.clone())
-                        .unwrap_or_default(),
-                });
-            }
-            Ok(false) => {
-                // Not running, continue
-            }
+    // Is the project already running? Then there is nothing to start, but the rest of
+    // `up` still happens, as in the reference, which skips only `startContainer` for a
+    // running container and goes on to `setupInContainer` (`dockerCompose.ts`,
+    // `_openDockerComposeDevContainer`): `initializeCommand`, the user-env probe and the
+    // marker-gated lifecycle, where completed hooks are skipped and `postAttachCommand` and
+    // any hook an earlier `up` deferred run (#968). Returning early here also skipped the
+    // state save `down` relies on (#941).
+    let already_running = !args.remove_existing_container
+        && match compose_manager.is_project_running(&project).await {
+            Ok(running) => running,
             Err(e) => {
                 warn!(
                     "Failed to determine compose project state (continuing): {}",
                     e
                 );
+                false
             }
-        }
+        };
+    if already_running {
+        debug!("Compose project {} is already running", project.name);
     }
 
     // Execute initializeCommand on host before starting compose operations
@@ -512,13 +405,21 @@ pub(crate) async fn execute_compose_up(
     // deacon stamped already holds the configuration's own entry. Folding it with
     // `merge_inspected_container_metadata` instead ran every configuration hook twice.
     // `merged_metadata` is `true` so the post-start fold below is skipped.
-    let reattached = existing_project.is_some() && !args.remove_existing_container;
+    let reattached =
+        (existing_project.is_some() || already_running) && !args.remove_existing_container;
     let (feature_build, merged_config, merged_metadata, primary_inspect) = if reattached {
-        info!(
-            project = %project.name,
-            "Found the workspace's existing Compose project; starting it without building"
-        );
-        compose_manager.start_existing_project(&project).await?;
+        if already_running {
+            info!(
+                project = %project.name,
+                "Found the workspace's existing Compose project running; reattaching to it"
+            );
+        } else {
+            info!(
+                project = %project.name,
+                "Found the workspace's existing Compose project; starting it without building"
+            );
+            compose_manager.start_existing_project(&project).await?;
+        }
         // One inspect, after the start: it canonicalizes the id and is everything read
         // about the container from here on.
         let info = super::helpers::inspect_full_container(
@@ -551,7 +452,14 @@ pub(crate) async fn execute_compose_up(
         // run when that base cannot be inspected or pulled (#929) — before it creates
         // anything. With Features, `prepare_dockerfile_feature_build` does the same. An
         // `image:` service is obtained by `merge_image_metadata_and_inspect` below.
-        let mut built_service_image: Option<String> = None;
+        // The image a Features-free `build:` service is built as, and the base image its
+        // Dockerfile resolves to (#943). The base is where the configuration's metadata is
+        // read from: the built image carries the configuration's own entry too, so folding
+        // ITS label would count that entry twice.
+        let mut built_service: Option<(String, Option<String>)> = None;
+        // The configuration before any image metadata is folded in, for the re-resolution
+        // against the created container below.
+        let unmerged_config = config;
         if !config
             .features()
             .as_object()
@@ -579,18 +487,50 @@ pub(crate) async fn execute_compose_up(
                 // FROM it (#1044), and its metadata is merged below like an `image:`
                 // service's. It also means `--build-no-cache` reaches the builder (#933) and
                 // an edited Dockerfile is rebuilt rather than an existing image reused.
+                //
+                // The image is built WITH its `devcontainer.metadata` label (#943): the base
+                // image's entries plus the configuration's, as the reference writes them in the
+                // `LABEL` of the stage it adds to the service's Dockerfile
+                // (`containerFeatures.ts`, `getImageBuildOptions`). It rides the build as the
+                // same narrow `build.labels` override `deacon build` uses (#628), and is left
+                // off when there is nothing to record, where the reference writes no `LABEL`.
+                // The container inherits it: the reference stamps no label of its own on a
+                // `build:` service's container.
+                let metadata_label = crate::commands::build::compose_metadata_label(
+                    &runtime.cli_docker(),
+                    base.as_deref(),
+                    raw_config,
+                    super::merged_config::config_entry_omissions(
+                        args.omit_config_remote_env_from_metadata,
+                    ),
+                )
+                .await;
+                let overlay = ComposeBuildOverlay {
+                    service: &project.service,
+                    metadata_label: metadata_label.as_deref(),
+                    synthesized_build: None,
+                    feature_layer: None,
+                };
+                let override_yaml = overlay.to_yaml();
                 let no_cache = if args.build_no_cache {
                     vec!["--no-cache".to_string()]
                 } else {
                     Vec::new()
                 };
                 compose_manager
-                    .build_service_with_override(&project, &project.service, None, &no_cache, None)
+                    .build_service_with_override(
+                        &project,
+                        &project.service,
+                        override_yaml.as_deref(),
+                        &no_cache,
+                        None,
+                    )
                     .await
                     .with_context(|| {
                         format!("Failed to build Compose service '{}'", project.service)
                     })?;
-                built_service_image = Some(plan.built_image_name(&project.name, &project.service));
+                built_service =
+                    Some((plan.built_image_name(&project.name, &project.service), base));
             }
         }
 
@@ -658,7 +598,7 @@ pub(crate) async fn execute_compose_up(
         let effective_image = match project
             .service_image_override
             .clone()
-            .or(built_service_image)
+            .or_else(|| built_service.as_ref().map(|(built, _)| built.clone()))
         {
             Some(img) => Some(img),
             None => match compose_manager
@@ -693,6 +633,29 @@ pub(crate) async fn execute_compose_up(
         // (#437) — is deliberately NOT merged into: the label records what the author
         // wrote, not what the image contributed.
         let (merged_config, effective_image_info) = match effective_image.as_deref() {
+            // A Features-free `build:` service: before the container exists, the metadata
+            // comes from the base image, as the reference's `imageBuildInfo.metadata` does,
+            // and the built image is only inspected (#943); its own label already holds the
+            // configuration's entry. After the start, the container's label is what counts
+            // (see the re-resolution below).
+            Some(img) if built_service.is_some() => {
+                let base = built_service.as_ref().and_then(|(_, base)| base.as_deref());
+                let merged = match base {
+                    Some(base) => {
+                        super::merged_config::merge_image_metadata_and_inspect(
+                            &runtime.cli_docker(),
+                            base,
+                            config.clone(),
+                        )
+                        .await?
+                        .0
+                    }
+                    None => config.clone(),
+                };
+                let info =
+                    super::merged_config::inspect_or_pull_image(&runtime.cli_docker(), img).await?;
+                (merged, Some(info))
+            }
             Some(img) => {
                 let (merged, info) = super::merged_config::merge_image_metadata_and_inspect(
                     &runtime.cli_docker(),
@@ -711,7 +674,13 @@ pub(crate) async fn execute_compose_up(
         // config living only in devcontainer.json — esp. `remoteEnv` — survives and
         // is recoverable by exec/read-configuration/set-up `--container-id`, exactly
         // like the single-container path.
-        if let Some(img) = effective_image.as_deref() {
+        //
+        // Not for a Features-free `build:` service, whose container inherits the label its
+        // image was just built with (#943), as the reference's does.
+        if let Some(img) = effective_image
+            .as_deref()
+            .filter(|_| built_service.is_none())
+        {
             if let Some(json) = super::merged_config::build_container_metadata_label(
                 &runtime.cli_docker(),
                 img,
@@ -847,7 +816,7 @@ pub(crate) async fn execute_compose_up(
         // own, and are the pair the reference matches on.
         //
         // Reaching this line means a container is actually going to start: an
-        // already-running project returned above through the reconnect branch. See
+        // already-running project took the reattach branch above. See
         // `start_event` for the bound on the wait and why expiring is a warning rather than a
         // failure.
         let start_watch = StartEventWatch::open_or_warn(
@@ -898,6 +867,28 @@ pub(crate) async fn execute_compose_up(
         )
         .await?;
         *container_in_hand = Some(primary_inspect.id.clone());
+
+        // A Features-free `build:` service (#943): what the lifecycle and the result
+        // document go by is the label the CREATED container carries, as the reference
+        // reads it (`getImageMetadataFromContainer`, after `startContainer`). That is the
+        // label the service was just built with, or, when the configuration contributed
+        // nothing to record and no label was written, whatever the image inherited — the
+        // Dockerfile's own `LABEL` included. The pre-create merge from the base image above
+        // served the `-uid` remap only, as the reference's `imageMetadata` does. The
+        // container carries the workspace identity labels, so its label is read as the
+        // complete record it is, and the configuration's own hooks are not queued twice.
+        let merged_config = if built_service.is_some() {
+            let substitution_context =
+                deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
+            crate::commands::shared::container_metadata::resolve_config_against_container(
+                &primary_inspect,
+                unmerged_config.clone(),
+                &substitution_context,
+            )
+            .config
+        } else {
+            merged_config
+        };
         (
             feature_build,
             merged_config,
@@ -930,9 +921,11 @@ pub(crate) async fn execute_compose_up(
     // #371, compose half. The project name carries no configuration hash (#997), so an
     // edited configuration reattaches to the project the workspace already has, and a
     // second generation arises only from a project under another name (an older
-    // deacon's, a different `COMPOSE_PROJECT_NAME`) or one another document brought up. Reaching here means we started a project rather than reconnecting to one
-    // already running (that branch returned above), so anything else this workspace
-    // still has live belongs to a superseded generation.
+    // deacon's, a different `COMPOSE_PROJECT_NAME`) or one another document brought up.
+    // The project reached here — created, started again or found running — is the
+    // workspace's live generation, so anything else this workspace still has live belongs
+    // to a superseded generation (an edit, then an edit back, restores the original
+    // project name and leaves the intermediate generation running).
     // Sweeping by project — not by deacon's own labels — is what reaches compose's
     // dependency services, which carry no `devcontainer.*` labels of ours; see
     // `stop_superseded_containers`. Stopped, not removed, per the same ruling.
@@ -943,7 +936,6 @@ pub(crate) async fn execute_compose_up(
             container_id: Some(&primary_container_id),
             compose_project: Some(&project.name),
         },
-        args.supersede_scope(),
     )
     .await;
 
