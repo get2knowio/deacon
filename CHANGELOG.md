@@ -11,6 +11,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **Faster `run-user-commands`, `set-up` and `up`: the lifecycle completion-marker checks share one
+  shell in the container**, as the reference CLI's `shellServer` does, instead of one `docker exec`
+  per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`
+  goes from 12 engine calls to 7 and `set-up` from 13 to 9; `run-user-commands` also inspects the
+  container once where it inspected it four times. Nothing the hooks see or print changes.
 - **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
   are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
   reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference

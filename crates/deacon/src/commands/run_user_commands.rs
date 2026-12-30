@@ -9,6 +9,7 @@ use crate::commands::shared::{
 use anyhow::{Context, Result};
 use deacon_core::IndexMap;
 use deacon_core::config::DevContainerConfig;
+use deacon_core::container::LABEL_HOST_CA_BUNDLE_PATH;
 use deacon_core::container_lifecycle::{
     ContainerLifecycleCommands, ContainerLifecycleConfig, DotfilesConfig, LifecycleCommandList,
     aggregate_lifecycle_commands, execute_container_lifecycle_with_progress_callback_and_docker,
@@ -547,13 +548,32 @@ async fn execute_run_user_commands_inner(
 
     info!("Found target container: {}", container_id);
 
+    // ONE inspect of the container serves every reader below: the host-CA label,
+    // the workspace mount, the metadata label, `${devcontainerId}`, the
+    // `${containerEnv}` check and the completion markers' timestamps. Each of them
+    // used to inspect it again. This command never starts the container, so the
+    // inspect postdates its last start, as the markers require. A failed inspect
+    // leaves every reader where its own failed inspect left it.
+    let container_info = {
+        use deacon_core::docker::Docker;
+        match cli.inspect_container(&container_id).await {
+            Ok(Some(info)) => Some(info),
+            Ok(None) => None,
+            Err(e) => {
+                debug!("Could not inspect container {}: {}", container_id, e);
+                None
+            }
+        }
+    };
+
     // Host-CA reconnect (016, T033): re-apply the six CA env vars from the
     // container's `devcontainer.deacon.hostCaBundlePath` label (no re-discovery,
     // no activation re-resolve) into containerEnv, insert-if-absent so user
     // values win. Mirrors `exec`.
     {
-        if let Some(bundle_path) =
-            crate::commands::shared::host_ca::read_host_ca_bundle_path(&cli, &container_id).await
+        if let Some(bundle_path) = container_info
+            .as_ref()
+            .and_then(|info| info.labels.get(LABEL_HOST_CA_BUNDLE_PATH).cloned())
         {
             for name in deacon_core::host_ca::CA_ENV_VARS {
                 config
@@ -575,6 +595,7 @@ async fn execute_run_user_commands_inner(
     // Execute lifecycle commands
     let outcome = execute_lifecycle_commands(
         &container_id,
+        container_info,
         &config,
         workspace_folder.as_path(),
         &substitution_context,
@@ -700,9 +721,19 @@ impl std::fmt::Debug for LoadedDocument<'_> {
 /// `document.config_hash` is the hash of the configuration **as loaded** (see the call
 /// site): it is stamped on every lifecycle marker this run writes so `up`'s
 /// config-drift detection survives a `run-user-commands` invocation (#372).
-#[instrument(skip(config, workspace_folder, substitution_context, args, cli, document))]
+#[allow(clippy::too_many_arguments)]
+#[instrument(skip(
+    container_info,
+    config,
+    workspace_folder,
+    substitution_context,
+    args,
+    cli,
+    document
+))]
 async fn execute_lifecycle_commands(
     container_id: &str,
+    container_info: Option<deacon_core::docker::ContainerInfo>,
     config: &DevContainerConfig,
     workspace_folder: &Path,
     substitution_context: &SubstitutionContext,
@@ -725,13 +756,6 @@ async fn execute_lifecycle_commands(
     // Compose config without an explicit workspaceFolder resolves to `/` (the
     // reference default), not the single-container `/workspaces/<basename>` the
     // service never mounts (#294/#295).
-    let container_info = {
-        use deacon_core::docker::Docker;
-        match cli.inspect_container(container_id).await {
-            Ok(Some(info)) => Some(info),
-            _ => None,
-        }
-    };
     let mounts = container_info
         .as_ref()
         .map(|info| info.mounts.clone())
@@ -834,7 +858,9 @@ async fn execute_lifecycle_commands(
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
         prior_probe: None,
-        prior_inspect: None,
+        // The inspect taken above, after the container's last start (this command
+        // never starts it), so the markers need no inspect of their own.
+        prior_inspect: container_info.clone(),
         capture_output: false,
         container_id: container_id.to_string(),
         user: config

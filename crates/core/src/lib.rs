@@ -69,6 +69,7 @@ pub mod secrets;
 pub mod security;
 pub mod semver_utils;
 pub mod settings;
+pub mod shell_session;
 pub mod start_event;
 pub mod state;
 pub mod strict;

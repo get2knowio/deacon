@@ -44,6 +44,11 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "unit tests running the marker scripts in a host shell",
     ),
     (
+        "crates/core/src/shell_session.rs",
+        "\"sh\"",
+        "unit test running the session protocol against a host shell",
+    ),
+    (
         "crates/core/src/container_env_probe.rs",
         "\"sh\"",
         "unit test running the shell-detection + probe script in a host shell",
