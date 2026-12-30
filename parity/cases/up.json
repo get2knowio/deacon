@@ -8090,6 +8090,57 @@
         "tempdir": true
       },
       "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#955](https://github.com/get2knowio/deacon/issues/955)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-forward-ports-object-differential`)."
+    },
+    {
+      "id": "case-up-lifecycle-hook-runs-in-bin-sh",
+      "behaviors": [
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-hook-shell"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "up-hook-shell.txt": "shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "up-hook-shell.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#966. The reference runs every string-form lifecycle hook as `/bin/sh -c <command>` (`runLifecycleCommand` in `src/spec-common/injectHeadless.ts`), with the probed environment as `-e` flags; startup files are sourced by the probe only. On Debian `/bin/sh` is dash and `$-` is empty. Before the fix deacon ran the hook in the detected shell with the probe mode's flags, `/bin/bash -l -i -c`: `shell=[/usr/bin/bash] flags=[hiBHc]`. Image pinned to debian:bookworm-slim. Same in strict mode."
     }
   ]
 }

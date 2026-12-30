@@ -1954,6 +1954,76 @@
         "tempdir": true
       },
       "notes": "`run-user-commands` over a `--config` document holding `${containerEnv}`, `${localEnv}` or `${env}` with NO variable name fails before any hook runs, with the reference's sentence as both `message` and `description` of its result document; `${containerEnv:}` (an EMPTY name) is the control arm and succeeds. MEASURED at oracle 0.93.0 ([#930](https://github.com/get2knowio/deacon/issues/930)): `run-user-commands` printed `{\"outcome\":\"success\",\"result\":\"done\"}` and exited 0 for `${containerEnv}`; for `${localEnv}` / `${env}` it already failed but prefixed the message with `Configuration error: `. The result document carries no container id, so it is compared whole. Perturbed: with the `${containerEnv}` check removed, `op-ruc-bare` exits 0 on deacon and the case fails."
+    },
+    {
+      "id": "case-run-user-commands-hook-devcontainer-id-matches-up",
+      "behaviors": [
+        "bhv-ruc-hook-devcontainer-id"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-run-user-commands-devcontainer-id"
+          ]
+        },
+        {
+          "id": "op-clear",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "rm",
+            "/work/ruc-devcontainer-id.txt"
+          ]
+        },
+        {
+          "id": "op-run-user-commands",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run-user-commands",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-run-user-commands",
+          "assertion": {
+            "jsonSubset": {
+              "ruc-devcontainer-id.txt": "same\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "ruc-devcontainer-id.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#959. `up` stamps the container's `containerEnv` `CID` with `${devcontainerId}` hashed over `{devcontainer.local_folder, devcontainer.config_file}`; the reference's `run-user-commands` substitutes the same id in the hooks it runs. The `postAttachCommand` compares the two inside the container, so the observable is side-independent (`same`/`differ`) rather than an id the normalizer would have to collapse. `op-clear` removes the file `op-up`'s own `postAttachCommand` wrote, so the artifact is `run-user-commands`'s. Before the fix deacon's hook hashed the workspace label alone and wrote `differ`. Image pinned to alpine:3.19. Same in strict mode."
     }
   ]
 }

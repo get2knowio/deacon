@@ -1,0 +1,8 @@
+{
+	"name": "ParityUpHookShell",
+	"image": "debian:bookworm-slim",
+	"remoteUser": "root",
+	"workspaceFolder": "/work",
+	"workspaceMount": "source=${localWorkspaceFolder},target=/work,type=bind",
+	"postCreateCommand": "printf 'shell=[%s] flags=[%s]\\n' \"$(readlink /proc/$$/exe)\" \"$-\" > /work/up-hook-shell.txt"
+}
