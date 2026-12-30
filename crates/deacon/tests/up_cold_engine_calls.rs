@@ -191,9 +191,10 @@ fn cold_up_lists_containers_once_and_never_after_the_create() {
             "-v",      // runtime version check
             "version", // daemon version
             "ps",      // the workspace's containers, by id label: none
-            "image",   // the image's metadata, for the devcontainer.metadata label
-            "image",   // the image's user and platform
-            "create",  // no `ps --filter configHash` before it any more
+            // The image, once: its metadata merge, the devcontainer.metadata label, and
+            // its user and platform all read the same inspect.
+            "image",  // the one image inspect
+            "create", // no `ps --filter configHash` before it any more
             "start",
             "inspect", // running after the start, and everything read from an inspect
             "exec",    // /etc patches: no supersede `ps` before it any more

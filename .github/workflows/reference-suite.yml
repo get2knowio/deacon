@@ -69,7 +69,9 @@ jobs:
           if [ -n "$FILE" ]; then args+=(--file "$FILE"); fi
           if [ -n "$GREP" ]; then args+=(--grep "$GREP"); fi
           scripts/parity/reference-suite/run.sh "${args[@]}"
-          cat target/reference-suite/results/report.md >> "$GITHUB_STEP_SUMMARY"
+          # Also print the report to the job log: the step summary is not readable
+          # through the REST API, and the log is what a remote reader can fetch.
+          tee -a "$GITHUB_STEP_SUMMARY" < target/reference-suite/results/report.md
 
       - name: Upload results
         if: always()

@@ -694,6 +694,8 @@ pub(crate) async fn execute_compose_up(
             if let Some(json) = super::merged_config::build_container_metadata_label(
                 &runtime.cli_docker(),
                 img,
+                // The inspect the merge above just took of this same image.
+                effective_image_info.as_ref(),
                 raw_config,
                 feature_build
                     .as_ref()
