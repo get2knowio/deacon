@@ -26,14 +26,33 @@ pub(crate) struct BuildConfig {
     /// `build.options` — Docker CLI build options, forwarded verbatim as
     /// discrete argv elements (#492).
     pub options: Vec<String>,
+    /// `build.cacheFrom`, in authored order (#949).
+    pub cache_from: Vec<String>,
+}
+
+impl BuildConfig {
+    /// The build options this Dockerfile configuration's build runs with (#949):
+    /// the CLI's `--cache-from`s followed by `build.cacheFrom`, and `--pull` beside
+    /// `--no-cache`. The reference (`singleContainer.ts:217-231`) adds `--pull`
+    /// when BuildKit runs the build or no Feature stage is built; the one build
+    /// that is neither, the classic Feature build, never emits it
+    /// (`classic_feature_build_option_args`). `to_docker_args` drops every
+    /// `--cache-from` under `--no-cache`.
+    pub(crate) fn dockerfile_build_options(&self, base: &BuildOptions) -> BuildOptions {
+        let mut options = base.clone();
+        options.cache_from.extend(self.cache_from.iter().cloned());
+        options.pull = true;
+        options
+    }
 }
 
 /// Extract build configuration from DevContainerConfig.build object
 pub(crate) fn extract_build_config_from_devcontainer(
     config: &DevContainerConfig,
     config_path: &std::path::Path,
+    strictness: deacon_core::strict::Strictness,
 ) -> Result<Option<BuildConfig>> {
-    let resolved = match resolve_devcontainer_build_config(config, config_path)? {
+    let resolved = match resolve_devcontainer_build_config(config, config_path, strictness)? {
         Some(resolved) => resolved,
         None => return Ok(None),
     };
@@ -54,6 +73,7 @@ pub(crate) fn extract_build_config_from_devcontainer(
         target: resolved.target,
         build_args: resolved.build_args,
         options: resolved.options,
+        cache_from: resolved.cache_from,
     }))
 }
 

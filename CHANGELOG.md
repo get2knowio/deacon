@@ -33,6 +33,34 @@ The 1.0 release is being assembled across a series of PRs tracked in
   with the reference's description, and the explanation (which file, which Features differ) goes
   to stderr as a warning. An empty lockfile under `--frozen-lockfile` is `Lockfile does not
   match.` (was a read failure).
+- **User-visible: a Dockerfile beside `image` is built, as the reference CLI does**
+  ([#1033](https://github.com/get2knowio/deacon/issues/1033),
+  [#1034](https://github.com/get2knowio/deacon/issues/1034)). A configuration that sets
+  `image` and a top-level `dockerFile` used to fail every subcommand with `Cannot specify
+  both 'image' and 'dockerFile' - choose one`; one that set `image` and `build.dockerfile`
+  silently built from the image. Both are now Dockerfile configurations (the reference's
+  `isDockerFileConfig`): `build` and `up` build the Dockerfile and ignore `image`, with one
+  warning, and `read-configuration` echoes both. `--strict` refuses either document (the
+  schema's root `oneOf`).
+- **User-visible: `build.options` of `null` or `""` means no options**
+  ([#1037](https://github.com/get2knowio/deacon/issues/1037)), with one warning, where it
+  used to fail the build. Every other non-array shape still fails. `--strict` keeps the
+  refusal.
+- **User-visible: an `overrideFeatureInstallOrder` entry that names no Feature in the set is
+  ignored** ([#1035](https://github.com/get2knowio/deacon/issues/1035)), with one warning,
+  where it used to fail with `does not exist in feature set`. An OCI entry is still fetched,
+  as the reference does, and one that cannot be fetched fails with `Feature '<id>' in
+  'overrideFeatureInstallOrder' could not be processed.` `--strict` keeps the refusal.
+- **User-visible: `build --no-cache` / `up --build-no-cache` add `--pull` and drop
+  `--cache-from`, and `build.cacheFrom` reaches the builder**
+  ([#949](https://github.com/get2knowio/deacon/issues/949)). On a Dockerfile configuration
+  `--no-cache` now also passes `--pull` (when BuildKit runs the build or no Feature stage is
+  built) and no `--cache-from`, so the base image is fetched fresh. Without it, the
+  configuration's `build.cacheFrom` (string or array) follows the CLI's `--cache-from`s.
+- **User-visible: `build` no longer warns about `hostRequirements.gpu`**
+  ([#973](https://github.com/get2knowio/deacon/issues/973)). `build` creates no container, so
+  it no longer reports `GPU: required, not available` (which it printed even on a GPU host);
+  `up` decides the GPU when it creates the container, as before.
 - **User-visible: a command-line usage error exits 1, and every option takes the reference
   CLI's spellings** ([#983](https://github.com/get2knowio/deacon/issues/983)). The camelCase
   name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true`/`false`

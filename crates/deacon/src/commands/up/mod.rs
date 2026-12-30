@@ -207,6 +207,12 @@ pub(crate) async fn execute_up_with_runtime(
     // keep `${localWorkspaceFolder}` rather than bake in this machine's paths.
     let identity_config = config.clone();
 
+    // A Dockerfile configuration builds its Dockerfile even when `image` is also
+    // set, as the reference's `isDockerFileConfig` decides (#1033, #1034). The
+    // loader already warned (strict: refused). After the identity snapshot, so
+    // `exec` still reproduces the identity from the configuration as loaded.
+    config.drop_image_for_dockerfile();
+
     // Apply feature merging if CLI features are provided.
     //
     // This MUST precede the frozen-lockfile gate below (#569). The reference
@@ -478,7 +484,7 @@ pub(crate) async fn execute_up_with_runtime(
     // Feature stage onto the end of the user's own Dockerfile so both build in one
     // BuildKit invocation (#391/#595).
     let dockerfile_build = if config.image.is_none() && !config.uses_compose() {
-        extract_build_config_from_devcontainer(&config, &config_path)?
+        extract_build_config_from_devcontainer(&config, &config_path, args.strictness)?
     } else {
         None
     };
