@@ -1,0 +1,10 @@
+{
+	"name": "ParitySetUpHookEnvironmentBase",
+	"image": "alpine:3.19",
+	"remoteUser": "root",
+	"workspaceFolder": "/work",
+	"workspaceMount": "source=${localWorkspaceFolder},target=/work,type=bind",
+	"containerEnv": {
+		"BASE_CE": "base"
+	}
+}

@@ -729,6 +729,205 @@
         "tempdir": true
       },
       "notes": "Closes #965. The reference appends the container's OWN environment (the inspected `Config.Env`) to `/etc/environment` once per container, as root, behind `<containerSystemDataFolder>/.patchEtcEnvironmentMarker`, on `up` and on `set-up`: a blank line, then `KEY=\"VALUE\"` per variable, values unescaped. It never writes `remoteEnv` or `--remote-env` there. MEASURED at oracle 0.93.0. Before the fix deacon's `up` never wrote the file (`cat` exits 1, `No such file or directory`) and its `set-up` wrote a `# >>> deacon set-up >>>` block of `containerEnv` + `remoteEnv` + `--remote-env` — persisting `remoteEnv` secrets in a world-readable file. `op-set-up` passes a fresh `--container-system-data-folder` because `op-up` already created the marker in the default folder and a marked container is never written again; with a fresh folder `set-up` appends a second copy of the same `Config.Env` block, which is what the second `equals` pins and what proves `set-up` writes `Config.Env` rather than the overlay's `remoteEnv` or the CLI's `--remote-env`. All three remote values end in `must-not-persist`; the `equals` assertions are what fail if any of them reaches the file. The fixture authors exactly ONE `containerEnv` entry so the expectation does not depend on the order the engine reports `Config.Env` in (Docker preserves the `--env` order; the image's `ENV PATH` follows). Image pinned to alpine:3.19. Same in strict mode: the spec says nothing about `/etc/environment`."
+    },
+    {
+      "id": "case-set-up-hook-environment-and-cwd",
+      "behaviors": [
+        "bhv-setup-hook-remote-env-not-container-env",
+        "bhv-setup-hook-cwd-home"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-set-up-hook-environment"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-overlay.json",
+            "--container-data-folder",
+            "/tmp/parity-set-up-hook-env",
+            "--remote-env",
+            "BOTH=cli",
+            "--remote-env",
+            "CLIONLY=x"
+          ],
+          "env": {
+            "PARITY_SET_UP_HOOK_LOCAL": "tok123"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "setup-hook-env.txt": "RE=[re-val] LE=[le-tok123] BOTH=[config] CLIONLY=[x] FROM_CE=[base] BASE_CE=[base] OVERLAY_CE=[] pwd=[/root]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "setup-hook-env.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#957, #967, #976. `set-up` hands its hooks the reference's `probeRemoteEnv`: the probed shell environment, then `--remote-env`, then the merged configuration's `remoteEnv` after the container pass (`${localEnv:…}` and `${containerEnv:…}` resolved), so the configuration's `BOTH` wins over the CLI's. The overlay's `containerEnv` is a create-time property `set-up` never applies, so `OVERLAY_CE` is empty; `BASE_CE` reaches the hook only because `op-up` created the container with it. The overlay authors no `workspaceFolder`, so the hook's cwd is the remote user's home (`remoteWorkspaceFolder || homeFolder`). Before the fix deacon's hook saw `containerEnv` with `--remote-env` over it, no `remoteEnv` at all, and ran in `/`. `--container-data-folder` is fresh so `postCreateCommand` runs again on a container `op-up` already set up. Image pinned to alpine:3.19. Same in strict mode."
+    },
+    {
+      "id": "case-set-up-user-env-probe-default",
+      "behaviors": [
+        "bhv-setup-user-env-probe",
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-set-up-user-env-probe"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-default.json",
+            "--container-data-folder",
+            "/tmp/parity-set-up-probe-default"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "setup-probe-default.txt": "rc=[yes] shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "setup-probe-default.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#964 and #966. The base `onCreateCommand` exports `FROMRC` from `/etc/bash.bashrc`, which only an INTERACTIVE bash reads. With no `userEnvProbe` and the default `--default-user-env-probe` (`loginInteractiveShell`) the probe is `bash -lic`, so `FROMRC` reaches the hook through the probed environment; the hook itself runs as `/bin/sh -c` (dash on Debian) with no login or interactive flags. Before the fix deacon's `set-up` probed with a hard-coded `-lc` and ran the hook as `/bin/bash -l -c`: `rc=[] shell=[/usr/bin/bash] flags=[hBc]`. Image pinned to debian:bookworm-slim. Same in strict mode."
+    },
+    {
+      "id": "case-set-up-user-env-probe-none",
+      "behaviors": [
+        "bhv-setup-user-env-probe",
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-set-up-user-env-probe"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-none.json",
+            "--container-data-folder",
+            "/tmp/parity-set-up-probe-none"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "setup-probe-none.txt": "rc=[] shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "setup-probe-none.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#964, the negative of `case-set-up-user-env-probe-default` on the same fixture: the overlay authors `userEnvProbe: none`, so no probe runs and the interactive-only `FROMRC` never reaches the hook. Before the fix deacon's `set-up` probed with `-lc` whatever the configuration said. Image pinned to debian:bookworm-slim. Same in strict mode."
     }
   ]
 }

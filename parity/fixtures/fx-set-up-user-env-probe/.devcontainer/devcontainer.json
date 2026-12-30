@@ -1,0 +1,8 @@
+{
+	"name": "ParitySetUpUserEnvProbeBase",
+	"image": "debian:bookworm-slim",
+	"remoteUser": "root",
+	"workspaceFolder": "/work",
+	"workspaceMount": "source=${localWorkspaceFolder},target=/work,type=bind",
+	"onCreateCommand": "grep -q FROMRC /etc/bash.bashrc || echo 'export FROMRC=yes' >> /etc/bash.bashrc"
+}

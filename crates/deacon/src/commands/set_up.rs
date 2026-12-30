@@ -103,6 +103,9 @@ pub struct SetUpArgs {
     pub docker_args: Vec<String>,
     /// Progress tracker shared with the CLI shell.
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
+    /// `--default-user-env-probe`: the probe mode when the merged configuration
+    /// authors no `userEnvProbe` (#964).
+    pub default_user_env_probe: deacon_core::container_env_probe::ContainerProbeMode,
 }
 
 /// JSON result emitted on stdout. Per spec §10:
@@ -710,36 +713,52 @@ async fn execute_lifecycle_hooks(
     substitution_context: &SubstitutionContext,
     cli: &CliRuntime,
 ) -> Result<()> {
-    let remote_env_pairs = parse_remote_env(&args.remote_env)?;
+    // A later `--remote-env` of the same name replaces an earlier one, as the
+    // reference's `envListToObj` does.
+    let cli_remote_env: deacon_core::IndexMap<String, String> =
+        parse_remote_env(&args.remote_env)?.into_iter().collect();
 
-    // CLI --remote-env overlays the config's remoteEnv map (CLI wins per
-    // spec §3 normalization). The lifecycle helper consumes container_env
-    // separately, so we fold the CLI env into the config's container_env
-    // for the duration of this exec.
-    // Collected into a `HashMap` because that is where the authored-order map
-    // (#394) stops: this becomes `docker exec -e K=V` flags, where order carries
-    // no meaning, and nothing downstream re-serializes it.
-    let mut container_env: HashMap<String, String> =
-        merged_config.container_env().clone().into_iter().collect();
-    for (k, v) in &remote_env_pairs {
-        container_env.insert(k.clone(), v.clone());
-    }
+    let hook_env = hook_environment(
+        merged_config,
+        substitution_context,
+        &container.env,
+        &cli_remote_env,
+    );
+
+    let user = merged_config
+        .remote_user
+        .clone()
+        .or_else(|| merged_config.container_user.clone());
 
     // Two different uses of one path, split by #513.
     //
-    // The exec CWD must always be a path — `docker exec -w` needs one — so an
-    // unauthored `workspaceFolder` still falls back to `/`, unchanged.
+    // The exec CWD is the reference's `remoteWorkspaceFolder || homeFolder`
+    // (`runLifecycleCommand`, `src/spec-common/injectHeadless.ts`): the `--config`'s
+    // own `workspaceFolder` when it authors one, `/` for a Compose configuration that
+    // does not (`getRemoteWorkspaceFolder`), and otherwise the remote user's home —
+    // `HOME` from the container's `Config.Env`, else its passwd entry, else `/root`
+    // (#967). `/` used to be the fallback for every configuration.
     //
     // The SUBSTITUTION value must be able to be absent, and is whatever the
     // caller's context resolved (the `--config`'s own `workspaceFolder`, or
     // `None`). Reading it from the context rather than recomputing it is what
     // makes the reported blocks and the commands set-up actually runs agree by
     // construction: before, the report left `${containerWorkspaceFolder}` literal
-    // while the exec substituted an invented `/`.
-    let container_workspace_folder = merged_config
-        .workspace_folder
-        .clone()
-        .unwrap_or_else(|| "/".to_string());
+    // while the exec substituted an invented `/`. An unauthored `workspaceFolder`
+    // leaves it literal still; only the cwd falls back to the home folder.
+    let container_workspace_folder = match authored_hook_cwd(merged_config) {
+        Some(folder) => folder,
+        None => {
+            deacon_core::container_env_probe::resolve_home_folder(
+                cli,
+                &container.id,
+                user.as_deref()
+                    .or(container.user.as_deref().filter(|u| !u.is_empty())),
+                &container.env,
+            )
+            .await
+        }
+    };
     let substitution_workspace_folder = substitution_context.container_workspace_folder.clone();
 
     // #372: every lifecycle-marker writer stamps the hash of the config it actually
@@ -767,20 +786,20 @@ async fn execute_lifecycle_hooks(
         prior_inspect: Some(container.clone()),
         capture_output: false,
         container_id: container.id.clone(),
-        user: merged_config
-            .remote_user
-            .clone()
-            .or_else(|| merged_config.container_user.clone()),
+        user,
         container_workspace_folder,
         substitution_workspace_folder,
-        container_env,
+        container_env: hook_env,
         // We've already gated all-skip in the caller; pass false here so the
         // lifecycle helper runs the individual phases it would normally run.
         skip_post_create: false,
         skip_non_blocking_commands: args.skip_non_blocking_commands,
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: true,
-        user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::LoginShell,
+        // The merged configuration's `userEnvProbe` (container metadata included),
+        // else `--default-user-env-probe`: the reference's `getUserEnvProb` (#964).
+        user_env_probe: merged_config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         cache_folder: args.container_data_folder.clone(),
         user_data_folder: args.user_data_folder.clone(),
         force_pty: false,
@@ -885,6 +904,51 @@ async fn execute_lifecycle_hooks(
     Ok(())
 }
 
+/// The hooks' environment is the reference's `probeRemoteEnv`: the probed shell
+/// environment (laid underneath by the lifecycle runner), then `--remote-env`,
+/// then the merged configuration's `remoteEnv` — and NOT `containerEnv` (#957,
+/// #976). `containerEnv` is a create-time property: on a container deacon created
+/// it is already the container's own environment, which every `docker exec`
+/// inherits; on a container `set-up` adopts, nothing ever applied it, and the
+/// reference's hooks do not see it.
+///
+/// The `remoteEnv` is read after the container pass, because the reference's is:
+/// `setupInContainer` hands its hooks `containerSubstitute(…, mergedConfig)`, so a
+/// `${containerEnv:VAR}` in `remoteEnv` resolves against the adopted container's
+/// `Config.Env` here, while the hook COMMANDS (from the unsubstituted lifecycle
+/// map) keep it literal.
+fn hook_environment(
+    merged_config: &DevContainerConfig,
+    substitution_context: &SubstitutionContext,
+    container_env: &HashMap<String, String>,
+    cli_remote_env: &deacon_core::IndexMap<String, String>,
+) -> HashMap<String, String> {
+    let container_pass =
+        crate::commands::shared::container_substitution::container_substituted_with_context(
+            merged_config,
+            substitution_context,
+            Some(container_env).filter(|env| !env.is_empty()),
+        );
+    // Collected into a `HashMap` because that is where the authored-order map
+    // (#394) stops: this becomes `docker exec -e K=V` flags, where order carries
+    // no meaning, and nothing downstream re-serializes it.
+    crate::commands::shared::remote_env::hook_remote_env(&container_pass, cli_remote_env)
+        .into_iter()
+        .collect()
+}
+
+/// The hooks' working directory when the configuration decides it: its own
+/// `workspaceFolder`, else `/` for a Compose configuration (the reference's
+/// `getRemoteWorkspaceFolder`). `None` means the configuration does not decide it and
+/// the hooks run in the remote user's home folder (#967).
+fn authored_hook_cwd(config: &DevContainerConfig) -> Option<String> {
+    match &config.workspace_folder {
+        Some(folder) => Some(folder.clone()),
+        None if config.docker_compose_file.is_some() => Some("/".to_string()),
+        None => None,
+    }
+}
+
 /// Build a `DotfilesConfig` from set-up CLI args.
 ///
 /// Returns `None` (which short-circuits the lifecycle helper's dotfiles step)
@@ -908,6 +972,80 @@ fn build_dotfiles_config(args: &SetUpArgs) -> Option<DotfilesConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #957 / #976: the hooks get `--remote-env` with the configuration's `remoteEnv`
+    /// over it — `${localEnv:…}` and `${containerEnv:…}` resolved — and never
+    /// `containerEnv`, a create-time property `set-up` does not apply.
+    #[test]
+    fn hook_environment_is_remote_env_over_the_cli_and_never_container_env() {
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "image": "alpine:3.20",
+            "containerEnv": { "CE": "ce" },
+            "remoteEnv": {
+                "RE": "re-val",
+                "BOTH": "config",
+                "FROM_CONTAINER": "c-${containerEnv:ADOPTED}",
+                "NULLED": null
+            }
+        }))
+        .unwrap();
+        let anchor = tempfile::TempDir::new().unwrap();
+        let context = SubstitutionContext::without_workspace(anchor.path()).unwrap();
+        let container_env = HashMap::from([("ADOPTED".to_string(), "yes".to_string())]);
+        let cli: deacon_core::IndexMap<String, String> = [
+            ("BOTH".to_string(), "cli".to_string()),
+            ("CLIONLY".to_string(), "x".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let env = hook_environment(&config, &context, &container_env, &cli);
+
+        assert_eq!(env.get("RE").map(String::as_str), Some("re-val"));
+        assert_eq!(
+            env.get("BOTH").map(String::as_str),
+            Some("config"),
+            "the configuration wins over --remote-env"
+        );
+        assert_eq!(env.get("CLIONLY").map(String::as_str), Some("x"));
+        assert_eq!(env.get("FROM_CONTAINER").map(String::as_str), Some("c-yes"));
+        assert_eq!(env.get("NULLED").map(String::as_str), Some("null"));
+        assert!(
+            !env.contains_key("CE"),
+            "containerEnv must not reach the hooks"
+        );
+        assert!(
+            !env.contains_key("ADOPTED"),
+            "the container's own env is inherited, not re-sent"
+        );
+    }
+
+    /// #967: an unauthored `workspaceFolder` leaves the cwd to the remote user's home,
+    /// except on a Compose configuration, whose default is `/`.
+    #[test]
+    fn hook_cwd_is_the_authored_workspace_folder_else_home() {
+        let config = |value: serde_json::Value| -> DevContainerConfig {
+            serde_json::from_value(value).unwrap()
+        };
+        assert_eq!(
+            authored_hook_cwd(&config(serde_json::json!({
+                "image": "alpine:3.20", "workspaceFolder": "/work"
+            }))),
+            Some("/work".to_string())
+        );
+        assert_eq!(
+            authored_hook_cwd(&config(serde_json::json!({ "image": "alpine:3.20" }))),
+            None,
+            "unauthored: the remote user's home, resolved against the container"
+        );
+        assert_eq!(
+            authored_hook_cwd(&config(serde_json::json!({
+                "dockerComposeFile": "compose.yml", "service": "app"
+            }))),
+            Some("/".to_string())
+        );
+    }
+
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -957,6 +1095,8 @@ mod tests {
             docker_path: "docker".to_string(),
             docker_args: Vec::new(),
             progress_tracker: empty_progress_tracker(),
+            default_user_env_probe:
+                deacon_core::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
         }
     }
 

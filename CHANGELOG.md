@@ -20,6 +20,35 @@ The 1.0 release is being assembled across a series of PRs tracked in
   output is still streamed, and the text-mode diagnostic on stderr still ends with
   `Docker build failed: <builder stderr>`. `up` is unchanged
   ([#1062](https://github.com/get2knowio/deacon/issues/1062)).
+- **User-visible: lifecycle hooks run as `/bin/sh -c <command>`**
+  ([#966](https://github.com/get2knowio/deacon/issues/966)). `up`, `run-user-commands` and
+  `set-up` used to run each string-form hook in the detected shell (the user's `$SHELL`,
+  else zsh/bash/sh) with login and interactive flags taken from `userEnvProbe`
+  (`/bin/bash -l -i -c` under `up`). They now run it the way the reference CLI does:
+  `/bin/sh -c`, no login or interactive flags, with the probed environment passed in. A hook
+  that uses bash syntax on a bash-default image (`[[ … ]]`, arrays, `source`) now fails as it
+  does under the reference, and startup files are no longer sourced again inside each hook.
+- **User-visible: `run-user-commands` and `set-up` follow `userEnvProbe`**
+  ([#964](https://github.com/get2knowio/deacon/issues/964)). Both used a login shell (`-lc`)
+  for the environment probe whatever the configuration said. They now use the merged
+  configuration's `userEnvProbe`, else `--default-user-env-probe` (default
+  `loginInteractiveShell`, `-lic`), and make no probe for `none`, as `up` and `exec` already
+  did. Variables an interactive rc file exports now reach these commands' hooks.
+- **User-visible: `set-up` hands its hooks `remoteEnv`, not `containerEnv`**
+  ([#957](https://github.com/get2knowio/deacon/issues/957),
+  [#976](https://github.com/get2knowio/deacon/issues/976)). The hooks get `--remote-env` with
+  the configuration's `remoteEnv` over it (`${localEnv:…}` and `${containerEnv:…}` resolved),
+  so the configuration's value wins for a name both set, as in `run-user-commands` and the
+  reference. `containerEnv`, a create-time property `set-up` never applies, is no longer
+  exported to them.
+- **User-visible: `set-up` runs hooks in the remote user's home when `workspaceFolder` is
+  unauthored** ([#967](https://github.com/get2knowio/deacon/issues/967)), was `/`. A Compose
+  configuration without `workspaceFolder` still uses `/`, as the reference does.
+- **User-visible: `run-user-commands` hooks see the `${devcontainerId}` `up` stamped**
+  ([#959](https://github.com/get2knowio/deacon/issues/959)): the hash of
+  `{devcontainer.local_folder, devcontainer.config_file}` (or of `--id-label`), not of the
+  workspace label alone. A resource a hook keyed on the old id under `run-user-commands` is
+  not reused afterwards; nothing is deleted.
 - **User-visible: a Dockerfile beside `image` is built, as the reference CLI does**
   ([#1033](https://github.com/get2knowio/deacon/issues/1033),
   [#1034](https://github.com/get2knowio/deacon/issues/1034)). A configuration that sets
