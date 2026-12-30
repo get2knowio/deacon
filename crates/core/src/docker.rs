@@ -1198,8 +1198,9 @@ impl CliRuntime {
     /// building from. Same reasoning as `private_build_temp_dir` in the build
     /// command, which is where that lesson was already paid for.
     ///
-    /// The generated Dockerfile is written OUTSIDE the content directory so it
-    /// does not become part of the content it describes.
+    /// The generated Dockerfile is written OUTSIDE the content directory, so it
+    /// does not become part of the content it describes, and into a private
+    /// directory of its own, so no concurrent build shares its directory.
     pub async fn build_feature_content_image(
         &self,
         source_dir: &Path,
@@ -1211,11 +1212,24 @@ impl CliRuntime {
             std::process::id()
         );
 
-        let dockerfile = std::env::temp_dir().join(format!(
-            "deacon-feature-content-{}-{}.Dockerfile",
-            discriminator,
-            std::process::id()
-        ));
+        // In a directory of its own, never loose in the shared temp dir (#1066).
+        // BuildKit transfers the directory holding a `-f` Dockerfile as the build's
+        // `dockerfile` local source, and a concurrent build whose Dockerfile sits in
+        // the SAME directory can make it fail with "failed to read dockerfile: open
+        // <name>: no such file or directory" — measured: 1 in 24 concurrent
+        // `docker build -f /tmp/<unique>.Dockerfile` runs failed that way, 0 in 40
+        // with one private directory each. The reference writes its
+        // `Dockerfile.buildContent` into the per-build `dstFolder`
+        // (`containerFeatures.ts:325-339`), a directory no other build shares.
+        let dockerfile_dir = tempfile::Builder::new()
+            .prefix("deacon-feature-content-")
+            .tempdir()
+            .map_err(|e| {
+                DockerError::CLIError(format!(
+                    "Failed to create a temp directory for the Feature-content Dockerfile: {e}"
+                ))
+            })?;
+        let dockerfile = dockerfile_dir.path().join("Dockerfile");
         tokio::fs::write(&dockerfile, "FROM scratch\nCOPY . /tmp/build-features/\n")
             .await
             .map_err(|e| {
@@ -1239,9 +1253,10 @@ impl CliRuntime {
                 DockerError::CLIError(format!("Failed to build the Feature-content image: {e}"))
             });
 
-        // Best-effort: the build is what matters, and a leaked temp Dockerfile is
-        // not worth failing an otherwise successful build over.
-        let _ = tokio::fs::remove_file(&dockerfile).await;
+        // Removed only once the build has returned: dropping the directory is
+        // best-effort, and a leaked temp Dockerfile is not worth failing an
+        // otherwise successful build over.
+        drop(dockerfile_dir);
 
         let output = output?;
         if !output.status.success() {
