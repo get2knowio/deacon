@@ -17,6 +17,7 @@ use std::collections::HashMap;
 fn test_aggregate_lifecycle_commands_ordering() {
     // Create two features with onCreate commands
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "node".to_string(),
         source: "ghcr.io/devcontainers/features/node".to_string(),
         options: HashMap::new(),
@@ -28,6 +29,7 @@ fn test_aggregate_lifecycle_commands_ordering() {
     };
 
     let feature2 = ResolvedFeature {
+        options_form: Default::default(),
         id: "python".to_string(),
         source: "ghcr.io/devcontainers/features/python".to_string(),
         options: HashMap::new(),
@@ -88,6 +90,7 @@ fn test_aggregate_lifecycle_commands_ordering() {
 fn test_aggregate_lifecycle_commands_filters_empty_null() {
     // Feature with null onCreate command
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "node".to_string(),
         source: "ghcr.io/devcontainers/features/node".to_string(),
         options: HashMap::new(),
@@ -100,6 +103,7 @@ fn test_aggregate_lifecycle_commands_filters_empty_null() {
 
     // Feature with valid command
     let feature2 = ResolvedFeature {
+        options_form: Default::default(),
         id: "docker".to_string(),
         source: "ghcr.io/devcontainers/features/docker".to_string(),
         options: HashMap::new(),
@@ -138,6 +142,7 @@ fn test_aggregate_lifecycle_commands_filters_empty_null() {
 fn test_aggregate_lifecycle_commands_filters_empty_string() {
     // Feature with empty string command
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "python".to_string(),
         source: "ghcr.io/devcontainers/features/python".to_string(),
         options: HashMap::new(),
@@ -174,6 +179,7 @@ fn test_aggregate_lifecycle_commands_filters_empty_string() {
 fn test_aggregate_lifecycle_commands_filters_empty_array() {
     // Feature with valid command
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "node".to_string(),
         source: "ghcr.io/devcontainers/features/node".to_string(),
         options: HashMap::new(),
@@ -212,6 +218,7 @@ fn test_aggregate_lifecycle_commands_filters_empty_array() {
 fn test_aggregate_lifecycle_commands_filters_empty_object() {
     // Feature with empty object command
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "node".to_string(),
         source: "ghcr.io/devcontainers/features/node".to_string(),
         options: HashMap::new(),
@@ -248,6 +255,7 @@ fn test_aggregate_lifecycle_commands_filters_empty_object() {
 fn test_aggregate_lifecycle_commands_all_empty() {
     // Feature with null command
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "node".to_string(),
         source: "ghcr.io/devcontainers/features/node".to_string(),
         options: HashMap::new(),
@@ -300,6 +308,7 @@ fn test_aggregate_lifecycle_commands_no_features() {
 fn test_aggregate_lifecycle_commands_complex_command_formats() {
     // Feature with object command (parallel commands)
     let feature1 = ResolvedFeature {
+        options_form: Default::default(),
         id: "node".to_string(),
         source: "ghcr.io/devcontainers/features/node".to_string(),
         options: HashMap::new(),
@@ -315,6 +324,7 @@ fn test_aggregate_lifecycle_commands_complex_command_formats() {
 
     // Feature with array command
     let feature2 = ResolvedFeature {
+        options_form: Default::default(),
         id: "python".to_string(),
         source: "ghcr.io/devcontainers/features/python".to_string(),
         options: HashMap::new(),

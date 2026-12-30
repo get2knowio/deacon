@@ -1987,6 +1987,7 @@ mod tests {
             ..Default::default()
         };
         let feature = |id: &str, metadata: FeatureMetadata| ResolvedFeature {
+            options_form: Default::default(),
             id: id.to_string(),
             source: format!("ghcr.io/x/{id}:1"),
             options: HashMap::new(),

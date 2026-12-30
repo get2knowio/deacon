@@ -224,3 +224,46 @@ fn features_resolve_dependencies_defaults_to_cwd_and_writes_no_lockfile() {
     assert!(stdout.starts_with("flowchart\n"), "{stdout}");
     assert!(!dir.path().join(".devcontainer-lock.json").exists());
 }
+
+/// #1010 — `set-up` takes no `--secrets-file`. MEASURED at oracle 0.93.0:
+/// `devcontainer set-up --container-id abc --secrets-file <file>` prints its help and
+/// `Unknown arguments: secrets-file, secretsFile` and exits 1, before touching any
+/// container. deacon's flag is global, so clap accepted it and `set-up` dropped it.
+#[test]
+fn set_up_refuses_secrets_file_as_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = dir.path().join("secrets.env");
+    std::fs::write(&secrets, "TOKEN=x\n").unwrap();
+    let secrets = secrets.to_str().unwrap();
+    for argv in [
+        ["set-up", "--container-id", "abc", "--secrets-file", secrets],
+        ["--secrets-file", secrets, "set-up", "--container-id", "abc"],
+    ] {
+        Command::cargo_bin("deacon")
+            .unwrap()
+            .args(argv)
+            .env_remove("DEACON_SECRETS_FILE")
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(predicate::str::contains(
+                "unexpected argument '--secrets-file' found",
+            ));
+    }
+
+    // The deacon-only variable is not a typed argument, so it is not refused: the
+    // run gets past parsing and fails on the (nonexistent) container instead.
+    Command::cargo_bin("deacon")
+        .unwrap()
+        .args([
+            "set-up",
+            "--container-id",
+            "deacon-no-such-container-1010",
+            "--docker-path",
+            "/nonexistent/docker-1010",
+        ])
+        .env("DEACON_SECRETS_FILE", secrets)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--secrets-file").not());
+}

@@ -16,7 +16,7 @@ use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerSelector;
 
 use deacon_core::features::{
-    FeatureDependencyResolver, FeatureMergeConfig, FeatureMerger, OptionValue, ResolvedFeature,
+    FeatureDependencyResolver, FeatureMergeConfig, FeatureMerger, ResolvedFeature,
 };
 use deacon_core::io::Output;
 use deacon_core::oci::{FeatureRef, default_fetcher_with_config, registry_scheme};
@@ -676,45 +676,17 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
             )
         };
 
-        // Extract per-feature options from config entry if present
-        let options: HashMap<String, OptionValue> = match feature_value {
-            serde_json::Value::Object(map) => map
-                .clone()
-                .into_iter()
-                .map(|(k, v)| {
-                    // Convert serde_json::Value to OptionValue, preserving all types
-                    let option_value = match v {
-                        serde_json::Value::Bool(b) => OptionValue::Boolean(b),
-                        serde_json::Value::String(s) => OptionValue::String(s),
-                        serde_json::Value::Number(n) => OptionValue::Number(n),
-                        serde_json::Value::Array(a) => OptionValue::Array(a),
-                        serde_json::Value::Object(o) => OptionValue::Object(o),
-                        serde_json::Value::Null => OptionValue::Null,
-                    };
-                    (k, option_value)
-                })
-                .collect(),
-            serde_json::Value::String(s) => {
-                // Auto-map the top-level string shorthand to the "version" option.
-                // UNCONDITIONAL, matching the reference: `--skip-feature-auto-mapping`
-                // used to suppress this, an invented gate the reference has no
-                // counterpart for — it expands `"features": {"x": "1.2"}` to
-                // `{version: "1.2"}` on every run (#498).
-                let mut map = HashMap::new();
-                map.insert("version".to_string(), OptionValue::String(s.clone()));
-                map
-            }
-            serde_json::Value::Bool(_b) => {
-                // For boolean true, no options; for false, skip feature (but we're here so it's true)
-                HashMap::new()
-            }
-            _ => HashMap::new(),
-        };
+        // The authored value, as the shared resolver converts it: an object's entries,
+        // plus the JSON type it was written as, which keeps `false` distinct from `{}`
+        // (#1006) and carries a bare string to the `version` option.
+        let options = deacon_core::features::options_from_json(feature_value);
+        let options_form = deacon_core::features::OptionsForm::of(feature_value);
 
         let resolved = ResolvedFeature {
             id: canonical_id,
             source: source_string,
             options,
+            options_form,
             metadata: downloaded_metadata,
         };
         authored_values.insert(resolved.install_key(), feature_value.clone());
@@ -5314,16 +5286,16 @@ API_KEY=another-secret
 
     #[tokio::test]
     async fn test_read_configuration_string_value_auto_mapping() {
-        // The top-level string shorthand (`"features": {"x": "lts"}`) is auto-mapped to
-        // the `version` option (#498). Options are part of a Feature's identity
-        // (`feature-dependencies.md` §Definition: Feature Equality), so the mapping is
-        // observable through dependency dedup: a `dependsOn` that asks for the same
-        // Feature with `{"version": "lts"}` is the SAME Feature as the shorthand and must
-        // not install a second instance. Were the shorthand left unmapped (no options),
-        // the two would differ and `lib` would appear twice.
+        // The top-level string shorthand (`"features": {"x": "lts"}`) is kept AS AUTHORED
+        // (#1006): it reaches the install as the `version` option where the Feature
+        // declares one, but it is a different Feature instance from the object
+        // `{"version": "lts"}`, because the reference compares two option values of
+        // different JSON types as different (`optionsCompareTo`). MEASURED at oracle
+        // 0.93.0 on this exact layout (`features resolve-dependencies`): `./lib
+        // {"version":"lts"}`, `./lib "lts"`, `./app {}`. This test used to assert the
+        // opposite (#498's mapping made the two dedup), which the reference does not do.
         //
-        // Local Features only, so the test is hermetic (#1052): it used to resolve
-        // `ghcr.io/devcontainers/features/node:1` and asserted nothing.
+        // Local Features only, so the test is hermetic (#1052).
         let temp_dir = TempDir::new().unwrap();
         let workspace = temp_dir.path();
         let config_dir = workspace.join(".devcontainer");
@@ -5371,13 +5343,17 @@ API_KEY=another-secret
             .collect();
         assert_eq!(
             ids,
-            ["lib", "app"],
-            "the `\"lts\"` shorthand must equal `{{\"version\": \"lts\"}}`, so the \
-             dependency dedups against it"
+            ["lib", "lib", "app"],
+            "the `\"lts\"` shorthand is not `{{\"version\": \"lts\"}}`: two instances, \
+             the object first (`object` < `string`)"
         );
-        // The reported `value` stays the shorthand as authored.
+        // Each instance reports its `value` as authored.
         assert_eq!(
             resolved.feature_sets[0].features[0].value,
+            Some(serde_json::json!({ "version": "lts" }))
+        );
+        assert_eq!(
+            resolved.feature_sets[1].features[0].value,
             Some(serde_json::json!("lts"))
         );
     }

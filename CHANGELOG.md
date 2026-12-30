@@ -11,6 +11,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a Feature value of `false`, `true` or a string is kept as written**
+  ([#1006](https://github.com/get2knowio/deacon/issues/1006)), as in the reference CLI. `false` is a
+  different Feature instance from `{}`, so `"x": false` plus another Feature's `dependsOn: {"x": {}}`
+  installs `x` twice (was: once), in `features resolve-dependencies`, `read-configuration` and
+  `up`/`build` alike, and a string `"1.2"` is likewise a different instance from `{"version": "1.2"}`; and `false` installs the Feature (it never skipped it). On a Feature that
+  declares a `version` option, a bare `true`/`false`/string sets that option, so `"x": false` installs
+  with `VERSION="false"` and `"x": "1.2"` now reaches `up`/`build` as `VERSION="1.2"` (it used to
+  be dropped there). `read-configuration` now uses the shared option conversion.
+- **User-visible: `set-up` refuses `--secrets-file`**
+  ([#1010](https://github.com/get2knowio/deacon/issues/1010)) with a usage error (exit 1), as the
+  reference does; it used to accept and ignore it. `DEACON_SECRETS_FILE` is not refused.
 - **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
   are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
   reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference

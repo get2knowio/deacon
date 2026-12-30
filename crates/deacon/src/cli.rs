@@ -1919,6 +1919,21 @@ impl Cli {
                 }
             }
         }
+        // `set-up` takes no `--secrets-file` (#1010). The reference declares it on `up`
+        // and `run-user-commands` only (`devContainersSpecCLI.ts`), and its strict
+        // parser refuses it on `set-up` with `Unknown arguments: secrets-file`, exit 1;
+        // deacon's flag is global, so clap accepts it there and `set-up` used to drop
+        // it. Refused only when TYPED: `DEACON_SECRETS_FILE` is deacon's own variable,
+        // exported for the commands that do read it, and has no reference counterpart.
+        if matches!(cli.command, Some(Commands::SetUp { .. }))
+            && matches.value_source("secrets_file") == Some(clap::parser::ValueSource::CommandLine)
+        {
+            return Err(command.error(
+                clap::error::ErrorKind::UnknownArgument,
+                "unexpected argument '--secrets-file' found: `set-up` takes no secrets file \
+                 (use it with up, run-user-commands, build, exec or read-configuration)",
+            ));
+        }
         Ok(cli)
     }
 

@@ -1025,6 +1025,7 @@ mod tests {
             .container_env
             .insert("FEAT".to_string(), "1".to_string());
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             // deacon's internal canonical id for a local Feature; NOT what the
             // label records.
             id: "local:/abs/path/features/probe".to_string(),
@@ -1067,6 +1068,7 @@ mod tests {
             "vscode": { "extensions": ["one", "two"] }
         }));
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/localFeatureA".to_string(),
             source: "./localFeatureA".to_string(),
             options: HashMap::new(),
@@ -1232,6 +1234,7 @@ mod tests {
     fn test_extract_from_resolved_preserves_order() {
         let resolved_features = vec![
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "ghcr.io/devcontainers/features/python:1".to_string(),
                 source: "oci://ghcr.io/devcontainers/features/python:1.2.3".to_string(),
                 options: HashMap::new(),
@@ -1242,6 +1245,7 @@ mod tests {
                 },
             },
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "ghcr.io/devcontainers/features/node:1".to_string(),
                 source: "oci://ghcr.io/devcontainers/features/node:1.0.0".to_string(),
                 options: {
@@ -1256,6 +1260,7 @@ mod tests {
                 },
             },
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "ghcr.io/devcontainers/features/go:1".to_string(),
                 source: "oci://ghcr.io/devcontainers/features/go:1.0.0".to_string(),
                 options: HashMap::new(),
@@ -1294,6 +1299,7 @@ mod tests {
         let resolved_features = vec![
             // Feature with empty metadata
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "feature-z".to_string(),
                 source: "source-z".to_string(),
                 options: HashMap::new(),
@@ -1301,6 +1307,7 @@ mod tests {
             },
             // Feature with full metadata
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "feature-a".to_string(),
                 source: "source-a".to_string(),
                 options: HashMap::new(),
@@ -1319,6 +1326,7 @@ mod tests {
             },
             // Feature with partial metadata
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "feature-m".to_string(),
                 source: "source-m".to_string(),
                 options: HashMap::new(),
