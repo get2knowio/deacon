@@ -1,0 +1,6 @@
+{
+	"name": "ConformanceBuildComposePluginAbsent",
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "app",
+	"workspaceFolder": "/workspace"
+}

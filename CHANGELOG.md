@@ -19,6 +19,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
   CLI does. `up` also inspects the image once for its metadata merge and its
   `devcontainer.metadata` label, where it inspected it twice. A Compose `up` goes from 21 engine
   calls to 15, an image `up` from 13 to 12.
+- **User-visible: a relative `--docker-path` / `--docker-compose-path` is resolved against
+  the directory deacon was run from, once, and every engine call runs that binary**
+  ([#951](https://github.com/get2knowio/deacon/issues/951)). It used to name a different
+  binary per call: the cwd one for most calls, the workspace folder's for `buildx build` and
+  every `docker compose` call. The reference resolves both against the workspace folder;
+  deacon deliberately does not, so that a repository cannot supply the program that runs on
+  the user's machine. A bare name (`docker`, `podman`, `docker-compose`) is still looked up
+  on `PATH`, as in the reference.
+- **User-visible: Compose falls back to `--docker-compose-path` when the engine has no Compose
+  plugin** ([#951](https://github.com/get2knowio/deacon/issues/951)), as the reference does:
+  `<docker> compose version --short` is tried once per run, and when it fails every Compose
+  call runs `--docker-compose-path` (default `docker-compose`) with no `compose` subcommand and
+  no `--docker-arg` values. deacon used to ignore the flag and fail with `Docker compose
+  command failed` when the plugin was missing. When neither answers, the error names both
+  attempts.
 - **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
   are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
   reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference
