@@ -5,6 +5,7 @@
 
 use crate::config::DevContainerConfig;
 use crate::errors::{ConfigError, DockerError, Result};
+use crate::strict::Strictness;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1184,6 +1185,9 @@ pub struct ComposeManager {
     docker_args: Vec<String>,
     /// Whether Compose builds on the classic builder (`DOCKER_BUILDKIT=0`).
     classic_builder: bool,
+    /// How the primary service's `environment:` is rendered into the injected
+    /// override (#996); see [`ComposeProject::generate_injection_override_with_options`].
+    strictness: Strictness,
 }
 
 impl ComposeManager {
@@ -1193,6 +1197,7 @@ impl ComposeManager {
             docker_path: "docker".to_string(),
             docker_args: Vec::new(),
             classic_builder: false,
+            strictness: Strictness::default(),
         }
     }
 
@@ -1202,6 +1207,7 @@ impl ComposeManager {
             docker_path,
             docker_args: Vec::new(),
             classic_builder: false,
+            strictness: Strictness::default(),
         }
     }
 
@@ -1217,6 +1223,15 @@ impl ComposeManager {
     #[must_use]
     pub fn with_docker_args(mut self, docker_args: Vec<String>) -> Self {
         self.docker_args = docker_args;
+        self
+    }
+
+    /// Render the injected override's `environment:` for `strictness` (#996): the
+    /// reference's form by default, real line breaks kept under `--strict`. See
+    /// [`ComposeProject::generate_injection_override_with_options`].
+    #[must_use]
+    pub fn with_strictness(mut self, strictness: Strictness) -> Self {
+        self.strictness = strictness;
         self
     }
 
@@ -1524,10 +1539,16 @@ impl ComposeManager {
         }
         // Generate injection override if we have mounts or env to inject. A GPU is requested
         // here, in the document, because `compose up` takes no `--gpus` flag.
+        if !self.strictness.is_strict()
+            && let Some(message) = project.line_break_warning()
+        {
+            warn!("{message}");
+        }
         let injection_override = project.generate_injection_override_with_options(
             service_entrypoint.as_deref(),
             gpu_mode == crate::gpu::GpuMode::All,
             service_options,
+            self.strictness,
         );
 
         command
@@ -1898,6 +1919,40 @@ pub struct ComposeServiceOptions {
 }
 
 impl ComposeProject {
+    /// The names, in order, of the injected variables whose value holds a line break
+    /// that the default rendering does not deliver as authored (#996): a newline (sent
+    /// as the two characters `\n`), or a carriage return or U+0085 (folded to a space).
+    pub fn env_names_with_line_breaks(&self) -> Vec<&str> {
+        self.additional_env
+            .iter()
+            .filter(|(_, v)| v.contains(['\n', '\r', '\u{85}']))
+            .map(|(k, _)| k.as_str())
+            .collect()
+    }
+
+    /// The ONE default-mode warning naming every variable whose line breaks the
+    /// reference's rendering changes, recommending `--strict` (#996, the #969 pattern);
+    /// `None` when there is none. Names only — the values can be substituted host
+    /// credentials (#999).
+    pub fn line_break_warning(&self) -> Option<String> {
+        let names = self.env_names_with_line_breaks();
+        if names.is_empty() {
+            return None;
+        }
+        let (noun, verb) = if names.len() == 1 {
+            ("variable", "contains")
+        } else {
+            ("variables", "contain")
+        };
+        Some(format!(
+            "Environment {noun} {} {verb} a line break: on the Docker Compose path a newline \
+             reaches the container as the two characters \\n and a carriage return as a \
+             space, as with the reference CLI. Use --strict (or DEACON_STRICT=1) to keep \
+             the line breaks.",
+            names.join(", ")
+        ))
+    }
+
     /// Get all services to start (primary + run services)
     pub fn get_all_services(&self) -> Vec<String> {
         let mut services = vec![self.service.clone()];
@@ -2043,18 +2098,28 @@ impl ComposeProject {
             service_entrypoint,
             request_gpu,
             &ComposeServiceOptions::default(),
+            Strictness::default(),
         )
     }
 
     /// [`generate_injection_override_with_gpu`](Self::generate_injection_override_with_gpu),
     /// plus what the merged configuration asks of the primary service's container
     /// ([`ComposeServiceOptions`]): `init`, `privileged`, `cap_add`, `security_opt`, and
-    /// the Features' entrypoints in the keep-alive wrapper.
+    /// the Features' entrypoints in the keep-alive wrapper; and the primary service's `environment:` rendered for `strictness` (#996).
+    ///
+    /// - [`Strictness::Reference`] (the default) writes each variable as the reference
+    ///   CLI does (`dockerCompose.ts` 0.93.0, `getDockerComposeOverride`, :566-567): see
+    ///   [`reference_env_item`]. A real newline in a value reaches the container as the
+    ///   two characters `\n`, and a carriage return is folded by the YAML parser.
+    /// - [`Strictness::Strict`] writes each as a double-quoted YAML scalar
+    ///   ([`escape_compose_value`]), so the container receives the value's bytes as
+    ///   authored, line breaks included — what the single-container path delivers.
     pub fn generate_injection_override_with_options(
         &self,
         service_entrypoint: Option<&[String]>,
         request_gpu: bool,
         options: &ComposeServiceOptions,
+        strictness: Strictness,
     ) -> Option<String> {
         // Spec default for `overrideCommand` is `true` for an image/Dockerfile and
         // **`false` when referencing a Docker Compose file** (devcontainerjson-reference.md,
@@ -2125,8 +2190,12 @@ impl ComposeProject {
             yaml.push_str("    environment:\n");
             // IndexMap preserves insertion order - no sorting needed
             for (key, value) in &self.additional_env {
-                let escaped = escape_compose_value(value);
-                yaml.push_str(&format!("      {}: {}\n", key, escaped));
+                if strictness.is_strict() {
+                    let escaped = escape_compose_value(value);
+                    yaml.push_str(&format!("      {}: {}\n", key, escaped));
+                } else {
+                    yaml.push_str(&format!("      - {}\n", reference_env_item(key, value)));
+                }
             }
         }
 
@@ -2317,6 +2386,29 @@ impl ComposeProject {
         self.additional_env = cli_env;
         self
     }
+}
+
+/// One `environment:` list item exactly as the reference CLI writes it
+/// (`dockerCompose.ts` 0.93.0, :566-567):
+///
+/// ```text
+/// - '${key}=${String(v).replace(/\n/g, '\\n').replace(/\$/g, '$$$$').replace(/'/g, "''")}'
+/// ```
+///
+/// A single-quoted YAML scalar: every newline becomes the two characters `\n`, `$` is
+/// doubled for Compose's interpolation, `'` is doubled for YAML, and nothing else is
+/// touched — the key not at all. The rest is left to the YAML parser, as in the
+/// reference, and that is MEASURED (oracle 0.93.0, Compose v5.7.1) rather than reasoned
+/// about: a tab, a backslash, DEL and U+2028 arrive verbatim; a carriage return or U+0085
+/// is folded to one space together with the blanks after it (`a\r  b` → `a b`); and a C0
+/// control character such as 0x01 makes Compose reject the document
+/// (`yaml: control characters are not allowed`), failing `up` as it fails the reference's.
+fn reference_env_item(key: &str, value: &str) -> String {
+    let value = value
+        .replace('\n', "\\n")
+        .replace('$', "$$")
+        .replace('\'', "''");
+    format!("'{key}={value}'")
 }
 
 /// Escape a value for the generated compose override.
@@ -3523,7 +3615,7 @@ mod tests {
             ],
         };
         let yaml = bare_project()
-            .generate_injection_override_with_options(None, false, &options)
+            .generate_injection_override_with_options(None, false, &options, Strictness::default())
             .unwrap();
         for line in [
             "    init: true\n",
@@ -3554,6 +3646,7 @@ mod tests {
                 None,
                 false,
                 &ComposeServiceOptions::default(),
+                Strictness::default(),
             )
             .unwrap();
         for key in ["privileged", "init:", "cap_add", "security_opt"] {
@@ -3599,8 +3692,8 @@ mod tests {
         assert!(override_yaml.contains("services:"));
         assert!(override_yaml.contains("myservice:"));
         assert!(override_yaml.contains("environment:"));
-        assert!(override_yaml.contains("FOO:"));
-        assert!(override_yaml.contains("BAZ:"));
+        assert!(override_yaml.contains("'FOO=bar'"));
+        assert!(override_yaml.contains("'BAZ=qux'"));
     }
 
     #[test]
@@ -3864,7 +3957,7 @@ mod tests {
         // Should have both environment and volumes sections
         assert!(override_yaml.contains("environment:"));
         assert!(override_yaml.contains("volumes:"));
-        assert!(override_yaml.contains("MY_VAR:"));
+        assert!(override_yaml.contains("'MY_VAR=my_value'"));
         assert!(override_yaml.contains("/src:/dst"));
     }
 
@@ -3892,9 +3985,23 @@ mod tests {
             deacon_labels: IndexMap::new(),
         };
 
+        // Default (#996): the reference's single-quoted items. The newline is sent as
+        // the two characters `\n`; `"`, `:` and `#` need nothing inside single quotes.
         let override_yaml = project.generate_injection_override(None).unwrap();
+        assert!(override_yaml.contains(r"- 'MULTILINE=line1\nline2'"));
+        assert!(override_yaml.contains("- 'QUOTED=value with \"quotes\"'"));
+        assert!(override_yaml.contains("- 'COLON=key:value'"));
+        assert!(override_yaml.contains("- 'HASH=before#after'"));
 
-        // Verify proper escaping
+        // `--strict`: double-quoted scalars, the newline a real one once parsed.
+        let override_yaml = project
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
+            .unwrap();
         assert!(override_yaml.contains("MULTILINE: \"line1\\nline2\""));
         assert!(override_yaml.contains("QUOTED: \"value with \\\"quotes\\\"\""));
         assert!(override_yaml.contains("COLON: \"key:value\""));
@@ -3928,9 +4035,9 @@ mod tests {
         let override_yaml = project.generate_injection_override(None).unwrap();
 
         // IndexMap preserves insertion order: ZZZ, AAA, MMM (not sorted alphabetically)
-        let zzz_pos = override_yaml.find("ZZZ:").unwrap();
-        let aaa_pos = override_yaml.find("AAA:").unwrap();
-        let mmm_pos = override_yaml.find("MMM:").unwrap();
+        let zzz_pos = override_yaml.find("'ZZZ=").unwrap();
+        let aaa_pos = override_yaml.find("'AAA=").unwrap();
+        let mmm_pos = override_yaml.find("'MMM=").unwrap();
 
         assert!(
             zzz_pos < aaa_pos && aaa_pos < mmm_pos,
@@ -4190,7 +4297,7 @@ mod tests {
             "keep-alive must background the sleep and wait on it: {override_yaml}"
         );
         assert!(override_yaml.contains("environment:"));
-        assert!(override_yaml.contains("FOO: \"bar\""));
+        assert!(override_yaml.contains("- 'FOO=bar'"));
         // command must appear before environment (matches struct field order in yaml)
         let cmd_pos = override_yaml.find("command:").unwrap();
         let env_pos = override_yaml.find("environment:").unwrap();
@@ -4247,7 +4354,7 @@ mod tests {
             "feature-contributed mount source must be escaped too: {yaml}"
         );
         assert!(
-            yaml.contains(r#"LITERAL: "a$${NOT_A_VAR}b""#),
+            yaml.contains("- 'LITERAL=a$${NOT_A_VAR}b'"),
             "env values are literals too — Compose must not expand them: {yaml}"
         );
         assert!(
@@ -4438,7 +4545,17 @@ mod tests {
             deacon_labels: IndexMap::new(),
         };
 
-        let yaml = project.generate_injection_override(None).unwrap();
+        // The double-quoted form is the `--strict` rendering (#996); the default one is
+        // single-quoted, where a backslash is never an escape at all — covered by
+        // `default_env_rendering_is_the_reference_bytes`.
+        let yaml = project
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
+            .unwrap();
         let line = yaml
             .lines()
             .find(|l| l.trim_start().starts_with("VAR_WITH_BACK_SLASH:"))
@@ -4458,6 +4575,139 @@ mod tests {
         assert!(
             !delivered.contains('\u{8}'),
             "a backspace means the backslash was reinterpreted (#609): {delivered:?}"
+        );
+    }
+
+    fn env_project(pairs: &[(&str, &str)]) -> ComposeProject {
+        let mut additional_env: IndexMap<String, String> = IndexMap::new();
+        for (k, v) in pairs {
+            additional_env.insert((*k).to_string(), (*v).to_string());
+        }
+        ComposeProject {
+            name: "test".to_string(),
+            base_path: PathBuf::from("/test"),
+            compose_files: vec![PathBuf::from("docker-compose.yml")],
+            service: "myservice".to_string(),
+            run_services: Vec::new(),
+            env_files: Vec::new(),
+            additional_mounts: Vec::new(),
+            profiles: Vec::new(),
+            additional_env,
+            external_volumes: Vec::new(),
+            override_command: Some(false),
+            service_image_override: None,
+            deacon_labels: IndexMap::new(),
+        }
+    }
+
+    /// The `environment:` block of an override, line by line.
+    fn env_block(yaml: &str) -> Vec<&str> {
+        yaml.lines()
+            .skip_while(|l| l.trim() != "environment:")
+            .skip(1)
+            .take_while(|l| l.starts_with("      "))
+            .collect()
+    }
+
+    /// #996: by default each variable is the reference's single-quoted list item,
+    /// byte for byte (`dockerCompose.ts` 0.93.0 :566-567) — a newline becomes the two
+    /// characters `\n`, `$` and `'` are doubled, and nothing else (tab, backslash,
+    /// carriage return) is touched; Compose's YAML parser does the rest, as for the
+    /// reference.
+    #[test]
+    fn default_env_rendering_is_the_reference_bytes() {
+        let project = env_project(&[
+            ("NL", "a\nb"),
+            ("DOLLAR", "a$$b${X}c"),
+            ("QUOTE", "it's \"q\""),
+            ("TAB", "a\tb"),
+            ("BACKSLASH", r"value with \back slash"),
+            ("CR", "a\rb"),
+        ]);
+        for yaml in [
+            project.generate_injection_override(None).unwrap(),
+            project
+                .generate_injection_override_with_options(
+                    None,
+                    false,
+                    &ComposeServiceOptions::default(),
+                    Strictness::Reference,
+                )
+                .unwrap(),
+        ] {
+            assert_eq!(
+                env_block(&yaml),
+                vec![
+                    r"      - 'NL=a\nb'",
+                    "      - 'DOLLAR=a$$$$b$${X}c'",
+                    "      - 'QUOTE=it''s \"q\"'",
+                    "      - 'TAB=a\tb'",
+                    r"      - 'BACKSLASH=value with \back slash'",
+                    "      - 'CR=a\rb'",
+                ],
+                "{yaml}"
+            );
+        }
+    }
+
+    /// #996, `--strict`: deacon's own rendering, a double-quoted scalar that decodes
+    /// back to the authored bytes — real newlines included, as the single-container
+    /// path delivers them.
+    #[test]
+    fn strict_env_rendering_keeps_real_newlines() {
+        let authored = "-----BEGIN KEY-----\nabc\n-----END KEY-----\n";
+        let project = env_project(&[("PEM", authored)]);
+        let yaml = project
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
+            .unwrap();
+        let block = env_block(&yaml);
+        assert_eq!(block.len(), 1, "{yaml}");
+        let scalar = block[0]
+            .trim()
+            .strip_prefix("PEM: ")
+            .expect("strict renders `KEY: \"value\"`");
+        assert_eq!(decode_double_quoted_yaml_scalar(scalar), authored);
+    }
+
+    /// #996: the names the default-mode warning lists — every variable holding a line
+    /// break the reference's rendering changes, and no other.
+    #[test]
+    fn env_names_with_line_breaks_lists_only_line_break_values() {
+        let project = env_project(&[
+            ("PLAIN", "x"),
+            ("NL", "a\nb"),
+            ("TAB", "a\tb"),
+            ("CR", "a\rb"),
+            ("NEL", "a\u{85}b"),
+            ("BACKSLASH_N", r"a\nb"),
+        ]);
+        assert_eq!(
+            project.env_names_with_line_breaks(),
+            vec!["NL", "CR", "NEL"]
+        );
+        let warning = project.line_break_warning().expect("line breaks warn");
+        assert!(
+            warning.contains("NL, CR, NEL contain a line break"),
+            "{warning}"
+        );
+        assert!(warning.contains("--strict"), "{warning}");
+        assert!(
+            !warning.contains("a\nb"),
+            "names only, never values: {warning}"
+        );
+
+        assert_eq!(env_project(&[("PLAIN", "x")]).line_break_warning(), None);
+        let one = env_project(&[("PEM", "a\nb")])
+            .line_break_warning()
+            .unwrap();
+        assert!(
+            one.starts_with("Environment variable PEM contains a line break"),
+            "{one}"
         );
     }
 
