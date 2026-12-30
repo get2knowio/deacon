@@ -149,8 +149,9 @@ pub(crate) enum IdLabelPick {
     /// No running container carries the labels.
     None,
     /// Exactly one container to use. `is_stale` when it was created from a different
-    /// configuration than the current one (its `configHash` differs, or it has none), so
-    /// the caller can say an edit has not been applied yet.
+    /// configuration than the current one (its `configHash` differs), so the caller can
+    /// say an edit has not been applied yet. A container with no `configHash` — one the
+    /// reference CLI created — is not stale: nothing shows it is (#942).
     One { id: String, is_stale: bool },
     /// Several, and the current configuration does not single one out.
     Ambiguous(Vec<String>),
@@ -171,7 +172,10 @@ pub(crate) fn pick_id_label_match(
     match found.len() {
         0 => IdLabelPick::None,
         1 => {
-            let is_stale = !is_current(&found[0]);
+            let is_stale = deacon_core::container::config_hash_is_stale(
+                found[0].config_hash.as_deref(),
+                current_config_hash,
+            );
             let id = found.into_iter().next().map(|m| m.id).unwrap_or_default();
             IdLabelPick::One { id, is_stale }
         }
@@ -1029,13 +1033,14 @@ mod id_label_pick_tests {
                 is_stale: false
             }
         );
-        // Another tool's container carries no configHash: used, and marked stale,
-        // since nothing shows it reflects the current contents.
+        // Another tool's container carries no configHash: used, and NOT marked stale,
+        // since nothing shows the configuration changed (#942); the reference warns
+        // about nothing when it attaches to its own container.
         assert_eq!(
             pick_id_label_match(vec![m("ref", None)], "new"),
             IdLabelPick::One {
                 id: "ref".to_string(),
-                is_stale: true
+                is_stale: false
             }
         );
     }
@@ -1054,6 +1059,12 @@ mod id_label_pick_tests {
             IdLabelPick::Ambiguous(vec!["a".to_string(), "b".to_string()])
         );
         assert_eq!(pick_id_label_match(vec![], "new"), IdLabelPick::None);
+        // Several reference-made containers (no configHash on any): none is current,
+        // so nothing singles one out and the ambiguity is reported, not guessed (#942).
+        assert_eq!(
+            pick_id_label_match(vec![m("r1", None), m("r2", None)], "new"),
+            IdLabelPick::Ambiguous(vec!["r1".to_string(), "r2".to_string()])
+        );
     }
 }
 

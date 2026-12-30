@@ -252,11 +252,15 @@ async fn resolve_down_target<D: Docker>(
 /// containers [`sweep_selector`] listed, newest first (the runtime's `ps` order —
 /// the same order `up` takes its reuse candidate from).
 ///
-/// Eligible: containers deacon created (`devcontainer.source=deacon`; a container
-/// the reference CLI or an editor made for the same folder is never one the cache
-/// could have recorded) whose `devcontainer.config_file`, when both sides know it,
-/// names this configuration file (so `down --config b.json` never stops
-/// `a.json`'s container). Among those, a container carrying this configuration's
+/// Eligible: containers deacon created (`devcontainer.source=deacon`) whose
+/// `devcontainer.config_file`, when both sides know it, names this configuration
+/// file (so `down --config b.json` never stops `a.json`'s container), and containers
+/// that carry NO `devcontainer.source` but do carry this workspace's id labels —
+/// `devcontainer.local_folder` (the selector) and a `devcontainer.config_file`
+/// naming this configuration file. The latter is what the reference CLI stamps, and
+/// exactly what `up` adopts by its id labels (#883), so a `down` after such an `up`
+/// must find it (#941). A container naming any other source is never eligible.
+/// Among those, a container carrying this configuration's
 /// `workspaceHash`+`configHash` — what `up` would reuse — wins; otherwise the newest,
 /// which is what the cache's last-writer-wins entry would have named after the
 /// configuration was edited or the hashing changed across an upgrade.
@@ -272,12 +276,23 @@ fn pick_labelled_target(
         .config_file
         .as_ref()
         .map(|p| label_path::normalize(Platform::HOST, &p.to_string_lossy()));
+    let names_our_config_file = |c: &ContainerInfo| match &our_config_file {
+        Some(ours) => label(c, LABEL_CONFIG_FILE)
+            .is_some_and(|theirs| *ours == label_path::normalize(Platform::HOST, theirs)),
+        None => false,
+    };
     let eligible: Vec<&ContainerInfo> = inspected
         .iter()
-        .filter(|c| label(c, LABEL_SOURCE) == Some(DEACON_SOURCE))
-        .filter(|c| match (&our_config_file, label(c, LABEL_CONFIG_FILE)) {
-            (Some(ours), Some(theirs)) => *ours == label_path::normalize(Platform::HOST, theirs),
-            _ => true,
+        .filter(|c| match label(c, LABEL_SOURCE) {
+            Some(DEACON_SOURCE) => match (&our_config_file, label(c, LABEL_CONFIG_FILE)) {
+                (Some(ours), Some(theirs)) => {
+                    *ours == label_path::normalize(Platform::HOST, theirs)
+                }
+                _ => true,
+            },
+            // The reference's own label set: adopted by `up` through the id labels.
+            None => names_our_config_file(c),
+            Some(_) => false,
         })
         .collect();
     let current = eligible.iter().find(|c| {
@@ -1261,12 +1276,79 @@ mod tests {
             );
         }
 
+        /// The label set the reference CLI stamps: the two id labels (and
+        /// `devcontainer.metadata`), with no `devcontainer.source` and no hashes.
+        fn reference_made(id: &str, identity: &ContainerIdentity) -> MockContainer {
+            let mut container = stamped(id, identity);
+            container.labels.retain(|key, _| {
+                key == deacon_core::container::LABEL_LOCAL_FOLDER || key == LABEL_CONFIG_FILE
+            });
+            container.labels.insert(
+                deacon_core::container::LABEL_DEVCONTAINER_METADATA.to_string(),
+                "[]".to_string(),
+            );
+            container
+        }
+
+        /// #941: `up` adopts a project the reference created by its id labels, so a
+        /// state-less `down` must find it too, single container and Compose alike.
+        #[tokio::test]
+        async fn state_miss_finds_a_reference_made_container_up_would_adopt() {
+            let fx = fixture();
+            let docker = MockDocker::new();
+            docker.add_container(compose(
+                reference_made("app", &fx.identity),
+                "ws_devcontainer",
+                "app",
+            ));
+            assert_eq!(
+                resolve(None, docker, &fx.identity, Some("app")).await,
+                Some(DownTarget::Labelled(LabelledTarget::Compose {
+                    project: "ws_devcontainer".to_string(),
+                    service: "app".to_string(),
+                }))
+            );
+
+            let docker = MockDocker::new();
+            docker.add_container(reference_made("single", &fx.identity));
+            assert_eq!(
+                resolve(None, docker, &fx.identity, None).await,
+                Some(DownTarget::Labelled(LabelledTarget::Container {
+                    id: "single".to_string(),
+                    image: "img".to_string(),
+                }))
+            );
+        }
+
+        /// Without a `devcontainer.source`, the configuration file is what ties the
+        /// container to this configuration, so it has to be there and match: a
+        /// reference-made container of a sibling document, or one with no
+        /// `devcontainer.config_file` at all, is not this one's.
+        #[tokio::test]
+        async fn a_sourceless_container_must_name_this_configuration_file() {
+            let fx = fixture();
+            let mut sibling = reference_made("sibling", &fx.identity);
+            sibling.labels.insert(
+                LABEL_CONFIG_FILE.to_string(),
+                label_path::for_path(&fx.config_file.with_file_name("other.json")),
+            );
+            let mut unnamed = reference_made("unnamed", &fx.identity);
+            unnamed.labels.remove(LABEL_CONFIG_FILE);
+
+            let docker = MockDocker::new();
+            docker.add_container(sibling);
+            docker.add_container(unnamed);
+            assert_eq!(resolve(None, docker, &fx.identity, None).await, None);
+        }
+
         #[tokio::test]
         async fn never_picks_a_foreign_container_or_another_configuration_files() {
             let fx = fixture();
-            // Same workspace folder, but made by another tool: no deacon source label.
+            // Same workspace folder, but made by another tool that names itself.
             let mut foreign = stamped("foreign", &fx.identity);
-            foreign.labels.remove(LABEL_SOURCE);
+            foreign
+                .labels
+                .insert(LABEL_SOURCE.to_string(), "another-tool".to_string());
             // Same workspace folder, another configuration file.
             let other_config = fx.config_file.with_file_name("other.json");
             let mut sibling = stamped("sibling", &fx.identity);
