@@ -1806,33 +1806,6 @@ where
     }
 }
 
-/// How wide the supersede sweep reaches (#584).
-///
-/// The two variants exist because deacon's two config-selecting flags mean
-/// different things, and the sweep is only safe when it respects the
-/// difference. Inferring it from the config path alone cannot work: an
-/// `--override-config` names a different file *and* replaces the workspace's
-/// document, so it looks exactly like a sibling and behaves exactly like a
-/// generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SupersedeScope {
-    /// Sweep only containers created from the SAME `devcontainer.json` path.
-    ///
-    /// The default, and what discovery and `--config` both get. An edited
-    /// document keeps its path and changes its `configHash`, so generations
-    /// still match; a second document brought up with `--config` never does,
-    /// and is left running the way the reference CLI leaves it (#584).
-    Document,
-    /// Sweep every deacon container in the workspace, whatever document it
-    /// names.
-    ///
-    /// What `--override-config` gets: the flag says "use this configuration
-    /// for this workspace INSTEAD of its own", which is a replacement rather
-    /// than a second document. Scoping this by path would leave the replaced
-    /// container running and reopen the #371 leak.
-    Workspace,
-}
-
 /// Which container the caller just brought up, so the supersede sweep can
 /// exclude it. See [`stop_superseded_containers`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -1876,8 +1849,7 @@ pub struct CurrentContainer<'a> {
 ///   whole point: a superseded container is by definition one whose
 ///   `configHash` drifted, so the config-pinned selector cannot see it.
 ///
-/// Those two labels bound the query the daemon runs; under
-/// [`SupersedeScope::Document`] they are not the whole test. Each surviving
+/// Those two labels bound the query the daemon runs; they are not the whole test. Each surviving
 /// candidate must also name the SAME `devcontainer.config_file` as the current
 /// identity (#584). The workspace pair alone conflates two situations that look
 /// identical to it and are not: a later generation of one document (superseded —
@@ -1889,19 +1861,16 @@ pub struct CurrentContainer<'a> {
 /// editing a document changes the hash and keeps the path, so generations still
 /// match, while a sibling never does.
 ///
-/// `--override-config` is the case the path cannot decide, which is why the
-/// caller states the scope instead of the sweep guessing — see
-/// [`SupersedeScope::Workspace`].
-///
-/// # Known gap
-///
-/// An `--override-config` container outlives the override: a later plain `up`
-/// runs under [`SupersedeScope::Document`], sees a candidate naming the override
-/// file, and spares it. That ordering leaks one stopped-able container and is
-/// not covered by a scenario. Closing it needs a durable record of HOW a
-/// container's configuration was supplied — a label, not an inference — and that
-/// is a larger change than #584 warranted. Stated here rather than left to be
-/// rediscovered.
+/// There is no wider scope (#978). `--override-config` used to sweep every deacon
+/// container of the workspace whatever document it named, on the reading that an
+/// override REPLACES the workspace's document. Since #884 an override keeps the
+/// workspace's own document as `devcontainer.config_file`, so the document scope
+/// already retires its generations, and the wider sweep stopped only containers the
+/// reference leaves running: a sibling `--config` document's, and an override
+/// container an older deacon labelled with the override file's path. The reference
+/// stops no other container on `up` at all. Such an older container stays running
+/// until the user removes it (`deacon down --all`, `docker rm`), as it would under
+/// the reference.
 ///
 /// Filtering happens daemon-side (`docker ps --filter label=…`, AND semantics),
 /// so a container missing either label is never returned. From that set the
@@ -1961,6 +1930,19 @@ fn names_the_same_config_document(
         crate::label_path::normalize(platform, candidate)
             == crate::label_path::normalize(platform, current)
     })
+}
+
+/// Whether a container's `devcontainer.configHash` label shows it was created from a
+/// different configuration than `current_config_hash` (#942).
+///
+/// Only a hash that is present AND differs counts. The label is deacon's own record;
+/// a container the reference CLI (or another tool) created carries none, and its absence
+/// says nothing about whether the configuration changed since — the reference itself
+/// warns about nothing when it reattaches. Every "created from an earlier version of this
+/// configuration" diagnostic asks this one question.
+#[must_use]
+pub fn config_hash_is_stale(label: Option<&str>, current_config_hash: &str) -> bool {
+    label.is_some_and(|hash| hash != current_config_hash)
 }
 
 /// A running container found by the reference CLI's id labels ([`find_running_by_id_labels`]).
@@ -2203,12 +2185,11 @@ pub async fn stop_superseded_containers<D>(
     docker: &D,
     identity: &ContainerIdentity,
     current: CurrentContainer<'_>,
-    scope: SupersedeScope,
 ) -> Vec<String>
 where
     D: crate::docker::Docker + ?Sized,
 {
-    sweep_superseded(docker, identity, current, scope, None).await
+    sweep_superseded(docker, identity, current, None).await
 }
 
 /// [`stop_superseded_containers`], over a workspace listing the caller already holds
@@ -2227,20 +2208,18 @@ pub async fn stop_superseded_containers_in_listing<D>(
     docker: &D,
     identity: &ContainerIdentity,
     current: CurrentContainer<'_>,
-    scope: SupersedeScope,
     lookup: &IdLabelLookup,
 ) -> Vec<String>
 where
     D: crate::docker::Docker + ?Sized,
 {
-    sweep_superseded(docker, identity, current, scope, Some(lookup)).await
+    sweep_superseded(docker, identity, current, Some(lookup)).await
 }
 
 async fn sweep_superseded<D>(
     docker: &D,
     identity: &ContainerIdentity,
     current: CurrentContainer<'_>,
-    scope: SupersedeScope,
     lookup: Option<&IdLabelLookup>,
 ) -> Vec<String>
 where
@@ -2251,8 +2230,8 @@ where
         return Vec::new();
     };
 
-    // A superseded container is a LATER GENERATION OF THE SAME DOCUMENT, so under
-    // `Document` scope the sweep is pinned to the config file this `up` used
+    // A superseded container is a LATER GENERATION OF THE SAME DOCUMENT, so the
+    // sweep is pinned to the config file this `up` used
     // (#584). Without this the candidate set is "every deacon container in this
     // workspace", which also catches SIBLINGS — a second document brought up in
     // the same workspace via `--config`, which the reference CLI supports and
@@ -2264,19 +2243,13 @@ where
     // `local_folder`: refusing to guess is the safe direction — and skipped
     // BEFORE the query, since a candidate set that cannot be classified is not
     // worth asking the daemon for.
-    let current_config_file = match scope {
-        SupersedeScope::Workspace => None,
-        SupersedeScope::Document => {
-            let Some(path) = identity
-                .config_file
-                .as_ref()
-                .map(|path| path.display().to_string())
-            else {
-                debug!("No config_file on identity; skipping superseded-container sweep");
-                return Vec::new();
-            };
-            Some(path)
-        }
+    let Some(current_config_file) = identity
+        .config_file
+        .as_ref()
+        .map(|path| path.display().to_string())
+    else {
+        debug!("No config_file on identity; skipping superseded-container sweep");
+        return Vec::new();
     };
 
     // Both labels are required; `list_containers` splits on `,` into one
@@ -2362,13 +2335,11 @@ where
         // expansion rather than filtering `to_stop` afterwards. A candidate
         // predating the label (older deacon) also lands here and is spared, the
         // same safe direction as the inspect failure above.
-        if let Some(current_config_file) = current_config_file.as_ref()
-            && !names_the_same_config_document(
-                crate::label_path::Platform::HOST,
-                current_config_file,
-                labels.get(LABEL_CONFIG_FILE).map(String::as_str),
-            )
-        {
+        if !names_the_same_config_document(
+            crate::label_path::Platform::HOST,
+            &current_config_file,
+            labels.get(LABEL_CONFIG_FILE).map(String::as_str),
+        ) {
             debug!(
                 container_id = %container.id,
                 "Candidate belongs to a different config file; not superseded"
@@ -2869,9 +2840,7 @@ mod supersede_tests {
             listings: vec![(workspace_selector(), deacon_only)],
             ..Default::default()
         };
-        let by_query =
-            stop_superseded_containers(&querying, &identity, this_up, SupersedeScope::Document)
-                .await;
+        let by_query = stop_superseded_containers(&querying, &identity, this_up).await;
 
         let reusing = RecordingDocker {
             listings: vec![(id_label_selector(), everything)],
@@ -2881,14 +2850,8 @@ mod supersede_tests {
             .await
             .unwrap()
             .expect("both id labels are set");
-        let by_listing = stop_superseded_containers_in_listing(
-            &reusing,
-            &identity,
-            this_up,
-            SupersedeScope::Document,
-            &lookup,
-        )
-        .await;
+        let by_listing =
+            stop_superseded_containers_in_listing(&reusing, &identity, this_up, &lookup).await;
 
         assert_eq!(by_query, vec!["older".to_string()]);
         assert_eq!(by_listing, by_query);
@@ -2924,7 +2887,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2943,7 +2905,6 @@ mod supersede_tests {
             &docker,
             &identity_for(Some(WS)),
             CurrentContainer::default(),
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2977,7 +2938,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3014,7 +2974,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3025,24 +2984,25 @@ mod supersede_tests {
         );
     }
 
-    /// The other half of #584, and the reason the scope is stated by the caller
-    /// rather than inferred: `--override-config` names a DIFFERENT file and means a
-    /// REPLACEMENT, so under `Document` scope it would look exactly like the sibling
-    /// above and the replaced container would keep running — the #371 leak, reopened.
-    /// `Workspace` scope sweeps by workspace alone, which is what the sweep did for
-    /// every case before this change.
+    /// #978: an `up --override-config` stamps the workspace's OWN document (#884), so
+    /// it sweeps like any other `up` of that document. The containers the old
+    /// workspace-wide scope stopped are spared, as the reference spares them: a
+    /// sibling `--config` document's, and an override container an older deacon
+    /// labelled with the override file's path.
     #[tokio::test]
-    async fn an_override_config_supersedes_whatever_document_it_replaced() {
+    async fn an_override_config_up_spares_older_override_and_sibling_containers() {
         let docker = RecordingDocker {
             listings: vec![(
                 workspace_selector(),
                 vec![
+                    info("current", "running", &[]),
                     info_raw(
-                        "current-override",
+                        "old-override",
                         "running",
                         &[(LABEL_CONFIG_FILE, OVERRIDE_CONFIG)],
                     ),
-                    info("replaced", "running", &[]),
+                    info_raw("sibling", "running", &[(LABEL_CONFIG_FILE, SIBLING_CONFIG)]),
+                    info("generation", "running", &[]),
                 ],
             )],
             ..Default::default()
@@ -3050,20 +3010,18 @@ mod supersede_tests {
 
         let stopped = stop_superseded_containers(
             &docker,
-            &identity_with_config(Some(WS), Some(OVERRIDE_CONFIG)),
+            &identity_with_config(Some(WS), Some(CONFIG)),
             CurrentContainer {
-                container_id: Some("current-override"),
+                container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Workspace,
         )
         .await;
 
         assert_eq!(
             stopped,
-            vec!["replaced".to_string()],
-            "an override replaces the workspace's document, so the container it \
-             replaced is superseded even though the two name different files"
+            vec!["generation".to_string()],
+            "only an earlier generation of the workspace's own document is superseded"
         );
     }
 
@@ -3090,7 +3048,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3120,7 +3077,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3176,7 +3132,6 @@ mod supersede_tests {
                 container_id: Some("current-app"),
                 compose_project: Some(new_project),
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3231,7 +3186,6 @@ mod supersede_tests {
                 container_id: Some("current-single"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3281,7 +3235,6 @@ mod supersede_tests {
                 container_id: Some("current-app"),
                 compose_project: Some(current),
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3320,10 +3273,23 @@ mod supersede_tests {
                 container_id: Some("current-app"),
                 compose_project: Some(current),
             },
-            SupersedeScope::Document,
         )
         .await;
 
         assert!(stopped.is_empty(), "nothing in the live project is stopped");
+    }
+}
+
+#[cfg(test)]
+mod config_hash_staleness_tests {
+    use super::config_hash_is_stale;
+
+    /// #942: only a present, differing `configHash` is stale. An absent one (a container
+    /// the reference CLI created) is not.
+    #[test]
+    fn only_a_present_differing_hash_is_stale() {
+        assert!(config_hash_is_stale(Some("old"), "new"));
+        assert!(!config_hash_is_stale(Some("new"), "new"));
+        assert!(!config_hash_is_stale(None, "new"));
     }
 }
