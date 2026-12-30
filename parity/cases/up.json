@@ -4682,7 +4682,7 @@
     {
       "id": "case-up-upstream-containerenv-compose-newline",
       "behaviors": [
-        "bhv-up-container-env-newline-fidelity-compose"
+        "bhv-up-container-env-newline-flattened-compose"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -4714,19 +4714,10 @@
           "assertion": {
             "jsonSubset": {
               "env": {
-                "Test_Message": "H\"\n\ne\"'''llo M:;a/t?h&^iKa%#@!``ni,sk_a-"
+                "Test_Message": "H\"\\n\\ne\"'''llo M:;a/t?h&^iKa%#@!``ni,sk_a-"
               }
             }
           }
-        }
-      ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-up-container-env-newline-fidelity-compose",
-          "context": [],
-          "observablePath": "chan-injected-process.env.Test_Message",
-          "rationale": "The ONE path this fixture's process context diverges on, and the whole subject of the case: deacon delivers the authored real newlines, the reference delivers the two-character sequence `\\n`. Scoped to the single key rather than to `env` or the channel, so any OTHER environment difference on this fixture — a dropped name, a mangled `$$` escape, a changed PATH — still fails. Measured at oracle 0.87.0: every other field of `.Config` this channel reads (`user`, `cwd`, `tty`, `path`, and all nine sibling names) is byte-identical on the two sides, so this tolerance is the only one the case needs.",
-          "divergenceId": "bhv-compose-containerenv-newline-fidelity"
         }
       ],
       "cleanup": {
@@ -4736,7 +4727,60 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Closes the open decision batch 7 referred up, under the maintainer ruling of 2026-08-22 on [#480](https://github.com/get2knowio/deacon/issues/480): deacon KEEPS preserving authored real newlines in a Compose `containerEnv` value, and the divergence is recorded rather than matched. See the ledger row for the argument; this case is what makes the record self-invalidating.\n\nWHY A DIFFERENTIAL AND NOT A SPEC-EXPECTATION. A spec-expectation would pin deacon's value and say nothing about the reference, so the day upstream fixes its flattening nothing here would notice and the ledger row would quietly become fiction. As a live-differential with ONE tolerance, the harness re-measures the divergence every nightly run and FAILS the tolerance as stale the moment it stops reproducing — the paper trail closes itself. The `assertion` is still carried, and is evaluated against DEACON's side alone: a differential cannot fail when both sides are equally wrong, and deacon's half of this row is a positive claim (the authored bytes survive) that deserves to be checked on its own.\n\nWHY `chan-injected-process`. MEASURED before choosing: on this fixture the two CLIs' `.Config` process contexts are identical but for `Test_Message` — same `user`, `cwd`, `tty`, `PATH`, same nine other `containerEnv` names — so this channel costs exactly one tolerance. `chan-container-state` would have cost eight (the keep-alive `cmd`/`entrypoint` split, deacon's five identity labels, Compose's project name and its `config_files`/`config-hash` pair) for a case whose entire subject is one string, which is why batch 7 declined to write it at all. Same fixture as `case-up-upstream-containerenv-merge-compose` and `case-up-upstream-containerenv-compose-backslash`, each observing a different one of its names.\n\nThe assertion carries the value with REAL newline bytes, which is the point — a case file that spelled them `\\\\n` would assert the reference's behavior while claiming to assert deacon's."
+      "notes": "Re-pointed by [#996](https://github.com/get2knowio/deacon/issues/996), on the maintainer's ruling of 2026-12-30 (\"match the ref impl but toggle the 'proper' behavior behind 'strict'\"), which supersedes the 2026-08-22 ruling on [#480](https://github.com/get2knowio/deacon/issues/480) that this case was written to record. By default deacon now renders each Compose `environment:` entry exactly as the reference does (`dockerCompose.ts` 0.93.0 :566-567, `- 'KEY=value'` with `\\n` → `\\\\n`, `$` → `$$`, `'` → `''`), so the authored real newlines in `Test_Message` reach the container as the two characters `\\n` on BOTH sides and the case needs no tolerance. The one-path tolerance it used to carry (`bhv-compose-containerenv-newline-fidelity`) went stale with the fix and is gone; it was there so the record would fail the day the difference stopped reproducing, and that is what retiring it means.\n\nThe `assertion` is still evaluated against DEACON's side alone, and now pins the flattened value: a differential cannot fail when both sides are equally wrong, so the reference regressing would not otherwise show. It spells the newline as the two characters `\\` `n` on purpose — that IS the reference's behavior.\n\nUnder `--strict` deacon keeps the real newlines; that arm is `case-up-containerenv-compose-newline-strict`, a spec-expectation because the reference has no strict mode.\n\nWHY `chan-injected-process`: on this fixture the two CLIs' `.Config` process contexts are identical but for the name this case exists for, so it is the channel that compares the value with no tolerance at all. Same fixture as `case-up-upstream-containerenv-merge-compose` and `case-up-upstream-containerenv-compose-backslash`, each observing a different one of its names. Mined from the reference CLI's own e2e suite (`src/test/cli.up.test.ts`, 'should follow the correct merge logic for containerEnv using docker compose')."
+    },
+    {
+      "id": "case-up-containerenv-compose-newline-strict",
+      "behaviors": [
+        "bhv-up-container-env-newline-fidelity-compose-strict"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-upstream-containerenv-dollar-escape"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-injected-process",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "env": {
+                "Test_Message": "H\"\n\ne\"'''llo M:;a/t?h&^iKa%#@!``ni,sk_a-"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `--strict` arm of [#996](https://github.com/get2knowio/deacon/issues/996). Under `DEACON_STRICT=1` deacon renders the Compose `environment:` entry as a double-quoted YAML scalar, so `Test_Message`'s authored REAL newlines reach the container intact — what the single-container path delivers for the same value, which is the internal consistency strict mode keeps. A spec-expectation, not a differential: the reference has no strict mode and a `DEACON_`-prefixed variable is refused on a live-differential. The default-mode arm, which matches the reference, is `case-up-upstream-containerenv-compose-newline`.\n\nThe assertion carries the value with REAL newline bytes, which is the point — a case that spelled them `\\\\n` would assert the default behavior while claiming to assert strict's."
     },
     {
       "id": "case-up-upstream-subfolder-config-executes",

@@ -33,6 +33,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
   with the reference's description, and the explanation (which file, which Features differ) goes
   to stderr as a warning. An empty lockfile under `--frozen-lockfile` is `Lockfile does not
   match.` (was a read failure).
+- **User-visible: a newline in a Compose `containerEnv` value reaches the container as the two
+  characters `\n`, as the reference CLI delivers it**
+  ([#996](https://github.com/get2knowio/deacon/issues/996)). deacon now writes each
+  `environment:` entry of the Compose override exactly as the reference does
+  (`- 'KEY=value'`, the value's newlines replaced by `\n` and `$` and `'` doubled), so Compose
+  reads it as the reference's: a carriage return arrives as a space, a tab or backslash
+  verbatim, and another control character such as 0x01 fails `up`. When a value holds a
+  line break deacon prints one warning naming the variables and recommending `--strict`.
+  Under `--strict` / `DEACON_STRICT` deacon keeps its earlier rendering and delivers real
+  newlines, as the image path does. The image and Dockerfile paths are unchanged.
 - **User-visible: a failed `build` reports the command that failed, as the reference CLI
   does** ([#1061](https://github.com/get2knowio/deacon/issues/1061)). When the builder exits
   non-zero, the JSON result's `message` is now `Command failed: <cmd> <args>` and its
