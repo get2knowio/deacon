@@ -146,6 +146,8 @@ JSON commands print one JSON document on stdout. Logs go to stderr. The contract
 
 A `build` whose builder exits non-zero reports `message: "Command failed: <cmd> <args>"` with `description: "An error occurred building the image."` (or `…the container.` for an image reference with Features), as the reference CLI does. Before this release deacon's `message` was `Docker CLI error: Docker build failed: <builder stderr>`; a script that matched that text should match `Command failed` instead ([#1061](https://github.com/get2knowio/deacon/issues/1061)).
 
+The same holds for `up` ([#1062](https://github.com/get2knowio/deacon/issues/1062)): a builder that exits non-zero is reported with `message: "Command failed: <cmd> <args>"` and `description: "An error occurred building the image."` (Dockerfile configurations), `"An error occurred building the Docker Compose images."` (Compose) or `"An error occurred setting up the container."` (an image extended with Features). Before this release `up`'s `message` was `Docker CLI operation failed` and its `description` the builder's stderr.
+
 `deacon exec` does not wrap the command in a JSON envelope. Its exit status is the command's status (or `128` plus the signal when the runtime reports a signal and no code).
 
 ## Strict mode

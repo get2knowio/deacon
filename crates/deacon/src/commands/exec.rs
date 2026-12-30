@@ -49,6 +49,10 @@ pub struct ExecArgs {
     /// `workspace_folder`; `exec` never bind-mounts.
     #[allow(dead_code)]
     pub mount_workspace_git_root: bool,
+    /// `--mount-git-worktree-common-dir`: with `mount_workspace_git_root`, the
+    /// host-side derivation of the working directory follows the re-based mount a
+    /// relative-path worktree gets (#985), as the reference's `exec` does.
+    pub mount_git_worktree_common_dir: bool,
     /// Configuration file path
     pub config_path: Option<std::path::PathBuf>,
     /// Override configuration file path (replace base, #285)
@@ -937,6 +941,7 @@ where
                     config_ctx.workspace_folder.as_path(),
                     &resolved_container_mounts,
                     args.mount_workspace_git_root,
+                    args.mount_git_worktree_common_dir,
                 )
             });
             match from_config {
@@ -1141,6 +1146,7 @@ mod tests {
             command: vec!["ls".to_string(), "-la".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1175,6 +1181,7 @@ mod tests {
             command: vec!["pwd".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1210,6 +1217,7 @@ mod tests {
             command: vec!["echo".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1369,6 +1377,7 @@ mod tests {
             command: vec!["redis-cli".to_string(), "ping".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1426,6 +1435,7 @@ mod tests {
             command: vec!["true".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1470,6 +1480,7 @@ mod tests {
             command: vec!["true".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1616,6 +1627,7 @@ services:
             command: vec!["echo".to_string(), "test".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1651,6 +1663,7 @@ services:
             command: vec!["pwd".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1737,6 +1750,7 @@ services:
             // so the git-root resolution branch never fires regardless of the flag.
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),

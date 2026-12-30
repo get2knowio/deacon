@@ -639,10 +639,14 @@ pub enum Commands {
         /// `--workspace-folder` regardless of this flag.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         mount_workspace_git_root: bool,
-        /// No-op for `exec`, for the same reason as `--mount-workspace-git-root`: `exec`
-        /// attaches to a container whose mounts are already fixed.
+        /// Mount the Git worktree common dir for Git operations to work in the container.
+        /// `exec` attaches to a container whose mounts are already fixed, so this only
+        /// moves the derived working directory with the re-based mount, as `up` mounts it.
         #[arg(long, default_value_t = false, action = clap::ArgAction::SetTrue)]
         mount_git_worktree_common_dir: bool,
+        /// Accepted for reference-CLI compatibility; has no effect (hidden testing option)
+        #[arg(long, hide = true)]
+        skip_feature_auto_mapping: bool,
         /// Target specific service in Docker Compose projects (defaults to the primary service).
         #[arg(long)]
         service: Option<String>,
@@ -866,6 +870,15 @@ pub enum Commands {
         /// when it is not read off the container's own workspace mount.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         mount_workspace_git_root: bool,
+        /// Mount the Git worktree common dir for Git operations to work in the container.
+        /// This requires the worktree to be created with relative paths
+        /// (`git worktree add --relative-paths`). Moves the derived container workspace
+        /// folder with the re-based mount, as `up` mounts it.
+        #[arg(long, default_value_t = false, action = clap::ArgAction::SetTrue)]
+        mount_git_worktree_common_dir: bool,
+        /// Accepted for reference-CLI compatibility; has no effect (hidden testing option)
+        #[arg(long, hide = true)]
+        skip_feature_auto_mapping: bool,
         /// Dotfiles git repository URL or `owner/repo` shorthand, installed after
         /// postCreateCommand and before postStartCommand.
         #[arg(long)]
@@ -2723,13 +2736,16 @@ impl Cli {
                 container_id,
                 id_label,
                 mount_workspace_git_root,
-                mount_git_worktree_common_dir: _,
+                mount_git_worktree_common_dir,
+                skip_feature_auto_mapping,
                 service,
                 env_file,
                 default_user_env_probe,
                 command,
             }) => {
                 use crate::commands::exec::{ExecArgs, execute_exec};
+
+                warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Exec attaches to an interactive shell. If a spinner-based progress tracker
                 // was initialized earlier (eligible session), drop it now to avoid the spinner
@@ -2749,6 +2765,7 @@ impl Cli {
                     container_id,
                     id_label,
                     mount_workspace_git_root,
+                    mount_git_worktree_common_dir,
                     service,
                     env_file,
                     command,
@@ -2925,6 +2942,8 @@ impl Cli {
                 id_label,
                 remote_env,
                 mount_workspace_git_root,
+                mount_git_worktree_common_dir,
+                skip_feature_auto_mapping,
                 dotfiles_repository,
                 dotfiles_install_command,
                 dotfiles_target_path,
@@ -2932,6 +2951,8 @@ impl Cli {
                 use crate::commands::run_user_commands::{
                     RunUserCommandsArgs, execute_run_user_commands, parse_cli_remote_env,
                 };
+
+                warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Validated before anything runs and before the result document
                 // exists, as the reference's argument check does: exit 1, the
@@ -2949,6 +2970,7 @@ impl Cli {
                     id_label,
                     remote_env,
                     mount_workspace_git_root,
+                    mount_git_worktree_common_dir,
                     dotfiles_repository,
                     dotfiles_install_command,
                     dotfiles_target_path,
@@ -3860,6 +3882,85 @@ mod tests {
         let cli = result.unwrap();
         assert_eq!(cli.terminal_columns, Some(80));
         assert_eq!(cli.terminal_rows, Some(24));
+    }
+
+    /// #985: `run-user-commands` takes the reference's `--mount-git-worktree-common-dir`
+    /// and hidden `--skip-feature-auto-mapping`, and `exec` the hidden
+    /// `--skip-feature-auto-mapping` (`devContainersSpecCLI.ts`, `runUserCommandsOptions`
+    /// and `execOptions`). Both default off, and the hidden one stays out of `--help`.
+    #[test]
+    fn run_user_commands_and_exec_take_the_worktree_and_auto_mapping_flags() {
+        match Cli::parse_from([
+            "deacon",
+            "run-user-commands",
+            "--mount-git-worktree-common-dir",
+            "--skip-feature-auto-mapping",
+        ])
+        .command
+        {
+            Some(Commands::RunUserCommands {
+                mount_git_worktree_common_dir,
+                skip_feature_auto_mapping,
+                ..
+            }) => assert!(mount_git_worktree_common_dir && skip_feature_auto_mapping),
+            other => panic!("expected RunUserCommands, got {:?}", other.is_some()),
+        }
+        assert!(matches!(
+            Cli::parse_from(["deacon", "run-user-commands"]).command,
+            Some(Commands::RunUserCommands {
+                mount_git_worktree_common_dir: false,
+                skip_feature_auto_mapping: false,
+                ..
+            })
+        ));
+
+        // The flag is deacon's, not the command's: what follows it still reaches the
+        // command verbatim, `--version` included.
+        match Cli::parse_from([
+            "deacon",
+            "exec",
+            "--skip-feature-auto-mapping",
+            "node",
+            "--version",
+        ])
+        .command
+        {
+            Some(Commands::Exec {
+                skip_feature_auto_mapping,
+                command,
+                ..
+            }) => {
+                assert!(skip_feature_auto_mapping);
+                assert_eq!(command, vec!["node".to_string(), "--version".to_string()]);
+            }
+            other => panic!("expected Exec, got {:?}", other.is_some()),
+        }
+        assert!(matches!(
+            Cli::parse_from(["deacon", "exec", "node"]).command,
+            Some(Commands::Exec {
+                skip_feature_auto_mapping: false,
+                ..
+            })
+        ));
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        for sub in ["run-user-commands", "exec"] {
+            let help = cmd
+                .find_subcommand_mut(sub)
+                .expect("subcommand exists")
+                .render_long_help()
+                .to_string();
+            assert!(
+                !help.contains("skip-feature-auto-mapping"),
+                "`{sub} --help` must not advertise the hidden flag"
+            );
+        }
+        let help = cmd
+            .find_subcommand_mut("run-user-commands")
+            .expect("subcommand exists")
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("--mount-git-worktree-common-dir"));
     }
 
     /// The reference's hidden `--omit-syntax-directive` exists on `up` and

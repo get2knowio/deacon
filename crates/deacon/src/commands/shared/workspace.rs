@@ -162,11 +162,15 @@ pub fn container_workspace_folder_from_mounts(
 /// invocation produced *some* path and the home-folder branch could never run.
 /// Same failure mode as #294/#295, which is why step 2 exists; this is a second
 /// trigger for it.
+///
+/// `mount_git_worktree_common_dir` is the `--mount-git-worktree-common-dir` flag, which
+/// moves step 3's derivation along with the mount it re-bases (#985).
 pub fn resolve_container_cwd(
     config: &DevContainerConfig,
     host_workspace_folder: &Path,
     mounts: &[Mount],
     mount_workspace_git_root: bool,
+    mount_git_worktree_common_dir: bool,
 ) -> Option<String> {
     if let Some(folder) =
         container_workspace_folder_from_mounts(config, host_workspace_folder, mounts)
@@ -176,8 +180,12 @@ pub fn resolve_container_cwd(
     if config.uses_compose() {
         return Some("/".to_string());
     }
-    let derived =
-        derive_container_workspace_folder(config, host_workspace_folder, mount_workspace_git_root);
+    let derived = derive_container_workspace_folder(
+        config,
+        host_workspace_folder,
+        mount_workspace_git_root,
+        mount_git_worktree_common_dir,
+    );
     // A workspace mounted as a VOLUME leaves no bind mount for step 1 to match, so
     // the derived path is still right — the container has a mount whose destination
     // IS that path. A container deacon did not create has nothing there.
@@ -197,15 +205,27 @@ pub fn resolve_container_cwd(
 /// set (else the workspace folder), with the root→workspace subpath appended. This
 /// keeps the working dir on the actual mounted path for git-subdir workspaces
 /// instead of a `/workspaces/<userFolderBasename>` that does not exist.
+///
+/// With `mount_git_worktree_common_dir` (and `mount_workspace_git_root`, which gates it,
+/// as in the reference's `getWorkspaceConfiguration`), a worktree created with relative
+/// paths has its mount re-based to `/workspaces/<segments>` so its `gitdir:` still
+/// resolves, and the derived folder moves with it — what `up` mounts and what the
+/// reference's `exec` and `run-user-commands` use as the working directory (#985).
 pub fn derive_container_workspace_folder(
     config: &deacon_core::config::DevContainerConfig,
     workspace_folder: &Path,
     mount_workspace_git_root: bool,
+    mount_git_worktree_common_dir: bool,
 ) -> String {
-    deacon_core::workspace::container_workspace_folder(
+    let worktree = (mount_workspace_git_root && mount_git_worktree_common_dir)
+        .then(|| deacon_core::workspace::resolve_workspace_root(workspace_folder).ok())
+        .flatten()
+        .and_then(|root| deacon_core::workspace::resolve_git_worktree_common_dir(&root));
+    deacon_core::workspace::container_workspace_folder_for_worktree(
         workspace_folder,
         config.workspace_folder.as_deref(),
         mount_workspace_git_root,
+        worktree.as_ref(),
     )
 }
 
@@ -224,7 +244,7 @@ mod tests {
         config.workspace_folder = Some("/custom/path".to_string());
         let host_path = PathBuf::from("/home/user/my-project");
 
-        let result = derive_container_workspace_folder(&config, &host_path, true);
+        let result = derive_container_workspace_folder(&config, &host_path, true, false);
         assert_eq!(result, "/custom/path");
     }
 
@@ -233,7 +253,7 @@ mod tests {
         let config = minimal_config();
         let host_path = PathBuf::from("/home/user/my-project");
 
-        let result = derive_container_workspace_folder(&config, &host_path, false);
+        let result = derive_container_workspace_folder(&config, &host_path, false, false);
         assert_eq!(result, "/workspaces/my-project");
     }
 
@@ -242,8 +262,55 @@ mod tests {
         let config = minimal_config();
         let host_path = PathBuf::from("/");
 
-        let result = derive_container_workspace_folder(&config, &host_path, false);
+        let result = derive_container_workspace_folder(&config, &host_path, false, false);
         assert_eq!(result, "/workspaces/workspace");
+    }
+
+    /// #985: `--mount-git-worktree-common-dir` (gated on `--mount-workspace-git-root`)
+    /// moves the derived folder with the mount `up` re-bases for a relative-path
+    /// worktree — what the reference's `exec` and `run-user-commands` use as the
+    /// working directory. Without either flag it is the ordinary derivation.
+    #[test]
+    fn the_worktree_flag_moves_the_derived_folder_with_the_rebased_mount() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path();
+        std::fs::create_dir_all(root.join("repos/main/.git/worktrees/feature")).unwrap();
+        let worktree = root.join("worktrees/feature");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../../repos/main/.git/worktrees/feature\n",
+        )
+        .unwrap();
+        let config = minimal_config();
+
+        assert_eq!(
+            derive_container_workspace_folder(&config, &worktree, true, true),
+            "/workspaces/worktrees/feature"
+        );
+        assert_eq!(
+            derive_container_workspace_folder(&config, &worktree, true, false),
+            "/workspaces/feature"
+        );
+        // Gated on git-root mounting, exactly as the reference gates it.
+        assert_eq!(
+            derive_container_workspace_folder(&config, &worktree, false, true),
+            "/workspaces/feature"
+        );
+
+        // A workspace mounted as a volume leaves no bind mount to read the folder off,
+        // so the cwd is the derivation, corroborated by the volume's destination.
+        let mut vol = bind("workspace-volume", "/workspaces/worktrees/feature");
+        vol.mount_type = "volume".to_string();
+        assert_eq!(
+            resolve_container_cwd(&config, &worktree, std::slice::from_ref(&vol), true, true)
+                .as_deref(),
+            Some("/workspaces/worktrees/feature")
+        );
+        assert_eq!(
+            resolve_container_cwd(&config, &worktree, &[vol], true, false),
+            None
+        );
     }
 
     // --- container_workspace_folder_from_mounts (mount-based recovery) ---
@@ -333,7 +400,7 @@ mod tests {
         // is `/` (a valid chdir target), NOT `/workspaces/<basename>` (#294/#295).
         let config = compose_config();
         assert!(config.uses_compose());
-        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false);
+        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false, false);
         assert_eq!(got.as_deref(), Some("/"));
     }
 
@@ -341,7 +408,7 @@ mod tests {
     fn cwd_compose_honors_explicit_workspace_folder() {
         let mut config = compose_config();
         config.workspace_folder = Some("/workspaces/compose-basic".to_string());
-        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false);
+        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false, false);
         assert_eq!(got.as_deref(), Some("/workspaces/compose-basic"));
     }
 
@@ -354,7 +421,8 @@ mod tests {
         let config = minimal_config();
         let mut vol = bind("workspace-volume", "/workspaces/my-project");
         vol.mount_type = "volume".to_string();
-        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[vol], false);
+        let got =
+            resolve_container_cwd(&config, Path::new("/host/my-project"), &[vol], false, false);
         assert_eq!(got.as_deref(), Some("/workspaces/my-project"));
     }
 
@@ -366,13 +434,19 @@ mod tests {
         // directory that does not exist (rc 127).
         let config = minimal_config();
         assert_eq!(
-            resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false),
+            resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false, false),
             None
         );
         // A foreign container with unrelated mounts is still not this workspace.
         let mounts = vec![bind("/host/other", "/opt/other")];
         assert_eq!(
-            resolve_container_cwd(&config, Path::new("/host/my-project"), &mounts, false),
+            resolve_container_cwd(
+                &config,
+                Path::new("/host/my-project"),
+                &mounts,
+                false,
+                false
+            ),
             None
         );
     }
@@ -383,7 +457,7 @@ mod tests {
         // verbatim, mount or no mount — measured on both CLIs (#655).
         let mut config = minimal_config();
         config.workspace_folder = Some("/etc".to_string());
-        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false);
+        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &[], false, false);
         assert_eq!(got.as_deref(), Some("/etc"));
     }
 
@@ -393,7 +467,13 @@ mod tests {
         // not the `/` fallback.
         let config = compose_config();
         let mounts = vec![bind("/host/my-project", "/workspaces/my-project")];
-        let got = resolve_container_cwd(&config, Path::new("/host/my-project"), &mounts, false);
+        let got = resolve_container_cwd(
+            &config,
+            Path::new("/host/my-project"),
+            &mounts,
+            false,
+            false,
+        );
         assert_eq!(got.as_deref(), Some("/workspaces/my-project"));
     }
 

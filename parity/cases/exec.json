@@ -1583,6 +1583,66 @@
         "tempdir": true
       },
       "notes": "The `spec-expectation` twin of `case-exec-variable-name-missing-differential`, which gates every pull request: the three bare tokens exit 1 with the reference's own sentence on stderr (`'${containerEnv}' in bare.json can not be resolved because no environment variable name is given.`, MEASURED at oracle 0.93.0), and `${containerEnv:}` resolves to the empty string ([#930](https://github.com/get2knowio/deacon/issues/930))."
+    },
+    {
+      "id": "case-exec-accepts-reference-hidden-flags",
+      "behaviors": [
+        "bhv-exec-reference-flags-accepted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-exec-remote-env"
+          ]
+        },
+        {
+          "id": "op-exec",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--skip-feature-auto-mapping",
+            "--mount-git-worktree-common-dir",
+            "sh",
+            "-c",
+            "echo \"flags-accepted $0\"",
+            "--version"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec",
+          "assertion": {
+            "contains": "flags-accepted --version"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#985](https://github.com/get2knowio/deacon/issues/985): `exec` takes the reference's hidden `--skip-feature-auto-mapping` (`execOptions`, oracle 0.93.0) as its own option rather than as the start of the command. deacon used to take it as the command and try to run a program named `--skip-feature-auto-mapping` (exit 1). No `--` separator, on purpose: the flags have to be parsed as `exec`'s, and the `--version` after the command has to reach it verbatim, which is what `$0` echoes. `--mount-git-worktree-common-dir` rides along (the workspace is not a worktree, so it moves nothing). Both sides print `flags-accepted --version` and exit 0."
     }
   ]
 }

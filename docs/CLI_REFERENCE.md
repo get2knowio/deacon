@@ -1107,7 +1107,7 @@ Options:
           [env: DEACON_MERGE_CONFIG=]
 
       --mount-git-worktree-common-dir
-          No-op for `exec`, for the same reason as `--mount-workspace-git-root`: `exec` attaches to a container whose mounts are already fixed
+          Mount the Git worktree common dir for Git operations to work in the container. `exec` attaches to a container whose mounts are already fixed, so this only moves the derived working directory with the re-based mount, as `up` mounts it
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -1118,30 +1118,27 @@ Options:
           
           [env: DEACON_PROFILE=]
 
+      --secrets-file <PATH>
+          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+          
+          [env: DEACON_SECRETS_FILE=]
+
       --service <SERVICE>
           Target specific service in Docker Compose projects (defaults to the primary service)
 
       --env-file <ENV_FILE>
           Environment file(s) to pass to docker compose (can be repeated)
 
-      --secrets-file <PATH>
-          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+      --no-redact
+          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
           
-          [env: DEACON_SECRETS_FILE=]
+          [env: DEACON_NO_REDACT=]
 
       --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
           Default user environment probe mode when config omits `userEnvProbe`. Allowed values: `none`, `loginInteractiveShell`, `interactiveShell`, `loginShell`. Default: `loginInteractiveShell` (collects shell-initialized environment where possible)
           
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
-
-      --no-redact
-          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
-          
-          [env: DEACON_NO_REDACT=]
-
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
@@ -1152,6 +1149,9 @@ Options:
           - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
           
           [default: auto]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
@@ -3895,24 +3895,21 @@ Options:
           
           [env: DEACON_PROFILE=]
 
-      --dotfiles-repository <DOTFILES_REPOSITORY>
-          Dotfiles git repository URL or `owner/repo` shorthand, installed after postCreateCommand and before postStartCommand
+      --mount-git-worktree-common-dir
+          Mount the Git worktree common dir for Git operations to work in the container. This requires the worktree to be created with relative paths (`git worktree add --relative-paths`). Moves the derived container workspace folder with the re-based mount, as `up` mounts it
 
       --secrets-file <PATH>
           Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
           
           [env: DEACON_SECRETS_FILE=]
 
-      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
-          Dotfiles install command (a file in the repository). When omitted, the first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`, `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs
-
       --no-redact
           Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
           
           [env: DEACON_NO_REDACT=]
 
-      --dotfiles-target-path <DOTFILES_TARGET_PATH>
-          Path to clone the dotfiles repository to (default: `~/dotfiles`)
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles git repository URL or `owner/repo` shorthand, installed after postCreateCommand and before postStartCommand
 
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
@@ -3924,14 +3921,20 @@ Options:
           
           [default: auto]
 
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles install command (a file in the repository). When omitted, the first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`, `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs
 
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
 
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Path to clone the dotfiles repository to (default: `~/dotfiles`)
+
       --plugin <NAME>
           Enable specific plugins
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --runtime <RUNTIME>
           Container runtime to use (docker or podman; can be set via DEACON_CONTAINER_RUNTIME env var)
