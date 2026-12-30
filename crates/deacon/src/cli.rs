@@ -4677,7 +4677,15 @@ mod tests {
     #[test]
     fn program_paths_are_absolutized_against_the_cwd_and_bare_names_are_kept() {
         let cwd = std::env::current_dir().unwrap();
-        let in_cwd = |rel: &str| cwd.join(rel).to_str().unwrap().to_string();
+        // Join component by component so the expectation uses the host's
+        // separator, as the absolutized path does (`bin\docker` on Windows).
+        let in_cwd = |rel: &str| {
+            rel.split('/')
+                .fold(cwd.clone(), |path, part| path.join(part))
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
 
         let mut cli = Cli::parse_from([
             "deacon",
