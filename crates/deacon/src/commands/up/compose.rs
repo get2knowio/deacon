@@ -2351,8 +2351,10 @@ mod tests {
         .to_yaml()
         .expect("the override names the document");
         assert!(yaml.contains("additional_contexts:"), "{yaml}");
+        // The override is YAML, which escapes the backslashes of a Windows path.
+        let parent_in_yaml = parent.replace('\\', "\\\\");
         assert!(
-            yaml.contains(&format!("{LABEL_STAGE_CONTEXT}={parent}")),
+            yaml.contains(&format!("{LABEL_STAGE_CONTEXT}={parent_in_yaml}")),
             "the override declares the document's directory: {yaml}"
         );
     }
