@@ -11,6 +11,20 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: an `image:` Compose service extended with Features is built through Compose**
+  ([#1082](https://github.com/get2knowio/deacon/issues/1082)), as in the reference CLI. `up` and
+  `build` used to build its Feature-extended image with the single-container builder and point the
+  service at it from the start override alone. They now write a build override
+  (`docker-compose.devcontainer.build-<ms>.yml`) naming `image: vsc-<folder>-<sha256>`, the merged
+  `Dockerfile-with-features` over `FROM <image> AS dev_container_auto_added_stage_label`, an empty
+  context (`<user-data-folder>/empty-folder`) and the Feature contexts, and run
+  `docker compose build`, so the container's `com.docker.compose.project.config_files` names the
+  project's file, the build override and the start override. The image name is unchanged. The
+  Feature install users (`_REMOTE_USER`, `_CONTAINER_USER`) and the user the Feature stage
+  restores now fall back to the base image's `USER` and `devcontainer.metadata` on every
+  Dockerfile-shaped Feature build whose Dockerfile names no `USER`, as the reference's do; they
+  used to be left unset there, and the stage restored `root`.
+
 - **User-visible: containers start with the reference CLI's keep-alive script**
   ([#1084](https://github.com/get2knowio/deacon/issues/1084)), on single containers and Compose
   services alike: `echo Container started`, `trap "exit 0" 15`, one line per Feature entrypoint,
@@ -32,6 +46,7 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
   This reverses the documented choice to keep deacon's own script (`sleep infinity || tail -f
   /dev/null`, trapping `TERM INT`) because its measured behaviour was equal.
+
 - **User-visible: Compose overrides are files in the user-data folder, and a stopped project
   reuses them** ([#1080](https://github.com/get2knowio/deacon/issues/1080)), as in the reference
   CLI. `up` and `build` used to pipe each override they layer over a workspace's Compose files to

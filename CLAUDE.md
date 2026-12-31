@@ -733,12 +733,17 @@ The shape now, which is the reference CLI's own:
   `--load`, so its push stays on the invocation).
 - Compose: `execute_compose_build_with_features` resolves the service shape and reuses
   `up::compose::resolve_compose_feature_image` (shared with `up`), which builds the service's
-  Dockerfile and the Feature stage as one document too. It still `retag_image`s the produced
+  Dockerfile and the Feature stage as one document too — THROUGH Compose for both shapes. An
+  `image:` service's document is the reference's one-`FROM`
+  `FROM <image> AS dev_container_auto_added_stage_label`, built over the reference's empty
+  context (`<user-data-folder>/empty-folder`) and tagged `vsc-<folder>-<sha256>` by an
+  `image:` in the build override (#1082) — never the service's own `image:`, which is the
+  pulled base and must not be clobbered. It still `retag_image`s the produced
   image with the deterministic tag + every `--image-name`; otherwise `--image-name` points at
   the pre-feature base and the installed features are invisible — and canaries that only
   check the JSON outcome (not image contents) won't catch it, so verify with
   `docker run <tag> cat <marker>`.
-- **Never build a Compose service outside Compose** (#628, #629). A `build:` service's own
+- **Never build a Compose service outside Compose** (#628, #629, #1082). A `build:` service's own
   `build:` keys — `args`, `labels`, `target`, and whatever is added next — apply only if
   Compose renders the service, so both the Features-free and the Features-declaring build run
   `docker compose build` and layer ONE inline override (`ComposeBuildOverlay::to_yaml`, written

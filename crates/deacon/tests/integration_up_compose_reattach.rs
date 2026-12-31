@@ -10,6 +10,9 @@
 //! - A project the reference CLI created (its label set: the two id labels, no
 //!   `devcontainer.source`, no `configHash`) is adopted by `up` without a stale
 //!   configuration warning (#942), and a plain `down` afterwards stops it (#941).
+//! - The overrides `up` layers over the project are persisted and named in
+//!   `config_files`, and reused on reattach (#1080) — for an `image:` service
+//!   extended with Features too, whose Feature layer Compose builds (#1082).
 //!
 //! Requires Docker; self-skips when unavailable.
 #![cfg(unix)]
@@ -437,9 +440,16 @@ fn persisted_overrides(user_data: &Path) -> Vec<String> {
     names
 }
 
-/// A Compose workspace whose `build:` service installs a local Feature, as the
-/// reference's `compose-Dockerfile-with-features` fixture does.
-fn features_workspace(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+/// The `app` service of [`features_workspace`] that builds its own Dockerfile.
+const BUILD_SERVICE: &str = "    build: { context: ., dockerfile: Dockerfile }\n";
+
+/// The `app` service of [`features_workspace`] that only names an image.
+const IMAGE_SERVICE: &str = "    image: alpine:3.20\n";
+
+/// A Compose workspace whose `app` service (`service_body`) installs a local
+/// Feature, as the reference's `compose-Dockerfile-with-features` and
+/// `compose-image-with-features` fixtures do.
+fn features_workspace(root: &Path, name: &str, service_body: &str) -> (PathBuf, PathBuf) {
     let (ws, config_dir) = workspace(
         root,
         name,
@@ -450,7 +460,7 @@ fn features_workspace(root: &Path, name: &str) -> (PathBuf, PathBuf) {
   "remoteUser": "root",
   "features": { "./feat": {} }
 }"#,
-        "    build: { context: ., dockerfile: Dockerfile }\n",
+        service_body,
     );
     fs::write(config_dir.join("Dockerfile"), "FROM alpine:3.20\n").unwrap();
     let feat = config_dir.join("feat");
@@ -480,8 +490,32 @@ fn up_compose_persists_its_overrides_and_reuses_them_on_reattach() {
         eprintln!("Skipping: Docker is not available");
         return;
     }
+    persists_its_overrides_and_reuses_them_on_reattach("ws1080", BUILD_SERVICE);
+}
+
+/// #1082, the same for an `image:` service extended with Features — the
+/// reference's `compose-image-with-features` fixture: the reference builds the
+/// Feature layer THROUGH Compose with a build override (`image: vsc-…`, an empty
+/// context, the merged `Dockerfile-with-features`), so `config_files` names the
+/// build override as well as the start override. deacon used to build this image
+/// with the single-container builder and name the start override alone.
+#[test]
+fn up_compose_image_service_with_features_builds_through_compose() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let image = persists_its_overrides_and_reuses_them_on_reattach("ws1082", IMAGE_SERVICE);
+    // The reference's `getFolderImageName`, `vsc-<folder>-<sha256>`.
+    assert!(image.starts_with("vsc-ws1082-"), "{image}");
+    let _ = docker(&["image", "rm", "-f", &image]);
+}
+
+/// The body of the two persisted-override tests; returns the image the container
+/// runs.
+fn persists_its_overrides_and_reuses_them_on_reattach(name: &str, service_body: &str) -> String {
     let root = TempDir::new().unwrap();
-    let (ws, config_dir) = features_workspace(root.path(), "ws1080");
+    let (ws, config_dir) = features_workspace(root.path(), name, service_body);
     let _cleanup = ComposeProject(config_dir.clone());
     let user_data = root.path().join("user-data");
     fs::create_dir_all(&user_data).unwrap();
@@ -569,6 +603,11 @@ fn up_compose_persists_its_overrides_and_reuses_them_on_reattach() {
         "the reattach says it restored the files:\n{}",
         second.stderr
     );
+    assert_eq!(
+        docker(&["exec", &first_id, "cat", "/feature-marker"]),
+        "installed"
+    );
+    docker(&["inspect", "-f", "{{.Config.Image}}", &first_id])
 }
 
 /// #1080, the reference's "with existing container and without persisted override
@@ -581,7 +620,7 @@ fn up_compose_reattaches_when_its_persisted_overrides_are_gone() {
         return;
     }
     let root = TempDir::new().unwrap();
-    let (ws, config_dir) = features_workspace(root.path(), "ws1080b");
+    let (ws, config_dir) = features_workspace(root.path(), "ws1080b", BUILD_SERVICE);
     let _cleanup = ComposeProject(config_dir.clone());
     let user_data = root.path().join("user-data");
     fs::create_dir_all(&user_data).unwrap();

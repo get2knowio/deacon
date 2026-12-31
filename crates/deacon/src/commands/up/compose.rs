@@ -8,9 +8,8 @@
 
 use super::args::{MountType, NormalizedMount, UpArgs};
 use super::features_build::{
-    FEATURE_TARGET_STAGE, FeatureBuildOutput, FeatureBuilder, base_stage_for_features,
-    build_image_with_features, buildkit_disabled, classic_feature_build_option_args,
-    prepare_dockerfile_feature_build, resolve_feature_builder,
+    FEATURE_TARGET_STAGE, FeatureBuildOutput, base_stage_for_features, buildkit_disabled,
+    classic_feature_build_option_args, prepare_dockerfile_feature_build,
 };
 use super::helpers::handle_lockfile_post_build;
 use super::lifecycle::{HostTrustArgs, execute_initialize_command};
@@ -24,7 +23,7 @@ use anyhow::{Context, Result};
 use deacon_core::IndexMap;
 use deacon_core::compose::{
     ComposeBuildOverlay, ComposeCommand, ComposeManager, ComposeProject, FeatureBuildLayer,
-    ServiceBuildPlan, ServiceBuildSection, ServiceShape,
+    ServiceBuildPlan, ServiceBuildSection, ServiceShape, SynthesizedServiceBuild,
 };
 use deacon_core::compose_overrides::OverrideFolder;
 use deacon_core::config::DevContainerConfig;
@@ -1382,15 +1381,14 @@ async fn execute_compose_lifecycle(
 ///
 /// Workflow when `config.features` is non-empty:
 /// 1. Inspect the target service's shape via `docker compose config --format json`.
-/// 2. For `image:` services (bead 14a), synthesize a single-container config whose
-///    `image` is the resolved compose image and whose `features` is the original
-///    config's features; reuse `build_image_with_features` to produce a
-///    feature-extended image.
-/// 3. For `build:` services (bead 14b), resolve `dockerfile` and `context` paths
+/// 2. For `image:` services, the base document is the reference's one-`FROM`
+///    `FROM <image> AS dev_container_auto_added_stage_label`, built through
+///    Compose over an empty context and tagged `vsc-<folder>-<sha256>` (#1082).
+/// 3. For `build:` services, resolve `dockerfile` and `context` paths
 ///    relative to the compose file's directory (NOT the workspace), read the
 ///    user's Dockerfile, rewrite its final `FROM` to carry a stable alias via
-///    `ensure_dockerfile_has_final_stage_name`, then build with that as the
-///    base via `build_image_with_features_from_dockerfile`.
+///    `ensure_dockerfile_has_final_stage_name`, then build it through Compose
+///    with the Feature stage appended (#629).
 /// 4. In both cases, set `project.service_image_override` so the existing
 ///    injection override rewrites the target service's `image:` line to point
 ///    at the extended tag.
@@ -1467,15 +1465,11 @@ async fn install_features_for_compose(
 /// `with_classic_builder(buildkit_off.is_some())`, so the Compose build this runs
 /// is on the builder the Feature layer is prepared for.
 ///
-/// Neither arm refuses because the runtime has no buildx (#783's Compose half):
-/// - `image:` takes the single-container builder choice
-///   ([`resolve_feature_builder`]): BuildKit, or the classic builder with the
-///   Feature content staged as an image when the probe fails or BuildKit is
-///   switched off. This is the reference's outcome on the same inputs.
-/// - `build:` is built by Compose, and Compose does not need buildx: its
-///   built-in BuildKit client serves the named build contexts. Only when
-///   BuildKit is switched off does it build on the classic builder, with the
-///   content staged as an image.
+/// Both arms are built by Compose with a build override, as the reference builds
+/// them (#629 for `build:`, #1082 for `image:`), so neither refuses because the
+/// runtime has no buildx (#783's Compose half): Compose's built-in BuildKit client
+/// serves the named build contexts. Only when BuildKit is switched off does it
+/// build on the classic builder, with the content staged as an image.
 #[allow(clippy::too_many_arguments)]
 #[instrument(skip(
     config,
@@ -1541,80 +1535,11 @@ pub(crate) async fn resolve_compose_feature_image(
         ))
     })?;
 
-    let output = match (&plan.image, &plan.build) {
+    let base = match (&plan.image, &plan.build) {
         // An authored `image:` wins over a `build:` alongside it, as it did when
         // this routed on `ServiceShape`.
-        (Some(base_image), _) => {
-            info!(
-                service = %project.service,
-                base_image = %base_image,
-                "Building feature-extended image for compose service (image: shape)"
-            );
-
-            // Synthesize a single-container config so `build_image_with_features`
-            // can consume it: only `image`, `features`, and
-            // `override_feature_install_order` are read.
-            let mut synth_config = config.clone();
-            synth_config.image = Some(base_image.clone());
-
-            // The reference's name for this image, `vsc-<folder>-<sha256>` (#265): its
-            // override for an `image:` service with Features writes exactly this, and
-            // on reusing a stopped container it re-derives the name and inspects it. A
-            // container deacon created under any other name is one the reference finds
-            // and then fails on (`docker pull vsc-…`). Keyed on the workspace folder
-            // alone, as there, so `up` and `build` produce the same name.
-            let image_name =
-                deacon_core::reference_image_name::workspace_image_name(workspace_folder);
-
-            // The single-container choice (#783): BuildKit, or the classic builder
-            // when BuildKit is switched off or the runtime has no buildx. This arm
-            // builds with `<runtime> build` directly, not through Compose, so a
-            // missing buildx is a missing BuildKit here.
-            let builder = match buildkit_off {
-                Some(why) => FeatureBuilder::Classic { why },
-                None => resolve_feature_builder(cli, None).await,
-            };
-            build_image_with_features(
-                &synth_config,
-                &identity,
-                workspace_folder,
-                config_path,
-                build_options,
-                host_ca_set,
-                cli,
-                builder,
-                lockfile_policy,
-                metadata_raw_config,
-                control_manifest,
-                Some(&image_name),
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to build feature-extended image for compose service '{}'",
-                    project.service
-                )
-            })?
-        }
-        (None, Some(build)) => {
-            build_compose_service_with_features(
-                config,
-                compose_manager,
-                project,
-                &plan,
-                build,
-                &identity,
-                config_path,
-                build_options,
-                host_ca_set,
-                cli,
-                buildkit_off,
-                lockfile_policy,
-                metadata_raw_config,
-                control_manifest,
-            )
-            .await?
-        }
+        (Some(base_image), _) => ComposeFeatureBase::Image(base_image),
+        (None, Some(build)) => ComposeFeatureBase::Build(build),
         (None, None) => {
             return Err(DeaconError::Runtime(format!(
                 "Compose service '{}' has neither `image:` nor `build:`; cannot \
@@ -1624,6 +1549,26 @@ pub(crate) async fn resolve_compose_feature_image(
             .into());
         }
     };
+    // Boxed: inlining this future into `up`/`build` dispatch overflows the
+    // compiler query depth on the MSRV toolchain.
+    let output = Box::pin(build_compose_service_with_features(
+        config,
+        compose_manager,
+        project,
+        &plan,
+        base,
+        &identity,
+        workspace_folder,
+        config_path,
+        build_options,
+        host_ca_set,
+        cli,
+        buildkit_off,
+        lockfile_policy,
+        metadata_raw_config,
+        control_manifest,
+    ))
+    .await?;
 
     info!(
         service = %project.service,
@@ -1635,8 +1580,27 @@ pub(crate) async fn resolve_compose_feature_image(
     Ok(Some(output))
 }
 
-/// Install the configuration's Features into a `build:`-shaped Compose service,
-/// by letting COMPOSE drive the build.
+/// The base a Compose service's Feature layer installs on.
+enum ComposeFeatureBase<'a> {
+    /// The service builds a Dockerfile of its own (`build:`).
+    Build(&'a ServiceBuildSection),
+    /// The service names only an image to pull (`image:`).
+    Image(&'a str),
+}
+
+/// The stage name the reference gives an `image:` service's one-`FROM` base
+/// document (`dockerCompose.ts`, `buildAndExtendDockerCompose`: `baseName`).
+const IMAGE_SERVICE_BASE_STAGE: &str = "dev_container_auto_added_stage_label";
+
+/// The base document the reference writes for an `image:` service extended with
+/// Features: `FROM <image> AS dev_container_auto_added_stage_label` and a newline
+/// (`dockerCompose.ts`, `buildAndExtendDockerCompose`, `if (!dockerfile)`).
+fn image_service_base_dockerfile(image: &str) -> String {
+    format!("FROM {image} AS {IMAGE_SERVICE_BASE_STAGE}\n")
+}
+
+/// Install the configuration's Features into a Compose service, by letting
+/// COMPOSE drive the build — for a `build:` service and an `image:` service alike.
 ///
 /// deacon prepares the merged base + Feature Dockerfile and hands Compose a
 /// build override (a persisted file, #1080) naming only what it adds — the document to build, the stage to
@@ -1651,9 +1615,18 @@ pub(crate) async fn resolve_compose_feature_image(
 /// keys would fix `args` and leave the next one to be discovered the same way.
 /// This is also the reference CLI's own shape.
 ///
-/// The produced image is the one Compose names — the service's authored `image:`,
-/// else `<project>-<service>` — not a deacon-private tag, which is again what the
-/// reference produces.
+/// An `image:` service has no Dockerfile and no context, so the base document is
+/// the reference's one-`FROM` [`image_service_base_dockerfile`], built over the
+/// reference's empty context folder, and the override also names the image to
+/// tag: `vsc-<folder>-<sha256>`, the reference's `getFolderImageName` (#265). Its
+/// own `image:` is the pulled base, which a build must not clobber. This used to
+/// be built outside Compose with the single-container builder, so the primary
+/// container's `com.docker.compose.project.config_files` named no build override
+/// where the reference's names one (#1082).
+///
+/// The produced image of a `build:` service is the one Compose names — the
+/// service's authored `image:`, else `<project>-<service>` — not a deacon-private
+/// tag, which is again what the reference produces.
 ///
 /// [#629]: https://github.com/get2knowio/deacon/issues/629
 #[allow(clippy::too_many_arguments)]
@@ -1662,8 +1635,9 @@ async fn build_compose_service_with_features(
     compose_manager: &ComposeManager,
     project: &ComposeProject,
     plan: &ServiceBuildPlan,
-    build: &ServiceBuildSection,
+    base: ComposeFeatureBase<'_>,
     identity: &ContainerIdentity,
+    workspace_folder: &Path,
     config_path: &Path,
     build_options: Option<&deacon_core::build::BuildOptions>,
     host_ca_set: Option<&CorporateCaSet>,
@@ -1673,35 +1647,6 @@ async fn build_compose_service_with_features(
     metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<FeatureBuildOutput> {
-    // Compose semantics: `build.context` and `build.dockerfile` are resolved
-    // relative to the directory containing the compose file — NOT the workspace
-    // folder. When multiple compose files are stacked, we use the first one's
-    // directory (`docker compose` itself returns paths as if they were declared
-    // in the primary compose file).
-    let compose_dir = project
-        .compose_files
-        .first()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| project.base_path.clone());
-
-    // Default context to `.` per compose schema.
-    let context_rel = build.context.as_deref().unwrap_or(".");
-    let context_path = resolve_compose_path(&compose_dir, context_rel);
-
-    // Default dockerfile to `Dockerfile` relative to the *context*, per compose
-    // semantics (NOT relative to the compose file directory).
-    let dockerfile_rel = build.dockerfile.as_deref().unwrap_or("Dockerfile");
-    let dockerfile_path = resolve_compose_path(&context_path, dockerfile_rel);
-
-    info!(
-        service = %project.service,
-        context = %context_path.display(),
-        dockerfile = %dockerfile_path.display(),
-        target = ?build.target,
-        "Building feature-extended image for compose service (build: shape)"
-    );
-
     // No buildx probe here. Compose builds this service, and Compose does not
     // need buildx: without the plugin it builds with its own BuildKit client,
     // which serves the named build contexts below. MEASURED on docker 29.9.2 with
@@ -1717,35 +1662,91 @@ async fn build_compose_service_with_features(
         classic_feature_build_option_args(why, build_options, host_ca_set)?;
     }
 
-    let dockerfile_content = tokio::fs::read_to_string(&dockerfile_path)
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to read Dockerfile for compose service '{}' at {}",
-                project.service,
-                dockerfile_path.display()
+    // The base document, the stage the Features install on, the service's own
+    // `build.target` and `build.args`, and how to name the base in a diagnostic.
+    let (staged_content, base_stage, service_target, declared_build_args, base_desc) = match base {
+        ComposeFeatureBase::Build(build) => {
+            // Compose semantics: `build.context` and `build.dockerfile` are resolved
+            // relative to the directory containing the compose file — NOT the
+            // workspace folder. When multiple compose files are stacked, we use the
+            // first one's directory (`docker compose` itself returns paths as if
+            // they were declared in the primary compose file).
+            let compose_dir = project
+                .compose_files
+                .first()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| project.base_path.clone());
+
+            // Default context to `.` per compose schema.
+            let context_rel = build.context.as_deref().unwrap_or(".");
+            let context_path = resolve_compose_path(&compose_dir, context_rel);
+
+            // Default dockerfile to `Dockerfile` relative to the *context*, per
+            // compose semantics (NOT relative to the compose file directory).
+            let dockerfile_rel = build.dockerfile.as_deref().unwrap_or("Dockerfile");
+            let dockerfile_path = resolve_compose_path(&context_path, dockerfile_rel);
+
+            info!(
+                service = %project.service,
+                context = %context_path.display(),
+                dockerfile = %dockerfile_path.display(),
+                target = ?build.target,
+                "Building feature-extended image for compose service (build: shape)"
+            );
+
+            let dockerfile_content = tokio::fs::read_to_string(&dockerfile_path)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to read Dockerfile for compose service '{}' at {}",
+                        project.service,
+                        dockerfile_path.display()
+                    )
+                })?;
+
+            // The stage the Features install on: the service's `build.target` when
+            // it declares one — that is the image the author asked for — else the
+            // document's final stage, aliased if unnamed.
+            let (staged_content, base_stage) =
+                base_stage_for_features(&dockerfile_content, build.target.as_deref())
+                    .with_context(|| {
+                        format!(
+                            "Failed to parse Dockerfile for compose service '{}' at {}",
+                            project.service,
+                            dockerfile_path.display()
+                        )
+                    })?;
+
+            let declared_build_args: HashMap<String, String> = build
+                .args
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            (
+                staged_content,
+                base_stage,
+                build.target.as_deref(),
+                declared_build_args,
+                format!("Dockerfile {}", dockerfile_path.display()),
             )
-        })?;
-
-    // The stage the Features install on: the service's `build.target` when it
-    // declares one — that is the image the author asked for — else the document's
-    // final stage, aliased if unnamed.
-    let (staged_content, base_stage) =
-        base_stage_for_features(&dockerfile_content, build.target.as_deref()).with_context(
-            || {
-                format!(
-                    "Failed to parse Dockerfile for compose service '{}' at {}",
-                    project.service,
-                    dockerfile_path.display()
-                )
-            },
-        )?;
-
-    let declared_build_args: HashMap<String, String> = build
-        .args
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+        }
+        ComposeFeatureBase::Image(image) => {
+            info!(
+                service = %project.service,
+                base_image = %image,
+                "Building feature-extended image for compose service (image: shape)"
+            );
+            (
+                image_service_base_dockerfile(image),
+                IMAGE_SERVICE_BASE_STAGE.to_string(),
+                None,
+                HashMap::new(),
+                format!("image {image}"),
+            )
+        }
+    };
+    let is_image_service = matches!(base, ComposeFeatureBase::Image(_));
 
     let prepared_build = prepare_dockerfile_feature_build(
         config,
@@ -1753,7 +1754,7 @@ async fn build_compose_service_with_features(
         &staged_content,
         &base_stage,
         config_path,
-        build.target.as_deref(),
+        service_target,
         &declared_build_args,
         host_ca_set,
         cli,
@@ -1782,22 +1783,56 @@ async fn build_compose_service_with_features(
     .await
     .with_context(|| {
         format!(
-            "Failed to prepare the feature layer for compose service '{}' using Dockerfile {}",
-            project.service,
-            dockerfile_path.display()
+            "Failed to prepare the feature layer for compose service '{}' using {}",
+            project.service, base_desc
         )
     })?;
 
     let default_options = deacon_core::build::BuildOptions::default();
     let options = build_options.unwrap_or(&default_options);
+    // An `image:` service builds nothing of its own, so the override supplies the
+    // image to tag and the (empty) context, as the reference's does.
+    let image_service_build = if is_image_service {
+        Some((
+            // The reference's name for this image, `vsc-<folder>-<sha256>` (#265): its
+            // override for an `image:` service with Features writes exactly this, and
+            // on reusing a stopped container it re-derives the name and inspects it. A
+            // container deacon created under any other name is one the reference finds
+            // and then fails on (`docker pull vsc-…`). Keyed on the workspace folder
+            // alone, as there, so `up` and `build` produce the same name.
+            deacon_core::reference_image_name::workspace_image_name(workspace_folder),
+            compose_manager
+                .empty_build_context_dir()
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to create the empty build context for compose service '{}'",
+                        project.service
+                    )
+                })?,
+        ))
+    } else {
+        None
+    };
     let overlay = ComposeBuildOverlay {
         service: &project.service,
         metadata_label: prepared_build.metadata_label.as_deref(),
-        // Compose builds this service itself; nothing to synthesize.
-        synthesized_build: None,
+        synthesized_build: image_service_build
+            .as_ref()
+            .map(|(image_name, context_dir)| {
+                SynthesizedServiceBuild {
+                    image_name,
+                    context_dir,
+                    // The Feature layer names the document.
+                    dockerfile: None,
+                }
+            }),
         feature_layer: Some(FeatureBuildLayer {
             dockerfile: &prepared_build.dockerfile_path,
-            target: FEATURE_TARGET_STAGE,
+            // A `build:` service may name a `target` of its own, which would stop
+            // the build short of the Features. An `image:` service's document ends
+            // at the Feature stage, and the reference names no `target:` for it.
+            target: (!is_image_service).then_some(FEATURE_TARGET_STAGE),
             additional_contexts: &prepared_build.prepared.build_contexts,
             cache_from: &options.cache_from,
             cache_to: options.cache_to.as_deref(),
@@ -1863,13 +1898,15 @@ async fn build_compose_service_with_features(
     let compose_build_override = build_result.with_context(|| {
         format!(
             "Failed to build feature-extended image for compose service '{}' \
-             using Dockerfile {}",
-            project.service,
-            dockerfile_path.display()
+             using {}",
+            project.service, base_desc
         )
     })?;
 
-    let image_tag = plan.built_image_name(&project.name, &project.service);
+    let image_tag = match image_service_build {
+        Some((image_name, _)) => image_name,
+        None => plan.built_image_name(&project.name, &project.service),
+    };
     info!(
         service = %project.service,
         image = %image_tag,
