@@ -23,6 +23,9 @@ The 1.0 release is being assembled across a series of PRs tracked in
   project with `up -d --no-recreate` over them; otherwise it starts the existing containers as
   before. The files are not cleaned up, as the reference does not clean up its own. This reverses
   the choice recorded on 2026-08-03 to keep stdin delivery.
+  The `docker-compose/` folder is set to 0700 and each override file is created 0600, because
+  the start override carries the service's `environment:` (which can hold `${localEnv:…}` values)
+  and the folder may already exist at 0755 from the reference CLI.
 - **Faster `run-user-commands`, `set-up` and `up`: the lifecycle completion-marker checks share one
   shell in the container**, as the reference CLI's `shellServer` does, instead of one `docker exec`
   per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`
