@@ -748,11 +748,22 @@ The shape now, which is the reference CLI's own:
   Compose renders the service, so both the Features-free and the Features-declaring build run
   `docker compose build` and layer ONE inline override (`ComposeBuildOverlay::to_yaml`, written
   to `<user-data-folder>/docker-compose/` and passed with `-f <path>`, #1080) naming ONLY what deacon adds: the merged Dockerfile, `target`,
-  `additional_contexts`, and the `devcontainer.metadata` label. This is the reference CLI's
+  and `additional_contexts`. This is the reference CLI's
   own shape. Forwarding the keys instead is what dropped `build.args` for a year with
   `outcome: success` on both sides — enumerate nothing, override narrowly. Settings Compose
   has no document key for (`--no-cache`, `--builder`) ride the invocation; ones it has no
   flag for (`cache_from`, `cache_to`, `platforms`) ride the document.
+- **`devcontainer.metadata` on a Compose build is a Dockerfile `LABEL`, NEVER a `build.labels`
+  value in the override.** Compose hands the build to `docker buildx bake` as JSON, and bake
+  interpolates the document's values a SECOND time, so a `$$`-doubled `${devcontainerId}` (every
+  `docker-in-docker` Feature's metadata has one) or any `${…}` in the configuration as authored
+  fails the build with `Unknown variable`. The reference writes `LABEL devcontainer.metadata="…"`
+  in the document it builds (`getDevcontainerMetadataLabel`), and so does deacon
+  (`features_build::metadata_label_instruction`, a backslash before every `"`, `\` and `$`): at the
+  end of the Feature stage, in an `image:` service's synthesized one-`FROM` document, and in the
+  reference's added `dev_containers_target_stage` on a Features-free `build:` service
+  (`up::compose::write_label_stage_dockerfile`). `ComposeBuildOverlay` has no label field, so the
+  key cannot come back. Single-container builds keep `--label`, which nothing interpolates.
 - `up` follows the same rule: a Dockerfile config that declares Features defers its base
   build (`deferred_dockerfile_build` in `up/mod.rs`) so `container.rs` can build base +
   Features together.

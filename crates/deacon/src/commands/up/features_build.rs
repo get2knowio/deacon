@@ -134,6 +134,66 @@ async fn compute_metadata_label(
 /// `--target` every build that carries one must ask for.
 pub(crate) const FEATURE_TARGET_STAGE: &str = "dev_containers_target_stage";
 
+/// The `LABEL devcontainer.metadata="…"` instruction for a serialized
+/// `devcontainer.metadata` array, escaped as the reference's
+/// `getDevcontainerMetadataLabel` escapes it (`imageMetadata.ts`, `toLabelString`):
+/// a backslash before every `"`, `\` and `$`, so the Dockerfile parser hands the
+/// value to the image byte for byte and expands nothing in it. `None` for an empty
+/// array, where the reference writes no `LABEL` at all.
+///
+/// The value stays on one line, as deacon serializes it. The reference spreads the
+/// entries over continuation lines, which only pads the array with spaces
+/// (`[ {…}, {…} ]`); keeping deacon's spelling keeps the label byte-identical to
+/// what its single-container builds pass as `--label` and to what the parity cases
+/// pin.
+///
+/// This is how a COMPOSE-driven build records the label. The Dockerfile is the only
+/// place it can travel intact: a `build.labels` value in the Compose override is
+/// interpolated twice — by Compose reading the file, then by `docker buildx bake`,
+/// to which Compose hands the build as JSON — so the `$${devcontainerId}` that
+/// survives the first pass fails the second and the build with it. A
+/// single-container build passes the label as a `--label` argv element instead,
+/// which nothing interpolates.
+pub(crate) fn metadata_label_instruction(label_json: &str) -> Option<String> {
+    let trimmed = label_json.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return None;
+    }
+    let mut value = String::with_capacity(trimmed.len() + 16);
+    for c in trimmed.chars() {
+        if matches!(c, '"' | '\\' | '$') {
+            value.push('\\');
+        }
+        value.push(c);
+    }
+    Some(format!("LABEL devcontainer.metadata=\"{value}\""))
+}
+
+/// Append [`metadata_label_instruction`] to the generated Dockerfile at `path`, so
+/// it lands in the document's LAST stage — the one the build ends at.
+pub(crate) async fn append_metadata_label_instruction(path: &Path, label_json: &str) -> Result<()> {
+    let Some(instruction) = metadata_label_instruction(label_json) else {
+        return Ok(());
+    };
+    let mut document = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("Failed to read the generated Dockerfile {}", path.display()))?;
+    if !document.ends_with('\n') {
+        document.push('\n');
+    }
+    document.push('\n');
+    document.push_str(&instruction);
+    document.push('\n');
+    tokio::fs::write(path, document.as_bytes())
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to write the generated Dockerfile {}",
+                path.display()
+            )
+        })
+}
+
 /// Recover the `K=V` pairs from a pre-formatted argv slice's `--build-arg` flags,
 /// so a `FROM $ARG` or `USER $ARG` can be resolved against the values this build
 /// will really pass. Entries with no `=` declare a passthrough from the ambient
@@ -2407,6 +2467,54 @@ pub(crate) fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std:
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod metadata_label_instruction_tests {
+    use super::*;
+
+    /// The reference's escaping (`toLabelString`): a backslash before every `"`,
+    /// `\` and `$`, so neither the Dockerfile's quoting nor its variable expansion
+    /// touches the value — the `${devcontainerId}` a docker-in-docker Feature's
+    /// metadata carries reaches the image as written.
+    #[test]
+    fn escapes_quotes_backslashes_and_dollars_as_the_reference_does() {
+        let label = r#"[{"mounts":[{"source":"dind-var-lib-docker-${devcontainerId}"}]},{"remoteEnv":{"T":"$TEST","Q":"a\"b\\c"}}]"#;
+        assert_eq!(
+            metadata_label_instruction(label).unwrap(),
+            concat!(
+                r#"LABEL devcontainer.metadata="[{\"mounts\":[{\"source\":\"dind-var-lib-docker-\${devcontainerId}\"}]},"#,
+                r#"{\"remoteEnv\":{\"T\":\"\$TEST\",\"Q\":\"a\\\"b\\\\c\"}}]""#,
+            )
+        );
+    }
+
+    /// Nothing to record, no `LABEL` — as the reference, which returns `''`.
+    #[test]
+    fn an_empty_array_writes_no_instruction() {
+        assert_eq!(metadata_label_instruction("[]"), None);
+    }
+
+    /// The instruction lands at the END of the generated document, so it belongs to
+    /// the stage the build ends at.
+    #[tokio::test]
+    async fn the_instruction_is_appended_to_the_last_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Dockerfile-with-features");
+        tokio::fs::write(&path, "FROM a AS b\nFROM b AS dev_containers_target_stage")
+            .await
+            .unwrap();
+        append_metadata_label_instruction(&path, r#"[{"remoteUser":"node"}]"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read_to_string(&path).await.unwrap(),
+            concat!(
+                "FROM a AS b\nFROM b AS dev_containers_target_stage\n\n",
+                "LABEL devcontainer.metadata=\"[{\\\"remoteUser\\\":\\\"node\\\"}]\"\n",
+            )
+        );
+    }
 }
 
 #[cfg(test)]

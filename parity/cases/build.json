@@ -175,6 +175,74 @@
       "notes": "Closes the Compose half of #440. The Compose build shape produces its feature-extended image through `resolve_compose_feature_image` rather than the Dockerfile path, and for that reason was outside #436's fix: it stamped no `devcontainer.metadata` at all, so an image a Compose `build` produced told a later `up` (or VS Code / Zed / envbuilder) nothing about the Features installed in it. The label is pinned WHOLE and by value rather than by presence: the entries are ordered (each installed Feature, then the config pick, lowest precedence first), and a presence check would pass on a label that recorded the wrong thing or dropped the Feature. `source: image` is pinned because a `build` leaves no container, so evidence captured from one would be answering a different question. Image pinned to alpine:3.19."
     },
     {
+      "id": "case-build-compose-feature-dollar-metadata-label",
+      "behaviors": [
+        "bhv-build-image-metadata-label",
+        "bhv-build-features-extended-image"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-build-compose-feature-dollar-metadata"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success",
+              "imageName": [
+                "<IMAGE_TAG>"
+              ]
+            }
+          }
+        },
+        {
+          "channel": "chan-image",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "source": "image",
+              "labels": {
+                "devcontainer.metadata": "[{\"id\":\"./features/dollar\",\"mounts\":[{\"source\":\"parity-dollar-${devcontainerId}\",\"target\":\"/var/lib/parity-dollar\",\"type\":\"volume\"}]},{\"remoteUser\":\"root\",\"remoteEnv\":{\"PARITY_TEST\":\"$TEST\",\"PARITY_ESCAPED\":\"fo$o\"}}]"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The reference suite's `compose-image-with-features` regression, reduced to a hermetic Feature. `deacon build` on an `image:` Compose service whose Feature's metadata carries `${devcontainerId}` (as `docker-in-docker`'s volume mount does) and whose configuration carries a bare `$`. Once the Feature build of an `image:` service went through Compose (#1082), the `devcontainer.metadata` label rode the build override's `build.labels`, and Compose hands the build to `docker buildx bake` as JSON, which interpolates those values a second time: the `$$`-doubled `$${devcontainerId}` survived Compose's pass and failed bake's (`Unknown variable; There is no variable named \"devcontainerId\"`), with `outcome: error`. The reference writes the label as a `LABEL` in the Dockerfile it builds (`getDevcontainerMetadataLabel`), and so does deacon now. MEASURED at oracle 0.93.0 on this fixture: the reference exits 0 and its image carries `[ {\"id\":\"./features/dollar\",\"mounts\":[{\"source\":\"parity-dollar-${devcontainerId}\",…}]}, {\"remoteUser\":\"root\",\"remoteEnv\":{\"PARITY_TEST\":\"$TEST\",\"PARITY_ESCAPED\":\"fo$o\"}} ]`; deacon's carries the same document without the reference's cosmetic padding, which is what this case pins WHOLE and by value, templates intact. Spec-expectation rather than differential for the reason its sibling `case-build-compose-feature-metadata-label` gives: the label spelling differs by those spaces. Watched to fail: on the pre-fix binary `build` exits 1 with the bake diagnostic."
+    },
+    {
       "id": "case-build-compose-service-shape",
       "behaviors": [
         "bhv-build-image-parity"

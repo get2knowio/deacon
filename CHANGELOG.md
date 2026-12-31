@@ -703,6 +703,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **A Compose build no longer fails when `devcontainer.metadata` contains a `$`.** `deacon
+  build` on an `image:` Compose service with Features (a regression of the Compose-routed Feature
+  build of #1082), on a Features-free Compose service, and `up` on a Features-free `build:`
+  service passed the label as a `build.labels` value in the build override. Compose hands the
+  build to `docker buildx bake` as JSON, and bake interpolates those values a second time, so the
+  `${devcontainerId}` a `docker-in-docker` Feature's metadata carries — or any `${…}`/`$` in the
+  configuration as authored — failed the build with `Unknown variable; There is no variable named
+  "devcontainerId"`. The label is now a `LABEL` instruction in the Dockerfile the override names,
+  escaped as the reference escapes it (`getDevcontainerMetadataLabel`): at the end of the Feature
+  stage, in the synthesized one-`FROM` document of an `image:` service, and — for a Features-free
+  `build:` service — in the reference's added `dev_containers_target_stage` on top of the
+  service's own Dockerfile. The recorded value is unchanged and keeps its templates verbatim.
 - **`--log-level trace` writes the reference's `LifecycleCommandExecutionMap:` line**
   ([#1071](https://github.com/get2knowio/deacon/issues/1071)). Before any lifecycle hook runs, `up`,
   `run-user-commands` and `set-up` log each hook's commands with their origin (a Feature's id, or
