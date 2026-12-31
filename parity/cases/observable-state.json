@@ -67,13 +67,6 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
           "behavior": "bhv-container-identity-labels",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
@@ -179,15 +172,8 @@
           "behavior": "bhv-compose-project-file-set",
           "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
         },
         {
           "behavior": "bhv-compose-service-image-independently-built",
@@ -298,15 +284,8 @@
           "behavior": "bhv-compose-project-file-set",
           "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
         }
       ],
       "cleanup": {
@@ -396,13 +375,6 @@
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
           "rationale": "The five identity labels deacon stamps and the reference does not make the `devcontainer` namespace's key SET differ — the same one-sided difference the per-key tolerances name, reported a second way by the derived grouping. Scoped to that one namespace.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` in ~200 ms, exit 0, on both). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
         }
       ],
       "cleanup": {
@@ -480,13 +452,6 @@
           "observablePath": "chan-container-state.labels.devcontainer.workspaceHash",
           "rationale": "deacon sets `devcontainer.workspaceHash`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
         },
         {
           "behavior": "bhv-container-identity-labels",
@@ -579,13 +544,6 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
           "behavior": "bhv-container-identity-labels",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
@@ -669,13 +627,6 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
           "behavior": "bhv-container-identity-labels",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
@@ -756,13 +707,6 @@
           "observablePath": "chan-container-state.labels.devcontainer.workspaceHash",
           "rationale": "deacon sets `devcontainer.workspaceHash`; the reference CLI sets no such label. Measured against the pinned oracle 0.87.0 on fx-up-basic. Tolerated as ONE named key: the retired `strip_intentional_labels` rule hid the whole `devcontainer.*` namespace, so a namespace-wide tolerance here would reinstate exactly the blanket behavior 024 removed and would silently absorb any future label either CLI adds.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The two keep-alive command strings differ; the observable behavior does not. Measured, not assumed: `docker stop` completes in 245 ms with exit 0 for deacon and 215 ms with exit 0 for the reference. Scoped to `cmd` alone — `entrypoint` and every other container-state field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
         },
         {
           "behavior": "bhv-container-identity-labels",
