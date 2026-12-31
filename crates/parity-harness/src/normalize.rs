@@ -521,8 +521,8 @@ fn apply_channel_rules(channel: &str, value: &Value, tokens: &TokenMap, side: Si
         // `PATH` and `HOME` alongside it) and `null_preserving`. NOTHING is removed:
         // env, labels, entrypoint, cmd and networks are emitted verbatim and any
         // characterized difference is covered by a scoped, backed `allowedDifference`.
-        CHAN_CONTAINER_STATE => null_preserving(&default_user_root(&container_hostname_token(
-            &path_token(value, tokens),
+        CHAN_CONTAINER_STATE => null_preserving(&compose_override_file_token(&default_user_root(
+            &container_hostname_token(&path_token(value, tokens)),
         ))),
         _ => value.clone(),
     }
@@ -899,6 +899,71 @@ fn container_hostname_token(value: &Value) -> Value {
         }
         out.insert("envMap".to_string(), Value::Object(env_map));
     }
+    Value::Object(out)
+}
+
+/// The Compose label that records the files a project was composed from.
+const COMPOSE_CONFIG_FILES_LABEL: &str = "com.docker.compose.project.config_files";
+
+/// The token every side's persisted Compose override folder is rewritten to.
+const COMPOSE_OVERRIDE_DIR_TOKEN: &str = "<COMPOSE_OVERRIDE_DIR>";
+
+/// **Rule `compose_override_file_token`** (#1080, action `rewrite`, scope
+/// `channel:chan-container-state` `field:labels.com.docker.compose.project.config_files`):
+/// each entry of the label naming one of a CLI's persisted override files,
+/// `<folder>/docker-compose/docker-compose.devcontainer.<kind>-<epoch ms>[-<uuid>].yml`,
+/// is rewritten to `<COMPOSE_OVERRIDE_DIR>/docker-compose.devcontainer.<kind>-<ID>.yml`.
+///
+/// Both CLIs persist their overrides under these names and pass them by path, so Compose
+/// records them in the label. The folder is the side's own temp dir (the runner gives each
+/// side a private `TMPDIR`) and the rest of the name is a clock reading plus, for the start
+/// override, a random UUID: the reference's own label differs from ITSELF run to run.
+///
+/// Rewrite, never delete: the number of entries, their order and each one's KIND (`build`
+/// or `containerFeatures`) are still compared, so a side that composes with one override
+/// fewer — or with the project's own files in another order — still diverges. Entries that
+/// are not an override file (the workspace's own Compose files) are left as `path_token`
+/// made them.
+fn compose_override_file_token(value: &Value) -> Value {
+    fn rewrite(entry: &str) -> String {
+        const PREFIX: &str = "docker-compose.devcontainer.";
+        let file_name = entry.rsplit(['/', '\\']).next().unwrap_or(entry);
+        let Some(rest) = file_name
+            .strip_prefix(PREFIX)
+            .and_then(|r| r.strip_suffix(".yml"))
+        else {
+            return entry.to_string();
+        };
+        let Some((kind, id)) = rest.split_once('-') else {
+            return entry.to_string();
+        };
+        let in_override_dir = entry
+            .strip_suffix(file_name)
+            .and_then(|dir| dir.strip_suffix(['/', '\\']))
+            .is_some_and(|dir| dir.ends_with("docker-compose"));
+        if !in_override_dir || !id.starts_with(|c: char| c.is_ascii_digit()) {
+            return entry.to_string();
+        }
+        format!("{COMPOSE_OVERRIDE_DIR_TOKEN}/{PREFIX}{kind}-<ID>.yml")
+    }
+
+    let Value::Object(map) = value else {
+        return value.clone();
+    };
+    let Some(Value::Object(labels)) = map.get("labels") else {
+        return value.clone();
+    };
+    let Some(Value::String(files)) = labels.get(COMPOSE_CONFIG_FILES_LABEL) else {
+        return value.clone();
+    };
+    let rewritten = files.split(',').map(rewrite).collect::<Vec<_>>().join(",");
+    let mut labels = labels.clone();
+    labels.insert(
+        COMPOSE_CONFIG_FILES_LABEL.to_string(),
+        Value::String(rewritten),
+    );
+    let mut out = map.clone();
+    out.insert("labels".to_string(), Value::Object(labels));
     Value::Object(out)
 }
 
@@ -1461,11 +1526,10 @@ mod tests {
     #[test]
     fn normalizer_version_is_bumped_for_named_rules() {
         assert_eq!(
-            NORMALIZER_VERSION, "10",
-            "#938 numbered `devcontainer_id_token`: each DISTINCT id value in a document \
-             gets its own token (`<ID>`, `<ID2>`, …) instead of every id collapsing to \
-             `<ID>`, so a document reporting two different ids no longer equals one \
-             reporting the same id twice. A change to what \"equal\" means, so every \
+            NORMALIZER_VERSION, "11",
+            "#1080 added `compose_override_file_token`: the persisted Compose override files \
+             a container's `config_files` label names compare by kind and position, not by \
+             folder and clock reading. A change to what \"equal\" means, so every \
              recorded snapshot must go stale and be re-reviewed"
         );
     }
@@ -1520,6 +1584,65 @@ mod tests {
             "go_1",
         ));
         assert_ne!(deacon, other, "the rule must not excuse a differing suffix");
+    }
+
+    fn config_files_state(files: &str) -> Value {
+        json!({ "labels": { "com.docker.compose.project.config_files": files, "other": "x" } })
+    }
+
+    /// #1080: two sides' persisted override files compare equal however their folders and
+    /// clock readings differ, while the project's own files are left alone.
+    #[test]
+    fn compose_override_file_token_makes_two_sides_override_files_comparable() {
+        let reference = compose_override_file_token(&config_files_state(
+            "<WORKSPACE>/.devcontainer/docker-compose.yml,\
+             /tmp/x/tmp-reference/devcontainercli-u/docker-compose/docker-compose.devcontainer.build-1798672445381.yml,\
+             /tmp/x/tmp-reference/devcontainercli-u/docker-compose/docker-compose.devcontainer.containerFeatures-1798672445884-8d313ebb-9637-482c-bb14-9f0683711741.yml",
+        ));
+        let deacon = compose_override_file_token(&config_files_state(
+            "<WORKSPACE>/.devcontainer/docker-compose.yml,\
+             /tmp/x/tmp-deacon/devcontainercli-u/docker-compose/docker-compose.devcontainer.build-1798672458000.yml,\
+             /tmp/x/tmp-deacon/devcontainercli-u/docker-compose/docker-compose.devcontainer.containerFeatures-1798672458185-6f2a2dc9-99d3-4cdc-b6c9-0029c8dd0f5e.yml",
+        ));
+        assert_eq!(reference, deacon);
+        assert_eq!(
+            reference["labels"]["com.docker.compose.project.config_files"],
+            "<WORKSPACE>/.devcontainer/docker-compose.yml,\
+             <COMPOSE_OVERRIDE_DIR>/docker-compose.devcontainer.build-<ID>.yml,\
+             <COMPOSE_OVERRIDE_DIR>/docker-compose.devcontainer.containerFeatures-<ID>.yml"
+        );
+        assert_eq!(
+            reference["labels"]["other"], "x",
+            "other labels are untouched"
+        );
+    }
+
+    /// The rule rewrites names, never the set: a side composing with one override fewer
+    /// (the reference writes a build override where deacon writes none), or delivering one
+    /// on stdin, still diverges.
+    #[test]
+    fn compose_override_file_token_keeps_the_file_set_compared() {
+        let with_build = compose_override_file_token(&config_files_state(
+            "/w/docker-compose.yml,/t/docker-compose/docker-compose.devcontainer.build-1.yml,\
+             /t/docker-compose/docker-compose.devcontainer.containerFeatures-2-u.yml",
+        ));
+        let without_build = compose_override_file_token(&config_files_state(
+            "/w/docker-compose.yml,/t/docker-compose/docker-compose.devcontainer.containerFeatures-2-u.yml",
+        ));
+        let stdin = compose_override_file_token(&config_files_state("/w/docker-compose.yml,-"));
+        assert_ne!(with_build, without_build);
+        assert_ne!(without_build, stdin);
+        assert_eq!(
+            stdin["labels"]["com.docker.compose.project.config_files"],
+            "/w/docker-compose.yml,-"
+        );
+        // A file merely NAMED like an override, outside a `docker-compose` folder, is the
+        // author's own and is compared as written.
+        let authored = config_files_state("/w/docker-compose.devcontainer.build-1.yml");
+        assert_eq!(compose_override_file_token(&authored), authored);
+        // No labels, or no such label: identity.
+        let bare = json!({ "env": [] });
+        assert_eq!(compose_override_file_token(&bare), bare);
     }
 
     /// A document with no `featuresConfiguration` (or one whose `dstFolder` is absent —

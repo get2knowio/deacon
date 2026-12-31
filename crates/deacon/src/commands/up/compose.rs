@@ -26,6 +26,7 @@ use deacon_core::compose::{
     ComposeBuildOverlay, ComposeCommand, ComposeManager, ComposeProject, FeatureBuildLayer,
     ServiceBuildPlan, ServiceBuildSection, ServiceShape,
 };
+use deacon_core::compose_overrides::OverrideFolder;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
 use deacon_core::dockerfile_generator::push_inline_cache_build_arg;
@@ -148,9 +149,15 @@ pub(crate) async fn execute_compose_up(
     // and the Feature build below stages its content as an image, since the
     // classic builder has no named build contexts.
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
+    // The override files `up` layers over the project's own (#1080) are persisted in
+    // `--user-data-folder`, else the reference's temp cache folder, as the reference
+    // persists them, so a later `up` can reuse them on reattach.
     let compose_manager = ComposeManager::for_runtime(&runtime_cli)
         .with_classic_builder(buildkit_off.is_some())
-        .with_strictness(args.strictness);
+        .with_strictness(args.strictness)
+        .with_override_folder(OverrideFolder::for_user_data_folder(
+            args.user_data_folder.as_deref(),
+        ));
     // Compose files resolve relative to the directory containing devcontainer.json
     // (the `.devcontainer` dir for the standard layout), not the workspace folder.
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
@@ -287,9 +294,9 @@ pub(crate) async fn execute_compose_up(
         }
     }
 
-    // Per T006: Mount/env injection is now handled via ComposeManager::start_project()
-    // which uses ComposeProject::generate_injection_override() to pipe YAML via stdin.
-    // No temporary override files are created.
+    // Mount/env injection is handled by ComposeManager::start_project(), which writes
+    // ComposeProject::generate_injection_override()'s document to a persisted start
+    // override file and passes it with `-f` (#1080).
 
     // Populate profiles from compose config.
     // Per spec §7: detect profiles for services in runServices and pass them
@@ -419,7 +426,19 @@ pub(crate) async fn execute_compose_up(
                 project = %project.name,
                 "Found the workspace's existing Compose project; starting it without building"
             );
-            compose_manager.start_existing_project(&project).await?;
+            // The override files the container was created with, read from its
+            // `config_files` label, when they are all still on disk (#1080): the
+            // reference's `checkForPersistedFile`. Reused, they recompose the project
+            // exactly as it was created; missing, nothing is rendered in their place.
+            let persisted = deacon_core::compose_overrides::persisted_overrides_for_reattach(
+                existing_project
+                    .as_ref()
+                    .and_then(|existing| existing.config_files.as_deref()),
+            )
+            .await;
+            compose_manager
+                .start_existing_project(&project, persisted.as_deref())
+                .await?;
         }
         // One inspect, after the start: it canonicalizes the id and is everything read
         // about the container from here on.
@@ -458,6 +477,9 @@ pub(crate) async fn execute_compose_up(
         // read from: the built image carries the configuration's own entry too, so folding
         // ITS label would count that entry twice.
         let mut built_service: Option<(String, Option<String>)> = None;
+        // The build override the service was built with (#1080), which `compose up`
+        // is composed with too, as the reference composes it.
+        let mut build_override: Option<std::path::PathBuf> = None;
         // The configuration before any image metadata is folded in, for the re-resolution
         // against the created container below.
         let unmerged_config = config;
@@ -518,7 +540,7 @@ pub(crate) async fn execute_compose_up(
                 } else {
                     Vec::new()
                 };
-                compose_manager
+                build_override = compose_manager
                     .build_service_with_override(
                         &project,
                         &project.service,
@@ -864,8 +886,13 @@ pub(crate) async fn execute_compose_up(
         )
         .await;
 
+        let build_override = build_override.as_deref().or_else(|| {
+            feature_build
+                .as_ref()
+                .and_then(|fb| fb.compose_build_override.as_deref())
+        });
         compose_manager
-            .start_project(&project, gpu_mode, &service_options)
+            .start_project(&project, gpu_mode, &service_options, build_override)
             .await?;
 
         if let Some(watch) = start_watch {
@@ -1611,8 +1638,8 @@ pub(crate) async fn resolve_compose_feature_image(
 /// Install the configuration's Features into a `build:`-shaped Compose service,
 /// by letting COMPOSE drive the build.
 ///
-/// deacon prepares the merged base + Feature Dockerfile and hands Compose an
-/// inline override naming only what it adds — the document to build, the stage to
+/// deacon prepares the merged base + Feature Dockerfile and hands Compose a
+/// build override (a persisted file, #1080) naming only what it adds — the document to build, the stage to
 /// stop at, and the named contexts the install stage mounts. Compose still
 /// resolves the service, so its `build.context`, `build.args`, `build.labels` and
 /// every other key the author wrote keep applying by construction.
@@ -1833,7 +1860,7 @@ async fn build_compose_service_with_features(
         prepared_build.prepared.feature_content_image.as_deref(),
     )
     .await;
-    build_result.with_context(|| {
+    let compose_build_override = build_result.with_context(|| {
         format!(
             "Failed to build feature-extended image for compose service '{}' \
              using Dockerfile {}",
@@ -1855,6 +1882,7 @@ async fn build_compose_service_with_features(
         resolved_features: prepared_build.prepared.resolved_features,
         lockfile: prepared_build.prepared.lockfile,
         metadata_label: prepared_build.metadata_label,
+        compose_build_override,
     })
 }
 

@@ -178,15 +178,8 @@
         {
           "behavior": "bhv-compose-project-file-set",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "deacon delivers its generated Compose override on stdin (recorded as `-`); the reference writes it to a temporary file under its own cache directory and names that path.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-project-file-set",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
         },
         {
@@ -218,7 +211,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Ports `parity_state_diff::compose-parity-with-feature-mount-gap` (res-cross-cli-state-snapshot). A Compose service plus a local Feature that contributes BOTH a `containerEnv` value and a bind mount — the combination behind #272, where deacon's compose path dropped Feature-contributed mounts that its single-container path applied. The legacy unit asserted the two facts by hand (`FEATURE_ENV_CONTROL` present as a positive control, `/feat-mnt` present on both sides) and then diffed the snapshots; this compares the whole normalized container state between the CLIs, so the mount graph, the env, the user and the network are all compared rather than two hand-picked keys. The legacy fixture's Feature mount was a NAMED VOLUME (`feat-probe-vol`) that the unit removed by hand; this fixture uses a workspace-relative bind instead — the claim is that a Feature-contributed mount reaches the service, not which type it is, and a fixed global volume name would collide between concurrent docker-shared cases and outlive whichever ran last. The CONTENT of `labels.devcontainer.metadata` is deliberately NOT tolerated, and this case is what caught #437: deacon recorded `source=/sib` where the reference records `source=${localWorkspaceFolder}/sib`, because Docker Compose interpolated the `${…}` in deacon's generated override away to the empty string — a compose-path-only regression of #373 that the six single-container fixtures could not see. Fixed by escaping `$` as `$$` in the override; this case is the guard, and it is the byte form alone that carries a tolerance now. Images pinned to debian:bookworm-slim (V18)."
+      "notes": "Ports `parity_state_diff::compose-parity-with-feature-mount-gap` (res-cross-cli-state-snapshot). A Compose service plus a local Feature that contributes BOTH a `containerEnv` value and a bind mount — the combination behind #272, where deacon's compose path dropped Feature-contributed mounts that its single-container path applied. The legacy unit asserted the two facts by hand (`FEATURE_ENV_CONTROL` present as a positive control, `/feat-mnt` present on both sides) and then diffed the snapshots; this compares the whole normalized container state between the CLIs, so the mount graph, the env, the user and the network are all compared rather than two hand-picked keys. The legacy fixture's Feature mount was a NAMED VOLUME (`feat-probe-vol`) that the unit removed by hand; this fixture uses a workspace-relative bind instead — the claim is that a Feature-contributed mount reaches the service, not which type it is, and a fixed global volume name would collide between concurrent docker-shared cases and outlive whichever ran last. The CONTENT of `labels.devcontainer.metadata` is deliberately NOT tolerated, and this case is what caught #437: deacon recorded `source=/sib` where the reference records `source=${localWorkspaceFolder}/sib`, because Docker Compose interpolated the `${…}` in deacon's generated override away to the empty string — a compose-path-only regression of #373 that the six single-container fixtures could not see. Fixed by escaping `$` as `$$` in the override; this case is the guard, and it is the byte form alone that carries a tolerance now. Images pinned to debian:bookworm-slim (V18). #1080: `config_files` is COMPARED here and is the open difference — on an `image:` service extended with Features the reference builds the image through Compose with a `docker-compose.devcontainer.build-…` override and names it in the label, while deacon builds that image itself and composes with the start override alone. Left red on purpose (see the SPEC_STATUS row); its tolerance was removed rather than re-pointed."
     },
     {
       "id": "case-state-compose-sidecar-volume",
@@ -304,15 +297,8 @@
         {
           "behavior": "bhv-compose-project-file-set",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "deacon delivers its generated Compose override on stdin (recorded as `-`); the reference writes it to a temporary file under its own cache directory and names that path.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-project-file-set",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
         },
         {

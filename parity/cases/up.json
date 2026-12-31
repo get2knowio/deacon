@@ -661,15 +661,8 @@
         {
           "behavior": "bhv-compose-project-file-set",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "deacon delivers its generated Compose override on stdin (recorded as `-`); the reference writes it to a temporary file under its own cache directory and names that path.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-project-file-set",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
         }
       ],
@@ -3840,15 +3833,8 @@
         {
           "behavior": "bhv-compose-authored-project-name-honored",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "The two CLIs deliver their generated Compose override differently — deacon on Compose's stdin (recorded as `-`), the reference as a file under `/tmp/devcontainercli-vscode/` — so Compose's own record of the file set differs. Exactly the difference `wvr-compose-project-file-set` characterizes and names.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-authored-project-name-honored",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this label differs as a direct consequence of the override-delivery difference above. The project NAME label is deliberately NOT tolerated — it is the claim.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it. The project NAME label is deliberately NOT tolerated — it is the claim.",
           "waiverId": "wvr-compose-project-file-set"
         }
       ],
@@ -3941,15 +3927,8 @@
         {
           "behavior": "bhv-compose-authored-project-name-honored",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "The two CLIs deliver their generated Compose override differently — deacon on Compose's stdin (recorded as `-`), the reference as a file under `/tmp/devcontainercli-vscode/` — so Compose's own record of the file set differs. Exactly the difference `wvr-compose-project-file-set` characterizes and names.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-authored-project-name-honored",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this label differs as a direct consequence of the override-delivery difference above. The project NAME label is deliberately NOT tolerated — it is the claim.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the keep-alive `entrypoint` text and the identity labels deacon adds — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it. The project NAME label is deliberately NOT tolerated — it is the claim.",
           "waiverId": "wvr-compose-project-file-set"
         }
       ],

@@ -320,8 +320,8 @@ pub struct ComposeCommand {
 /// renders of one unchanged document, each a full Compose start-up (about 0.1 s
 /// apiece). The reference renders it twice. The invocation is the key, so a project
 /// whose files, env-files, name or profiles differ renders afresh; deacon writes none
-/// of a project's own files during a run, and the stdin override is never part of a
-/// cached render.
+/// of a project's own files during a run, and its persisted override files
+/// ([`crate::compose_overrides`]) are never part of a cached render.
 pub type RenderedConfigs = std::sync::Arc<std::sync::Mutex<HashMap<String, String>>>;
 
 /// Everything that decides what `command` does: its program, its arguments, the
@@ -341,7 +341,7 @@ fn invocation_key(command: &tokio::process::Command) -> String {
 ///
 /// Deacon needs a cached rebuild to be identity-preserving; the attestation is a
 /// fresh manifest per build and defeats that. See the note in
-/// `build_command_maybe_stdin` for the measurement (#700).
+/// `build_command_with_overrides` for the measurement (#700).
 const NO_DEFAULT_ATTESTATIONS: &str = "BUILDX_NO_DEFAULT_ATTESTATIONS";
 
 impl ComposeCommand {
@@ -447,7 +447,7 @@ impl ComposeCommand {
     /// plugin and `--docker-compose-path` ([`select_compose_cli`]).
     pub fn build_command(&self, args: &[&str]) -> tokio::process::Command {
         let plugin = ComposeCli::plugin(&self.docker_path, &self.docker_args);
-        self.build_command_maybe_stdin(&plugin, args, false)
+        self.build_command_with_overrides(&plugin, args, &[])
     }
 
     /// The Compose this command runs through, chosen once per run; see
@@ -458,17 +458,17 @@ impl ComposeCommand {
 
     /// The one place a `docker compose` argv is assembled.
     ///
-    /// `with_stdin` inserts `-f -` after the project's own compose files so an
-    /// inline override read from stdin layers LAST (compose merges files in the
-    /// order they are given). Both the buffered [`Self::execute_with_stdin`] and
-    /// the streaming [`Self::execute_streamed_with_stdin`] route through here so
-    /// the two cannot drift — they did, before: the stdin variant carried its own
-    /// transcribed copy of every flag.
-    fn build_command_maybe_stdin(
+    /// `overrides` are deacon's own override files ([`crate::compose_overrides`]),
+    /// passed with `-f <path>` after the project's own compose files so they layer
+    /// LAST (compose merges files in the order they are given), as the reference
+    /// passes them. Both the buffered [`Self::execute_with_overrides`] and the
+    /// streaming [`Self::execute_streamed_with_overrides`] route through here so the
+    /// two cannot drift.
+    fn build_command_with_overrides(
         &self,
         cli: &ComposeCli,
         args: &[&str],
-        with_stdin: bool,
+        overrides: &[PathBuf],
     ) -> tokio::process::Command {
         let mut command = cli.command();
 
@@ -503,9 +503,9 @@ impl ComposeCommand {
             command.arg("-f").arg(file);
         }
 
-        // Inline override from stdin, layered after the project's own files.
-        if with_stdin {
-            command.arg("-f").arg("-");
+        // deacon's override files, layered after the project's own files.
+        for file in overrides {
+            command.arg("-f").arg(file);
         }
 
         // Add environment files
@@ -535,30 +535,24 @@ impl ComposeCommand {
     /// Execute compose command and return output
     #[instrument(skip(self))]
     pub async fn execute(&self, args: &[&str]) -> Result<String> {
-        self.execute_with_stdin(args, None).await
+        self.execute_with_overrides(args, &[]).await
     }
 
-    /// Execute compose command with optional stdin input (e.g., for inline override YAML)
-    ///
-    /// When `stdin_input` is Some, the command will:
-    /// 1. Add `-f -` to read an additional compose file from stdin
-    /// 2. Pipe the stdin_input content to the command
-    ///
-    /// This allows injecting mounts/env without creating temporary override files.
+    /// Execute a compose command composed with deacon's override files as well as the
+    /// project's own (see [`Self::build_command_with_overrides`]).
     ///
     /// Uses `tokio::process::Command` for async-safe process spawning per CLAUDE.md:
     /// "Async code MUST avoid blocking calls (std::process::Command::output, blocking file IO)."
-    #[instrument(skip(self, stdin_input))]
-    pub async fn execute_with_stdin(
+    #[instrument(skip(self))]
+    pub async fn execute_with_overrides(
         &self,
         args: &[&str],
-        stdin_input: Option<&str>,
+        overrides: &[PathBuf],
     ) -> Result<String> {
         use std::process::Stdio;
-        use tokio::io::AsyncWriteExt;
 
         let cli = self.compose_cli().await?;
-        let mut command = self.build_command_maybe_stdin(&cli, args, stdin_input.is_some());
+        let mut command = self.build_command_with_overrides(&cli, args, overrides);
 
         debug!(
             "Executing docker compose command: {}{} {} {} {}",
@@ -569,35 +563,21 @@ impl ComposeCommand {
                 .map(|f| format!("-f {}", f.display()))
                 .collect::<Vec<_>>()
                 .join(" "),
-            if stdin_input.is_some() {
-                "-f - (stdin)"
-            } else {
-                ""
-            },
+            overrides
+                .iter()
+                .map(|f| format!("-f {}", f.display()))
+                .collect::<Vec<_>>()
+                .join(" "),
             args.join(" ")
         );
 
-        // Set up stdin/stdout/stderr
-        if stdin_input.is_some() {
-            command.stdin(Stdio::piped());
-        }
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
         let rendered = crate::runtime_cli::render(command.as_std());
-        let mut child = command.spawn().map_err(|e| {
+        let child = command.spawn().map_err(|e| {
             DockerError::CLIError(format!("Failed to execute docker compose command: {}", e))
         })?;
-
-        // Write stdin input if provided
-        if let Some(input) = stdin_input {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(input.as_bytes()).await.map_err(|e| {
-                    DockerError::CLIError(format!("Failed to write stdin to docker compose: {}", e))
-                })?;
-                // Drop stdin to signal EOF
-            }
-        }
 
         let output = child.wait_with_output().await.map_err(|e| {
             DockerError::CLIError(format!("Failed to wait for docker compose command: {}", e))
@@ -618,64 +598,46 @@ impl ComposeCommand {
     /// Execute a compose command, streaming its stderr (where `docker compose
     /// build` writes BuildKit progress) line-by-line to `sink` as it arrives.
     ///
-    /// Mirrors [`Self::execute`] for the no-stdin case but reuses the shared
-    /// build-output streaming path ([`crate::docker_retry::stream_captured_child`])
-    /// so `deacon build`'s compose-service build renders like the other build
-    /// paths. Returns captured stdout on success.
+    /// Mirrors [`Self::execute`] but reuses the shared build-output streaming path
+    /// ([`crate::docker_retry::stream_captured_child`]) so `deacon build`'s
+    /// compose-service build renders like the other build paths. Returns captured
+    /// stdout on success.
     #[instrument(skip(self, sink))]
     pub async fn execute_streamed(
         &self,
         args: &[&str],
         sink: Option<&dyn crate::docker_retry::BuildLineSink>,
     ) -> Result<String> {
-        self.execute_streamed_with_stdin(args, sink, None).await
+        self.execute_streamed_with_overrides(args, sink, &[]).await
     }
 
-    /// [`Self::execute_streamed`] plus the inline compose override
-    /// [`Self::execute_with_stdin`] accepts.
+    /// [`Self::execute_streamed`] composed with deacon's override files.
     ///
     /// `deacon build` needs both halves at once: the override carries the
     /// `devcontainer.metadata` label the produced image must be built with, and
-    /// the sink renders BuildKit's progress like every other build path. Writing
-    /// stdin before draining the child's pipes is safe because the override is a
-    /// few hundred bytes — far inside a pipe buffer — and stdin is dropped to
-    /// signal EOF immediately after, which is what lets compose start reading its
-    /// files at all.
-    #[instrument(skip(self, sink, stdin_input))]
-    pub async fn execute_streamed_with_stdin(
+    /// the sink renders BuildKit's progress like every other build path.
+    #[instrument(skip(self, sink))]
+    pub async fn execute_streamed_with_overrides(
         &self,
         args: &[&str],
         sink: Option<&dyn crate::docker_retry::BuildLineSink>,
-        stdin_input: Option<&str>,
+        overrides: &[PathBuf],
     ) -> Result<String> {
         use std::process::Stdio;
-        use tokio::io::AsyncWriteExt;
 
         if let Some(sink) = sink {
             sink.reset();
         }
 
         let cli = self.compose_cli().await?;
-        let mut command = self.build_command_maybe_stdin(&cli, args, stdin_input.is_some());
-        if stdin_input.is_some() {
-            command.stdin(Stdio::piped());
-        }
+        let mut command = self.build_command_with_overrides(&cli, args, overrides);
         command.stdout(Stdio::piped());
         command.stderr(Stdio::piped());
 
         let rendered = crate::runtime_cli::render(command.as_std());
-        let mut child = command.spawn().map_err(|e| {
+        let child = command.spawn().map_err(|e| {
             DockerError::CLIError(format!("Failed to execute docker compose command: {}", e))
         })?;
-
-        if let Some(input) = stdin_input {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(input.as_bytes()).await.map_err(|e| {
-                    DockerError::CLIError(format!("Failed to write stdin to docker compose: {}", e))
-                })?;
-                // Dropped here: compose blocks until stdin reaches EOF.
-            }
-        }
 
         let output = crate::docker_retry::stream_captured_child(child, sink)
             .await
@@ -692,31 +654,33 @@ impl ComposeCommand {
     /// Start services
     #[instrument(skip(self))]
     pub async fn up(&self, services: &[String], detached: bool) -> Result<String> {
-        self.up_with_injection(services, detached, None).await
+        self.up_with_overrides(services, detached, false, &[]).await
     }
 
-    /// Start services with optional inline injection override.
-    ///
-    /// Per FR-001/FR-002: This method allows injecting mounts and environment
-    /// variables into the primary service without creating temporary override files.
-    ///
-    /// The injection_override YAML is piped to docker compose via stdin using `-f -`.
-    #[instrument(skip(self, injection_override))]
-    pub async fn up_with_injection(
+    /// Start services, composed with deacon's override files (the build override,
+    /// then the start override that injects mounts, environment and labels into the
+    /// primary service). `no_recreate` adds `--no-recreate`, which is how the
+    /// reference starts a project that already has containers.
+    #[instrument(skip(self))]
+    pub async fn up_with_overrides(
         &self,
         services: &[String],
         detached: bool,
-        injection_override: Option<&str>,
+        no_recreate: bool,
+        overrides: &[PathBuf],
     ) -> Result<String> {
         let mut args = vec!["up"];
         if detached {
             args.push("-d");
         }
+        if no_recreate {
+            args.push("--no-recreate");
+        }
 
         // No `--gpus` here: `docker compose up` has no such flag ("unknown flag: --gpus").
         // A GPU is requested in the injected override instead (`start_project`).
         args.extend(services.iter().map(|s| s.as_str()));
-        self.execute_with_stdin(&args, injection_override).await
+        self.execute_with_overrides(&args, overrides).await
     }
 
     /// Warn about configuration Docker Compose mode ignores: `runArgs`, which only
@@ -1448,6 +1412,9 @@ pub struct ComposeManager {
     /// The rendered configurations this manager's commands have read; see
     /// [`RenderedConfigs`].
     rendered_configs: RenderedConfigs,
+    /// Where the override files this manager writes are persisted; see
+    /// [`Self::with_override_folder`].
+    override_folder: Option<crate::compose_overrides::OverrideFolder>,
 }
 
 impl ComposeManager {
@@ -1460,6 +1427,7 @@ impl ComposeManager {
             classic_builder: false,
             strictness: Strictness::default(),
             rendered_configs: RenderedConfigs::default(),
+            override_folder: None,
         }
     }
 
@@ -1472,6 +1440,7 @@ impl ComposeManager {
             classic_builder: false,
             strictness: Strictness::default(),
             rendered_configs: RenderedConfigs::default(),
+            override_folder: None,
         }
     }
 
@@ -1520,6 +1489,29 @@ impl ComposeManager {
     pub fn with_classic_builder(mut self, classic_builder: bool) -> Self {
         self.classic_builder = classic_builder;
         self
+    }
+
+    /// Persist the override files this manager writes (a build override, a start
+    /// override) in `folder`, as the reference persists them in its
+    /// `persistedFolder` (#1080). Required by every method that writes one; a
+    /// manager without it refuses to compose with an override rather than invent a
+    /// location.
+    #[must_use]
+    pub fn with_override_folder(
+        mut self,
+        folder: crate::compose_overrides::OverrideFolder,
+    ) -> Self {
+        self.override_folder = Some(folder);
+        self
+    }
+
+    fn override_folder(&self) -> Result<&crate::compose_overrides::OverrideFolder> {
+        self.override_folder.as_ref().ok_or_else(|| {
+            crate::errors::DeaconError::Internal(crate::errors::InternalError::Generic {
+                message: "a Compose override was written by a manager with no override folder"
+                    .to_string(),
+            })
+        })
     }
 
     /// Whether [`Self::with_classic_builder`] selected the classic builder.
@@ -1767,14 +1759,18 @@ impl ComposeManager {
 
     /// Start compose project
     ///
-    /// Per FR-001/FR-002: Injects mounts and env into the primary service
-    /// using inline YAML via stdin (no temp files).
+    /// Per FR-001/FR-002: injects mounts and env into the primary service through
+    /// the start override, persisted as a `docker-compose.devcontainer.containerFeatures-…`
+    /// file in the manager's override folder and passed with `-f` after
+    /// `build_override` (the file the service was just built with, if any), as the
+    /// reference composes its `up` (#1080).
     #[instrument(skip(self))]
     pub async fn start_project(
         &self,
         project: &ComposeProject,
         gpu_mode: crate::gpu::GpuMode,
         service_options: &ComposeServiceOptions,
+        build_override: Option<&Path>,
     ) -> Result<()> {
         let command = self.get_command(project);
         // Per spec, `runServices` defaults to all services: an empty selection
@@ -1826,8 +1822,13 @@ impl ComposeManager {
             self.strictness,
         );
 
+        let mut overrides: Vec<PathBuf> =
+            build_override.map(Path::to_path_buf).into_iter().collect();
+        if let Some(yaml) = injection_override.as_deref() {
+            overrides.push(self.override_folder()?.write_start_override(yaml).await?);
+        }
         command
-            .up_with_injection(&services, true, injection_override.as_deref())
+            .up_with_overrides(&services, true, false, &overrides)
             .await?;
 
         debug!("Compose project {} started successfully", project.name);
@@ -1837,13 +1838,31 @@ impl ComposeManager {
     /// Start an existing compose project's containers again, creating and recreating
     /// nothing (#883).
     ///
-    /// This is how `up` reattaches to a stopped project. The reference runs
-    /// `up -d --no-recreate` here; `start` is the same promise without re-rendering the
-    /// project, so nothing about the edited configuration — a new image, new
-    /// environment — can reach the containers the workspace already has.
+    /// This is how `up` reattaches to a stopped project. `persisted_overrides` are the
+    /// override files the primary container was created with, when they are all still
+    /// on disk ([`crate::compose_overrides::persisted_overrides_for_reattach`]): the
+    /// project is then composed with them and started with `up -d --no-recreate`, as
+    /// the reference restores them "from persisted storage" (#1080). Without them the
+    /// containers are started with `start`, which renders nothing, so nothing about the
+    /// edited configuration — a new image, new environment — can reach the containers
+    /// the workspace already has.
     #[instrument(skip(self))]
-    pub async fn start_existing_project(&self, project: &ComposeProject) -> Result<()> {
-        self.get_command(project).start().await?;
+    pub async fn start_existing_project(
+        &self,
+        project: &ComposeProject,
+        persisted_overrides: Option<&[PathBuf]>,
+    ) -> Result<()> {
+        let command = self.get_command(project);
+        match persisted_overrides {
+            Some(overrides) => {
+                command
+                    .up_with_overrides(&project.up_service_selection(), true, true, overrides)
+                    .await?;
+            }
+            None => {
+                command.start().await?;
+            }
+        }
         debug!("Compose project {} started again", project.name);
         Ok(())
     }
@@ -1912,10 +1931,6 @@ impl ComposeManager {
     /// * `project` - The compose project containing the service
     /// * `service` - Name of the service to build
     ///
-    /// # Returns
-    ///
-    /// Returns the command output on success.
-    ///
     /// # Errors
     ///
     /// Returns an error if:
@@ -1947,8 +1962,7 @@ impl ComposeManager {
     ///     deacon_labels: IndexMap::new(),
     /// };
     ///
-    /// let output = manager.build_service(&project, "web", None).await?;
-    /// println!("Build output: {}", output);
+    /// manager.build_service(&project, "web", None).await?;
     /// # Ok(())
     /// # }
     /// ```
@@ -1958,13 +1972,19 @@ impl ComposeManager {
         project: &ComposeProject,
         service: &str,
         sink: Option<&dyn crate::docker_retry::BuildLineSink>,
-    ) -> Result<String> {
+    ) -> Result<()> {
         self.build_service_with_override(project, service, None, &[], sink)
             .await
+            .map(|_| ())
     }
 
-    /// [`Self::build_service`] with an inline compose override layered over the
-    /// project's own files.
+    /// [`Self::build_service`] with a build override layered over the project's own
+    /// files.
+    ///
+    /// The override is persisted as a `docker-compose.devcontainer.build-<ms>.yml` file
+    /// in the manager's override folder and passed with `-f`, as the reference does
+    /// (#1080); its path is returned so `up` can compose the project's `up` with the
+    /// same file. `None` when there was no override to write.
     ///
     /// This is how `deacon build` gets a `devcontainer.metadata` label onto the
     /// image a Compose build produces (#628). The label has to be an INPUT to the
@@ -1988,8 +2008,12 @@ impl ComposeManager {
         override_yaml: Option<&str>,
         extra_args: &[String],
         sink: Option<&dyn crate::docker_retry::BuildLineSink>,
-    ) -> Result<String> {
+    ) -> Result<Option<PathBuf>> {
         let command = self.get_command(project);
+        let override_file = match override_yaml {
+            Some(yaml) => Some(self.override_folder()?.write_build_override(yaml).await?),
+            None => None,
+        };
 
         debug!(
             "Building compose project {} service {} (override: {})",
@@ -2001,15 +2025,15 @@ impl ComposeManager {
         let mut args: Vec<&str> = vec!["build"];
         args.extend(extra_args.iter().map(String::as_str));
         args.push(service);
-        let output = command
-            .execute_streamed_with_stdin(&args, sink, override_yaml)
+        command
+            .execute_streamed_with_overrides(&args, sink, override_file.as_slice())
             .await?;
 
         debug!(
             "Compose project {} service {} built successfully",
             project.name, service
         );
-        Ok(output)
+        Ok(override_file)
     }
 
     /// Resolve the image reference `docker compose build` tags a service's build
@@ -2252,10 +2276,11 @@ impl ComposeProject {
         }
     }
 
-    /// Generate inline compose override YAML for mount/env injection.
+    /// Generate the start override's YAML for mount/env injection.
     ///
-    /// Per FR-001/FR-002: Apply CLI mounts and remote env to the primary service
-    /// without creating temporary override files that users need to manage.
+    /// Per FR-001/FR-002: Apply CLI mounts and remote env to the primary service.
+    /// [`ComposeManager::start_project`] persists the document as a
+    /// `docker-compose.devcontainer.containerFeatures-…` file (#1080).
     ///
     /// **External Volume Preservation (FR-004, T010)**:
     /// This override only adds volumes to the service definition - it does NOT

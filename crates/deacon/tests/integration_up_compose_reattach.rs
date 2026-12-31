@@ -424,3 +424,183 @@ fn up_compose_renders_the_configuration_once_per_invocation() {
         .count();
     assert_eq!(image_inspects, 1, "{calls}");
 }
+
+/// The override files in `<user data folder>/docker-compose/`, by name.
+fn persisted_overrides(user_data: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(user_data.join("docker-compose"))
+        .map(|dir| {
+            dir.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// A Compose workspace whose `build:` service installs a local Feature, as the
+/// reference's `compose-Dockerfile-with-features` fixture does.
+fn features_workspace(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let (ws, config_dir) = workspace(
+        root,
+        name,
+        r#"{
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "remoteUser": "root",
+  "features": { "./feat": {} }
+}"#,
+        "    build: { context: ., dockerfile: Dockerfile }\n",
+    );
+    fs::write(config_dir.join("Dockerfile"), "FROM alpine:3.20\n").unwrap();
+    let feat = config_dir.join("feat");
+    fs::create_dir_all(&feat).unwrap();
+    fs::write(
+        feat.join("devcontainer-feature.json"),
+        r#"{ "id": "feat", "version": "1.0.0", "name": "feat" }"#,
+    )
+    .unwrap();
+    fs::write(
+        feat.join("install.sh"),
+        "#!/bin/sh\necho installed > /feature-marker\n",
+    )
+    .unwrap();
+    (ws, config_dir)
+}
+
+/// #1080, the reference's `cli.up.test.ts` "with existing container and persisted
+/// override files": `up` writes its build and start overrides into
+/// `<--user-data-folder>/docker-compose/` under the reference's two prefixes and passes
+/// them by path, so Compose records them in `config_files`; an `up` on the stopped
+/// project restores those files rather than writing new ones, and starts the same
+/// container.
+#[test]
+fn up_compose_persists_its_overrides_and_reuses_them_on_reattach() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let (ws, config_dir) = features_workspace(root.path(), "ws1080");
+    let _cleanup = ComposeProject(config_dir.clone());
+    let user_data = root.path().join("user-data");
+    fs::create_dir_all(&user_data).unwrap();
+    let ws = ws.to_str().unwrap();
+    let udf = user_data.to_str().unwrap();
+
+    let first = up(&["--workspace-folder", ws, "--user-data-folder", udf]);
+    let first_id = container_id(&first);
+    assert_eq!(
+        docker(&["exec", &first_id, "cat", "/feature-marker"]),
+        "installed"
+    );
+    let written = persisted_overrides(&user_data);
+    assert_eq!(
+        written.len(),
+        2,
+        "one build and one start override: {written:?}"
+    );
+    assert!(
+        written
+            .iter()
+            .any(|f| f.starts_with("docker-compose.devcontainer.build-")),
+        "{written:?}"
+    );
+    assert!(
+        written
+            .iter()
+            .any(|f| f.starts_with("docker-compose.devcontainer.containerFeatures-")),
+        "{written:?}"
+    );
+    let config_files = docker(&[
+        "inspect",
+        "-f",
+        "{{index .Config.Labels \"com.docker.compose.project.config_files\"}}",
+        &first_id,
+    ]);
+    let compose_dir = user_data.join("docker-compose");
+    let label: Vec<&str> = config_files.split(',').collect();
+    assert_eq!(
+        label.len(),
+        3,
+        "the project's file, then the build and start overrides: {config_files}"
+    );
+    assert!(label[0].ends_with("docker-compose.yml"), "{config_files}");
+    for (named, prefix) in label[1..].iter().zip([
+        "docker-compose.devcontainer.build-",
+        "docker-compose.devcontainer.containerFeatures-",
+    ]) {
+        let named = Path::new(named);
+        assert_eq!(
+            named.parent(),
+            Some(compose_dir.as_path()),
+            "{config_files}"
+        );
+        assert!(
+            named
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix)),
+            "{config_files}"
+        );
+    }
+
+    let _ = docker(&["stop", &first_id]);
+    let second = up(&[
+        "--workspace-folder",
+        ws,
+        "--user-data-folder",
+        udf,
+        "--log-level",
+        "info",
+    ]);
+    assert_eq!(
+        container_id(&second),
+        first_id,
+        "the stopped container is reused"
+    );
+    assert_eq!(
+        persisted_overrides(&user_data),
+        written,
+        "the persisted overrides are restored, not written again"
+    );
+    assert!(
+        second.stderr.contains("from persisted storage"),
+        "the reattach says it restored the files:\n{}",
+        second.stderr
+    );
+}
+
+/// #1080, the reference's "with existing container and without persisted override
+/// files": with the folder emptied between the two `up`s, the stopped container is
+/// still the one started.
+#[test]
+fn up_compose_reattaches_when_its_persisted_overrides_are_gone() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    let (ws, config_dir) = features_workspace(root.path(), "ws1080b");
+    let _cleanup = ComposeProject(config_dir.clone());
+    let user_data = root.path().join("user-data");
+    fs::create_dir_all(&user_data).unwrap();
+    let ws = ws.to_str().unwrap();
+    let udf = user_data.to_str().unwrap();
+
+    let first_id = container_id(&up(&["--workspace-folder", ws, "--user-data-folder", udf]));
+    let _ = docker(&["stop", &first_id]);
+    fs::remove_dir_all(&user_data).unwrap();
+    fs::create_dir_all(&user_data).unwrap();
+
+    let second = up(&["--workspace-folder", ws, "--user-data-folder", udf]);
+    assert_eq!(
+        container_id(&second),
+        first_id,
+        "the stopped container is reused"
+    );
+    assert_eq!(
+        docker(&["inspect", "-f", "{{.State.Running}}", &first_id]),
+        "true"
+    );
+}

@@ -18,6 +18,7 @@ pub mod build_platform;
 pub mod cache;
 pub mod cleanup;
 pub mod compose;
+pub mod compose_overrides;
 pub mod config;
 pub mod container;
 pub mod container_env_probe;

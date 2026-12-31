@@ -254,7 +254,7 @@ cannot fail when both sides are equally wrong.
 Evidence is captured RAW, then normalized by the single `normalize.rs` using named,
 field-specific rules — `path_token`, `image_tag_token`, `registry_host_token`, `label_semantic`,
 `mount_source_canonical`, `path_env_segmented`, `feature_staging_dir_token`,
-`null_preserving`. **Nothing is blanket removed.** A rule that dropped a field wholesale
+`compose_override_file_token`, `null_preserving`. **Nothing is blanket removed.** A rule that dropped a field wholesale
 would hide the very differences it was written to make comparable.
 
 Two channels capture things that *cannot* agree and deliberately omit them: a built image's

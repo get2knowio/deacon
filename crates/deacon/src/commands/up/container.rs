@@ -1528,6 +1528,7 @@ mod existing_container_tests {
             running,
             compose_project: None,
             compose_service: None,
+            compose_config_files: None,
         }
     }
 
