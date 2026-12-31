@@ -117,7 +117,7 @@ Rows 2–6 use `.devcontainer/devcontainer.json`, like row 1. So do rows 7, 9 an
 
 **Already-characterized differences** seen across the rows that ran. These are not new, and each is backed by an allowlist entry:
 
-- The container `Cmd` keep-alive: `bhv-container-keepalive-command`.
+- The container `Cmd` keep-alive: `bhv-container-keepalive-command` (since [#1084](https://github.com/get2knowio/deacon/issues/1084) deacon emits the reference's script, so this no longer differs).
 - deacon's extra container labels (`devcontainer.configHash`, `devcontainer.source`, …): `ext-container-identity-labels`.
 - `org.deacon.configHash` on built images: `ext-build-image-bookkeeping-label`.
 

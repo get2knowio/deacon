@@ -33,10 +33,6 @@ fn is_pty_allocation_error(error_msg: &str) -> bool {
         || (lower.contains("tty") && (lower.contains("not a") || lower.contains("cannot")))
 }
 
-fn shell_quote_arg(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 /// Resolve the exit code from a finished docker child process.
 ///
 /// Containerd encodes signal-killed inner processes into ExitCode as 128+N
@@ -383,6 +379,14 @@ pub struct ImageInfo {
     /// (`linux/amd64`, `linux/arm64/v8`); `None` when it reports none. What
     /// `updateRemoteUserUID` builds its `-uid` image for.
     pub platform: Option<String>,
+    /// The image's `Config.Entrypoint` (empty when it declares none). With
+    /// `overrideCommand: false` the reference runs it, then [`Self::cmd`], after the
+    /// keep-alive script's `exec "$@"` (`singleContainer.ts` 0.93.0 :391-396).
+    #[serde(default)]
+    pub entrypoint: Vec<String>,
+    /// The image's `Config.Cmd` (empty when it declares none).
+    #[serde(default)]
+    pub cmd: Vec<String>,
 }
 
 /// Represents an exposed port from a container
@@ -2642,12 +2646,31 @@ impl Docker for CliRuntime {
             field("Variant"),
         );
 
+        // `Config.Entrypoint` / `Config.Cmd` are string arrays, or null when unset.
+        let string_array = |name: &str| -> Vec<String> {
+            image
+                .get("Config")
+                .and_then(|c| c.get(name))
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let entrypoint = string_array("Entrypoint");
+        let cmd = string_array("Cmd");
+
         Ok(Some(ImageInfo {
             id,
             labels,
             user,
             env,
             platform,
+            entrypoint,
+            cmd,
         }))
     }
 
@@ -3189,31 +3212,13 @@ impl ContainerOps for CliRuntime {
             args.push(container_user.clone());
         }
 
-        // Respect overrideCommand semantics (default: true)
+        // Every container starts with the reference's keep-alive: `--entrypoint /bin/sh`
+        // and the script as the command (`singleContainer.ts` 0.93.0 :384-396), whatever
+        // `overrideCommand` says. `overrideCommand` (default `true`) decides only whether
+        // the image's own Entrypoint and Cmd follow the script, for its `exec "$@"` to run.
         let override_cmd = config.override_command.unwrap_or(true);
-
-        // Apply entrypoint from chain (features + config). When overrideCommand
-        // is enabled we mirror the reference process shape: /bin/sh entrypoint
-        // plus a command wrapper, and fold feature/config entrypoints into that
-        // wrapper command instead of Docker Config.Entrypoint.
-        if override_cmd {
-            args.push("--entrypoint".to_string());
-            args.push("/bin/sh".to_string());
-        } else {
-            match entrypoint_chain {
-                crate::features::EntrypointChain::None => {
-                    // Use image default entrypoint
-                }
-                crate::features::EntrypointChain::Single(path) => {
-                    args.push("--entrypoint".to_string());
-                    args.push(path.clone());
-                }
-                crate::features::EntrypointChain::Chained { wrapper_path, .. } => {
-                    args.push("--entrypoint".to_string());
-                    args.push(wrapper_path.clone());
-                }
-            }
-        }
+        args.push("--entrypoint".to_string());
+        args.push(crate::keepalive::SINGLE_CONTAINER_ENTRYPOINT.to_string());
 
         // Add published ports from forwardPorts and appPort configuration.
         // Both map to docker `-p host:container` bindings; a bare port number
@@ -3256,45 +3261,25 @@ impl ContainerOps for CliRuntime {
         // No-op under docker.
         args.push(self.qualify_image_ref(image).await);
 
-        // When enabled, ensure the container stays running so lifecycle commands can execute.
-        // Use a minimal keep-alive command that is broadly available.
-        // Reference: DevContainer spec "overrideCommand".
-        if override_cmd {
-            let keepalive_cmd = "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; \
-                 trap \"exit 0\" TERM INT; \
-                 (sleep infinity || tail -f /dev/null) & wait $!";
-            // Portable keep-alive: prefer `sleep infinity` (GNU coreutils), fall
-            // back to `tail -f /dev/null` (BusyBox/Alpine, where `sleep infinity`
-            // is rejected). Prepend a standard PATH first: some features (e.g.
-            // `node`, via nvm) replace the image's `PATH` with their own bin dir,
-            // which would otherwise drop `/usr/bin`+`/bin` and make the bare
-            // `sleep`/`tail` here resolve to "not found" (exit 127 → the
-            // container dies before any lifecycle command can run).
-            //
-            // The `trap` + background + `wait` shape is what makes SIGTERM WORK, and it
-            // is not cosmetic. A foreground `sleep infinity` as PID 1 leaves the shell
-            // unable to run the handler until the child exits, so `docker stop` waited
-            // the FULL 10s grace period and then SIGKILLed: measured at 10,258 ms against
-            // the reference CLI's 215 ms on the same image (024, `chan-container-state`
-            // differential). Backgrounding the sleep and `wait`ing lets the shell service
-            // the signal immediately. The reference does the same thing for the same
-            // reason (`trap "exit 0" 15` + `while sleep 1 & wait $!`).
-            let wrapped_cmd = match entrypoint_chain {
-                crate::features::EntrypointChain::None => keepalive_cmd.to_string(),
-                crate::features::EntrypointChain::Single(path) => format!(
-                    "{} /bin/sh -c {}",
-                    shell_quote_arg(path),
-                    shell_quote_arg(keepalive_cmd)
-                ),
-                crate::features::EntrypointChain::Chained { wrapper_path, .. } => format!(
-                    "{} /bin/sh -c {}",
-                    shell_quote_arg(wrapper_path),
-                    shell_quote_arg(keepalive_cmd)
-                ),
-            };
-            args.push("-c".to_string());
-            args.push(wrapped_cmd);
-        }
+        // The keep-alive script, with the Feature entrypoints one per line, then — when the
+        // command is not overridden — the image's Entrypoint and Cmd as the script's `$@`
+        // (see `crate::keepalive`). The reference reads them from the image it starts.
+        let user_args: Vec<String> = if override_cmd {
+            Vec::new()
+        } else {
+            let details = self.inspect_image(image).await?.ok_or_else(|| {
+                DockerError::CLIError(format!(
+                    "Image '{}' not found: its Entrypoint and Cmd are needed because \
+                     overrideCommand is false",
+                    image
+                ))
+            })?;
+            details.entrypoint.into_iter().chain(details.cmd).collect()
+        };
+        args.extend(crate::keepalive::single_container_cmd(
+            entrypoint_chain.entrypoints(),
+            &user_args,
+        ));
 
         // Execute container create command
         let output = self
@@ -4073,6 +4058,7 @@ pub mod mock {
                 user: None,
                 env: HashMap::new(),
                 platform: None,
+                ..Default::default()
             }))
         }
 
@@ -5215,7 +5201,7 @@ mod tests {
 
         let merged_security = crate::features::MergedSecurityOptions::default();
         let merged_mounts = crate::mount::MergedMounts::default();
-        let entrypoint_chain = crate::features::EntrypointChain::None;
+        let entrypoint_chain = crate::features::EntrypointChain::default();
         let container_id = mock_docker
             .create_container(
                 &identity,
@@ -5268,7 +5254,7 @@ mod tests {
         let identity = ContainerIdentity::new(workspace_path, &devcontainer);
         let merged_security = crate::features::MergedSecurityOptions::default();
         let merged_mounts = crate::mount::MergedMounts::default();
-        let entrypoint_chain = crate::features::EntrypointChain::None;
+        let entrypoint_chain = crate::features::EntrypointChain::default();
 
         let result = mock_docker
             .up(
@@ -5954,41 +5940,33 @@ mod tests {
 
     /// The keep-alive command must be able to service SIGTERM (024).
     ///
-    /// A foreground `sleep infinity` as PID 1 cannot run the shell's trap handler until
-    /// its child exits, so `docker stop` burned the FULL 10s grace period and then
-    /// SIGKILLed: measured at 10,258 ms against the reference CLI's 215 ms on the same
-    /// image, exit 137 rather than 0. The trap plus backgrounding plus `wait` is what
-    /// makes the signal deliverable; asserting the shape here keeps a future
-    /// simplification back to a bare foreground `sleep` from silently costing every user
-    /// ten seconds on every container stop.
+    /// A foreground `sleep` as PID 1 cannot run the shell's trap handler until its child
+    /// exits, so `docker stop` burned the FULL 10s grace period and then SIGKILLed:
+    /// measured at 10,258 ms against the reference CLI's 215 ms on the same image, exit
+    /// 137 rather than 0. The reference's script (which `create_container` now emits,
+    /// `crate::keepalive`) traps SIGTERM and backgrounds the `sleep` with the shell
+    /// `wait`ing on it; this keeps a future edit from losing either half.
     ///
-    /// Sibling assertion for the compose path:
-    /// `compose::tests::test_generate_injection_override_command_default_on`.
+    /// The byte-for-byte pin is `keepalive::tests`; sibling assertion for the compose
+    /// path: `compose::tests::test_generate_injection_override_command_default_on`.
     #[test]
     fn keepalive_command_traps_sigterm_and_waits_on_a_background_child() {
-        // Mirrors the literal built in `create_container` (docker.rs) — kept in sync by
-        // this test failing loudly if the shape changes.
-        let keepalive = "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; \
-             trap \"exit 0\" TERM INT; \
-             (sleep infinity || tail -f /dev/null) & wait $!";
-
-        assert!(
-            keepalive.contains("trap \"exit 0\" TERM INT;"),
-            "keep-alive must trap SIGTERM/SIGINT so `docker stop` is fast and clean"
+        let cmd = crate::keepalive::single_container_cmd(&[], &[]);
+        let keepalive = &cmd[1];
+        assert_eq!(cmd[0], "-c");
+        assert_eq!(
+            cmd[2], "-",
+            "`-` must occupy $0 so `exec \"$@\"` runs user args"
         );
         assert!(
-            keepalive.contains("& wait $!"),
+            keepalive.contains("trap \"exit 0\" 15\n"),
+            "keep-alive must trap SIGTERM so `docker stop` is fast and clean"
+        );
+        assert!(
+            keepalive.ends_with("while sleep 1 & wait $!; do :; done"),
             "the sleep must run in the BACKGROUND with the shell waiting on it — a \
              foreground child makes the trap undeliverable until it exits"
         );
-        // The portable fallback must survive: BusyBox/Alpine rejects `sleep infinity`.
-        assert!(
-            keepalive.contains("sleep infinity || tail -f /dev/null"),
-            "the BusyBox fallback must be preserved"
-        );
-        // And the PATH prefix that keeps `sleep`/`tail` resolvable after a feature
-        // rewrites PATH (exit 127 → container dies before any lifecycle command).
-        assert!(keepalive.starts_with("export PATH="));
     }
 
     /// #785: after the reference's 7 `already in progress` answers, absence is

@@ -21,9 +21,7 @@ use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
 use deacon_core::docker::{Docker, DockerLifecycle};
 use deacon_core::errors::{DeaconError, DockerError};
-use deacon_core::features::{
-    build_entrypoint_chain, generate_wrapper_script, merge_security_options,
-};
+use deacon_core::features::{build_entrypoint_chain, merge_security_options};
 use deacon_core::host_ca::{
     CorporateCaSet, HOST_CA_BUNDLE_PATH, apply_ca_env_vars, inject_runtime,
 };
@@ -683,7 +681,7 @@ pub(crate) async fn execute_container_up(
             // DevContainerConfig does not currently have an entrypoint field; pass None for config entrypoint.
             //
             // Per #124, feature entrypoints may legally reference `${devcontainerId}`
-            // etc.; substitute before chaining so the Docker `--entrypoint` arg
+            // etc.; substitute before chaining so the keep-alive script
             // doesn't see literal `${...}`.
             let features_owned: Vec<deacon_core::features::ResolvedFeature>;
             let features_slice: &[deacon_core::features::ResolvedFeature] =
@@ -711,112 +709,20 @@ pub(crate) async fn execute_container_up(
                 };
             let entrypoint_chain = build_entrypoint_chain(features_slice, None);
 
-            // T044: Log entrypoint chain decision
-            match &entrypoint_chain {
-                deacon_core::features::EntrypointChain::None => {
-                    debug!(
-                        feature_count = features_slice.len(),
-                        "No entrypoints found in features or config"
-                    );
-                }
-                deacon_core::features::EntrypointChain::Single(path) => {
-                    info!(
-                        entrypoint = %path,
-                        feature_count = features_slice.len(),
-                        "Single entrypoint from features, no wrapper needed"
-                    );
-                }
-                deacon_core::features::EntrypointChain::Chained {
-                    wrapper_path,
-                    entrypoints,
-                } => {
-                    info!(
-                        wrapper_path = %wrapper_path,
-                        entrypoint_count = entrypoints.len(),
-                        feature_count = features_slice.len(),
-                        "Multiple entrypoints detected, wrapper script required"
-                    );
-                    for (i, ep) in entrypoints.iter().enumerate() {
-                        debug!(index = i, entrypoint = %ep, "Chained entrypoint");
-                    }
-                }
-            }
+            // The Feature entrypoints run one per line in the keep-alive script, as the
+            // reference runs them (`deacon_core::keepalive`); nothing is written or mounted.
+            debug!(
+                entrypoints = ?entrypoint_chain.entrypoints(),
+                feature_count = features_slice.len(),
+                "Feature entrypoints for the keep-alive script"
+            );
 
-            // For the Chained variant, generate the wrapper script and write it to a persistent
-            // location on the host, then add a bind mount so it is available inside the container.
-            // The script lives in the host user-data folder
-            // (`~/.deacon/entrypoints/<workspace_hash>/`) — keyed by the stable workspace hash so
-            // the bind-mounted path survives container restarts — rather than inside the project
-            // (`<workspace>/.devcontainer/.deacon/`), so `up` leaves no stray files in the repo (#280).
             let mut merged_mounts = merged_mounts;
             if let Some(ref worktree) = worktree_common_dir {
                 merged_mounts
                     .mounts
                     .push(worktree.additional_mount_string());
             }
-            if let deacon_core::features::EntrypointChain::Chained {
-                ref wrapper_path,
-                ref entrypoints,
-            } = entrypoint_chain
-            {
-                let script_content = generate_wrapper_script(entrypoints);
-                debug!(
-                    wrapper_path = %wrapper_path,
-                    script_length = script_content.len(),
-                    "Generated entrypoint wrapper script"
-                );
-
-                // Write wrapper script to a persistent location in the user-data folder so the
-                // bind-mounted path remains valid across container restarts.
-                let wrapper_dir =
-                    deacon_core::trust::user_data_root(args.user_data_folder.as_deref())
-                        .context("Failed to resolve user-data folder for entrypoint wrapper")?
-                        .join("entrypoints")
-                        .join(&identity.workspace_hash);
-                tokio::fs::create_dir_all(&wrapper_dir)
-                    .await
-                    .context("Failed to create entrypoints directory for entrypoint wrapper")?;
-
-                let wrapper_host_path = wrapper_dir.join("entrypoint-wrapper.sh");
-                tokio::fs::write(&wrapper_host_path, script_content.as_bytes())
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Failed to write entrypoint wrapper script to '{}'",
-                            wrapper_host_path.display()
-                        )
-                    })?;
-
-                // Make the script executable
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let perms = std::fs::Permissions::from_mode(0o755);
-                    tokio::fs::set_permissions(&wrapper_host_path, perms)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "Failed to set executable permissions on wrapper script '{}'",
-                                wrapper_host_path.display()
-                            )
-                        })?;
-                }
-
-                // Add a bind mount from the host file to the wrapper path inside the container
-                let host_path = wrapper_host_path.display().to_string();
-                let mount_spec = format!(
-                    "type=bind,{},{},readonly",
-                    deacon_core::mount::format_mount_field("source", &host_path),
-                    deacon_core::mount::format_mount_field("target", wrapper_path)
-                );
-                debug!(
-                    host_path = %host_path,
-                    container_path = %wrapper_path,
-                    "Adding bind mount for entrypoint wrapper script"
-                );
-                merged_mounts.mounts.push(mount_spec);
-            }
-
             // GPU access for the container about to be created: probed only when the
             // configuration's `hostRequirements.gpu` asks, and only here on the create
             // path, as the reference's `GU` does (reattach keeps what the container was
