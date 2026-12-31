@@ -3,6 +3,7 @@
 use anyhow::Result;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::errors::{ConfigError, DeaconError};
+use deacon_core::strict::Strictness;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tracing::debug;
@@ -22,6 +23,10 @@ pub(crate) struct ResolvedBuildConfig {
     /// "an array of Docker image build options that should be passed to the
     /// build command when building a Dockerfile".
     pub options: Vec<String>,
+    /// `build.cacheFrom` — a string or an array of strings — in authored order.
+    /// The reference passes each after the CLI's `--cache-from`s, and none at
+    /// all with `--no-cache` (`singleContainer.ts:217-231`, #949).
+    pub cache_from: Vec<String>,
     /// Set when the configuration named no build context AND the default this
     /// resolved to — the Dockerfile's directory — is not the configuration's own
     /// directory: the one case where deacon's choice differs from the spec
@@ -61,11 +66,15 @@ impl ResolvedBuildConfig {
 /// [`ResolvedBuildConfig::defaulted_context_warning`] names both directories so
 /// the difference from the spec is visible. There is no probing: the default is
 /// one directory, chosen from the configuration alone.
+///
+/// A configuration that also sets `image` is still a Dockerfile configuration
+/// when it names a Dockerfile: the reference's `isDockerFileConfig` (#1034).
 pub(crate) fn resolve_devcontainer_build_config(
     config: &DevContainerConfig,
     config_path: &Path,
+    strictness: Strictness,
 ) -> Result<Option<ResolvedBuildConfig>> {
-    if config.image.is_some() {
+    if config.image.is_some() && !config.is_dockerfile_config() {
         return Ok(None);
     }
 
@@ -76,6 +85,7 @@ pub(crate) fn resolve_devcontainer_build_config(
     let mut target = None;
     let mut build_args = HashMap::new();
     let mut options: Vec<String> = Vec::new();
+    let mut cache_from: Vec<String> = Vec::new();
 
     let build_dockerfile = if let Some(build_value) = &config.build {
         let build_obj = build_value.as_object().ok_or_else(|| {
@@ -95,7 +105,39 @@ pub(crate) fn resolve_devcontainer_build_config(
         // `build.options` is an ARRAY of Docker CLI build options, not a map of
         // build args. It is a modelled field, so a wrong shape is the
         // developer's mistake and fails fast rather than being dropped (#492).
-        if let Some(options_value) = build_obj.get("options") {
+        //
+        // `null` and `""` are the exception (#1037): the reference spreads the
+        // value into the argv (`userArgs(config.build?.options)`,
+        // `src/spec-node/singleContainer.ts:242`; `userArgs`,
+        // `src/spec-shutdown/dockerUtils.ts:345`), so both contribute nothing and
+        // the build runs as if `options` were absent. Default mode does the same
+        // with one warning; strict mode refuses them, because the spec types the
+        // property as an array (`parity/spec/c95ffeed/devcontainerjson-reference.md:44`,
+        // `devContainer.base.schema.json:637-643`). Every other wrong shape fails
+        // on both sides already.
+        let options_value = build_obj
+            .get("options")
+            .filter(|value| !(value.is_null() || value.as_str() == Some("")));
+        if let Some(empty) = build_obj
+            .get("options")
+            .filter(|value| value.is_null() || value.as_str() == Some(""))
+        {
+            let problem = format!(
+                "{}: `build.options` is {empty}; it must be an array of Docker build options",
+                config_path.display()
+            );
+            strictness
+                .tolerate(format!(
+                    "{problem} (treated as no options, as the reference CLI does)"
+                ))
+                .map_err(|_| {
+                    DeaconError::Config(ConfigError::Validation {
+                        message: deacon_core::strict::StrictViolation { message: problem }
+                            .to_string(),
+                    })
+                })?;
+        }
+        if let Some(options_value) = options_value {
             let entries = options_value.as_array().ok_or_else(|| {
                 DeaconError::Config(ConfigError::Validation {
                     message: "build.options must be an array of Docker build options".to_string(),
@@ -109,6 +151,25 @@ pub(crate) fn resolve_devcontainer_build_config(
                 })?;
                 options.push(option.to_string());
             }
+        }
+
+        // `build.cacheFrom`: `typeof configCacheFrom === 'string' ? (configCacheFrom
+        // ? [configCacheFrom] : []) : configCacheFrom || []` (`singleContainer.ts:225`).
+        // The schema types it `string | string[]`
+        // (`devContainer.base.schema.json`); a non-string entry is skipped.
+        match build_obj.get("cacheFrom") {
+            Some(serde_json::Value::String(single)) if !single.is_empty() => {
+                cache_from.push(single.clone());
+            }
+            Some(serde_json::Value::Array(entries)) => {
+                cache_from.extend(
+                    entries
+                        .iter()
+                        .filter_map(|e| e.as_str())
+                        .map(str::to_string),
+                );
+            }
+            _ => {}
         }
 
         if let Some(args_obj) = build_obj.get("args").and_then(|v| v.as_object()) {
@@ -139,7 +200,7 @@ pub(crate) fn resolve_devcontainer_build_config(
         Some(dockerfile) => {
             let dockerfile_path = config_folder.join(&dockerfile);
             if !dockerfile_path.exists() {
-                return Err(DeaconError::Config(ConfigError::NotFound {
+                return Err(DeaconError::Config(ConfigError::DockerfileNotFound {
                     path: dockerfile_path.to_string_lossy().to_string(),
                 })
                 .into());
@@ -158,6 +219,7 @@ pub(crate) fn resolve_devcontainer_build_config(
                 target,
                 build_args,
                 options,
+                cache_from,
                 defaulted_context_warning,
             }))
         }
@@ -172,8 +234,9 @@ pub(crate) fn resolve_devcontainer_build_config(
 /// Resolve the external base image a Dockerfile's target stage ultimately
 /// derives from — the reference's `findBaseImage`, via
 /// [`deacon_core::dockerfile_utils::resolve_base_image`]. Returns `None` when the
-/// base cannot be statically determined (`FROM scratch`, an unresolved `ARG`, a
-/// `target` that names no stage, or no `FROM` at all).
+/// base cannot be statically determined (an `ARG` that resolved to nothing, a
+/// `target` that names no stage, or no `FROM` at all). `FROM scratch` answers
+/// `scratch`, as the reference's does (#916).
 ///
 /// Used by `read-configuration --include-merged-configuration` to locate the
 /// image whose `devcontainer.metadata` label seeds `mergedConfiguration` for
@@ -289,9 +352,10 @@ mod tests {
         let mut config = DevContainerConfig::default();
         config.dockerfile = Some("Dockerfile".to_string());
 
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
 
         assert_eq!(resolved.dockerfile, "Dockerfile");
         assert_eq!(resolved.dockerfile_path, config_dir.join("Dockerfile"));
@@ -316,9 +380,10 @@ mod tests {
             "options": [ "--label", "x=y" ]
         }));
 
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
 
         assert_eq!(resolved.dockerfile_path, config_dir.join("Containerfile"));
         assert_eq!(resolved.context, "..");
@@ -360,9 +425,10 @@ mod tests {
         let (temp, config_path, config) = nested_config(Some(
             serde_json::json!({ "dockerfile": "../app.Dockerfile" }),
         ));
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
         let dc = deacon_core::workspace::absolutize(&temp.path().join(".devcontainer"));
         assert_eq!(resolved.context, "..");
         assert_eq!(context_dir(&resolved), dc);
@@ -384,9 +450,10 @@ mod tests {
     fn legacy_dockerfile_without_context_defaults_to_its_directory() {
         let (temp, config_path, mut config) = nested_config(None);
         config.dockerfile = Some("../app.Dockerfile".to_string());
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
         assert_eq!(
             context_dir(&resolved),
             deacon_core::workspace::absolutize(&temp.path().join(".devcontainer"))
@@ -400,9 +467,10 @@ mod tests {
             let (_temp, config_path, config) =
                 nested_config(Some(serde_json::json!({ "dockerfile": dockerfile })));
             std::fs::create_dir_all(config_path.parent().unwrap().join("sub")).unwrap();
-            let resolved = resolve_devcontainer_build_config(&config, &config_path)
-                .unwrap()
-                .unwrap();
+            let resolved =
+                resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                    .unwrap()
+                    .unwrap();
             assert_eq!(
                 context_dir(&resolved),
                 deacon_core::workspace::absolutize(config_path.parent().unwrap()),
@@ -412,9 +480,10 @@ mod tests {
         }
         let (_temp, config_path, config) =
             nested_config(Some(serde_json::json!({ "dockerfile": "Dockerfile" })));
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
         assert_eq!(resolved.context, ".");
     }
 
@@ -426,9 +495,10 @@ mod tests {
             "dockerfile": "../app.Dockerfile",
             "context": "."
         })));
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
         assert_eq!(resolved.context, ".");
         assert_eq!(resolved.defaulted_context_warning, None);
 
@@ -438,9 +508,10 @@ mod tests {
         config
             .extra
             .insert("context".to_string(), serde_json::json!("../.."));
-        let resolved = resolve_devcontainer_build_config(&config, &config_path)
-            .unwrap()
-            .unwrap();
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .unwrap();
         assert_eq!(resolved.context, "../..");
         assert_eq!(
             context_dir(&resolved),
@@ -464,10 +535,95 @@ mod tests {
             "options": { "BUILDKIT_INLINE_CACHE": "1" }
         }));
 
-        let err = resolve_devcontainer_build_config(&config, &config_path).unwrap_err();
+        let err = resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+            .unwrap_err();
         assert!(
             err.to_string().contains("build.options must be an array"),
             "unexpected error: {err}"
+        );
+    }
+
+    /// #1037: `"options": null` / `""` build as if `options` were absent, as the
+    /// reference's `userArgs` spread does; strict mode refuses them (the spec
+    /// types the property as an array). Every other wrong shape fails in both.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn null_or_empty_build_options_are_no_options_by_default() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let config_dir = temp_dir.path().join(".devcontainer");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("Dockerfile"), "FROM alpine:3.19\n").unwrap();
+        let config_path = config_dir.join("devcontainer.json");
+
+        for options in [serde_json::Value::Null, serde_json::json!("")] {
+            let mut config = DevContainerConfig::default();
+            config.build = Some(serde_json::json!({
+                "dockerfile": "Dockerfile",
+                "options": options.clone(),
+            }));
+            let resolved =
+                resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                    .unwrap_or_else(|e| panic!("{options}: {e}"))
+                    .unwrap();
+            assert!(resolved.options.is_empty(), "{options}");
+
+            let err = resolve_devcontainer_build_config(&config, &config_path, Strictness::Strict)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("`build.options` is")
+                    && err
+                        .to_string()
+                        .contains("rejected because strict mode is on"),
+                "{options}: {err}"
+            );
+        }
+
+        for options in [
+            serde_json::json!("x"),
+            serde_json::json!([1]),
+            serde_json::json!({}),
+        ] {
+            for strictness in [Strictness::Reference, Strictness::Strict] {
+                let mut config = DevContainerConfig::default();
+                config.build = Some(serde_json::json!({
+                    "dockerfile": "Dockerfile",
+                    "options": options.clone(),
+                }));
+                assert!(
+                    resolve_devcontainer_build_config(&config, &config_path, strictness).is_err(),
+                    "{options} must still fail"
+                );
+            }
+        }
+    }
+
+    /// #1034: `image` beside `build.dockerfile` is a Dockerfile configuration
+    /// (the reference's `isDockerFileConfig`), so the Dockerfile is resolved.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn image_beside_build_dockerfile_resolves_the_dockerfile() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let config_dir = temp_dir.path().join(".devcontainer");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("Dockerfile"), "FROM alpine:3.20\n").unwrap();
+        let config_path = config_dir.join("devcontainer.json");
+
+        let mut config = DevContainerConfig::default();
+        config.image = Some("alpine:3.19".to_string());
+        config.build = Some(serde_json::json!({ "dockerfile": "Dockerfile" }));
+        let resolved =
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .expect("a Dockerfile configuration");
+        assert_eq!(resolved.dockerfile_path, config_dir.join("Dockerfile"));
+
+        // An image configuration still resolves to no Dockerfile build.
+        let mut config = DevContainerConfig::default();
+        config.image = Some("alpine:3.19".to_string());
+        assert!(
+            resolve_devcontainer_build_config(&config, &config_path, Strictness::Reference)
+                .unwrap()
+                .is_none()
         );
     }
 
@@ -513,10 +669,11 @@ RUN echo dev
     }
 
     #[test]
-    fn base_image_scratch_and_empty_are_none() {
+    fn base_image_scratch_is_reported_and_none_is_none() {
         assert_eq!(
-            resolve_dockerfile_base_image("FROM scratch\n", &HashMap::new(), None, &HashMap::new()),
-            None
+            resolve_dockerfile_base_image("FROM scratch\n", &HashMap::new(), None, &HashMap::new())
+                .as_deref(),
+            Some("scratch")
         );
         assert_eq!(
             resolve_dockerfile_base_image("RUN echo hi\n", &HashMap::new(), None, &HashMap::new()),

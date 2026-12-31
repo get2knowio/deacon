@@ -68,12 +68,13 @@ pub fn config_from_metadata_label(container: &ContainerInfo) -> Result<Option<De
 
     let mut configs = Vec::with_capacity(fragments.len());
     for (idx, fragment) in fragments.into_iter().enumerate() {
-        let cfg: DevContainerConfig = serde_json::from_value(fragment).with_context(|| {
-            format!(
-                "Failed to deserialize devcontainer.metadata fragment {} for container '{}'",
-                idx, container.id
-            )
-        })?;
+        let cfg: DevContainerConfig = deacon_core::config::type_metadata_entry(fragment)
+            .with_context(|| {
+                format!(
+                    "Failed to deserialize devcontainer.metadata fragment {} for container '{}'",
+                    idx, container.id
+                )
+            })?;
         configs.push(cfg);
     }
 
@@ -290,6 +291,7 @@ mod tests {
         let mut labels = HashMap::new();
         labels.insert("devcontainer.metadata".to_string(), label.to_string());
         ContainerInfo {
+            env_list: Vec::new(),
             id: "c0ffee".to_string(),
             names: vec![],
             image: "alpine:3.18".to_string(),
@@ -301,6 +303,9 @@ mod tests {
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
         }
     }
 

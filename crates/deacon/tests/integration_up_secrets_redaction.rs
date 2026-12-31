@@ -6,6 +6,10 @@
 //! `--secrets-file` values in the global redaction registry and redacts the
 //! `stdout_to_stderr` lifecycle stream line-by-line. `--no-redact` still surfaces
 //! the raw value (debugging escape hatch).
+//!
+//! The result document on stdout is a different surface (#1009 ruling): the
+//! reference masks declared secrets only in its log stream, so by default deacon
+//! prints them in that document as they are, and `--strict` masks it.
 
 use assert_cmd::Command;
 use std::fs;
@@ -24,6 +28,10 @@ fn is_docker_available() -> bool {
 
 const SECRET: &str = "topsecret_marker_9f3a2b";
 
+/// A secret shorter than the 8-character floor deacon used to apply (#1009). The
+/// reference masks it like any other; its own fixture's secret is `cycle`.
+const SHORT_SECRET: &str = "Zq7Xw";
+
 /// Run `up` with a `.env` secrets file whose `MY_SECRET` is echoed by
 /// `postCreateCommand` and written to a file inside the container.
 /// Returns (stdout, stderr, container_id). Caller removes the id.
@@ -32,7 +40,7 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String, String) {
     fs::create_dir_all(&dc).unwrap();
     fs::write(
         temp.path().join("secrets.env"),
-        format!("MY_SECRET={SECRET}\n"),
+        format!("MY_SECRET={SECRET}\nMY_SHORT={SHORT_SECRET}\n"),
     )
     .unwrap();
     fs::write(
@@ -40,7 +48,10 @@ fn run_up(temp: &TempDir, extra: &[&str]) -> (String, String, String) {
         serde_json::to_string_pretty(&serde_json::json!({
             "name": "secrets-redaction",
             "image": "debian:bookworm-slim",
-            "postCreateCommand": "sh -c 'echo the-secret-is=$MY_SECRET; printf %s \"$MY_SECRET\" > /tmp/deacon-secret-marker'"
+            // The same value written literally, so `--include-configuration`
+            // carries it into the result document on stdout.
+            "remoteEnv": { "LITERAL_COPY": SECRET },
+            "postCreateCommand": "sh -c 'echo the-secret-is=$MY_SECRET; echo the-short-is=$MY_SHORT; printf %s \"$MY_SECRET\" > /tmp/deacon-secret-marker'"
         }))
         .unwrap(),
     )
@@ -113,14 +124,25 @@ fn secret_value_is_redacted_in_lifecycle_output() {
         stderr.contains("the-secret-is="),
         "postCreate output should be streamed to stderr:\n{stderr}"
     );
-    // ...but the secret VALUE must not appear on host disclosure surfaces.
+    // ...masked with the reference's placeholder, at any length (#1009)...
     assert!(
-        !stderr.contains(SECRET),
-        "secret value leaked in lifecycle stderr (should be redacted):\n{stderr}"
+        stderr.contains("the-secret-is=********") && stderr.contains("the-short-is=********"),
+        "both secrets should be masked as ********:\n{stderr}"
     );
     assert!(
-        !stdout.contains(SECRET),
-        "secret value leaked in stdout JSON:\n{stdout}"
+        !stderr.contains(SHORT_SECRET),
+        "the 5-character secret leaked on stderr (should be redacted)"
+    );
+    // ...and the secret VALUE must not appear in the log stream. (Without
+    // `--include-configuration` the stdout document does not carry it; see
+    // `stdout_document_*` below for that surface.)
+    assert!(
+        !stderr.contains(SECRET),
+        "the long secret leaked in lifecycle stderr (should be redacted)"
+    );
+    assert!(
+        !stdout.contains(SECRET) && !stdout.contains(SHORT_SECRET),
+        "the result document should not carry a secret without --include-configuration"
     );
     // Intentional in-container delivery still works.
     assert_eq!(
@@ -141,7 +163,75 @@ fn no_redact_surfaces_secret_value() {
 
     // The debugging escape hatch leaves the value un-redacted.
     assert!(
-        stderr.contains(SECRET),
+        stderr.contains(SECRET) && stderr.contains(&format!("the-short-is={SHORT_SECRET}")),
         "--no-redact should surface the raw secret value:\n{stderr}"
+    );
+}
+
+/// `remoteEnv.LITERAL_COPY` from the result document's `configuration`.
+fn document_copy(stdout: &str) -> Option<String> {
+    let doc: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    doc.pointer("/configuration/remoteEnv/LITERAL_COPY")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Default mode (#1009 ruling): the result document on stdout carries a declared
+/// secret unmasked, as the reference's does; stderr is still masked.
+#[test]
+fn stdout_document_is_unmasked_by_default() {
+    if !is_docker_available() {
+        eprintln!("Skipping stdout_document_is_unmasked_by_default: Docker not available");
+        return;
+    }
+    let temp = TempDir::new().unwrap();
+    let (stdout, stderr, cid) = run_up(&temp, &["--include-configuration"]);
+    rm(&cid);
+
+    assert!(!cid.is_empty(), "up should report a containerId");
+    assert!(
+        document_copy(&stdout).as_deref() == Some(SECRET),
+        "the stdout document should carry the long secret unmasked by default"
+    );
+    assert!(
+        stderr.contains("the-secret-is=********") && stderr.contains("the-short-is=********"),
+        "stderr should stay masked in default mode"
+    );
+    assert!(
+        !stderr.contains(SECRET) && !stderr.contains(SHORT_SECRET),
+        "a secret leaked on stderr in default mode"
+    );
+}
+
+/// `--strict`: the result document on stdout is masked like the logs.
+#[test]
+fn stdout_document_is_masked_under_strict() {
+    if !is_docker_available() {
+        eprintln!("Skipping stdout_document_is_masked_under_strict: Docker not available");
+        return;
+    }
+    let temp = TempDir::new().unwrap();
+    let (stdout, stderr, cid) = run_up(&temp, &["--include-configuration", "--strict"]);
+    rm(&cid);
+
+    assert!(
+        !cid.is_empty(),
+        "up should report a containerId under --strict"
+    );
+    assert!(
+        document_copy(&stdout).as_deref() == Some("********"),
+        "the stdout document should mask the long secret under --strict"
+    );
+    assert!(
+        !stdout.contains(SECRET) && !stdout.contains(SHORT_SECRET),
+        "a secret leaked in the stdout document under --strict"
+    );
+    assert!(
+        stderr.contains("the-secret-is=********") && stderr.contains("the-short-is=********"),
+        "stderr should stay masked under --strict"
+    );
+    assert!(
+        !stderr.contains(SECRET) && !stderr.contains(SHORT_SECRET),
+        "a secret leaked on stderr under --strict"
     );
 }

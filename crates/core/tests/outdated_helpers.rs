@@ -1,4 +1,4 @@
-use deacon_core::lockfile::{Lockfile, LockfileFeature};
+use deacon_core::lockfile::{LockedVersions, Lockfile, LockfileFeature};
 use deacon_core::outdated::{
     canonical_feature_id, compute_wanted_version, derive_current_version, latest_major,
     wanted_major,
@@ -30,7 +30,7 @@ fn test_derive_current_version_from_lockfile() {
         features: HashMap::new(),
     };
     lf.features.insert(
-        "ghcr.io/devcontainers/features/node".to_string(),
+        "ghcr.io/devcontainers/features/node:10.0.0".to_string(),
         LockfileFeature {
             version: "7.8.9".to_string(),
             resolved: "ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
@@ -40,14 +40,25 @@ fn test_derive_current_version_from_lockfile() {
     );
 
     // When lockfile has entry, derive_current_version should return the locked version
-    let current =
-        derive_current_version("ghcr.io/devcontainers/features/node:10.0.0", Some(&lf), &[]);
+    let locked = LockedVersions::from(&lf);
+    let current = derive_current_version(
+        "ghcr.io/devcontainers/features/node:10.0.0",
+        Some(&locked),
+        &[],
+    );
     assert_eq!(current.as_deref(), Some("7.8.9"));
 
-    // When lockfile is absent, it should fall back to the wanted tag
-    let current_no_lock =
-        derive_current_version("ghcr.io/devcontainers/features/node:10.0.0", None, &[]);
+    // When lockfile is absent, it falls back to wanted: the published version the
+    // exact tag names, and nothing when that is not published (#994)
+    let current_no_lock = derive_current_version(
+        "ghcr.io/devcontainers/features/node:10.0.0",
+        None,
+        &["10.0.0".to_string()],
+    );
     assert_eq!(current_no_lock.as_deref(), Some("10.0.0"));
+    let unpublished =
+        derive_current_version("ghcr.io/devcontainers/features/node:10.0.0", None, &[]);
+    assert_eq!(unpublished, None);
 
     // Digest-based reference with no lockfile should yield None
     let digest_ref = "ghcr.io/devcontainers/features/node@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

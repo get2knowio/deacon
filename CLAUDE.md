@@ -52,11 +52,28 @@ If you encounter build or test failures during CI or local testing, fix them eve
 
 **3. Consumer-Only Scope**
 - Deacon implements only the consumer surface of the DevContainer spec
-- In-scope commands: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `templates apply`, `doctor`
-- Feature authoring (test, info, plan, package, publish) is permanently out of scope
+- In-scope commands: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `templates apply`, `doctor`, `features resolve-dependencies`
+- `features resolve-dependencies` (#1000) is the one `features` subcommand deacon ships: it inspects a consumer's configuration (graph + install order, never a lockfile write), like `read-configuration`, and reuses `feature_resolver::resolve_features_ordered`
+- Feature AUTHORING (`features test`, `info`, `plan`, `package`, `publish`, `generate-docs`) is permanently out of scope
 - The feature *installer* (fetching/installing OCI features during `up`) is consumer functionality and stays
 
-**4. No Silent Fallbacks - Fail Fast**
+**4. No Silent Fallbacks - Fail Fast** *(amended by #916, constitution 2.0.0 — pending maintainer sign-off)*
+- **Reference by default, strict on request.** The default observable behaviour — stdout, exit
+  code and files written — matches the reference CLI. Where the reference tolerates an authoring
+  mistake (drops it, recovers from it, accepts it), deacon tolerates it too and warns ONCE on
+  stderr; `--strict` / `DEACON_STRICT` / the `strict` setting turns that warning into an error.
+  Route every such site through `deacon_core::strict::Strictness::tolerate(message)?` (one
+  `tracing::warn!` in default mode, a `StrictViolation` in strict mode) — never hand-roll a
+  warn-or-bail branch. Get the mode from `Cli::strictness()` / the `strictness` local in
+  `Cli::dispatch` (`let strictness = strictness?;`) and thread it down; never read it from the
+  workspace. A warning is not silent, so "no silent fallbacks" still holds; tolerating a mistake
+  WITHOUT the warning is still a defect.
+- **The floor:** whatever the reference's own test suite asserts passes against deacon in default
+  mode (#480). Beyond it the default follows what the reference measurably does (measure against
+  the pinned oracle before changing a site).
+- **The only exceptions are security checks**, each written down as one (e.g. a control-manifest
+  source that cannot be fetched, read or parsed fails the run in both modes). Do NOT route a
+  security check through `tolerate`.
 - Production code MUST emit clear errors when capabilities are unavailable
 - Mocks/fakes are ONLY for tests, never in runtime code paths
 - Filter invalid inputs at ingress per spec (e.g., only OCI refs, only semver tags)
@@ -169,7 +186,8 @@ Pattern axes worth re-running periodically:
   (#682; the one-sided compare was caught by the Windows lane, and the regression test for it
   takes the platform as a parameter so it runs everywhere). `--id-label` values are exempt —
   the reference never normalizes those either.
-- State markers (any container reset / replace operation should clear markers).
+- Lifecycle completion (any new skip decision must key on the CONTAINER — its
+  in-container markers — never on a workspace-scoped host record; #944).
 - Stdio contract (any `silent: false` `ExecConfig` on the `up` flow should set
   `stdout_to_stderr: true`).
 - Local-feature dispatch (any code iterating feature IDs should handle `./`, `../`,
@@ -470,6 +488,11 @@ network namespace (`unshare --map-root-user --net`). Reproduce a suspected leak 
 guard is `#[cfg(target_os = "linux")]` — a visible non-selection off Linux, never a runtime
 skip — and FAILS with a cause-specific message when the host cannot create a namespace. If
 it goes red, move the case with `needsRegistry`; do NOT weaken what the case asserts.
+Its sibling `hermetic_lane_requests_no_real_host` catches what the namespace cannot: a case
+that reaches out and IGNORES the answer (#1052). It re-runs the drivers under a recording proxy
+and fails on any request to a non-reserved host; to find the case, drive the group one case at
+a time under a logging proxy. If the request is incidental to the case's subject, point it at
+a reserved host or a closed loopback proxy (the case's own `env`) instead of re-laning it.
 
 **`.config/nextest.toml` gotcha, learned the hard way.** Editing the profiles once silently
 dropped the `default-filter` from four of them, so `dev-fast` selected every Docker binary.
@@ -587,8 +610,12 @@ Document this checklist in plan.md or PR description to prevent spec drift.
    pattern and PR #125 for the entrypoint / container_env pattern — both build a
    `SubstitutionContext` anchored to the workspace folder with `devcontainerId` from
    `compute_dev_container_id(&identity.labels())`).
-3. If fixed identifier: leave it out, and add a comment explaining why (see `wait_for`
-   for the pattern).
+3. Before deciding a field is a "fixed identifier" that stays unsubstituted, MEASURE the
+   reference: it substitutes the whole document, enum-valued and identifier fields
+   included (`shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`,
+   `capAdd`, `securityOpt` — all MEASURED at oracle 0.93.0, #939). A field with an enum
+   check is checked on the SUBSTITUTED value (`ConfigLoader::validate_substituted`), so
+   `--strict` never rejects a template, only what it resolves to.
 
 **Object-shaped raw-JSON fields carrying user templates must ALSO be substituted.**
 The checklist above is worded for `String`/`Option<String>` fields, but a
@@ -597,12 +624,15 @@ The checklist above is worded for `String`/`Option<String>` fields, but a
 `VariableSubstitution::substitute_json_value{,_with_options}` in BOTH passes — the
 reference CLI resolves `${localWorkspaceFolder}` / `${localEnv:*}` /
 `${containerWorkspaceFolder}` inside them (e.g. `customizations.vscode.settings`).
-`customizations` was missed this way (#312). This is distinct from the
-`#[serde(flatten)] extra` UNMODELED passthrough, which stays **verbatim** — modeled
-object fields carrying templates are substituted; unknown top-level keys are not.
+`customizations` was missed this way (#312). The `#[serde(flatten)] extra` UNMODELED
+passthrough is substituted the same way, in both passes (#921): the reference substitutes
+its whole document generically, so an unknown top-level key's string leaves resolve like a
+modeled field's (object KEYS stay as written).
 
 **Config validation philosophy (constitution IV — "strict on mistakes, faithful on the
-unmodeled"):** two-sided, applied consistently.
+unmodeled"):** two-sided, applied consistently. *Since #916 (pending sign-off), "fail fast" on a
+mistake the reference tolerates means strict mode; default mode tolerates it with one warning via
+`Strictness::tolerate`.*
 - **Modeled fields fail fast on the developer's mistakes.** Typed fields already do this
   (e.g. `forwardPorts: "3000"` → type error). Object-shaped fields stored as raw JSON MUST
   match: `features` and `customizations` use `deserialize_object_value` to reject a non-object
@@ -612,7 +642,12 @@ unmodeled"):** two-sided, applied consistently.
   `#[serde(flatten)] pub extra: serde_json::Map<…>` so unknown / future / editor-specific
   top-level keys round-trip through `read-configuration` instead of being silently dropped
   (a fidelity loss vs the reference). It is merged (deep, overlay-wins) in `merge_two_configs`
-  and preserved **verbatim** — NOT variable-substituted. Adding any field to
+  and variable-substituted in both passes, as the reference substitutes it (#921). A key in it
+  that the pinned schema does not allow (`SCHEMA_TOP_LEVEL_PROPERTIES`, kept equal to
+  `parity/spec/c95ffeed/devContainer.base.schema.json` by a unit test; `extends` is exempt)
+  gets ONE warning naming it in default mode and is rejected under `--strict`. The same map
+  also holds schema keys deacon does not model (`$schema`, legacy `context`) and wrong-typed
+  properties set aside by #916 — neither is "unknown", so neither warns twice. Adding any field to
   `DevContainerConfig` forces updates to the `Default` impl and `merge_two_configs` (both
   exhaustive); the compiler flags the few non-`..Default` test literals (e.g. `plugins.rs`).
   Nested-struct unknown-field preservation (HostRequirements/PortAttributes/SecretMetadata)
@@ -628,10 +663,16 @@ unmodeled"):** two-sided, applied consistently.
   real contribution — `get_or_insert_default()` inside a guard, never before an `extend`
   that may be a no-op, or you re-create a key nobody wrote. Merging goes through
   `combine_if_authored`, which stays `None` when neither side authored the property.
-  `mergedConfiguration` is the exception and is SYNTHESIZED, not echoed: the reference
-  materializes `containerEnv`/`remoteEnv`/`portsAttributes`/`hostRequirements` there and
-  deacon omits them (`bhv-readconfig-merged-computed-empties-omitted`), which is why
-  `drop_absent_optional` survives on that block alone.
+  An authored `null` is the third state: the loader strips top-level nulls before typing
+  (typed behaviour is as if the key were omitted) and records their key paths in
+  `DevContainerConfig::authored_nulls`; `insert_authored_nulls` puts each back where the
+  serialized output has no value, as the reference echoes them
+  (`bhv-readconfig-authored-null-echoed`). `mergedConfiguration` is SYNTHESIZED, not
+  echoed: like the reference, deacon materializes `containerEnv`/`remoteEnv`/
+  `portsAttributes`/`hostRequirements` there even when empty, and recomputes
+  `hostRequirements` (`normalize_merged_configuration_shape`,
+  `bhv-readconfig-merged-computed-empties-emitted`). The parity normalizer no longer
+  drops absent optionals on that block, so a regression there is visible.
 
 **Dockerfile location parity:** the canonical containers.dev form is nested
 `build.dockerfile`; the top-level `dockerFile` is legacy. Any code resolving the Dockerfile
@@ -659,8 +700,10 @@ touching `FROM`/`USER` resolution must keep `crates/core/tests/dockerfile_utils_
 at zero divergences. **Every expectation in its fixture was MEASURED against the reference's
 own compiled source at the pinned oracle version — never hand-edit one to make a test pass**;
 regenerating it means re-measuring. `Dockerfile::base_image` is the faithful answer;
-`resolve_base_image` is that plus deacon's inspectable-image guard, and the two are asserted
-separately so the guard cannot be mistaken for reference behavior.
+`resolve_base_image` is that plus the reference CALLER's one step (an empty answer means
+"nothing to inspect"), and it reports `scratch` as the reference does (#916). A run that would
+then inspect `scratch` fails, as the reference's does on `docker pull scratch`: every caller
+about to inspect the base image goes through `ensure_inspectable_base_image` first.
 
 **Never chain a build through a daemon-local tag** (#595). A `docker-container` driver
 builder runs in an isolated BuildKit container that cannot read the daemon's image store,
@@ -690,21 +733,37 @@ The shape now, which is the reference CLI's own:
   `--load`, so its push stays on the invocation).
 - Compose: `execute_compose_build_with_features` resolves the service shape and reuses
   `up::compose::resolve_compose_feature_image` (shared with `up`), which builds the service's
-  Dockerfile and the Feature stage as one document too. It still `retag_image`s the produced
+  Dockerfile and the Feature stage as one document too — THROUGH Compose for both shapes. An
+  `image:` service's document is the reference's one-`FROM`
+  `FROM <image> AS dev_container_auto_added_stage_label`, built over the reference's empty
+  context (`<user-data-folder>/empty-folder`) and tagged `vsc-<folder>-<sha256>` by an
+  `image:` in the build override (#1082) — never the service's own `image:`, which is the
+  pulled base and must not be clobbered. It still `retag_image`s the produced
   image with the deterministic tag + every `--image-name`; otherwise `--image-name` points at
   the pre-feature base and the installed features are invisible — and canaries that only
   check the JSON outcome (not image contents) won't catch it, so verify with
   `docker run <tag> cat <marker>`.
-- **Never build a Compose service outside Compose** (#628, #629). A `build:` service's own
+- **Never build a Compose service outside Compose** (#628, #629, #1082). A `build:` service's own
   `build:` keys — `args`, `labels`, `target`, and whatever is added next — apply only if
   Compose renders the service, so both the Features-free and the Features-declaring build run
-  `docker compose build` and layer ONE inline override (`ComposeBuildOverlay::to_yaml`, piped
-  through `-f -`) naming ONLY what deacon adds: the merged Dockerfile, `target`,
-  `additional_contexts`, and the `devcontainer.metadata` label. This is the reference CLI's
+  `docker compose build` and layer ONE inline override (`ComposeBuildOverlay::to_yaml`, written
+  to `<user-data-folder>/docker-compose/` and passed with `-f <path>`, #1080) naming ONLY what deacon adds: the merged Dockerfile, `target`,
+  and `additional_contexts`. This is the reference CLI's
   own shape. Forwarding the keys instead is what dropped `build.args` for a year with
   `outcome: success` on both sides — enumerate nothing, override narrowly. Settings Compose
   has no document key for (`--no-cache`, `--builder`) ride the invocation; ones it has no
   flag for (`cache_from`, `cache_to`, `platforms`) ride the document.
+- **`devcontainer.metadata` on a Compose build is a Dockerfile `LABEL`, NEVER a `build.labels`
+  value in the override.** Compose hands the build to `docker buildx bake` as JSON, and bake
+  interpolates the document's values a SECOND time, so a `$$`-doubled `${devcontainerId}` (every
+  `docker-in-docker` Feature's metadata has one) or any `${…}` in the configuration as authored
+  fails the build with `Unknown variable`. The reference writes `LABEL devcontainer.metadata="…"`
+  in the document it builds (`getDevcontainerMetadataLabel`), and so does deacon
+  (`features_build::metadata_label_instruction`, a backslash before every `"`, `\` and `$`): at the
+  end of the Feature stage, in an `image:` service's synthesized one-`FROM` document, and in the
+  reference's added `dev_containers_target_stage` on a Features-free `build:` service
+  (`up::compose::write_label_stage_dockerfile`). `ComposeBuildOverlay` has no label field, so the
+  key cannot come back. Single-container builds keep `--label`, which nothing interpolates.
 - `up` follows the same rule: a Dockerfile config that declares Features defers its base
   build (`deferred_dockerfile_build` in `up/mod.rs`) so `container.rs` can build base +
   Features together.
@@ -768,31 +827,49 @@ rediscover-and-investigate loop:
   `run_user_commands`, so identities match. The exec bug #111 was elsewhere (exec walked
   the path BEFORE `load_config`, loading the wrong config). Confirmed empirically by
   running `up --workspace-folder X` then `down --workspace-folder X` — same workspace_hash.
-- **`cap_add`, `security_opt`, `service`, `run_services`, `wait_for` not substituted.**
-  These hold enum-like / fixed identifiers, not user template strings. Per #124
-  acceptance criteria.
-- **`down` doesn't clear `.devcontainer-state/<phase>.json` markers.** Intentional —
-  markers should survive `down && up` for resume workflows. Markers are workspace-scoped,
-  not container-scoped; they get cleared on `up --remove-existing-container` (per #117) —
-  on BOTH the single-container path (`commands/up/container.rs`) and the compose path
-  (`commands/up/compose.rs`, which now calls `clear_markers()` symmetrically).
-- **deacon `read-configuration` rejects things the reference CLI accepts** (malformed
-  JSONC, missing/cyclic `extends`, wrong-typed `features`/`forwardPorts`). The reference's
-  `read-configuration` is a **lenient parse-and-echo**; deacon validates eagerly and
-  strictly by design (constitution IV: fail fast). These are characterized, intended
-  divergences, NOT bugs — recorded in the **conformance registry** (the authoritative
-  source; don't re-state the per-case detail here) under the `read-configuration` area:
-  `bhv-readconfig-malformed-jsonc-rejected`,
-  `bhv-readconfig-wrong-type-{features,forwardports}-rejected` (all
-  `intentional-divergence`), and the `extends` family
+- ~~`cap_add`, `security_opt`, `service`, `run_services`, `wait_for` not substituted~~ —
+  REVERSED by #939. #124 ruled these fixed identifiers without measuring the reference,
+  which substitutes every one of them (oracle 0.93.0, `configuration` and
+  `mergedConfiguration`). They are substituted in both passes now; don't re-file the old
+  ruling as a non-bug.
+- **`down` and `up --remove-existing-container` don't touch the host lifecycle records
+  (`~/.deacon/state/<workspace hash>/<phase>.json`).** Correct since #944, which REVERSED
+  the entry that stood here ("markers should survive `down && up` for resume workflows")
+  and the #280/#117 rationale behind it: nothing skips a hook on those records any more.
+  The only completion gate is the reference's in-container markers
+  (`core::container_markers`, #895), keyed on the container's `Created` / `StartedAt`, so a
+  NEW container — after `docker rm -f`, `down --remove` or `--remove-existing-container` —
+  runs its create-time hooks and dotfiles again, and the SAME container does not. The host
+  records are a write-only log (`deacon clean --lifecycle-markers` deletes them); do not
+  reintroduce a read of them as a skip gate.
+- **deacon reads a malformed or mistyped `devcontainer.json` the way the reference does, and
+  that is the design, not a lost validation** (#916). Default mode: a hard JSONC syntax error is
+  recovered by `deacon_core::jsonc_recover` (a token-for-token port of the reference's bundled
+  `jsonc-parser`, consulted only after deacon's own parse fails — keep
+  `crates/core/tests/jsonc_recovery_parity.rs` green and never hand-edit its MEASURED fixture);
+  a top-level property that does not type on its own (wrong JSON type, or a value outside a
+  closed enum such as `userEnvProbe: telepathy`) is set aside verbatim — `features` into its
+  raw-JSON field, anything else into the `extra` passthrough — so `read-configuration` echoes it
+  as authored and no typed consumer acts on it. Each tolerance warns ONCE per process
+  (`config.rs::tolerate_once`, because one run can read a document twice). Consumers then act
+  as the reference acts: Feature resolution iterates a non-object `features` with JavaScript's
+  `Object.keys` (`DevContainerConfig::features_as_reference_iterates`, so a string fails on the
+  id `"0"`), an unknown `waitFor` runs every phase (`lifecycle::wait_for_phase_with`), and an
+  unknown `userEnvProbe` probes with a plain `shell -c` (`effective_user_env_probe` →
+  `ContainerProbeMode::PlainShell`). Strict mode (`--strict` / `DEACON_STRICT`) returns the
+  pre-#916 error verbatim. Rows: `bhv-readconfig-malformed-jsonc-rejected`,
+  `bhv-readconfig-wrong-type-{features,forwardports}-rejected`,
+  `bhv-readconfig-unsupported-enum-rejected` (ids kept for stability; all "matches the
+  reference"). Their live-differential cases carry NO tolerance; the `DEACON_STRICT=1`
+  spec-expectation cases pin the strict errors. Trust decisions stay strict in both modes
+  (`initialize_command_author_trusted` loads fragments with `Strictness::Strict`). Still
+  divergent, unchanged by #916: the `extends` family
   `bhv-readconfig-extends-{missing,cycle}-rejected` / `bhv-readconfig-extends-merged`
-  (`deacon-extension`, linked from `ext-extends-resolution`), each with a migrated
-  `wvr-*` waiver. Conversely, deacon **preserving** unknown fields matches the reference
-  (`bhv-readconfig-unknown-field-preserved`, `follow-spec`); silently dropping them WOULD
-  be a bug. The differential runner (deleted in 023 US7: `parity_corpus_errors`) and its
-  Tier 1c corpus are gone; these are now the declarative `case-errors-decl-*` cases in
-  `parity/cases/`, driven by the parity lane binaries. Their tolerances resolve
-  against `parity/ALLOWLIST.json`.
+  (`deacon-extension`, linked from `ext-extends-resolution`, waiver-backed). Conversely,
+  deacon **preserving** unknown fields matches the reference
+  (`bhv-readconfig-unknown-field-preserved`); silently dropping them WOULD be a bug. These are
+  the declarative `case-errors-decl-*` / `case-*-reference-lenient-*` cases in `parity/cases/`;
+  tolerances resolve against `parity/ALLOWLIST.json`.
 - **The three `bhv-readconfig-extends-*` behaviors carry `reference: divergent`, not
   `not-applicable`, and that is correct** — even though every other `deacon-extension`
   behavior uses `not-applicable`. The axis records whether the reference *has the surface*,
@@ -806,7 +883,7 @@ rediscover-and-investigate loop:
 
 ## Output Streams Contract
 
-**JSON modes** (`read-configuration` and `up`, always; `doctor --json`; `down`/`clean`/`outdated --output json`; `build --output-format json`):
+**JSON modes** (`read-configuration` and `up`, always; `build` unless `--output-format text`; `doctor --json`; `down`/`clean`/`outdated --output json`). `up`, `build` and `run-user-commands` write their result on ONE line, as the reference does (#893):
 - **stdout**: Single JSON document only (newline terminated)
 - **stderr**: All logs, diagnostics, progress via tracing
 

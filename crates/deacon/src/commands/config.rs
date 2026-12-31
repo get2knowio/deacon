@@ -22,6 +22,9 @@ use crate::commands::shared::stdout_document::write_stdout_document;
 /// Config command arguments
 #[derive(Debug, Clone)]
 pub struct ConfigArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     pub command: ConfigCommands,
     pub workspace_folder: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
@@ -55,6 +58,7 @@ pub async fn execute_config(args: ConfigArgs) -> Result<()> {
                 output_format,
             } => {
                 let substitute_args = ConfigSubstituteArgs {
+                    strictness: args.strictness,
                     dry_run,
                     strict_substitution,
                     max_depth,
@@ -80,6 +84,7 @@ pub async fn execute_config(args: ConfigArgs) -> Result<()> {
 /// Execute the config substitute command
 #[derive(Debug)]
 struct ConfigSubstituteArgs {
+    strictness: deacon_core::strict::Strictness,
     dry_run: bool,
     strict_substitution: bool,
     max_depth: usize,
@@ -142,11 +147,11 @@ async fn execute_config_substitute(args: ConfigSubstituteArgs) -> Result<()> {
         }
     };
 
-    let base_config = ConfigLoader::load_from_path(&base_path).await?;
+    let base_config = ConfigLoader::load_from_path(&base_path, args.strictness).await?;
     let mut configs = vec![base_config];
     // Deep-overlay each CLI `--merge-config` fragment in order (later wins).
     for merge_path in &args.cli_merge_paths {
-        configs.push(ConfigLoader::load_from_path(merge_path).await?);
+        configs.push(ConfigLoader::load_from_path(merge_path, args.strictness).await?);
     }
 
     let merged = deacon_core::config::ConfigMerger::merge_configs(&configs);
@@ -381,6 +386,7 @@ mod tests {
         fs::write(&config_path, config_content).unwrap();
 
         let args = ConfigSubstituteArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             dry_run: true,
             strict_substitution: false,
             max_depth: 5,
@@ -413,6 +419,7 @@ mod tests {
         fs::write(&config_path, config_content).unwrap();
 
         let args = ConfigSubstituteArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             dry_run: true,
             strict_substitution: true,
             max_depth: 5,

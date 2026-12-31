@@ -23,6 +23,9 @@ use crate::commands::shared::stdout_document::write_stdout_document;
 /// and how results are presented to the user.
 #[derive(Debug, Clone)]
 pub struct OutdatedArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// Path to the workspace folder containing the dev container configuration.
     /// If empty, the current working directory will be used.
     pub workspace_folder: String,
@@ -79,6 +82,7 @@ impl std::error::Error for OutdatedExitCode {}
 /// ```no_run
 /// use deacon::commands::outdated::{run, OutdatedArgs};
 /// use deacon::cli::OutputFormat;
+/// use deacon_core::strict::Strictness;
 ///
 /// # async fn example() -> anyhow::Result<()> {
 /// let args = OutdatedArgs {
@@ -89,6 +93,7 @@ impl std::error::Error for OutdatedExitCode {}
 ///     cli_merge_paths: Vec::new(),
 ///     output: OutputFormat::Text,
 ///     fail_on_outdated: false,
+///     strictness: deacon_core::strict::Strictness::default(),
 /// };
 ///
 /// run(args).await?;
@@ -122,7 +127,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     let (config, base_config_path) =
         if args.settings_merge_paths.is_empty() && args.cli_merge_paths.is_empty() {
             let config_location = resolve_config_path(&workspace_folder, &args).await?;
-            let config = load_config(&config_location).await?;
+            let config = load_config(&config_location, args.strictness).await?;
             let base = config_location.path().to_path_buf();
             (config, base)
         } else {
@@ -147,11 +152,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
                 features: BTreeMap::new(),
             };
 
-            if std::io::stdout().is_terminal() {
-                serde_json::to_writer_pretty(std::io::stdout(), &empty)?;
-            } else {
-                serde_json::to_writer(std::io::stdout(), &empty)?;
-            }
+            write_json_report(&empty)?;
             return Ok(());
         } else {
             write_stdout_document(TABLE_HEADER).context("Failed to write the outdated table")?;
@@ -160,41 +161,62 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
     let features_map = features_map_opt.unwrap();
 
-    // Read the lockfile if present. `read_lockfile` already distinguishes the two
-    // states that matter: an ABSENT lockfile is `Ok(None)` and stays silent, because
-    // most workspaces have none. A PRESENT but unreadable or invalid one is an error
-    // and must stay one (#406).
+    // Read the lockfile the way the reference reads it for `outdated` (#916): for
+    // the `version` of each entry, nothing else. Absent or empty is no lockfile.
+    // Unreadable, not JSON, or JSON with no `features` fails the run in either mode,
+    // as it does in the reference (measured at 0.93.0: exit 1, nothing on stdout).
     //
-    // This used to swallow the error at `debug!` and continue as though no lockfile
-    // existed. That is not equivalent: the lockfile supplies `current` (see
-    // `derive_current_version`), so a typo in it silently changed the reported answer —
-    // a configuration declaring `git:1` reported `current: 1` instead of the locked
-    // `1.3.0`, exit 0, indistinguishable from having no lockfile at all. The validator's
-    // message is precise and was being discarded.
+    // A document that parses but fails deacon's schema check — a `resolved` that is
+    // not a digest reference, a missing `integrity` — is where the two modes part.
+    // The reference never makes that check and reports from the file's versions with
+    // exit 0, so the default does too, saying once on stderr what it ignored. Under
+    // `--strict` it fails the run, as it did unconditionally before (#406): the
+    // lockfile supplies `current`, and the validator's message is precise.
     let lockfile_path = core_lockfile::get_lockfile_path(&base_config_path);
-    let lockfile_opt = core_lockfile::read_lockfile(&lockfile_path)
+    let read_failure = || {
+        format!(
+            "Failed to read lockfile at '{}'. \
+             The file may be corrupted or contain invalid JSON. \
+             Remove it to report versions from the configuration alone, \
+             or run `deacon upgrade` to regenerate it.",
+            lockfile_path.display()
+        )
+    };
+    let lenient = core_lockfile::read_lockfile_versions(&lockfile_path)
         .await
-        .with_context(|| {
-            format!(
-                "Failed to read lockfile at '{}'. \
-                 The file may be corrupted or contain invalid JSON. \
-                 Remove it to report versions from the configuration alone, \
-                 or run `deacon upgrade` to regenerate it.",
+        .with_context(read_failure)?;
+    let locked_versions = match lenient {
+        None => None,
+        Some(core_lockfile::LenientLockfile {
+            versions,
+            invalid: None,
+        }) => Some(versions),
+        Some(core_lockfile::LenientLockfile {
+            versions,
+            invalid: Some(problem),
+        }) => {
+            let tolerated = args.strictness.tolerate(format!(
+                "ignoring what is invalid in '{}' and reporting `current` from its `version` \
+                 fields, as the reference does: {problem}",
                 lockfile_path.display()
-            )
-        })?;
+            ));
+            if tolerated.is_err() {
+                return Err(anyhow::Error::new(problem).context(read_failure()));
+            }
+            Some(versions)
+        }
+    };
 
     // Prepare results vector
     let mut results: Vec<core_outdated::FeatureVersionInfo> = Vec::new();
 
-    // Collect declared refs preserving declaration order, filtering out non-OCI refs
-    // Per spec §9 and §14: Invalid/legacy feature identifiers (local paths, unknown schemes)
-    // are skipped, not errors. Outdated focuses on versionable OCI identifiers.
+    // Collect declared refs preserving declaration order, keeping only the keys the
+    // reference's `getRef` accepts: `loadVersionInfo` leaves out local paths, tarball
+    // URLs and legacy bare ids such as `terraform` entirely (#994).
     let mut declared_refs: Vec<String> = Vec::new();
     for (feature_key, _feature_value) in features_map.iter() {
-        // Skip non-OCI feature refs (local paths, direct URLs, etc.)
-        if !core_outdated::is_oci_feature_ref(feature_key) {
-            debug!(feature = %feature_key, "Skipping non-OCI feature reference");
+        if core_outdated::versionable_ref(feature_key).is_none() {
+            debug!(feature = %feature_key, "Skipping a feature reference that cannot be versioned");
             continue;
         }
         declared_refs.push(feature_key.clone());
@@ -214,13 +236,17 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     for dr in declared_refs.iter() {
         let sem = semaphore.clone();
         let dr_clone = dr.clone();
+        // A digest reference with nothing locked takes its version from the pinned
+        // manifest (#936), under exactly the condition the reference fetches it.
+        let fetch_pinned =
+            core_outdated::needs_pinned_manifest_version(dr, locked_versions.as_ref());
         let handle = tokio::spawn(async move {
             // Acquire permit
             let _permit = match sem.acquire().await {
                 Ok(permit) => permit,
                 Err(_) => {
-                    // Semaphore closed (extremely rare); return None for this feature
-                    return None;
+                    // Semaphore closed (extremely rare); nothing is known for this feature
+                    return RegistryLookup::default();
                 }
             };
 
@@ -241,16 +267,21 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
             loop {
                 attempt += 1;
                 // Use core helper; enforce timeout per attempt
-                let attempt_result = tokio::time::timeout(
-                    timeout_dur,
-                    core_outdated::fetch_stable_tags_descending(&dr_clone),
-                )
+                let attempt_result = tokio::time::timeout(timeout_dur, async {
+                    let tags = core_outdated::fetch_stable_tags_descending(&dr_clone).await;
+                    let pinned = if fetch_pinned {
+                        core_outdated::fetch_pinned_manifest_version(&dr_clone).await
+                    } else {
+                        None
+                    };
+                    RegistryLookup { tags, pinned }
+                })
                 .await;
 
                 match attempt_result {
-                    Ok(tags_opt) => {
+                    Ok(lookup) => {
                         // Either Some or None returned by fetcher; treat as final
-                        break tags_opt;
+                        break lookup;
                     }
                     Err(_) => {
                         // Timeout during fetch
@@ -259,7 +290,7 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
 
                         if attempt >= max_retries {
                             // Give up after max retries
-                            break None;
+                            break RegistryLookup::default();
                         }
 
                         // Exponential backoff (seconds) capped to 8s
@@ -274,13 +305,13 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     }
 
     // Await handles in order to preserve deterministic output ordering
-    let mut tag_lists: Vec<Option<Vec<String>>> = Vec::with_capacity(handles.len());
+    let mut lookups: Vec<RegistryLookup> = Vec::with_capacity(handles.len());
     for h in handles {
         match h.await {
-            Ok(tags_opt) => tag_lists.push(tags_opt),
+            Ok(lookup) => lookups.push(lookup),
             Err(e) => {
                 debug!(error = ?e, "Task join error when fetching published tags");
-                tag_lists.push(None);
+                lookups.push(RegistryLookup::default());
             }
         }
     }
@@ -289,11 +320,18 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
     for (i, declared_ref) in declared_refs.iter().enumerate() {
         let declared_ref = declared_ref.as_str();
         // `wanted` is the newest published version satisfying the declared pin, not the
-        // pin's literal text (#407 divergence 2). Both fields come from one tag list.
-        let tags: &[String] = tag_lists.get(i).and_then(|o| o.as_deref()).unwrap_or(&[]);
-        let wanted = core_outdated::resolve_wanted_version(declared_ref, tags);
-        let current =
-            core_outdated::derive_current_version(declared_ref, lockfile_opt.as_ref(), tags);
+        // pin's literal text (#407 divergence 2); an untagged pin is `latest` (#935), and
+        // a digest pin is the locked version, else the pinned manifest's (#936).
+        // `current` is the locked version, else `wanted`.
+        let lookup = lookups.get(i);
+        let tags: &[String] = lookup.and_then(|l| l.tags.as_deref()).unwrap_or(&[]);
+        let pinned = lookup.and_then(|l| l.pinned.as_deref());
+        let (current, wanted) = core_outdated::resolve_report_versions(
+            declared_ref,
+            locked_versions.as_ref(),
+            tags,
+            pinned,
+        );
         let latest = tags.first().cloned();
 
         let wanted_major = core_outdated::wanted_major(&wanted);
@@ -303,9 +341,9 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
             // The DECLARED reference, tag and all (#407). Reporting the
             // CANONICAL untagged id collapsed two Features declared at
             // different tags into one row and silently dropped the other.
-            // `canonical_feature_id` is still applied where it belongs —
-            // inside `derive_current_version`, to look the entry up in the
-            // lockfile, which IS keyed canonically.
+            // The lockfile is keyed the same way, by the declared reference
+            // `upgrade` wrote the entry under (#922), so `current` above is
+            // looked up by it too.
             id: declared_ref.to_string(),
             current: current.clone(),
             wanted: wanted.clone(),
@@ -321,14 +359,20 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         // Use serde_json::Map to preserve declaration order (requires preserve_order feature)
         use serde::Serialize;
 
+        // A field nothing could supply is left out, as the reference's
+        // `JSON.stringify` drops an `undefined` (#994): a Feature whose versions
+        // cannot be listed reports `{}`.
         #[derive(Serialize)]
         struct JsonFeatureFields {
+            #[serde(skip_serializing_if = "Option::is_none")]
             current: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             wanted: Option<String>,
-            #[serde(rename = "wantedMajor")]
+            #[serde(rename = "wantedMajor", skip_serializing_if = "Option::is_none")]
             wanted_major: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             latest: Option<String>,
-            #[serde(rename = "latestMajor")]
+            #[serde(rename = "latestMajor", skip_serializing_if = "Option::is_none")]
             latest_major: Option<String>,
         }
 
@@ -352,34 +396,11 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         }
         let jr = JsonResultMap { features: map };
 
-        if std::io::stdout().is_terminal() {
-            serde_json::to_writer_pretty(std::io::stdout(), &jr)?;
-        } else {
-            serde_json::to_writer(std::io::stdout(), &jr)?;
-        }
+        write_json_report(&jr)?;
 
         // Evaluate outdated condition if fail_on_outdated
-        if args.fail_on_outdated {
-            use deacon_core::semver_utils::compare_versions;
-            let mut any_outdated = false;
-            for f in &results {
-                if let (Some(current), Some(wanted)) = (f.current.as_ref(), f.wanted.as_ref()) {
-                    if compare_versions(current, wanted) == std::cmp::Ordering::Less {
-                        any_outdated = true;
-                        break;
-                    }
-                }
-                if let (Some(wanted), Some(latest)) = (f.wanted.as_ref(), f.latest.as_ref()) {
-                    if compare_versions(wanted, latest) == std::cmp::Ordering::Less {
-                        any_outdated = true;
-                        break;
-                    }
-                }
-            }
-
-            if any_outdated {
-                std::process::exit(2);
-            }
+        if args.fail_on_outdated && any_outdated(&results) {
+            std::process::exit(2);
         }
 
         return Ok(());
@@ -390,50 +411,98 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         .context("Failed to write the outdated table")?;
 
     // Check for outdated features if fail_on_outdated is set
-    if args.fail_on_outdated {
-        use deacon_core::semver_utils::compare_versions;
-        let mut any_outdated = false;
-        for f in &results {
-            if let (Some(current), Some(wanted)) = (f.current.as_ref(), f.wanted.as_ref()) {
-                if compare_versions(current, wanted) == std::cmp::Ordering::Less {
-                    any_outdated = true;
-                    break;
-                }
-            }
-            if let (Some(wanted), Some(latest)) = (f.wanted.as_ref(), f.latest.as_ref()) {
-                if compare_versions(wanted, latest) == std::cmp::Ordering::Less {
-                    any_outdated = true;
-                    break;
-                }
-            }
-        }
-
-        if any_outdated {
-            std::process::exit(2);
-        }
+    if args.fail_on_outdated && any_outdated(&results) {
+        std::process::exit(2);
     }
 
     Ok(())
 }
 
-/// Header row of the text table.
-const TABLE_HEADER: &str = "Feature | Current | Wanted | Latest";
+/// Does any Feature report a `current` older than its `wanted`, or a `wanted` older
+/// than its `latest`? The `--fail-on-outdated` gate (a deacon extension). A Feature
+/// whose versions are not known — nothing locked, or the registry unreachable —
+/// cannot be shown to be outdated and does not trip it.
+fn any_outdated(results: &[core_outdated::FeatureVersionInfo]) -> bool {
+    use deacon_core::semver_utils::compare_versions;
+    use std::cmp::Ordering;
+    results.iter().any(|f| {
+        let older = |a: &Option<String>, b: &Option<String>| {
+            matches!((a, b), (Some(a), Some(b)) if compare_versions(a, b) == Ordering::Less)
+        };
+        older(&f.current, &f.wanted) || older(&f.wanted, &f.latest)
+    })
+}
 
-/// Write the text table (header plus one row per feature) to `out`.
+/// What the registry told `outdated` about one declared reference.
+#[derive(Debug, Default)]
+struct RegistryLookup {
+    /// Published stable tags, highest first.
+    tags: Option<Vec<String>>,
+    /// The Feature version a digest-pinned reference's manifest declares, fetched only
+    /// when nothing is locked for it.
+    pinned: Option<String>,
+}
+
+/// Write the JSON report as ONE newline-terminated document on stdout (the output
+/// contract every JSON mode keeps): pretty on a terminal, compact otherwise. It used to
+/// be streamed with `serde_json::to_writer`, which writes no trailing newline (#935).
+fn write_json_report(report: &impl serde::Serialize) -> Result<()> {
+    let document = if std::io::stdout().is_terminal() {
+        serde_json::to_string_pretty(report)?
+    } else {
+        serde_json::to_string(report)?
+    };
+    write_stdout_document(&document).context("Failed to write the outdated report")
+}
+
+/// Header row of the text table, as the table renders with no rows.
+const TABLE_HEADER: &str = "Feature  Current  Wanted  Latest";
+
+/// The header cells of the text table.
+const TABLE_HEADER_CELLS: [&str; 4] = ["Feature", "Current", "Wanted", "Latest"];
+
+/// The id without its `:tag` / `@digest`: the reference's
+/// `getFeatureIdWithoutVersion` (`/[:@][^/]*$/`), which keys its text rows.
+fn feature_id_without_version(id: &str) -> &str {
+    let last_slash = id.rfind('/').map_or(0, |i| i + 1);
+    match id[last_slash..].find([':', '@']) {
+        Some(i) => &id[..last_slash + i],
+        None => id,
+    }
+}
+
+/// Write the text table (header plus one row per feature) to `out`, laid out the
+/// way the reference's `text-table` lays it out (#994): every column padded to its
+/// widest cell, columns separated by two spaces, trailing whitespace trimmed, and
+/// each row keyed by the id without its version. A missing value is `-`.
 fn write_text_table(
     out: &mut impl Write,
     results: &[core_outdated::FeatureVersionInfo],
 ) -> std::io::Result<()> {
-    writeln!(out, "{TABLE_HEADER}")?;
+    let mut rows: Vec<[String; 4]> = vec![TABLE_HEADER_CELLS.map(str::to_string)];
     for f in results {
-        writeln!(
-            out,
-            "{} | {} | {} | {}",
-            f.id,
-            f.current.as_deref().unwrap_or("-"),
-            f.wanted.as_deref().unwrap_or("-"),
-            f.latest.as_deref().unwrap_or("-")
-        )?;
+        let cell = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
+        rows.push([
+            feature_id_without_version(&f.id).to_string(),
+            cell(&f.current),
+            cell(&f.wanted),
+            cell(&f.latest),
+        ]);
+    }
+    let mut widths = [0usize; 4];
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    for row in &rows {
+        let line = row
+            .iter()
+            .zip(widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+        writeln!(out, "{}", line.trim_end())?;
     }
     out.flush()
 }
@@ -508,8 +577,9 @@ async fn resolve_config_path(
 /// Returns appropriate error messages per spec §2, §9.
 async fn load_config(
     config_location: &deacon_core::config::ConfigLocation,
+    strictness: deacon_core::strict::Strictness,
 ) -> Result<deacon_core::config::DevContainerConfig> {
-    match ConfigLoader::load_with_extends(config_location.path()).await {
+    match ConfigLoader::load_with_extends(config_location.path(), strictness).await {
         Ok(cfg) => Ok(cfg),
         Err(e) => match e {
             DeaconError::Config(ConfigError::NotFound { path }) => {
@@ -548,6 +618,7 @@ async fn load_config_with_merge_fragments(
         None,
         workspace_folder,
         true,
+        args.strictness,
     )
     .await
     {
@@ -556,5 +627,117 @@ async fn load_config_with_merge_fragments(
             anyhow::bail!("Dev container config ({}) not found.", path)
         }
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(
+        id: &str,
+        current: Option<&str>,
+        wanted: Option<&str>,
+        latest: Option<&str>,
+    ) -> core_outdated::FeatureVersionInfo {
+        let s = |v: Option<&str>| v.map(str::to_string);
+        core_outdated::FeatureVersionInfo {
+            id: id.to_string(),
+            current: s(current),
+            wanted: s(wanted),
+            latest: s(latest),
+            wanted_major: None,
+            latest_major: None,
+        }
+    }
+
+    /// The reference's own output for the suite fixture `lockfile-outdated-command`,
+    /// measured at 0.93.0 (`devcontainer outdated --output-format text`): `text-table`
+    /// columns, two-space separators, trailing spaces trimmed, ids without versions.
+    #[test]
+    fn the_text_table_is_laid_out_as_the_reference_lays_it_out() {
+        let results = [
+            info(
+                "ghcr.io/devcontainers/features/git:1.0",
+                Some("1.0.4"),
+                Some("1.0.5"),
+                Some("1.3.8"),
+            ),
+            info(
+                "ghcr.io/devcontainers/features/git-lfs@sha256:24d5802c837b2519b666a8403a9514c7296d769c9607048e9f1e040e7d7e331c",
+                Some("1.0.6"),
+                Some("1.0.6"),
+                Some("1.2.6"),
+            ),
+            info(
+                "ghcr.io/devcontainers/features/github-cli",
+                Some("1.1.3"),
+                Some("1.1.3"),
+                Some("1.1.3"),
+            ),
+            info(
+                "ghcr.io/devcontainers/features/azure-cli:0",
+                None,
+                None,
+                Some("1.3.0"),
+            ),
+            info(
+                "ghcr.io/codspace/versioning/foo:0.3.1",
+                Some("0.3.1"),
+                Some("0.3.1"),
+                Some("2.11.1"),
+            ),
+            info("ghcr.io/codspace/doesnotexist:0.1.2", None, None, None),
+        ];
+        let mut out = Vec::new();
+        write_text_table(&mut out, &results).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Feature                                    Current  Wanted  Latest\n\
+             ghcr.io/devcontainers/features/git         1.0.4    1.0.5   1.3.8\n\
+             ghcr.io/devcontainers/features/git-lfs     1.0.6    1.0.6   1.2.6\n\
+             ghcr.io/devcontainers/features/github-cli  1.1.3    1.1.3   1.1.3\n\
+             ghcr.io/devcontainers/features/azure-cli   -        -       1.3.0\n\
+             ghcr.io/codspace/versioning/foo            0.3.1    0.3.1   2.11.1\n\
+             ghcr.io/codspace/doesnotexist              -        -       -\n"
+        );
+    }
+
+    #[test]
+    fn the_id_without_version_strips_a_tag_or_digest_after_the_last_slash() {
+        assert_eq!(feature_id_without_version("ghcr.io/a/b:1.0"), "ghcr.io/a/b");
+        assert_eq!(
+            feature_id_without_version("ghcr.io/a/b@sha256:ab"),
+            "ghcr.io/a/b"
+        );
+        assert_eq!(
+            feature_id_without_version("ghcr.io:5000/a/b"),
+            "ghcr.io:5000/a/b"
+        );
+        assert_eq!(feature_id_without_version("ghcr.io/a/b"), "ghcr.io/a/b");
+    }
+
+    #[test]
+    fn only_a_known_older_version_trips_fail_on_outdated() {
+        assert!(any_outdated(&[info(
+            "x/y/z:1",
+            Some("1.0.0"),
+            Some("1.0.5"),
+            Some("1.0.5")
+        )]));
+        assert!(any_outdated(&[info(
+            "x/y/z:1",
+            Some("1.0.5"),
+            Some("1.0.5"),
+            Some("2.0.0")
+        )]));
+        assert!(!any_outdated(&[info(
+            "x/y/z:1",
+            Some("1.0.5"),
+            Some("1.0.5"),
+            Some("1.0.5")
+        )]));
+        // Nothing known: nothing to compare.
+        assert!(!any_outdated(&[info("x/y/z:1", Some("1.0.0"), None, None)]));
     }
 }

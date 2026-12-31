@@ -1,0 +1,8 @@
+// A template-scaffolded configuration with no Features.
+{
+	"name": "reference-flags-bare",
+	"image": "alpine:${templateOption:imageVariant}"
+
+	// Features to add to the dev container. More info: https://containers.dev/features.
+	// "features": {},
+}

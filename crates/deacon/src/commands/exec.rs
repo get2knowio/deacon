@@ -13,7 +13,6 @@ use deacon_core::compose::{ComposeManager, ComposeProject};
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container_env_probe::ContainerProbeMode;
 use deacon_core::docker::{CliDocker, Docker, TerminalSize};
-use deacon_core::errors::{ConfigError, DeaconError};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -22,6 +21,9 @@ use tracing::{debug, instrument, warn};
 /// Arguments for the exec command
 #[derive(Debug, Clone)]
 pub struct ExecArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// User to run the command as
     pub user: Option<String>,
     /// Disable TTY allocation
@@ -47,6 +49,10 @@ pub struct ExecArgs {
     /// `workspace_folder`; `exec` never bind-mounts.
     #[allow(dead_code)]
     pub mount_workspace_git_root: bool,
+    /// `--mount-git-worktree-common-dir`: with `mount_workspace_git_root`, the
+    /// host-side derivation of the working directory follows the re-based mount a
+    /// relative-path worktree gets (#985), as the reference's `exec` does.
+    pub mount_git_worktree_common_dir: bool,
     /// Configuration file path
     pub config_path: Option<std::path::PathBuf>,
     /// Override configuration file path (replace base, #285)
@@ -103,18 +109,6 @@ pub(crate) fn compute_should_use_tty(
     force_tty || stdout_is_tty
 }
 
-fn map_config_error(err: DeaconError) -> anyhow::Error {
-    match err {
-        DeaconError::Config(ConfigError::NotFound { path }) => {
-            anyhow::Error::new(DeaconError::Config(ConfigError::NotFound {
-                path: path.clone(),
-            }))
-            .context(format!("Dev container config ({}) not found.", path))
-        }
-        other => anyhow::Error::new(other),
-    }
-}
-
 /// Build an `ExecConfig` value from higher level inputs. This helper exists to
 /// make the PTY decision logic and produced config testable without executing
 /// the command (which would call `std::process::exit`).
@@ -159,8 +153,9 @@ pub(crate) enum IdLabelPick {
     /// No running container carries the labels.
     None,
     /// Exactly one container to use. `is_stale` when it was created from a different
-    /// configuration than the current one (its `configHash` differs, or it has none), so
-    /// the caller can say an edit has not been applied yet.
+    /// configuration than the current one (its `configHash` differs), so the caller can
+    /// say an edit has not been applied yet. A container with no `configHash` — one the
+    /// reference CLI created — is not stale: nothing shows it is (#942).
     One { id: String, is_stale: bool },
     /// Several, and the current configuration does not single one out.
     Ambiguous(Vec<String>),
@@ -181,7 +176,10 @@ pub(crate) fn pick_id_label_match(
     match found.len() {
         0 => IdLabelPick::None,
         1 => {
-            let is_stale = !is_current(&found[0]);
+            let is_stale = deacon_core::container::config_hash_is_stale(
+                found[0].config_hash.as_deref(),
+                current_config_hash,
+            );
             let id = found.into_iter().next().map(|m| m.id).unwrap_or_default();
             IdLabelPick::One { id, is_stale }
         }
@@ -205,7 +203,7 @@ pub(crate) fn pick_id_label_match(
 /// single-container configuration resolves the way the reference CLI does, by the
 /// `devcontainer.local_folder` + `devcontainer.config_file` labels an edit to the document
 /// does not change (#798); without it, by deacon's own `configHash`-pinned selector alone.
-#[instrument(skip(docker_client))]
+#[instrument(skip(docker_client, config))]
 #[allow(clippy::too_many_arguments)]
 pub async fn resolve_target_container<D>(
     docker_client: &D,
@@ -215,6 +213,7 @@ pub async fn resolve_target_container<D>(
     config_dir: &Path,
     target_service: Option<&str>,
     docker_path: &str,
+    docker_compose_path: &str,
     docker_args: &[String],
     env_files: &[PathBuf],
 ) -> Result<String>
@@ -227,13 +226,13 @@ where
     if config.uses_compose() {
         debug!("Configuration uses Docker Compose, resolving via compose manager");
         let compose_manager = ComposeManager::with_docker_path(docker_path.to_string())
+            .with_compose_path(docker_compose_path.to_string())
             .with_docker_args(docker_args.to_vec());
         return resolve_compose_target_container(
             docker_client,
             compose_manager,
             workspace_folder,
             config,
-            config_file,
             config_dir,
             target_service,
             env_files,
@@ -432,21 +431,20 @@ async fn create_compose_project_for_exec(
 }
 
 /// Resolve the target container for Docker Compose configurations
-#[instrument(skip(docker_client, compose_manager))]
+#[instrument(skip(docker_client, compose_manager, config))]
 #[allow(clippy::too_many_arguments)]
 async fn resolve_compose_target_container(
     docker_client: &impl Docker,
     compose_manager: ComposeManager,
     workspace_folder: &Path,
     config: &DevContainerConfig,
-    config_file: Option<&Path>,
     config_dir: &Path,
     target_service: Option<&str>,
     env_files: &[PathBuf],
 ) -> Result<String> {
     debug!("Resolving compose target container");
 
-    let (compose_manager, mut project) = create_compose_project_for_exec(
+    let (compose_manager, project) = create_compose_project_for_exec(
         compose_manager,
         workspace_folder,
         config,
@@ -456,27 +454,6 @@ async fn resolve_compose_target_container(
     .await?;
 
     debug!("Created compose project: {:?}", project.name);
-
-    // #883: the project `up` reattached to keeps the name it was created with, which the
-    // derived name stops matching after an edit to the configuration. Find it the way
-    // `up` does — by the id labels on its primary service container — and use its name.
-    let identity = canonical_reconnect_identity(workspace_folder, config, None, config_file);
-    if let Some(existing) = deacon_core::container::find_compose_project_by_id_labels(
-        docker_client,
-        &identity,
-        &project.service,
-    )
-    .await?
-    {
-        if existing.project != project.name {
-            debug!(
-                existing = %existing.project,
-                derived = %project.name,
-                "Using the workspace's existing Compose project"
-            );
-            project.name = existing.project;
-        }
-    }
 
     // Determine which service to target
     let service_name = if let Some(service) = target_service {
@@ -616,14 +593,18 @@ fn substitute_without_workspace(
 }
 
 /// Execute the exec command
-#[instrument]
+#[instrument(skip(args))]
 pub async fn execute_exec(
     mut args: ExecArgs,
     runtime: Option<deacon_core::runtime::RuntimeKind>,
 ) -> Result<()> {
-    let docker =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await;
+    let docker = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await;
     // Downstream, `args.docker_path` names the container CLI to RUN — the compose
     // client is built from it (`resolve_target_container` → `ComposeManager`). The
     // raw flag is not that: `binary_for` maps an untouched default to the flavor's
@@ -635,7 +616,10 @@ pub async fn execute_exec(
 }
 
 /// Execute the exec command with a custom Docker implementation
-#[instrument(skip(docker_client), fields(workdir, user, labels_used, match_count))]
+#[instrument(
+    skip(args, docker_client),
+    fields(workdir, user, labels_used, match_count)
+)]
 pub async fn execute_exec_with_docker<D>(mut args: ExecArgs, docker_client: &D) -> Result<()>
 where
     D: Docker,
@@ -692,6 +676,7 @@ where
         if needs_workspace_context {
             resolved_config = Some(
                 load_config(ConfigLoadArgs {
+                    strictness: args.strictness,
                     workspace_folder: args.workspace_folder.as_deref(),
                     config_path: args.config_path.as_deref(),
                     settings_merge_paths: &[],
@@ -701,8 +686,7 @@ where
                     resolve_devcontainer_id: true,
                     id_labels: &exec_id_labels,
                 })
-                .await
-                .map_err(map_config_error)?,
+                .await?,
             );
         }
 
@@ -778,6 +762,7 @@ where
                 config_dir,
                 args.service.as_deref(),
                 &args.docker_path,
+                &args.docker_compose_path,
                 &args.docker_args,
                 &args.env_file,
             )
@@ -793,6 +778,9 @@ where
         // Track effective user: CLI --user overrides any config remoteUser; if absent, fall back to config
         let mut config_remote_env: Option<IndexMap<String, Option<String>>> = None;
         let mut config_remote_user: Option<String> = None;
+        // The configuration the reference's `containerSubstitute` pass would run over,
+        // kept for the bare-`${containerEnv}` check below (#930).
+        let mut substituted_config: Option<deacon_core::config::DevContainerConfig> = None;
 
         if let Some(config_ctx) = resolved_config.as_ref() {
             let resolved = match docker_client.inspect_container(&container_id).await {
@@ -839,6 +827,7 @@ where
 
             config_remote_user = resolved.remote_user.clone();
             config_remote_env = Some(resolved.remote_env().clone());
+            substituted_config = Some(resolved);
         } else {
             // #322: `exec --container-id` (no --workspace-folder/--config) has no
             // workspace config, so recover `remoteUser`/`remoteEnv` from the
@@ -857,6 +846,7 @@ where
                     Ok(Some(meta)) => {
                         config_remote_user = meta.remote_user.clone();
                         config_remote_env = Some(meta.remote_env().clone());
+                        substituted_config = Some(meta);
                     }
                     Ok(None) => {}
                     Err(e) => tracing::warn!(
@@ -882,7 +872,7 @@ where
         // Config `userEnvProbe` wins when present; otherwise use the CLI/global default.
         let probe_mode = resolved_config
             .as_ref()
-            .and_then(|config_ctx| config_ctx.config.user_env_probe)
+            .and_then(|config_ctx| config_ctx.config.effective_user_env_probe())
             .or(args.default_user_env_probe)
             .unwrap_or_default();
 
@@ -897,6 +887,27 @@ where
             args.container_data_folder.as_deref(),
         )
         .await;
+
+        // The reference's `containerSubstitute` pass runs here, over the whole
+        // configuration, and fails the command on a `${containerEnv}` that names no
+        // variable, before anything runs in the container (#930, MEASURED at oracle
+        // 0.93.0: exit 1, the sentence on stderr). An empty map means the inspect
+        // failed; there is nothing to look anything up in.
+        if let Some(config) = substituted_config.as_ref() {
+            if !env_user_resolution.container_env.is_empty() {
+                let anchor = match resolved_config.as_ref() {
+                    Some(config_ctx) => config_ctx.workspace_folder.clone(),
+                    None => std::env::current_dir()
+                        .context("Failed to resolve the current directory for exec")?,
+                };
+                crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+                    config,
+                    &anchor,
+                    &env_user_resolution.container_env,
+                    resolved_config.as_ref().map(|c| c.config_path.as_path()),
+                )?;
+            }
+        }
 
         args.user = env_user_resolution.effective_user;
         if let Some(ref user) = args.user {
@@ -930,6 +941,7 @@ where
                     config_ctx.workspace_folder.as_path(),
                     &resolved_container_mounts,
                     args.mount_workspace_git_root,
+                    args.mount_git_worktree_common_dir,
                 )
             });
             match from_config {
@@ -1012,6 +1024,7 @@ mod id_label_pick_tests {
             running: true,
             compose_project: None,
             compose_service: None,
+            compose_config_files: None,
         }
     }
 
@@ -1033,13 +1046,14 @@ mod id_label_pick_tests {
                 is_stale: false
             }
         );
-        // Another tool's container carries no configHash: used, and marked stale,
-        // since nothing shows it reflects the current contents.
+        // Another tool's container carries no configHash: used, and NOT marked stale,
+        // since nothing shows the configuration changed (#942); the reference warns
+        // about nothing when it attaches to its own container.
         assert_eq!(
             pick_id_label_match(vec![m("ref", None)], "new"),
             IdLabelPick::One {
                 id: "ref".to_string(),
-                is_stale: true
+                is_stale: false
             }
         );
     }
@@ -1058,6 +1072,12 @@ mod id_label_pick_tests {
             IdLabelPick::Ambiguous(vec!["a".to_string(), "b".to_string()])
         );
         assert_eq!(pick_id_label_match(vec![], "new"), IdLabelPick::None);
+        // Several reference-made containers (no configHash on any): none is current,
+        // so nothing singles one out and the ambiguity is reported, not guessed (#942).
+        assert_eq!(
+            pick_id_label_match(vec![m("r1", None), m("r2", None)], "new"),
+            IdLabelPick::Ambiguous(vec!["r1".to_string(), "r2".to_string()])
+        );
     }
 }
 
@@ -1116,6 +1136,7 @@ mod tests {
     fn test_exec_args_with_workdir() {
         // Test that ExecArgs correctly stores workdir field
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: Some("testuser".to_string()),
             no_tty: false,
             remote_env: vec!["KEY=value".to_string()],
@@ -1126,6 +1147,7 @@ mod tests {
             command: vec!["ls".to_string(), "-la".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1149,6 +1171,7 @@ mod tests {
     fn test_exec_args_without_workdir() {
         // Test that ExecArgs works without workdir (should fall back to config)
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: true,
             remote_env: vec![],
@@ -1159,6 +1182,7 @@ mod tests {
             command: vec!["pwd".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1183,6 +1207,7 @@ mod tests {
         use deacon_core::docker::mock::MockDocker;
 
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: true,
             remote_env: vec![],
@@ -1193,6 +1218,7 @@ mod tests {
             command: vec!["echo".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1341,6 +1367,7 @@ mod tests {
     fn test_exec_args_with_service() {
         // Test that ExecArgs correctly stores service field for compose targeting
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1351,6 +1378,7 @@ mod tests {
             command: vec!["redis-cli".to_string(), "ping".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1397,6 +1425,7 @@ mod tests {
         env.insert("FOO".to_string(), "bar".to_string());
 
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: Some("me".to_string()),
             no_tty: false,
             remote_env: vec![],
@@ -1407,6 +1436,7 @@ mod tests {
             command: vec!["true".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1440,6 +1470,7 @@ mod tests {
     #[test]
     fn test_build_exec_config_skips_terminal_hint_without_tty() {
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: true,
             remote_env: vec![],
@@ -1450,6 +1481,7 @@ mod tests {
             command: vec!["true".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1529,9 +1561,28 @@ services:
             ..Default::default()
         };
 
+        // Resolving the project name asks `docker compose config` (#997), so the
+        // test brings its own `docker`: hosts in the fast lane may have none
+        // (the macOS runner). The shim answers only the `config` query and the
+        // `compose version --short` probe that selects the Compose plugin (#951).
+        #[cfg(unix)]
+        let docker_path = {
+            use std::os::unix::fs::PermissionsExt;
+            let shim = workspace.join("docker-shim");
+            fs::write(
+                &shim,
+                "#!/bin/sh\n[ \"$*\" = 'compose version --short' ] && { echo 2.29.0; exit 0; }\nfor a in \"$@\"; do [ \"$a\" = config ] && { echo '{\"name\":\"from-env-file\",\"services\":{\"app\":{\"image\":\"alpine:3.18\"}}}'; exit 0; }; done\nexit 1\n",
+            )
+            .unwrap();
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+            shim.to_string_lossy().into_owned()
+        };
+        #[cfg(not(unix))]
+        let docker_path = "docker".to_string();
+
         let env_files = vec![env_file.clone()];
         let (compose_manager, project) = create_compose_project_for_exec(
-            ComposeManager::with_docker_path("docker".to_string()),
+            ComposeManager::with_docker_path(docker_path),
             workspace,
             &config,
             workspace,
@@ -1566,6 +1617,7 @@ services:
         // we don't have config context, so we use root directory as a safe default.
         // Users can override with --workdir if needed.
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1576,6 +1628,7 @@ services:
             command: vec!["echo".to_string(), "test".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1600,6 +1653,7 @@ services:
         // Test that exec with --id-label defaults to "/" for workdir
         // Similar to container_id: no config context means safe default
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1610,6 +1664,7 @@ services:
             command: vec!["pwd".to_string()],
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),
@@ -1683,6 +1738,7 @@ services:
     #[test]
     fn test_mount_workspace_git_root_no_effect_with_container_id_alone() {
         let args = ExecArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             user: None,
             no_tty: false,
             remote_env: vec![],
@@ -1695,6 +1751,7 @@ services:
             // so the git-root resolution branch never fires regardless of the flag.
             workspace_folder: None,
             mount_workspace_git_root: true,
+            mount_git_worktree_common_dir: false,
             config_path: None,
             override_config_path: None,
             cli_merge_paths: Vec::new(),

@@ -1,0 +1,14 @@
+{
+	"name": "@devcontainers/cli",
+	"version": "0.0.0-set-by-run.sh",
+	"description": "Test-only stand-in for the reference Dev Containers CLI: its `devcontainer` bin runs deacon. Never published.",
+	"private": true,
+	"license": "MIT",
+	"bin": {
+		"devcontainer": "devcontainer.js"
+	},
+	"files": [
+		"devcontainer.js",
+		"deacon-bin.json"
+	]
+}

@@ -212,9 +212,23 @@ fn hermetic_lane_runs_without_a_network() {
         // drivers themselves is the point — the guard must exercise the same case set the
         // lane does, or it would only be checking a copy of it.
         .args(["--skip", SELF, "--test-threads=1"])
+        // The recording-proxy guard re-runs the drivers itself; running it in here too
+        // would only repeat them, under a proxy the namespace cannot reach.
+        .args(["--skip", "hermetic_lane_requests_no_real_host"])
         .env("DEACON_PARITY_REPORT_DIR", scratch.join("report"))
         .env("DEACON_CACHE_DIR", scratch.join("cache"))
         .env("HOME", scratch.join("home"))
+        // The child must not inherit the host's runtime directory. It keeps the caller's
+        // kernel uid, so it can still WRITE there, but it sits in a sibling user namespace
+        // and so cannot JOIN rootless Podman's pause process. Podman treats a pause.pid it
+        // cannot join as stale and deletes it (`TryJoinPauseProcess`); the next ordinary
+        // `podman` then starts a second user namespace while `podman system service` (and
+        // every Compose container it made) stays in the first. `doctor` cases in this lane
+        // run `podman info`/`ps`/`compose`, so under DEACON_CONTAINER_RUNTIME=podman this
+        // guard split the Podman lane's namespaces and failed unrelated Compose tests with
+        // `crun: open /proc/<pid>/ns/mnt: Permission denied` and netavark `setns` errors
+        // (#860). Named under `scratch` so the child can create it and it is removed below.
+        .env("XDG_RUNTIME_DIR", scratch.join("run"))
         .env("TMPDIR", std::env::temp_dir())
         .output()
         .expect("re-exec this test binary inside the namespace");
@@ -247,5 +261,185 @@ fn hermetic_lane_runs_without_a_network() {
         "the namespaced re-run reported no driver tests, so this guard checked nothing — \
          the `--skip {SELF}` selection is wrong or the lane's driver functions were \
          renamed.\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+    );
+}
+
+/// The lane's "no network" promise, enforced on ATTEMPTS rather than outcomes (#1052).
+///
+/// [`hermetic_lane_runs_without_a_network`] fails only when a case's RESULT changes
+/// without a network. A case that reaches out and is indifferent to the answer passes it:
+/// eleven `outdated` cases did exactly that, each asking `ghcr.io` for the `latest` tag of
+/// every Feature and asserting only what the lockfile supplies, so the empty namespace
+/// turned the request into a DNS failure the case never looked at. The request was still
+/// made on every pull request, on every host with a network.
+///
+/// This guard re-runs the lane's drivers with every proxy variable pointed at a listener
+/// this test owns, so each HTTP(S) request the case set makes is RECORDED, then refused,
+/// and fails if any named a real host. Hosts the IETF reserves for exactly this
+/// (`.invalid`, `.test`, `.example`, `.localhost`, `example.{com,net,org}`) and loopback
+/// are allowed: a case that wants a deterministic unreachable registry names one of them.
+///
+/// It asserts nothing about the drivers' results: a refused proxy is not an absent
+/// network, and a case that names a reserved host may well fail differently here than
+/// under the namespace. Outcomes are the other guard's subject; this one only asks
+/// whether anything tried to leave. It does assert that the drivers RAN, or an empty
+/// selection would pass forever.
+///
+/// **Only clients that honour the proxy variables are seen** — deacon's own `reqwest`
+/// client and `git` both do, which covers the registry and the Feature/Template fetch
+/// paths. A raw socket that ignores them is what the namespace guard is for; the two are
+/// complementary, not redundant. Linux-only for the same reason as its sibling: the case
+/// data is identical on every platform, so checking it on one checks it everywhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn hermetic_lane_requests_no_real_host() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::process::Command;
+    use std::sync::Mutex;
+
+    /// Both guards are skipped in the re-run: this one so it does not recurse, the
+    /// namespace one because it re-runs the drivers itself.
+    const SKIP: [&str; 2] = [
+        "hermetic_lane_requests_no_real_host",
+        "hermetic_lane_runs_without_a_network",
+    ];
+    const DRIVERS: [&str; 2] = ["hermetic_group_none", "hermetic_group_fs_heavy"];
+
+    /// The host a proxy request names: `CONNECT host:port …` or `GET http://host/… …`.
+    fn requested_host(request_line: &str) -> Option<String> {
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next()?;
+        let target = parts.next()?;
+        let authority = if method.eq_ignore_ascii_case("CONNECT") {
+            target
+        } else {
+            let rest = target.split_once("://").map_or(target, |(_, rest)| rest);
+            rest.split('/').next()?
+        };
+        let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+        let host = if let Some(bracketed) = authority.strip_prefix('[') {
+            bracketed.split(']').next()?
+        } else {
+            authority
+                .rsplit_once(':')
+                .map_or(authority, |(host, _)| host)
+        };
+        Some(host.trim_end_matches('.').to_ascii_lowercase())
+    }
+
+    /// RFC 2606 / RFC 6761 names, and loopback.
+    fn is_reserved(host: &str) -> bool {
+        const SUFFIXES: [&str; 4] = ["invalid", "test", "example", "localhost"];
+        const DOMAINS: [&str; 3] = ["example.com", "example.net", "example.org"];
+        let tld = host.rsplit('.').next().unwrap_or(host);
+        SUFFIXES.contains(&tld)
+            || DOMAINS
+                .iter()
+                .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    }
+
+    assert!(is_reserved("some-registry.invalid") && is_reserved("invalid.example.com"));
+    assert!(!is_reserved("ghcr.io") && !is_reserved("containers.dev"));
+    assert_eq!(
+        requested_host("CONNECT ghcr.io:443 HTTP/1.1").as_deref(),
+        Some("ghcr.io")
+    );
+    assert_eq!(
+        requested_host("GET http://user@a.invalid:80/x HTTP/1.1").as_deref(),
+        Some("a.invalid")
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the recording proxy");
+    let proxy = format!(
+        "http://{}",
+        listener
+            .local_addr()
+            .expect("the recording proxy's address")
+    );
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let seen = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let seen = Arc::clone(&seen);
+                std::thread::spawn(move || {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    while !buf.windows(2).any(|w| w == b"\r\n") && buf.len() < 8192 {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf);
+                    let line = text.lines().next().unwrap_or_default().to_string();
+                    seen.lock().unwrap_or_else(|p| p.into_inner()).push(line);
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                });
+            }
+        });
+    }
+
+    let scratch = std::env::temp_dir().join(format!(
+        "deacon-hermetic-proxy-guard-{}",
+        std::process::id()
+    ));
+    let self_exe = std::env::current_exe().expect("locate this test binary to re-exec it");
+    let mut cmd = Command::new(&self_exe);
+    for skip in SKIP {
+        cmd.args(["--skip", skip]);
+    }
+    for var in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        cmd.env(var, &proxy);
+    }
+    let output = cmd
+        .arg("--test-threads=1")
+        // An ambient bypass list would let a host past the recorder unseen.
+        .env("NO_PROXY", "")
+        .env("no_proxy", "")
+        .env("DEACON_PARITY_REPORT_DIR", scratch.join("report"))
+        .env("DEACON_CACHE_DIR", scratch.join("cache"))
+        .output()
+        .expect("re-exec this test binary under the recording proxy");
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for driver in DRIVERS {
+        assert!(
+            stdout.contains(&format!("test {driver} ...")),
+            "the re-run under the recording proxy did not run `{driver}`, so this guard \
+             checked nothing — the `--skip` selection is wrong or the lane's driver \
+             functions were renamed.\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
+        );
+    }
+
+    let seen = seen.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let leaks: Vec<&String> = seen
+        .iter()
+        .filter(|line| !requested_host(line).is_some_and(|host| is_reserved(&host)))
+        .collect();
+    assert!(
+        leaks.is_empty(),
+        "a `{BINARY}` case REQUESTED A REAL HOST, so this lane is not hermetic even if its \
+         result happens not to depend on the answer. Declare `\"needsRegistry\": true` on \
+         the case if its subject needs the registry (it moves to `parity_registry`), or \
+         make it name a reserved host or no host at all if the request is incidental; do \
+         NOT weaken what the case asserts to fit this lane.\n\
+         requests: {leaks:#?}\n--- re-run stdout ---\n{stdout}\n--- re-run stderr ---\n{stderr}",
     );
 }

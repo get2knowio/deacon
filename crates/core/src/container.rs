@@ -114,9 +114,6 @@ pub struct ContainerResult {
 /// Container operations for lifecycle management
 #[allow(async_fn_in_trait)]
 pub trait ContainerOps {
-    /// Find existing containers with matching workspace and config hashes
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>>;
-
     /// Create a new container with the specified identity and configuration
     #[allow(clippy::too_many_arguments)]
     async fn create_container(
@@ -284,11 +281,45 @@ impl ContainerIdentity {
         format!("{:016x}", hash)[..8].to_string()
     }
 
-    /// Generate a deterministic container name
+    /// Generate a deterministic container name.
+    ///
+    /// `--container-name` wins. Otherwise, when the identity carries both id labels, the
+    /// name is derived from exactly what `up`'s lookup matches on —
+    /// `devcontainer.local_folder` + `devcontainer.config_file`, in their normalized label
+    /// form ([`crate::label_path::normalize`]) — so the name is taken only when the lookup
+    /// would have found (and reattached) the container holding it. Two documents with
+    /// identical content in one workspace are two identities and get two names, as the
+    /// reference gives them two containers (it runs `docker run` with no `--name` and
+    /// tells them apart by those labels). Nothing finds a container by this name; reattach
+    /// is label-based, so a name never needs to match the one an older deacon chose.
+    ///
+    /// Without both labels (identities built for hashing only, never by `up`), the name
+    /// falls back to `workspaceHash` + `configHash`.
     pub fn container_name(&self) -> String {
         // Use custom name if provided
         if let Some(ref custom_name) = self.custom_name {
             return custom_name.clone();
+        }
+
+        if let (Some(local_folder), Some(config_file)) =
+            (self.local_folder.as_ref(), self.config_file.as_ref())
+        {
+            use sha2::{Digest, Sha256};
+            let platform = crate::label_path::Platform::HOST;
+            let mut hasher = Sha256::new();
+            hasher.update(
+                crate::label_path::normalize(platform, &local_folder.display().to_string())
+                    .as_bytes(),
+            );
+            // NUL cannot occur in a path, so the pair cannot be re-split differently.
+            hasher.update([0u8]);
+            hasher.update(
+                crate::label_path::normalize(platform, &config_file.display().to_string())
+                    .as_bytes(),
+            );
+            let digest = hasher.finalize();
+            let hex: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+            return format!("deacon-{hex}");
         }
 
         // Otherwise generate deterministic name
@@ -762,6 +793,54 @@ mod tests {
         let identity2 = ContainerIdentity::new(temp_dir2.path(), &config);
 
         assert_ne!(identity1.workspace_hash, identity2.workspace_hash);
+    }
+
+    #[test]
+    fn identical_documents_at_two_paths_get_two_container_names() {
+        // Two documents with the same bytes in one workspace are two identities to `up`'s
+        // id-label lookup, so they must not compete for one name: the reference creates a
+        // second container for the second document.
+        let temp_dir = TempDir::new().unwrap();
+        let ws = temp_dir.path();
+        let config = DevContainerConfig {
+            image: Some("alpine:3.19".to_string()),
+            ..Default::default()
+        };
+        let a = ContainerIdentity::new(ws, &config)
+            .with_config_file(ws.join(".devcontainer/a/devcontainer.json"));
+        let b = ContainerIdentity::new(ws, &config)
+            .with_config_file(ws.join(".devcontainer/b/devcontainer.json"));
+        assert_eq!(a.workspace_hash, b.workspace_hash);
+        assert_eq!(a.config_hash, b.config_hash);
+        assert_ne!(a.container_name(), b.container_name());
+        assert!(a.container_name().starts_with("deacon-"));
+        assert_eq!(a.container_name().len(), 15);
+    }
+
+    #[test]
+    fn container_name_follows_the_id_labels_not_the_config_content() {
+        // The lookup reattaches an edited document's container, so the name it holds is
+        // the one the same document must keep naming — content does not move it.
+        let temp_dir = TempDir::new().unwrap();
+        let ws = temp_dir.path();
+        let doc = ws.join(".devcontainer/devcontainer.json");
+        let one = DevContainerConfig {
+            image: Some("alpine:3.19".to_string()),
+            ..Default::default()
+        };
+        let two = DevContainerConfig {
+            image: Some("alpine:3.20".to_string()),
+            ..Default::default()
+        };
+        let a = ContainerIdentity::new(ws, &one).with_config_file(&doc);
+        let b = ContainerIdentity::new(ws, &two).with_config_file(&doc);
+        assert_ne!(a.config_hash, b.config_hash);
+        assert_eq!(a.container_name(), b.container_name());
+
+        // A different workspace naming the same document is a different identity too.
+        let other = TempDir::new().unwrap();
+        let c = ContainerIdentity::new(other.path(), &one).with_config_file(&doc);
+        assert_ne!(a.container_name(), c.container_name());
     }
 
     #[test]
@@ -1727,33 +1806,6 @@ where
     }
 }
 
-/// How wide the supersede sweep reaches (#584).
-///
-/// The two variants exist because deacon's two config-selecting flags mean
-/// different things, and the sweep is only safe when it respects the
-/// difference. Inferring it from the config path alone cannot work: an
-/// `--override-config` names a different file *and* replaces the workspace's
-/// document, so it looks exactly like a sibling and behaves exactly like a
-/// generation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SupersedeScope {
-    /// Sweep only containers created from the SAME `devcontainer.json` path.
-    ///
-    /// The default, and what discovery and `--config` both get. An edited
-    /// document keeps its path and changes its `configHash`, so generations
-    /// still match; a second document brought up with `--config` never does,
-    /// and is left running the way the reference CLI leaves it (#584).
-    Document,
-    /// Sweep every deacon container in the workspace, whatever document it
-    /// names.
-    ///
-    /// What `--override-config` gets: the flag says "use this configuration
-    /// for this workspace INSTEAD of its own", which is a replacement rather
-    /// than a second document. Scoping this by path would leave the replaced
-    /// container running and reopen the #371 leak.
-    Workspace,
-}
-
 /// Which container the caller just brought up, so the supersede sweep can
 /// exclude it. See [`stop_superseded_containers`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -1797,8 +1849,7 @@ pub struct CurrentContainer<'a> {
 ///   whole point: a superseded container is by definition one whose
 ///   `configHash` drifted, so the config-pinned selector cannot see it.
 ///
-/// Those two labels bound the query the daemon runs; under
-/// [`SupersedeScope::Document`] they are not the whole test. Each surviving
+/// Those two labels bound the query the daemon runs; they are not the whole test. Each surviving
 /// candidate must also name the SAME `devcontainer.config_file` as the current
 /// identity (#584). The workspace pair alone conflates two situations that look
 /// identical to it and are not: a later generation of one document (superseded —
@@ -1810,19 +1861,16 @@ pub struct CurrentContainer<'a> {
 /// editing a document changes the hash and keeps the path, so generations still
 /// match, while a sibling never does.
 ///
-/// `--override-config` is the case the path cannot decide, which is why the
-/// caller states the scope instead of the sweep guessing — see
-/// [`SupersedeScope::Workspace`].
-///
-/// # Known gap
-///
-/// An `--override-config` container outlives the override: a later plain `up`
-/// runs under [`SupersedeScope::Document`], sees a candidate naming the override
-/// file, and spares it. That ordering leaks one stopped-able container and is
-/// not covered by a scenario. Closing it needs a durable record of HOW a
-/// container's configuration was supplied — a label, not an inference — and that
-/// is a larger change than #584 warranted. Stated here rather than left to be
-/// rediscovered.
+/// There is no wider scope (#978). `--override-config` used to sweep every deacon
+/// container of the workspace whatever document it named, on the reading that an
+/// override REPLACES the workspace's document. Since #884 an override keeps the
+/// workspace's own document as `devcontainer.config_file`, so the document scope
+/// already retires its generations, and the wider sweep stopped only containers the
+/// reference leaves running: a sibling `--config` document's, and an override
+/// container an older deacon labelled with the override file's path. The reference
+/// stops no other container on `up` at all. Such an older container stays running
+/// until the user removes it (`deacon down --all`, `docker rm`), as it would under
+/// the reference.
 ///
 /// Filtering happens daemon-side (`docker ps --filter label=…`, AND semantics),
 /// so a container missing either label is never returned. From that set the
@@ -1836,10 +1884,9 @@ pub struct CurrentContainer<'a> {
 ///
 /// # Compose
 ///
-/// deacon's compose project name is `deacon_<stem>_<workspace_hash>_<config_hash>`
-/// (#564; hash-only when the workspace-folder stem sanitizes to empty), so
-/// a changed configuration produces a whole new project and leaks the old one
-/// the same way. deacon stamps its identity labels on the primary service and
+/// A compose project under another name — one an older deacon derived, or one
+/// a different `COMPOSE_PROJECT_NAME` or authored `name:` chose — leaks the same
+/// way when this `up` brings a new project up beside it. deacon stamps its identity labels on the primary service and
 /// every `runServices` entry, but NOT on dependency services compose starts on
 /// its own — a label-only sweep would stop the primary and leave sidecars
 /// running with the network still referenced. So when a candidate turns out to
@@ -1885,6 +1932,19 @@ fn names_the_same_config_document(
     })
 }
 
+/// Whether a container's `devcontainer.configHash` label shows it was created from a
+/// different configuration than `current_config_hash` (#942).
+///
+/// Only a hash that is present AND differs counts. The label is deacon's own record;
+/// a container the reference CLI (or another tool) created carries none, and its absence
+/// says nothing about whether the configuration changed since — the reference itself
+/// warns about nothing when it reattaches. Every "created from an earlier version of this
+/// configuration" diagnostic asks this one question.
+#[must_use]
+pub fn config_hash_is_stale(label: Option<&str>, current_config_hash: &str) -> bool {
+    label.is_some_and(|hash| hash != current_config_hash)
+}
+
 /// A running container found by the reference CLI's id labels ([`find_running_by_id_labels`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdLabelMatch {
@@ -1900,6 +1960,9 @@ pub struct IdLabelMatch {
     pub compose_project: Option<String>,
     /// Its `com.docker.compose.service` label, when Compose created it (#883).
     pub compose_service: Option<String>,
+    /// Its `com.docker.compose.project.config_files` label: the files Compose composed
+    /// it from, comma-separated (#1080).
+    pub compose_config_files: Option<String>,
 }
 
 /// The RUNNING containers this identity's id labels name: `devcontainer.local_folder` and
@@ -1936,18 +1999,23 @@ pub struct ComposeProjectMatch {
     pub running: bool,
     /// Its `devcontainer.configHash` label, when it carries one.
     pub config_hash: Option<String>,
+    /// Its `com.docker.compose.project.config_files` label, which names the override
+    /// files it was created with (#1080); see
+    /// [`crate::compose_overrides::persisted_overrides_for_reattach`].
+    pub config_files: Option<String>,
 }
 
-/// Find the Compose project this identity's dev container already belongs to, by the
-/// id labels its primary service container carries (#883).
+/// Find this identity's dev container in the Compose project `project`, by the id labels
+/// its primary service container carries (#883).
 ///
-/// The reference CLI finds an existing Compose dev container without any configuration
-/// hash. deacon's derived project name embeds one (`deacon_<stem>_<wsHash>_<cfgHash>`),
-/// so after an edit the derived name no longer names the project the workspace already
-/// has. Reading the project name back off the container instead means an edit reattaches
-/// and nothing is renamed, and a project created by an older naming scheme is still
-/// found. Only containers created for `service` count: deacon stamps the same id labels
-/// on every `runServices` entry, and those must not be mistaken for the primary.
+/// The id labels involve no configuration hash, so an edited configuration still finds
+/// the container it already has and reattaches. Only containers in `project` count: the
+/// reference looks a Compose dev container up by project name and service
+/// (`findComposeContainer`), and since #997 deacon resolves the same name, so a container
+/// this workspace left under another project name (an older deacon's, or one a different
+/// `COMPOSE_PROJECT_NAME` chose) is not this project's. Only containers created for
+/// `service` count: deacon stamps the same id labels on every `runServices` entry, and
+/// those must not be mistaken for the primary.
 ///
 /// Containers in any state but `removing` count, as for `up`'s single-container lookup;
 /// among several, a running one wins, then one created from the current configuration,
@@ -1955,6 +2023,7 @@ pub struct ComposeProjectMatch {
 pub async fn find_compose_project_by_id_labels<D>(
     docker: &D,
     identity: &ContainerIdentity,
+    project: &str,
     service: &str,
 ) -> Result<Option<ComposeProjectMatch>>
 where
@@ -1964,19 +2033,25 @@ where
     else {
         return Ok(None);
     };
-    Ok(pick_compose_project(found, service, &identity.config_hash))
+    Ok(pick_compose_project(
+        found,
+        project,
+        service,
+        &identity.config_hash,
+    ))
 }
 
 /// The selection rule of [`find_compose_project_by_id_labels`], separated for testing.
 pub fn pick_compose_project(
     found: Vec<IdLabelMatch>,
+    project: &str,
     service: &str,
     current_config_hash: &str,
 ) -> Option<ComposeProjectMatch> {
     found
         .into_iter()
         .filter(|m| m.compose_service.as_deref() == Some(service))
-        .filter(|m| m.compose_project.is_some())
+        .filter(|m| m.compose_project.as_deref() == Some(project))
         .rev()
         .max_by_key(|m| {
             (
@@ -1990,6 +2065,7 @@ pub fn pick_compose_project(
                 container_id: m.id,
                 running: m.running,
                 config_hash: m.config_hash,
+                config_files: m.compose_config_files,
             })
         })
 }
@@ -2027,6 +2103,38 @@ pub async fn find_by_id_labels<D>(
 where
     D: crate::docker::Docker + ?Sized,
 {
+    Ok(lookup_by_id_labels(docker, identity, states)
+        .await?
+        .map(|lookup| lookup.matches))
+}
+
+/// Everything [`find_by_id_labels`] learned on the way to its answer, for a caller that
+/// would otherwise ask the runtime again (`up`'s reattach: warm `up` used to inspect the
+/// container it had just inspected five more times, and list the workspace twice).
+#[derive(Debug, Clone)]
+pub struct IdLabelLookup {
+    /// What [`find_by_id_labels`] returns.
+    pub matches: Vec<IdLabelMatch>,
+    /// The inspect of every candidate the lookup inspected (each match, and each
+    /// listed container it rejected for naming another document), by container id.
+    pub inspected: HashMap<String, crate::docker::ContainerInfo>,
+    /// The workspace listing the lookup filtered: every container carrying this
+    /// workspace's `devcontainer.local_folder` label, in every state, as `docker ps`
+    /// reported it (no labels). See [`stop_superseded_containers_in_listing`].
+    pub workspace_listing: Vec<crate::docker::ContainerInfo>,
+}
+
+/// [`find_by_id_labels`], keeping the inspects and the listing it made (see
+/// [`IdLabelLookup`]). The same runtime calls, in the same order.
+#[instrument(skip(docker))]
+pub async fn lookup_by_id_labels<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    states: IdLabelStates,
+) -> Result<Option<IdLabelLookup>>
+where
+    D: crate::docker::Docker + ?Sized,
+{
     let (Some(local_folder), Some(config_file)) = (
         identity.local_folder.as_ref(),
         identity.config_file.as_ref(),
@@ -2037,8 +2145,10 @@ where
     let current_config = config_file.display().to_string();
     let selector = format!("{}={}", LABEL_LOCAL_FOLDER, local_folder.display());
 
+    let workspace_listing = docker.list_containers(Some(&selector)).await?;
     let mut found = Vec::new();
-    for candidate in docker.list_containers(Some(&selector)).await? {
+    let mut inspected_candidates = HashMap::new();
+    for candidate in &workspace_listing {
         let accepted = match states {
             IdLabelStates::RunningOnly => candidate.state == "running",
             IdLabelStates::AnyButRemoving => candidate.state != "removing",
@@ -2049,26 +2159,37 @@ where
         let Some(inspected) = docker.inspect_container(&candidate.id).await? else {
             continue; // removed between the list and the inspect
         };
-        if !names_the_same_config_document(
+        let same_document = names_the_same_config_document(
             crate::label_path::Platform::HOST,
             &current_config,
             inspected.labels.get(LABEL_CONFIG_FILE).map(String::as_str),
-        ) {
+        );
+        if !same_document {
+            inspected_candidates.insert(candidate.id.clone(), inspected);
             continue;
         }
         found.push(IdLabelMatch {
             running: candidate.state == "running",
-            id: candidate.id,
+            id: candidate.id.clone(),
             config_hash: inspected.labels.get(LABEL_CONFIG_HASH).cloned(),
             compose_project: inspected.labels.get(LABEL_COMPOSE_PROJECT).cloned(),
             compose_service: inspected.labels.get(LABEL_COMPOSE_SERVICE).cloned(),
+            compose_config_files: inspected
+                .labels
+                .get(crate::compose_overrides::LABEL_COMPOSE_CONFIG_FILES)
+                .cloned(),
         });
+        inspected_candidates.insert(candidate.id.clone(), inspected);
     }
     debug!(
         matches = found.len(),
         "Resolved running containers by id labels"
     );
-    Ok(Some(found))
+    Ok(Some(IdLabelLookup {
+        matches: found,
+        inspected: inspected_candidates,
+        workspace_listing,
+    }))
 }
 
 #[instrument(skip(docker))]
@@ -2076,7 +2197,42 @@ pub async fn stop_superseded_containers<D>(
     docker: &D,
     identity: &ContainerIdentity,
     current: CurrentContainer<'_>,
-    scope: SupersedeScope,
+) -> Vec<String>
+where
+    D: crate::docker::Docker + ?Sized,
+{
+    sweep_superseded(docker, identity, current, None).await
+}
+
+/// [`stop_superseded_containers`], over a workspace listing the caller already holds
+/// instead of a second `docker ps` (`up`'s reattach, which has just listed the
+/// workspace to find its container: see [`lookup_by_id_labels`]).
+///
+/// The same decision for every container. The listing was filtered on the
+/// workspace label alone, so the sweep's other daemon-side filter,
+/// `devcontainer.source=deacon`, is applied to each candidate's inspected labels
+/// instead, with the same exact-value test. A candidate the lookup already inspected
+/// is not inspected again: labels are fixed at create time.
+///
+/// Use it only when nothing has been created since the listing was taken: a
+/// container created after it is not in it.
+pub async fn stop_superseded_containers_in_listing<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    current: CurrentContainer<'_>,
+    lookup: &IdLabelLookup,
+) -> Vec<String>
+where
+    D: crate::docker::Docker + ?Sized,
+{
+    sweep_superseded(docker, identity, current, Some(lookup)).await
+}
+
+async fn sweep_superseded<D>(
+    docker: &D,
+    identity: &ContainerIdentity,
+    current: CurrentContainer<'_>,
+    lookup: Option<&IdLabelLookup>,
 ) -> Vec<String>
 where
     D: crate::docker::Docker + ?Sized,
@@ -2086,8 +2242,8 @@ where
         return Vec::new();
     };
 
-    // A superseded container is a LATER GENERATION OF THE SAME DOCUMENT, so under
-    // `Document` scope the sweep is pinned to the config file this `up` used
+    // A superseded container is a LATER GENERATION OF THE SAME DOCUMENT, so the
+    // sweep is pinned to the config file this `up` used
     // (#584). Without this the candidate set is "every deacon container in this
     // workspace", which also catches SIBLINGS — a second document brought up in
     // the same workspace via `--config`, which the reference CLI supports and
@@ -2099,19 +2255,13 @@ where
     // `local_folder`: refusing to guess is the safe direction — and skipped
     // BEFORE the query, since a candidate set that cannot be classified is not
     // worth asking the daemon for.
-    let current_config_file = match scope {
-        SupersedeScope::Workspace => None,
-        SupersedeScope::Document => {
-            let Some(path) = identity
-                .config_file
-                .as_ref()
-                .map(|path| path.display().to_string())
-            else {
-                debug!("No config_file on identity; skipping superseded-container sweep");
-                return Vec::new();
-            };
-            Some(path)
-        }
+    let Some(current_config_file) = identity
+        .config_file
+        .as_ref()
+        .map(|path| path.display().to_string())
+    else {
+        debug!("No config_file on identity; skipping superseded-container sweep");
+        return Vec::new();
     };
 
     // Both labels are required; `list_containers` splits on `,` into one
@@ -2124,12 +2274,15 @@ where
         local_folder.display()
     );
 
-    let candidates = match docker.list_containers(Some(&selector)).await {
-        Ok(c) => c,
-        Err(e) => {
-            debug!("Could not list workspace containers for supersede sweep: {e}");
-            return Vec::new();
-        }
+    let candidates = match lookup {
+        Some(lookup) => lookup.workspace_listing.clone(),
+        None => match docker.list_containers(Some(&selector)).await {
+            Ok(c) => c,
+            Err(e) => {
+                debug!("Could not list workspace containers for supersede sweep: {e}");
+                return Vec::new();
+            }
+        },
     };
 
     let mut to_stop: Vec<String> = Vec::new();
@@ -2158,7 +2311,12 @@ where
         // candidates are few (they are already pinned to this workspace).
         // The same inspect answers BOTH questions: which document this candidate
         // was created from (#584) and which compose project it belongs to (#551).
-        let labels = match docker.inspect_container(&container.id).await {
+        let known = lookup.and_then(|lookup| lookup.inspected.get(&container.id).cloned());
+        let inspected = match known {
+            Some(info) => Ok(Some(info)),
+            None => docker.inspect_container(&container.id).await,
+        };
+        let labels = match inspected {
             Ok(Some(info)) => info.labels,
             Ok(None) => continue, // vanished between list and inspect
             Err(e) => {
@@ -2177,18 +2335,23 @@ where
             }
         };
 
+        // A listing the caller supplied was filtered on the workspace label only; the
+        // daemon-side `devcontainer.source=deacon` filter of the query above is applied
+        // here instead, with the same exact-value test.
+        if lookup.is_some() && labels.get(LABEL_SOURCE).map(String::as_str) != Some(DEACON_SOURCE) {
+            continue;
+        }
+
         // A different document is a SIBLING, not a generation — spared, and with
         // it any compose project it owns, which is why this precedes the project
         // expansion rather than filtering `to_stop` afterwards. A candidate
         // predating the label (older deacon) also lands here and is spared, the
         // same safe direction as the inspect failure above.
-        if let Some(current_config_file) = current_config_file.as_ref()
-            && !names_the_same_config_document(
-                crate::label_path::Platform::HOST,
-                current_config_file,
-                labels.get(LABEL_CONFIG_FILE).map(String::as_str),
-            )
-        {
+        if !names_the_same_config_document(
+            crate::label_path::Platform::HOST,
+            &current_config_file,
+            labels.get(LABEL_CONFIG_FILE).map(String::as_str),
+        ) {
             debug!(
                 container_id = %container.id,
                 "Candidate belongs to a different config file; not superseded"
@@ -2290,6 +2453,7 @@ mod supersede_tests {
     /// `devcontainer.config_file` is the whole point.
     fn info_raw(id: &str, state: &str, labels: &[(&str, &str)]) -> ContainerInfo {
         ContainerInfo {
+            env_list: Vec::new(),
             id: id.to_string(),
             names: vec![id.to_string()],
             image: "alpine:3.19".to_string(),
@@ -2304,6 +2468,9 @@ mod supersede_tests {
                 .collect(),
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
         }
     }
 
@@ -2400,17 +2567,19 @@ mod supersede_tests {
             running,
             compose_project: project.map(str::to_string),
             compose_service: service.map(str::to_string),
+            compose_config_files: None,
         }
     }
 
-    /// #883: the project is read off the PRIMARY service's container. A `runServices`
-    /// sidecar carries the same id labels and must not decide it, a container Compose did
-    /// not create has no project to adopt, and among the primaries a running one wins,
-    /// then the current configuration's, then the newest (listed first).
+    /// #883 + #997: the container is read off the PRIMARY service, in the project the
+    /// name was resolved to. A `runServices` sidecar carries the same id labels and must
+    /// not decide it, a container Compose did not create or one in another project is not
+    /// this project's, and among the primaries a running one wins, then the current
+    /// configuration's, then the newest (listed first).
     #[test]
     fn compose_project_lookup_reads_the_primary_service() {
         let picked = |found: Vec<IdLabelMatch>| {
-            pick_compose_project(found, "app", "cur").map(|m| (m.project, m.container_id))
+            pick_compose_project(found, "p1", "app", "cur").map(|m| (m.project, m.container_id))
         };
         // A sidecar alone is not the dev container.
         assert_eq!(
@@ -2423,32 +2592,43 @@ mod supersede_tests {
             )]),
             None
         );
-        // No Compose label: nothing to adopt.
+        // No Compose label: not in the project.
         assert_eq!(
             picked(vec![compose_match("x", None, Some("app"), "cur", true)]),
             None
         );
-        // An edited configuration still finds the project, under its old name.
+        // A container under another project name is not adopted, even running (#997).
+        assert_eq!(
+            picked(vec![compose_match(
+                "old",
+                Some("deacon_ws_1234_5678"),
+                Some("app"),
+                "cur",
+                true
+            )]),
+            None
+        );
+        // An edited configuration still finds the container in the project.
         assert_eq!(
             picked(vec![
-                compose_match("db", Some("new"), Some("db"), "cur", true),
-                compose_match("a", Some("old"), Some("app"), "stale", false),
+                compose_match("db", Some("p1"), Some("db"), "cur", true),
+                compose_match("a", Some("p1"), Some("app"), "stale", false),
             ]),
-            Some(("old".to_string(), "a".to_string()))
+            Some(("p1".to_string(), "a".to_string()))
         );
         // Running beats current configuration.
         assert_eq!(
             picked(vec![
                 compose_match("a1", Some("p1"), Some("app"), "cur", false),
-                compose_match("a2", Some("p2"), Some("app"), "stale", true),
+                compose_match("a2", Some("p1"), Some("app"), "stale", true),
             ]),
-            Some(("p2".to_string(), "a2".to_string()))
+            Some(("p1".to_string(), "a2".to_string()))
         );
         // Ties go to the newest, which the daemon lists first.
         assert_eq!(
             picked(vec![
                 compose_match("newest", Some("p1"), Some("app"), "cur", false),
-                compose_match("older", Some("p2"), Some("app"), "cur", false),
+                compose_match("older", Some("p1"), Some("app"), "cur", false),
             ]),
             Some(("p1".to_string(), "newest".to_string()))
         );
@@ -2494,6 +2674,7 @@ mod supersede_tests {
                     running: false,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
                 IdLabelMatch {
                     id: "live".to_string(),
@@ -2501,6 +2682,7 @@ mod supersede_tests {
                     running: true,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
             ]
         );
@@ -2552,6 +2734,7 @@ mod supersede_tests {
                     running: true,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
                 IdLabelMatch {
                     id: "reference-made".to_string(),
@@ -2559,6 +2742,7 @@ mod supersede_tests {
                     running: true,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
             ]
         );
@@ -2639,6 +2823,62 @@ mod supersede_tests {
         )
     }
 
+    /// The reattach sweep reuses the id-label lookup's workspace listing instead of
+    /// listing the workspace again, and decides every candidate as the querying sweep
+    /// does: the daemon-side `devcontainer.source=deacon` filter becomes a label test,
+    /// so another tool's container in the same folder is still never touched.
+    #[tokio::test]
+    async fn the_listing_sweep_decides_as_the_querying_sweep_without_a_second_query() {
+        let deacon = (LABEL_SOURCE, DEACON_SOURCE);
+        let current = info("current", "running", &[deacon]);
+        let older = info("older", "running", &[deacon]);
+        let stopped_older = info("stopped-older", "exited", &[deacon]);
+        let foreign = info("foreign", "running", &[]);
+        let sibling = info_raw(
+            "sibling",
+            "running",
+            &[deacon, (LABEL_CONFIG_FILE, SIBLING_CONFIG)],
+        );
+        let everything = vec![
+            current.clone(),
+            older.clone(),
+            stopped_older.clone(),
+            foreign.clone(),
+            sibling.clone(),
+        ];
+        let deacon_only = vec![current, older, stopped_older, sibling];
+        let identity = identity_for(Some(WS));
+        let this_up = CurrentContainer {
+            container_id: Some("current"),
+            compose_project: None,
+        };
+
+        let querying = RecordingDocker {
+            listings: vec![(workspace_selector(), deacon_only)],
+            ..Default::default()
+        };
+        let by_query = stop_superseded_containers(&querying, &identity, this_up).await;
+
+        let reusing = RecordingDocker {
+            listings: vec![(id_label_selector(), everything)],
+            ..Default::default()
+        };
+        let lookup = lookup_by_id_labels(&reusing, &identity, IdLabelStates::AnyButRemoving)
+            .await
+            .unwrap()
+            .expect("both id labels are set");
+        let by_listing =
+            stop_superseded_containers_in_listing(&reusing, &identity, this_up, &lookup).await;
+
+        assert_eq!(by_query, vec!["older".to_string()]);
+        assert_eq!(by_listing, by_query);
+        assert_eq!(
+            *reusing.selectors_seen.lock().unwrap(),
+            vec![id_label_selector()],
+            "the sweep must not list the workspace a second time"
+        );
+    }
+
     /// The core of #371: a workspace whose configuration changed holds the container the
     /// current `up` settled on plus older generations. Only the older RUNNING ones are
     /// stopped — the current one is spared, and an already-stopped generation is not
@@ -2664,7 +2904,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2683,7 +2922,6 @@ mod supersede_tests {
             &docker,
             &identity_for(Some(WS)),
             CurrentContainer::default(),
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2717,7 +2955,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2754,7 +2991,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2765,24 +3001,25 @@ mod supersede_tests {
         );
     }
 
-    /// The other half of #584, and the reason the scope is stated by the caller
-    /// rather than inferred: `--override-config` names a DIFFERENT file and means a
-    /// REPLACEMENT, so under `Document` scope it would look exactly like the sibling
-    /// above and the replaced container would keep running — the #371 leak, reopened.
-    /// `Workspace` scope sweeps by workspace alone, which is what the sweep did for
-    /// every case before this change.
+    /// #978: an `up --override-config` stamps the workspace's OWN document (#884), so
+    /// it sweeps like any other `up` of that document. The containers the old
+    /// workspace-wide scope stopped are spared, as the reference spares them: a
+    /// sibling `--config` document's, and an override container an older deacon
+    /// labelled with the override file's path.
     #[tokio::test]
-    async fn an_override_config_supersedes_whatever_document_it_replaced() {
+    async fn an_override_config_up_spares_older_override_and_sibling_containers() {
         let docker = RecordingDocker {
             listings: vec![(
                 workspace_selector(),
                 vec![
+                    info("current", "running", &[]),
                     info_raw(
-                        "current-override",
+                        "old-override",
                         "running",
                         &[(LABEL_CONFIG_FILE, OVERRIDE_CONFIG)],
                     ),
-                    info("replaced", "running", &[]),
+                    info_raw("sibling", "running", &[(LABEL_CONFIG_FILE, SIBLING_CONFIG)]),
+                    info("generation", "running", &[]),
                 ],
             )],
             ..Default::default()
@@ -2790,20 +3027,18 @@ mod supersede_tests {
 
         let stopped = stop_superseded_containers(
             &docker,
-            &identity_with_config(Some(WS), Some(OVERRIDE_CONFIG)),
+            &identity_with_config(Some(WS), Some(CONFIG)),
             CurrentContainer {
-                container_id: Some("current-override"),
+                container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Workspace,
         )
         .await;
 
         assert_eq!(
             stopped,
-            vec!["replaced".to_string()],
-            "an override replaces the workspace's document, so the container it \
-             replaced is superseded even though the two name different files"
+            vec!["generation".to_string()],
+            "only an earlier generation of the workspace's own document is superseded"
         );
     }
 
@@ -2830,7 +3065,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2860,7 +3094,6 @@ mod supersede_tests {
                 container_id: Some("current"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2916,7 +3149,6 @@ mod supersede_tests {
                 container_id: Some("current-app"),
                 compose_project: Some(new_project),
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -2971,7 +3203,6 @@ mod supersede_tests {
                 container_id: Some("current-single"),
                 compose_project: None,
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3021,7 +3252,6 @@ mod supersede_tests {
                 container_id: Some("current-app"),
                 compose_project: Some(current),
             },
-            SupersedeScope::Document,
         )
         .await;
 
@@ -3060,10 +3290,23 @@ mod supersede_tests {
                 container_id: Some("current-app"),
                 compose_project: Some(current),
             },
-            SupersedeScope::Document,
         )
         .await;
 
         assert!(stopped.is_empty(), "nothing in the live project is stopped");
+    }
+}
+
+#[cfg(test)]
+mod config_hash_staleness_tests {
+    use super::config_hash_is_stale;
+
+    /// #942: only a present, differing `configHash` is stale. An absent one (a container
+    /// the reference CLI created) is not.
+    #[test]
+    fn only_a_present_differing_hash_is_stale() {
+        assert!(config_hash_is_stale(Some("old"), "new"));
+        assert!(!config_hash_is_stale(Some("new"), "new"));
+        assert!(!config_hash_is_stale(None, "new"));
     }
 }

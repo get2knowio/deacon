@@ -1,0 +1,33 @@
+
+$ deacon --version
+deacon 0.6.0-rc.4
+
+$ deacon up --workspace-folder ~/demo --auto-forward | jq '{outcome, remoteUser, remoteWorkspaceFolder}'
+{
+  "outcome": "success",
+  "remoteUser": "root",
+  "remoteWorkspaceFolder": "/workspaces/demo"
+}
+
+$ deacon exec --workspace-folder ~/demo uname -sm
+Linux x86_64
+
+$ deacon exec --workspace-folder ~/demo sh -c 'echo "$GREETING"'
+hello from a dev container
+
+$ curl -s http://127.0.0.1:8000/
+<h1>hello from a dev container</h1>
+
+$ deacon read-configuration --workspace-folder ~/demo | jq '.configuration | {name, image, forwardPorts}'
+{
+  "name": "deacon-demo",
+  "image": "busybox:1.36",
+  "forwardPorts": [
+    8000
+  ]
+}
+
+$ deacon up --workspace-folder ~/demo | jq -r .outcome
+success
+
+$ deacon down --workspace-folder ~/demo --remove

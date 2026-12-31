@@ -28,6 +28,9 @@ use tracing::{debug, info, instrument, warn};
 /// Build command arguments
 #[derive(Debug, Clone)]
 pub struct BuildArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     pub no_cache: bool,
     pub platform: Option<String>,
     pub build_arg: Vec<String>,
@@ -69,6 +72,9 @@ pub struct BuildArgs {
     pub env_file: Vec<PathBuf>,
     #[allow(dead_code)] // Future: Will be used for custom docker executable path
     pub docker_path: String,
+    /// The standalone Compose (`--docker-compose-path`) a Compose configuration's
+    /// build falls back to when the runtime has no `compose` plugin.
+    pub docker_compose_path: String,
     /// Global Docker CLI arguments (`--docker-arg`), placed before the subcommand
     /// of every runtime invocation; see `deacon_core::runtime_cli`.
     pub docker_args: Vec<String>,
@@ -100,6 +106,11 @@ pub struct BuildArgs {
     /// `--omit-syntax-directive`: head the generated Feature Dockerfile with no
     /// `# syntax=` line at all, dropping the base Dockerfile's own (#732).
     pub omit_syntax_directive: bool,
+    /// `--skip-persisting-customizations-from-features`: leave each Feature's
+    /// `customizations` out of the `devcontainer.metadata` label the build writes.
+    /// The reference's `omitPropertyOverride` (`containerFeatures.ts`), a `build`-only
+    /// flag: `up` always records them.
+    pub skip_persisting_customizations_from_features: bool,
 
     /// Resolved host-CA injection activation (016). Resolved at the CLI tier
     /// from `--inject-host-ca` > `DEACON_INJECT_HOST_CA` > `settings.json`
@@ -120,12 +131,13 @@ pub struct BuildArgs {
 impl Default for BuildArgs {
     fn default() -> Self {
         Self {
+            strictness: deacon_core::strict::Strictness::default(),
             control_manifest: None,
             no_cache: false,
             platform: None,
             build_arg: Vec::new(),
             force: false,
-            output_format: OutputFormat::Text,
+            output_format: OutputFormat::Json,
             build_output_mode: deacon_core::build::BuildOutputMode::default(),
             cache_from: Vec::new(),
             cache_to: Vec::new(),
@@ -150,6 +162,7 @@ impl Default for BuildArgs {
             secret_registry: deacon_core::redaction::SecretRegistry::new(),
             env_file: Vec::new(),
             docker_path: "docker".to_string(),
+            docker_compose_path: deacon_core::compose::DEFAULT_COMPOSE_PATH.to_string(),
             docker_args: Vec::new(),
             terminal_dimensions: None,
             image_names: Vec::new(),
@@ -160,6 +173,7 @@ impl Default for BuildArgs {
             no_lockfile: false,
             frozen_lockfile: false,
             omit_syntax_directive: false,
+            skip_persisting_customizations_from_features: false,
             host_ca_activation: deacon_core::host_ca::HostCaActivation::Off,
             user_data_folder: None,
         }
@@ -391,6 +405,17 @@ pub struct BuildConfig {
     /// discrete argv elements (#492).
     #[serde(default)]
     pub options: Vec<String>,
+    /// `build.cacheFrom`, in authored order: passed after the CLI's
+    /// `--cache-from`s, and not at all with `--no-cache` (#949). Omitted from the
+    /// serialized form when empty, so it does not move an existing build hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache_from: Vec<String>,
+    /// `true` for a Dockerfile configuration's own build: `--no-cache` then also
+    /// passes `--pull` when BuildKit runs the build or no Feature stage is built
+    /// (`singleContainer.ts:217-222`, #949). An image configuration's build is the
+    /// reference's `extendImage`, which never pulls. Not part of the build hash.
+    #[serde(skip)]
+    pub pull_on_no_cache: bool,
 }
 
 /// Build result summary
@@ -500,6 +525,39 @@ impl std::fmt::Display for ReportedFailure {
 
 impl std::error::Error for ReportedFailure {}
 
+/// The builder invocation itself exited non-zero.
+///
+/// The reference reports this as `message: "Command failed: <cmd> <args>"`, the
+/// rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), with the
+/// `description` of the `ContainerError` that wraps it: `An error occurred building
+/// the image.` for a Dockerfile (`singleContainer.ts:261`), and `An error occurred
+/// building the container.` for an image reference with Features, whose
+/// `extendImage` failure reaches `doBuild`'s catch unwrapped
+/// (`devContainersSpecCLI.ts:828`). `Display` keeps the builder's own output, which
+/// is what the text-mode diagnostic prints.
+#[derive(Debug)]
+struct BuildInvocationFailed {
+    /// The program and its arguments, joined by single spaces.
+    command: String,
+    /// The builder's stderr, or its exit status when stderr was not captured.
+    detail: String,
+    /// The reference's `ContainerError` description for this build shape.
+    description: &'static str,
+}
+
+/// [`BuildInvocationFailed::description`] for a build whose base is a Dockerfile.
+const BUILD_IMAGE_FAILED: &str = "An error occurred building the image.";
+/// [`BuildInvocationFailed::description`] for an image reference extended with Features.
+const BUILD_CONTAINER_FAILED: &str = "An error occurred building the container.";
+
+impl std::fmt::Display for BuildInvocationFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Docker build failed: {}", self.detail)
+    }
+}
+
+impl std::error::Error for BuildInvocationFailed {}
+
 /// Write a build failure the way the requested output format asks for.
 ///
 /// JSON mode puts the document on STDOUT (it is the command's result) and text
@@ -606,38 +664,42 @@ async fn resolve_primary_builder(
 /// Refuse a BuildKit-only flag on a build that will run on the classic builder,
 /// naming why it will.
 ///
-/// The error's `message` stays `BuildKit is required for <flag>` for every cause;
-/// the `description` names the cause, so the advice is one the user can act on
+/// For `--platform` and `--push` the `message` is the reference's own sentence,
+/// verbatim: `--platform or --push require BuildKit enabled.`
+/// (`singleContainer.ts:181`, `containerFeatures.ts:64`; #989). The flags only
+/// `--strict` refuses here (`--output`, `--cache-to`) have no reference sentence,
+/// and say `<flag> requires BuildKit enabled.` in the same shape. The
+/// `description` names the cause, so the advice is one the user can act on
 /// (#592: `Enable BuildKit` is no advice to someone who passed `--buildkit never`).
 fn refuse_without_buildkit(
     output_format: &OutputFormat,
-    feature_name: &str,
     flag_name: &str,
     cause: &ClassicCause,
 ) -> anyhow::Error {
-    let (description, reported) = match cause {
-        ClassicCause::Disabled(switch) => (
-            format!("{switch} disables BuildKit; remove it or remove {flag_name}"),
-            format!("BuildKit is required for {feature_name} but {switch} disabled it"),
-        ),
-        ClassicCause::NoBuildx { runtime } => (
-            format!(
-                "`{runtime} buildx version` failed, so this build runs on the classic builder, \
-                 which cannot honour {flag_name}. Install the buildx plugin, or remove {flag_name}"
-            ),
-            format!(
-                "BuildKit is required for {feature_name}, and `{runtime} buildx version` failed"
-            ),
+    let message = buildkit_required_message(flag_name);
+    let description = match cause {
+        ClassicCause::Disabled(switch) => {
+            format!("{switch} disables BuildKit; remove it or remove {flag_name}")
+        }
+        ClassicCause::NoBuildx { runtime } => format!(
+            "`{runtime} buildx version` failed, so this build runs on the classic builder, \
+             which cannot honour {flag_name}. Install the buildx plugin, or remove {flag_name}"
         ),
     };
+    let reported = format!("{message} {description}");
     report_and_fail(
         output_format,
-        result::BuildError::with_description(
-            format!("BuildKit is required for {}", flag_name),
-            description,
-        ),
+        result::BuildError::with_description(message, description),
         reported,
     )
+}
+
+/// The `message` of a BuildKit refusal for `flag_name` (#989).
+fn buildkit_required_message(flag_name: &str) -> String {
+    match flag_name {
+        "--platform" | "--push" => "--platform or --push require BuildKit enabled.".to_string(),
+        other => format!("{other} requires BuildKit enabled."),
+    }
 }
 
 /// The BuildKit gates for a build that runs on the classic builder.
@@ -647,11 +709,10 @@ fn refuse_without_buildkit(
 /// builder cannot target a platform and would build for the host while reporting
 /// success (#592); `--push` only when there is no buildx, see below.
 ///
-/// Beyond the reference, `--output` and `--cache-to` are refused too. The
+/// `--output` and `--cache-to` are refused here only under `--strict` (#916). The
 /// reference appends both only on its `buildx build` branch and drops them
-/// silently otherwise, exiting 0 with no export and no cache written. That is
-/// the silent fallback constitution IV rules out, and deacon already refused
-/// them under `--buildkit never` (#592, #595).
+/// otherwise, exiting 0 with no export and no cache written; by default deacon
+/// does the same, with a warning, in [`drop_classic_builder_export_flags`].
 ///
 /// `--push` is NOT refused when BuildKit is merely switched off: a
 /// single-platform build defers it ([`defers_publish`]) to a `docker push` over
@@ -663,18 +724,71 @@ fn validate_buildkit_flags(args: &BuildArgs, builder: &PrimaryBuilder) -> Result
     };
     let fmt = &args.output_format;
     if args.push && matches!(cause, ClassicCause::NoBuildx { .. }) {
-        return Err(refuse_without_buildkit(fmt, "push", "--push", cause));
+        return Err(refuse_without_buildkit(fmt, "--push", cause));
     }
-    for (present, feature, flag) in [
-        (args.output.is_some(), "output", "--output"),
-        (args.platform.is_some(), "platform", "--platform"),
-        (!args.cache_to.is_empty(), "cache-to", "--cache-to"),
+    let strict = args.strictness.is_strict();
+    for (present, flag) in [
+        (args.output.is_some() && strict, "--output"),
+        (args.platform.is_some(), "--platform"),
+        (!args.cache_to.is_empty() && strict, "--cache-to"),
     ] {
         if present {
-            return Err(refuse_without_buildkit(fmt, feature, flag, cause));
+            return Err(refuse_without_buildkit(fmt, flag, cause));
         }
     }
     Ok(())
+}
+
+/// Drop `--output` and `--cache-to` from a build that runs on the classic
+/// builder, as the reference does, and say so (#916).
+///
+/// MEASURED at oracle 0.93.0 on a Dockerfile configuration with one Feature,
+/// both on a docker whose `buildx version` fails and under `--buildkit never`:
+/// the reference exits 0, builds the image, and neither flag reaches any
+/// recorded argv, so nothing is exported and no cache is written. Its dist
+/// appends both only on the `buildx build` branch. deacon matches that, with ONE
+/// warning per dropped flag through [`Strictness::tolerate`]; under `--strict`
+/// [`validate_buildkit_flags`] has already refused them.
+///
+/// Called after the Compose checks on purpose: a Compose configuration refuses
+/// `--output` and `--cache-to` whatever the builder, as the reference refuses
+/// them, and dropping them first would turn that refusal into a silent success.
+///
+/// Returns whether the caller must drop them.
+///
+/// [`Strictness::tolerate`]: deacon_core::strict::Strictness::tolerate
+fn drop_classic_builder_export_flags(args: &BuildArgs, builder: &PrimaryBuilder) -> Result<bool> {
+    let PrimaryBuilder::Classic(cause) = builder else {
+        return Ok(false);
+    };
+    let why = match cause {
+        ClassicCause::Disabled(switch) => format!("{switch} selected the classic builder"),
+        ClassicCause::NoBuildx { runtime } => {
+            format!("`{runtime} buildx version` failed, so this build runs on the classic builder")
+        }
+    };
+    for (present, flag) in [
+        (args.output.is_some(), "--output"),
+        (!args.cache_to.is_empty(), "--cache-to"),
+    ] {
+        if !present {
+            continue;
+        }
+        let tolerated = args.strictness.tolerate(format!(
+            "dropping {flag}: {why}, which cannot honour it; nothing will be {done}, \
+             and the reference drops it the same way. Build with BuildKit to use {flag}, \
+             or pass --strict to refuse it",
+            done = if flag == "--output" {
+                "exported"
+            } else {
+                "cached"
+            },
+        ));
+        if tolerated.is_err() {
+            return Err(refuse_without_buildkit(&args.output_format, flag, cause));
+        }
+    }
+    Ok(true)
 }
 
 /// The value of the `type=` field in a BuildKit `key=value[,key=value…]` spec
@@ -835,7 +949,33 @@ pub async fn execute_build(
 /// lives (`Configuration file not found: …`, a builder's stderr, a lockfile's
 /// parse error). Neither alone is enough: the outermost is too vague to act on
 /// and the innermost has lost the operation it belongs to.
+///
+/// A variable lookup that names no variable is the exception: the reference
+/// reports its sentence bare, as both fields, with no `Configuration error: `
+/// prefix (#956), as `up`, `exec`, `set-up` and `run-user-commands` already do.
 fn error_document(err: &anyhow::Error) -> result::BuildError {
+    if let Some(failed) = err
+        .chain()
+        .find_map(|e| e.downcast_ref::<BuildInvocationFailed>())
+    {
+        return result::BuildError::with_description(
+            format!("Command failed: {}", failed.command),
+            failed.description,
+        );
+    }
+    if let Some(sentence) = crate::commands::run_user_commands::variable_name_missing(err) {
+        return result::BuildError::with_description(sentence.clone(), sentence);
+    }
+    // A `--frozen-lockfile` refusal is the reference's bare sentence with its
+    // generic description (#990): `writeLockfile` throws a plain `Error`, which the
+    // reference's `build` wraps in a `ContainerError` with this description.
+    if let Some(refusal) = err.downcast_ref::<crate::commands::shared::lockfile::LockfileRefusal>()
+    {
+        return result::BuildError::with_description(
+            refusal.sentence().to_string(),
+            "An error occurred building the container.".to_string(),
+        );
+    }
     let causes: Vec<String> = err.chain().skip(1).map(|c| c.to_string()).collect();
     if causes.is_empty() {
         result::BuildError::new(err.to_string())
@@ -891,18 +1031,6 @@ async fn execute_build_inner(
         args.image_names.retain(|name| seen.insert(name.clone()));
     }
 
-    // Validate push/output mutual exclusivity early
-    if args.push && args.output.is_some() {
-        return Err(report_and_fail(
-            &args.output_format,
-            result::BuildError::with_description(
-                "Cannot use both --push and --output",
-                "They are mutually exclusive. Use --push to push to registry or --output to export locally",
-            ),
-            "Push and output are mutually exclusive",
-        ));
-    }
-
     // The container runtime for this build: BOTH the flavor and the binary.
     //
     // `build` used to hardcode `CliDocker::new()` at four sites, so it ignored
@@ -916,10 +1044,14 @@ async fn execute_build_inner(
     //
     // Resolved before the flag validation below, because what a flag needs
     // depends on which builder will run it (#775).
-    let cli =
-        crate::commands::shared::resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-            .await
-            .cli_docker();
+    let cli = crate::commands::shared::resolve_runtime(
+        runtime,
+        &args.docker_path,
+        &args.docker_compose_path,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // WHICH BUILDER runs the primary invocation, decided once: the flag
     // validation below and the build itself must agree on it. A docker without
@@ -928,19 +1060,34 @@ async fn execute_build_inner(
     let primary_builder = resolve_primary_builder(args.buildkit.as_ref(), &cli).await;
     debug!(?primary_builder, "Resolved the primary builder");
 
-    // Both runtimes share the BuildKit gates. On podman the builder only becomes
-    // classic through an explicit `--buildkit never`, which is the user's own
-    // instruction rather than a probe, and answering it differently per runtime
-    // would make the same command line mean two things
-    // (`case-build-buildkit-never-platform-refused-spec`). What Buildah itself
-    // cannot honour is podman-specific (#775).
-    validate_buildkit_flags(&args, &primary_builder)?;
-    if cli.is_podman() {
-        reject_buildkit_only_flags_on_podman(&args)?;
+    // #920: the workspace folder is resolved against deacon's OWN working
+    // directory, once, here: absolutized, never canonicalized (#665), as `up`
+    // and `exec` already do through `resolve_workspace_folder` and as the
+    // reference does (`path.resolve`). The configuration-file paths were already
+    // absolutized at ingress by `Cli::absolutize_config_paths` (#847); this is the
+    // same fix for the one path that ingress does not own. Everything derived
+    // from it (the discovered config, and so the config directory, the build
+    // context, the Dockerfile and the Compose files) is then absolute too.
+    //
+    // Left relative, it was handed to an engine that does NOT run in deacon's
+    // working directory: `docker buildx build` is spawned with `current_dir` set
+    // to the workspace folder, so `--workspace-folder s` sent the context
+    // `s/.devcontainer/.` to a process already inside `s`, which looked for
+    // `s/s/.devcontainer`. A `./s` spelling fails the same way; it only appeared
+    // to work when the build-result cache (keyed by the config hash and the
+    // workspace hash, neither of which depends on the spelling) already held an
+    // entry from an earlier absolute-path build, so no engine ran at all.
+    //
+    // The existence check stays where it was, in `discover_config`'s
+    // `WorkspaceNotFound`, so a missing workspace keeps its exact diagnostic
+    // (`case-build-missing-workspace-rejected`).
+    if let Some(workspace_folder) = args.workspace_folder.as_mut() {
+        *workspace_folder = deacon_core::workspace::absolutize(workspace_folder);
     }
 
     // Load configuration using shared helper for consistency with up/exec
     let load_result = load_config(ConfigLoadArgs {
+        strictness: args.strictness,
         workspace_folder: args.workspace_folder.as_deref(),
         config_path: args.config_path.as_deref(),
         settings_merge_paths: &args.settings_merge_paths,
@@ -954,6 +1101,10 @@ async fn execute_build_inner(
     .await?;
 
     let mut config = load_result.config;
+    // A Dockerfile configuration builds its Dockerfile even when `image` is also
+    // set, as the reference's `isDockerFileConfig` decides (#1033, #1034). The
+    // loader already warned (strict: refused).
+    config.drop_image_for_dockerfile();
     let workspace_folder = load_result.workspace_folder;
     let config_path = load_result.config_path;
 
@@ -964,30 +1115,63 @@ async fn execute_build_inner(
 
     debug!("Loaded configuration: {:?}", config.name);
 
-    // Validate compose mode restrictions
-    if config.uses_compose() {
-        let unsupported_flags = [
-            (args.push, "--push"),
-            (args.output.is_some(), "--output"),
-            (!args.cache_to.is_empty(), "--cache-to"),
-            (args.platform.is_some(), "--platform"),
-        ];
+    // The flag refusals, in the reference's order (#989): `--push` with
+    // `--output` first, then the Compose refusals, then what the builder cannot
+    // honour. All of them come AFTER the configuration is loaded, as in the
+    // reference, so a missing configuration is reported as one whatever the
+    // flags (`devContainersSpecCLI.ts`:726-766; the BuildKit refusal is raised
+    // inside the build itself, `singleContainer.ts:181`).
+    //
+    // The sentences are the reference's own, verbatim; the reference's own tests
+    // match on them (`cli.build.test.ts`).
+    if args.push && args.output.is_some() {
+        let sentence = "--push true cannot be used with --output.";
+        return Err(report_and_fail(
+            &args.output_format,
+            result::BuildError::with_description(sentence, sentence),
+            sentence,
+        ));
+    }
 
-        for (flag_active, flag_name) in unsupported_flags {
-            if flag_active {
-                return Err(report_and_fail(
-                    &args.output_format,
-                    result::BuildError::with_description(
-                        format!(
-                            "Cannot use {} with Docker Compose configurations",
-                            flag_name
-                        ),
-                        "Docker Compose does not support this flag during build",
-                    ),
-                    format!("{flag_name} is not supported with Docker Compose configurations"),
-                ));
-            }
+    // A Compose configuration builds through `docker compose build`, which has no
+    // platform, push, export or cache-export of its own. `--platform` and
+    // `--push` share one sentence in the reference.
+    if config.uses_compose() {
+        let refusal = if args.platform.is_some() || args.push {
+            Some("--platform or --push not supported.")
+        } else if args.output.is_some() {
+            Some("--output not supported.")
+        } else if !args.cache_to.is_empty() {
+            Some("--cache-to not supported.")
+        } else {
+            None
+        };
+        if let Some(sentence) = refusal {
+            return Err(report_and_fail(
+                &args.output_format,
+                result::BuildError::with_description(sentence, sentence),
+                sentence,
+            ));
         }
+    }
+
+    // Both runtimes share the BuildKit gates. On podman the builder only becomes
+    // classic through an explicit `--buildkit never`, which is the user's own
+    // instruction rather than a probe, and answering it differently per runtime
+    // would make the same command line mean two things
+    // (`case-build-buildkit-never-platform-refused-spec`). What Buildah itself
+    // cannot honour is podman-specific (#775).
+    validate_buildkit_flags(&args, &primary_builder)?;
+    if cli.is_podman() {
+        reject_buildkit_only_flags_on_podman(&args)?;
+    }
+
+    // What the classic builder cannot honour and the reference drops, dropped
+    // here with a warning (#916). After the Compose checks, which refuse these
+    // flags whatever the builder.
+    if drop_classic_builder_export_flags(&args, &primary_builder)? {
+        args.output = None;
+        args.cache_to.clear();
     }
 
     // Validate host requirements if specified in configuration
@@ -995,10 +1179,17 @@ async fn execute_build_inner(
         debug!("Validating host requirements");
         let mut evaluator = deacon_core::host_requirements::HostRequirementsEvaluator::new();
 
+        // A `gpu` value the spec does not define warns (strict: fails), as on `up`.
+        deacon_core::gpu::GpuRequirement::from_config(
+            host_requirements.gpu.as_ref(),
+            args.strictness,
+        )?;
+
         // Advisory per spec: the evaluator warns when unmet and proceeds (never
         // errors); --ignore-host-requirements downgrades the warning to debug.
+        // Without the GPU: `build` creates no container (#973).
         match evaluator.validate_requirements(
-            host_requirements,
+            &host_requirements_build_evaluates(host_requirements),
             Some(&workspace_folder),
             args.ignore_host_requirements,
         ) {
@@ -1014,6 +1205,14 @@ async fn execute_build_inner(
         }
     } else {
         debug!("No host requirements specified in configuration");
+    }
+
+    // #916: a `features` that is not an object is iterated the way the reference
+    // iterates it (`Object.keys`), so a string fails here on the Feature id `"0"`
+    // exactly as it fails there. After the identity snapshot, which hashes the
+    // configuration as loaded.
+    if let Some(view) = config.features_as_reference_iterates() {
+        config.features = Some(view);
     }
 
     // Apply feature merging if CLI features are provided
@@ -1057,8 +1256,18 @@ async fn execute_build_inner(
     debug!("Validated features - no disallowed features found");
 
     // Extract build configuration
-    let build_config = extract_build_config(&config, &config_path)?;
-    debug!("Build config: {:?}", build_config);
+    let build_config = extract_build_config(&config, &config_path, args.strictness)?;
+    // Field by field rather than `{:?}`: `build_args` values are often
+    // `${localEnv:…}`-substituted credentials (`NPM_TOKEN`), so only their names
+    // go to the log (#999).
+    debug!(
+        dockerfile = %build_config.dockerfile,
+        context = %build_config.context,
+        target = ?build_config.target,
+        build_arg_names = ?deacon_core::redaction::env_var_names(build_config.build_args.keys()),
+        options = ?build_config.options,
+        "Build config"
+    );
 
     // Calculate configuration hash for caching. The feature-set digest is part
     // of the identity so two feature sets do not share a tag. The cache lookup
@@ -1107,7 +1316,11 @@ async fn execute_build_inner(
     // that digest is the authored features JSON — a local feature's
     // `install.sh` or a replaced OCI blob would still hit. Re-running is the
     // correct answer until the digest covers those bytes.
-    if !args.force && !args.push && args.output.is_none() && !features_present {
+    //
+    // `--no-cache` skips it too (#933): the reference rebuilds every time and hands
+    // `--no-cache` to the builder, so returning deacon's own earlier result would
+    // honour the flag on neither layer.
+    if !args.force && !args.no_cache && !args.push && args.output.is_none() && !features_present {
         if let Some(cached) = check_build_cache(
             &cli,
             &config_hash,
@@ -1126,7 +1339,7 @@ async fn execute_build_inner(
             output_result(
                 &reconciled,
                 &args.output_format,
-                &args.redaction_config,
+                &args.redaction_config.for_stdout_document(args.strictness),
                 &args.secret_registry,
                 false,
                 None,
@@ -1328,7 +1541,9 @@ async fn execute_build_inner(
     output_result(
         &final_result,
         &args.output_format,
-        &args.redaction_config,
+        // The result document is masked only in strict mode, as the
+        // reference masks its log stream alone (#1009).
+        &args.redaction_config.for_stdout_document(args.strictness),
         &args.secret_registry,
         args.push,
         args.output.as_deref(),
@@ -1348,8 +1563,27 @@ async fn execute_build_inner(
     Ok(())
 }
 
+/// The part of `hostRequirements` that `build` evaluates: everything but `gpu`
+/// (#973). The reference reads `hostRequirements.gpu` only on `up`'s create path
+/// (its `docker run` and Compose-override builders); `build` creates no container,
+/// has no `--gpu-availability`, and never probes for a GPU, so evaluating it here
+/// could only print an unmet-GPU warning the reference never prints. The value's
+/// shape is still checked (`GpuRequirement::from_config`) before this.
+fn host_requirements_build_evaluates(
+    host_requirements: &deacon_core::config::HostRequirements,
+) -> deacon_core::config::HostRequirements {
+    deacon_core::config::HostRequirements {
+        gpu: None,
+        ..host_requirements.clone()
+    }
+}
+
 /// Extract build configuration from DevContainer config
-fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Result<BuildConfig> {
+fn extract_build_config(
+    config: &DevContainerConfig,
+    config_path: &Path,
+    strictness: deacon_core::strict::Strictness,
+) -> Result<BuildConfig> {
     let config_folder = config_path.parent().unwrap_or_else(|| Path::new("."));
 
     // Check if this is a compose-based configuration
@@ -1370,10 +1604,12 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         });
     }
 
-    if let Some(resolved) = resolve_devcontainer_build_config(config, config_path)? {
+    if let Some(resolved) = resolve_devcontainer_build_config(config, config_path, strictness)? {
         resolved.warn_on_defaulted_context();
         return Ok(BuildConfig {
             dockerfile: resolved.dockerfile,
@@ -1383,6 +1619,8 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
             target: resolved.target,
             build_args: resolved.build_args,
             options: resolved.options,
+            cache_from: resolved.cache_from,
+            pull_on_no_cache: true,
         });
     }
 
@@ -1400,6 +1638,8 @@ fn extract_build_config(config: &DevContainerConfig, config_path: &Path) -> Resu
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         })
     } else {
         // No dockerfile or image specified
@@ -1847,6 +2087,8 @@ fn create_build_inputs(
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         },
     })
 }
@@ -1905,17 +2147,20 @@ fn should_use_buildkit(buildkit_option: Option<&BuildKitOption>) -> bool {
 
 /// Execute a Compose build for a configuration that declares no Features.
 ///
-/// Compose drives the build, and deacon layers ONE inline override over the
-/// project's own files (#628) — the reference CLI's own shape. Two things ride
+/// Compose drives the build, and deacon layers ONE override over the
+/// project's own files (#628), persisted as a build override file (#1080) — the reference CLI's own shape. Two things ride
 /// that override, both of which have to be inputs to the build rather than
 /// operations on its output:
 ///
-/// - `build.labels: {devcontainer.metadata: …}`, because a label cannot be added
-///   by retagging and a second build `FROM` a daemon-local tag is what #595
-///   forbids;
+/// - `devcontainer.metadata`, because a label cannot be added by retagging and a
+///   second build `FROM` a daemon-local tag is what #595 forbids. It is a `LABEL`
+///   in the document the override names — the reference's label stage on top of a
+///   `build:` service's own Dockerfile (`write_label_stage_dockerfile`) — never a
+///   `build.labels` value, which `buildx bake` interpolates a second time and
+///   fails on a `$` in the configuration as authored;
 /// - for a service that declares only an `image:` — which Compose builds nothing
-///   for — a synthesized one-`FROM` build plus the `image:` naming its result, so
-///   there IS a build for the label to ride.
+///   for — a synthesized one-`FROM` build (carrying that `LABEL`) plus the
+///   `image:` naming its result, so there IS a build for the label to ride.
 ///
 /// Overriding rather than replacing is the whole point: `build.context`,
 /// `build.args`, `build.target` and everything else the author wrote keep applying,
@@ -1935,6 +2180,7 @@ async fn execute_compose_build(
     config_hash: &str,
 ) -> Result<BuildResult> {
     use deacon_core::compose::{ComposeBuildOverlay, ComposeManager, SynthesizedServiceBuild};
+    use deacon_core::compose_overrides::OverrideFolder;
     use std::time::Instant;
 
     let service = config
@@ -1964,8 +2210,15 @@ async fn execute_compose_build(
     //
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0` on the invocation
     // (`with_classic_builder`); it used to be parsed and then ignored here.
+    //
+    // The build override is persisted in `--user-data-folder` (else the reference's
+    // temp cache folder) as `docker-compose.devcontainer.build-<ms>.yml`, as the
+    // reference's `build` persists it (#1080).
     let compose_manager = ComposeManager::for_runtime(cli)
-        .with_classic_builder(buildkit_disabled(args.buildkit.as_ref()).is_some());
+        .with_classic_builder(buildkit_disabled(args.buildkit.as_ref()).is_some())
+        .with_override_folder(OverrideFolder::for_user_data_folder(
+            args.user_data_folder.as_deref(),
+        ));
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
     let project = compose_manager
         .create_project(config, workspace_folder, config_dir, &args.env_file)
@@ -2006,7 +2259,11 @@ async fn execute_compose_build(
     let base_image =
         resolve_compose_base_image(cli, &plan, &project, config_path, args.platform.as_deref())
             .await?;
-    let metadata_label = compose_metadata_label(docker, base_image.as_deref(), raw_config).await;
+    // The reference inspects the service's base before it builds, and fails the run
+    // when it cannot be inspected or pulled (#929).
+    crate::commands::up::merged_config::require_base_image(cli, base_image.as_deref()).await?;
+    let metadata_label =
+        compose_metadata_label(docker, base_image.as_deref(), raw_config, &[]).await;
 
     // A service with no `build:` builds nothing, so there is nothing for the label
     // to ride and nothing but the pulled base to report. Supply both halves, as
@@ -2032,26 +2289,57 @@ async fn execute_compose_build(
         (None, Some(image)) => {
             let synth_dir =
                 synth_dir.insert(private_build_temp_dir("deacon-compose-build", short_hash).await?);
-            tokio::fs::write(
-                synth_dir.path().join("Dockerfile"),
-                format!("FROM {}\n", image).as_bytes(),
-            )
-            .await?;
+            // The label is a `LABEL` in the document, as in the reference's
+            // `Dockerfile-with-features`, not a `build.labels` value in the override:
+            // `buildx bake` interpolates the override's values a second time
+            // (see `ComposeBuildOverlay`).
+            let mut document = format!("FROM {}\n", image);
+            if let Some(instruction) = metadata_label
+                .as_deref()
+                .and_then(crate::commands::up::features_build::metadata_label_instruction)
+            {
+                document.push_str(&instruction);
+                document.push('\n');
+            }
+            tokio::fs::write(synth_dir.path().join("Dockerfile"), document.as_bytes()).await?;
             Some(SynthesizedServiceBuild {
                 image_name: &deterministic_tag,
                 context_dir: synth_dir.path(),
-                dockerfile: "Dockerfile",
+                dockerfile: Some("Dockerfile"),
             })
+        }
+        _ => None,
+    };
+
+    // A service that builds gets the reference's label stage on top of its own
+    // Dockerfile, in a private directory of its own for the reason above.
+    let mut label_dir = None;
+    let label_stage = match (&metadata_label, &plan.build) {
+        (Some(label), Some(build)) => {
+            let dir =
+                label_dir.insert(private_build_temp_dir("deacon-compose-label", short_hash).await?);
+            crate::commands::up::compose::write_label_stage_dockerfile(
+                &project,
+                build,
+                label,
+                dir.path(),
+            )
+            .await?
         }
         _ => None,
     };
 
     let overlay = ComposeBuildOverlay {
         service,
-        metadata_label: metadata_label.as_deref(),
         synthesized_build: synthesized,
-        // Features route to `execute_compose_build_with_features` instead.
-        feature_layer: None,
+        // Features route to `execute_compose_build_with_features` instead; this is
+        // only the label stage.
+        feature_layer: match (&label_stage, &plan.build) {
+            (Some(dockerfile), Some(build)) => Some(
+                crate::commands::up::compose::label_stage_layer(dockerfile, build),
+            ),
+            _ => None,
+        },
     };
     let override_yaml = overlay.to_yaml();
     if let Some(yaml) = &override_yaml {
@@ -2070,13 +2358,25 @@ async fn execute_compose_build(
     let sink = renderer
         .as_ref()
         .map(|r| r as &dyn deacon_core::docker_retry::BuildLineSink);
+    // `--no-cache` rides the invocation: Compose has no document key for it (#933).
+    let extra_args: Vec<String> = if args.no_cache {
+        vec!["--no-cache".to_string()]
+    } else {
+        Vec::new()
+    };
     let build_result = compose_manager
-        .build_service_with_override(&project, service, override_yaml.as_deref(), &[], sink)
+        .build_service_with_override(
+            &project,
+            service,
+            override_yaml.as_deref(),
+            &extra_args,
+            sink,
+        )
         .await;
     if let Some(r) = &renderer {
         r.finish(build_result.is_ok());
     }
-    let _build_output = build_result?;
+    build_result?;
 
     let build_duration = build_start.elapsed().as_secs_f64();
 
@@ -2140,8 +2440,10 @@ async fn execute_compose_build(
 ///
 /// The one error is an engine that cannot report its platform: a `FROM
 /// base-${TARGETARCH}` cannot be resolved without it (#812), and resolving it
-/// anyway would name a stage that does not exist.
-async fn resolve_compose_base_image(
+/// anyway would name a stage that does not exist. Inspecting the answer is the
+/// caller's step (`merged_config::require_base_image`), shared by `build` and
+/// `up` (#929).
+pub(crate) async fn resolve_compose_base_image(
     cli: &deacon_core::docker::CliRuntime,
     plan: &deacon_core::compose::ServiceBuildPlan,
     project: &deacon_core::compose::ComposeProject,
@@ -2183,12 +2485,16 @@ async fn resolve_compose_base_image(
                     .context(
                         "Failed to resolve the build platform for the Compose service's FROM",
                     )?;
-            Ok(deacon_core::dockerfile_utils::resolve_base_image(
+            let base = deacon_core::dockerfile_utils::resolve_base_image(
                 &content,
                 &HashMap::new(),
                 build.target.as_deref(),
                 &global_buildx_args,
-            ))
+            );
+            // The caller inspects it with `require_base_image`, as the reference
+            // does, which fails the run on `scratch` (#916) and on a base that
+            // cannot be pulled (#929).
+            Ok(base)
         }
         Err(e) => {
             debug!(
@@ -2205,10 +2511,15 @@ async fn resolve_compose_base_image(
 /// Serialize the `devcontainer.metadata` a Features-free Compose build should
 /// write, or `None` when there is nothing to record — the reference writes no
 /// label at all in that case.
-async fn compose_metadata_label(
+///
+/// Shared with `up`'s Features-free `build:` service (#943), which passes the
+/// omissions `--omit-config-remote-env-from-metadata` asks for; `build` has no such
+/// flag, and the reference's build path never omits a config property (#987).
+pub(crate) async fn compose_metadata_label(
     docker: &deacon_core::docker::CliDocker,
     base_image: Option<&str>,
     raw_config: &DevContainerConfig,
+    omit: &[&str],
 ) -> Option<String> {
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         docker,
@@ -2216,6 +2527,11 @@ async fn compose_metadata_label(
         raw_config,
         // No Features on this path, by construction: the caller routes a config
         // that declares any to `execute_compose_build_with_features`.
+        &[],
+        // The omissions `up`'s `--omit-config-remote-env-from-metadata` asks for;
+        // `build` passes none (#987).
+        omit,
+        // No Feature entries to omit anything from.
         &[],
     )
     .await;
@@ -2257,6 +2573,7 @@ async fn execute_compose_build_with_features(
 ) -> Result<BuildResult> {
     use crate::commands::up::compose::resolve_compose_feature_image;
     use deacon_core::compose::ComposeManager;
+    use deacon_core::compose_overrides::OverrideFolder;
     use deacon_core::container::ContainerIdentity;
 
     let service = config
@@ -2273,8 +2590,11 @@ async fn execute_compose_build_with_features(
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0`, and the Feature
     // layer is then staged for the classic builder (`resolve_compose_feature_image`).
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager =
-        ComposeManager::for_runtime(cli).with_classic_builder(buildkit_off.is_some());
+    let compose_manager = ComposeManager::for_runtime(cli)
+        .with_classic_builder(buildkit_off.is_some())
+        .with_override_folder(OverrideFolder::for_user_data_folder(
+            args.user_data_folder.as_deref(),
+        ));
     // Compose files resolve relative to the config dir (spec parity). `--env-file` is
     // threaded for the same reason as `execute_compose_build` above: it participates in
     // resolving an authored `name: ${VAR}`, so ignoring it here would put `build` on a
@@ -2293,8 +2613,9 @@ async fn execute_compose_build_with_features(
         ));
     }
 
-    // Namespace the produced image by workspace (+ `-build`) so it does not
-    // collide with `up`'s compose feature image on the same host.
+    // Namespace the staging state by workspace (+ `-build`) so it does not collide
+    // with `up`'s. The produced image of an `image:` service is NOT namespaced: it
+    // takes the reference's `vsc-<folder>-<sha256>`, which `up` shares (#265).
     let identity = ContainerIdentity::new(workspace_folder, config);
     let workspace_hash = format!("{}-build", identity.workspace_hash);
 
@@ -2303,6 +2624,8 @@ async fn execute_compose_build_with_features(
     let build_options = deacon_core::build::BuildOptions {
         output_mode: args.build_output_mode,
         omit_syntax_directive: args.omit_syntax_directive,
+        // `docker compose build --no-cache` (#933).
+        no_cache: args.no_cache,
         ..Default::default()
     };
     let feature_build = resolve_compose_feature_image(
@@ -2327,7 +2650,12 @@ async fn execute_compose_build_with_features(
         // `--builder default` and override the user's builder (#595). `raw_config`
         // is the configuration as authored, because the label travels with the
         // image (#373).
-        Some(raw_config),
+        Some(crate::commands::up::features_build::MetadataLabelSource {
+            raw_config,
+            feature_omissions: crate::commands::up::merged_config::feature_entry_omissions(
+                args.skip_persisting_customizations_from_features,
+            ),
+        }),
         args.control_manifest.as_ref(),
     )
     .await?
@@ -2477,7 +2805,6 @@ async fn execute_single_container_build(
         prepare_feature_layer,
     };
     use deacon_core::container::ContainerIdentity;
-    use deacon_core::docker::Docker;
     use deacon_core::dockerfile_utils::{find_user_statement, resolve_base_image};
 
     // The base Dockerfile this build starts from, plus the hash that names its
@@ -2519,6 +2846,8 @@ async fn execute_single_container_build(
                     target: None,
                     build_args: HashMap::new(),
                     options: Vec::new(),
+                    cache_from: Vec::new(),
+                    pull_on_no_cache: false,
                 },
                 config_hash.to_string(),
             )
@@ -2567,6 +2896,12 @@ async fn execute_single_container_build(
             &global_buildx_args,
         ),
     };
+    // Everything below inspects this image, as the reference does BEFORE it builds:
+    // the reference fails the run on `scratch` (#916) and on a base it cannot
+    // inspect or pull, even one BuildKit could still build from (#929).
+    let base_image_info =
+        crate::commands::up::merged_config::require_base_image(cli, base_image_ref.as_deref())
+            .await?;
 
     let mut overlay = BuildOverlay::default();
     let mut resolved_features: Vec<ResolvedFeature> = Vec::new();
@@ -2596,20 +2931,14 @@ async fn execute_single_container_build(
                 },
             )?;
 
-        // Make the base image available once, up front: its environment
-        // participates in resolving a `USER ${NAME}` the Dockerfile never sets
-        // itself (#686), and `resolve_feature_install_env` below reads the same
-        // image for its metadata and baked-in user.
-        let base_image_env = match &base_image_ref {
-            Some(image) => cli
-                .ensure_image_available(image)
-                .await
-                .ok()
-                .flatten()
-                .map(|info| info.env)
-                .unwrap_or_default(),
-            None => std::collections::HashMap::new(),
-        };
+        // The base image is already local (`require_base_image` above): its
+        // environment participates in resolving a `USER ${NAME}` the Dockerfile
+        // never sets itself (#686), and `resolve_feature_install_env` below reads
+        // the same image for its metadata and baked-in user.
+        let base_image_env = base_image_info
+            .as_ref()
+            .map(|info| info.env.clone())
+            .unwrap_or_default();
 
         // Spec parity (#89): the four env vars every `install.sh` is guaranteed.
         // `remoteUser` is commonly declared by the base image's metadata rather
@@ -2632,7 +2961,8 @@ async fn execute_single_container_build(
                 )
                 .await
             }
-            // Nothing inspectable to derive from (`FROM scratch`, an unset `ARG`):
+            // Nothing to derive from (an `ARG` that resolved to nothing; `scratch`
+            // has already failed the run above):
             // the config and whatever the Dockerfile itself declares are all there is.
             None => deacon_core::dockerfile_generator::FeatureInstallEnv::resolve(
                 config.remote_user.as_deref(),
@@ -2710,23 +3040,19 @@ async fn execute_single_container_build(
     // plus the config pick, and written by the build itself. Reading it off the
     // base rather than off the finished image is what makes the single-invocation
     // shape possible, and is what the reference does.
-    if let Some(image) = &base_image_ref {
-        // Best-effort: the entries are additive, so an image that cannot be
-        // pulled contributes none rather than failing the build.
-        if let Err(e) = cli.ensure_image_available(image).await {
-            debug!(
-                image = %image,
-                error = %e,
-                "Could not make the base image available for metadata inspection; \
-                 proceeding with no inherited devcontainer.metadata entries"
-            );
-        }
-    }
+    // The base image was made available above (`require_base_image`), or the run
+    // has already failed (#929).
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         &cli,
         base_image_ref.as_deref(),
         raw_config,
         &resolved_features,
+        // `build` has no `--omit-config-remote-env-from-metadata`; the reference's
+        // build path never omits a config property (#987).
+        &[],
+        crate::commands::up::merged_config::feature_entry_omissions(
+            args.skip_persisting_customizations_from_features,
+        ),
     )
     .await;
     if entries.is_empty() {
@@ -2748,7 +3074,17 @@ async fn execute_single_container_build(
         labels,
         &overlay,
     )
-    .await;
+    .await
+    .map_err(|err| match err.downcast::<BuildInvocationFailed>() {
+        // An image reference has no Dockerfile of the user's: the reference reports
+        // the failed build with `doBuild`'s own description.
+        Ok(mut failed) if config.image.is_some() => {
+            failed.description = BUILD_CONTAINER_FAILED;
+            failed.into()
+        }
+        Ok(failed) => failed.into(),
+        Err(other) => other,
+    });
 
     // Reclaim the staged content image on BOTH paths — a failed build leaves one
     // behind just as surely as a successful one, and `?` above would have skipped it.
@@ -2975,14 +3311,23 @@ async fn execute_docker_build(
 
         debug!("Building Docker image");
 
-        // Prepare build context
-        let context_path = build_config.context_folder.join(&build_config.context);
+        // Prepare build context. Both paths are absolutized at this boundary
+        // because the engine below runs with `current_dir(workspace_folder)`: a
+        // path still relative to deacon's own working directory would be read
+        // against the workspace instead (#920). `execute_build_inner` already
+        // absolutizes the paths the user named; this keeps the invariant local to
+        // the one place that changes the directory.
+        let context_path = deacon_core::workspace::absolutize(
+            &build_config.context_folder.join(&build_config.context),
+        );
         // The overlay's merged document replaces the configuration's Dockerfile
         // when Feature layers were spliced into it.
-        let dockerfile_path = overlay
-            .dockerfile_path
-            .clone()
-            .unwrap_or_else(|| build_config.dockerfile_path.clone());
+        let dockerfile_path = deacon_core::workspace::absolutize(
+            overlay
+                .dockerfile_path
+                .as_deref()
+                .unwrap_or(&build_config.dockerfile_path),
+        );
 
         // WHICH BUILDER runs this. `docker build` always runs on the "default"
         // instance — the daemon's own builder — so a builder the user selected with
@@ -3035,9 +3380,15 @@ async fn execute_docker_build(
                 .to_string(),
         );
 
-        // Add no-cache flag
+        // `--no-cache`, and `--pull` beside it on a Dockerfile configuration when
+        // BuildKit runs the build or no Feature stage is built — the reference's
+        // `if (buildKitVersion || !extendImageBuildInfo) push('--pull')`
+        // (`singleContainer.ts:217-222`, #949).
         if args.no_cache {
             build_args.push("--no-cache".to_string());
+            if build_config.pull_on_no_cache && (use_buildx || overlay.dockerfile_path.is_none()) {
+                build_args.push("--pull".to_string());
+            }
         }
 
         // Add platform
@@ -3092,10 +3443,13 @@ async fn execute_docker_build(
             build_args.push(build_arg.clone());
         }
 
-        // Add cache-from options
-        for cache_from in &args.cache_from {
-            build_args.push("--cache-from".to_string());
-            build_args.push(cache_from.clone());
+        // `--cache-from`: the CLI's, then the configuration's `build.cacheFrom`, and
+        // none at all with `--no-cache` (`singleContainer.ts:223-231`, #949).
+        if !args.no_cache {
+            for cache_from in args.cache_from.iter().chain(&build_config.cache_from) {
+                build_args.push("--cache-from".to_string());
+                build_args.push(cache_from.clone());
+            }
         }
 
         // Add cache-to options
@@ -3397,6 +3751,15 @@ async fn execute_docker_build(
             args.build_output_mode,
             overlay.feature_ids.iter().map(String::as_str),
         );
+        // What a failure reports as the command that failed, as the reference does.
+        let command = {
+            let std_cmd = cmd.as_std();
+            std::iter::once(std_cmd.get_program())
+                .chain(std_cmd.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let output = deacon_core::docker_retry::run_build_once(
             cmd,
             crate::ui::build_render::io_for(&renderer),
@@ -3415,7 +3778,12 @@ async fn execute_docker_build(
             } else {
                 stderr.to_string()
             };
-            return Err(DockerError::CLIError(format!("Docker build failed: {}", detail)).into());
+            return Err(BuildInvocationFailed {
+                command,
+                detail,
+                description: BUILD_IMAGE_FAILED,
+            }
+            .into());
         }
 
         // When using --push or --output, we may not get a local image ID; use a
@@ -3841,6 +4209,87 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    /// A builder that exits non-zero is reported as the reference reports it:
+    /// `Command failed: <cmd> <args>` with the shape's `ContainerError` description,
+    /// even under the contexts the build wraps it in, while the text-mode chain still
+    /// carries the builder's own output.
+    #[test]
+    fn a_failed_build_invocation_reports_the_command_that_failed() {
+        let failed = BuildInvocationFailed {
+            command: "docker buildx build --platform fake/platform -f Dockerfile .".to_string(),
+            detail: "no match for platform in manifest".to_string(),
+            description: BUILD_IMAGE_FAILED,
+        };
+        let err = anyhow::Error::from(failed).context("Failed to build the image");
+        let doc = error_document(&err);
+        assert_eq!(
+            doc.message(),
+            "Command failed: docker buildx build --platform fake/platform -f Dockerfile ."
+        );
+        assert_eq!(
+            doc.description(),
+            Some("An error occurred building the image.")
+        );
+        assert!(
+            format!("{err:#}").contains("Docker build failed: no match for platform in manifest"),
+            "the diagnostic keeps the builder's output"
+        );
+    }
+
+    /// #956: a lookup that names no variable is reported as the reference reports
+    /// it, the sentence as both fields and no `Configuration error: ` prefix.
+    #[test]
+    fn a_variable_name_missing_is_reported_bare() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::VariableNameMissing {
+                token: "${localEnv}".to_string(),
+                file: Some("devcontainer.json".to_string()),
+            },
+        ));
+        let sentence = "'${localEnv}' in devcontainer.json can not be resolved because \
+                        no environment variable name is given.";
+        let document = serde_json::to_value(error_document(&err)).unwrap();
+        assert_eq!(document["message"], sentence);
+        assert_eq!(document["description"], sentence);
+    }
+
+    /// #990: a frozen-lockfile refusal is the reference's `{message, description}`
+    /// pair, measured at 0.93.0.
+    #[test]
+    fn a_frozen_lockfile_refusal_is_the_references_error_document() {
+        use crate::commands::shared::lockfile::LockfileRefusal;
+        for (refusal, sentence) in [
+            (LockfileRefusal::DoesNotExist, "Lockfile does not exist."),
+            (LockfileRefusal::DoesNotMatch, "Lockfile does not match."),
+        ] {
+            let document =
+                serde_json::to_value(error_document(&anyhow::Error::new(refusal))).unwrap();
+            assert_eq!(document["message"], sentence);
+            assert_eq!(
+                document["description"],
+                "An error occurred building the container."
+            );
+        }
+    }
+
+    /// Other configuration errors keep their prefix (#956 changes only the one
+    /// sentence).
+    #[test]
+    fn other_configuration_errors_keep_their_prefix() {
+        let err = anyhow::Error::from(deacon_core::errors::DeaconError::Config(
+            deacon_core::errors::ConfigError::Validation {
+                message: "x".to_string(),
+            },
+        ));
+        let document = serde_json::to_value(error_document(&err)).unwrap();
+        assert!(
+            document["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Configuration error: ")
+        );
+    }
+
     #[test]
     fn test_defers_publish_covers_push_but_never_output() {
         // #440: a single-platform `--push` is issued from the daemon after the
@@ -3951,7 +4400,11 @@ mod tests {
         std::fs::write(&dockerfile_path, "FROM alpine:3.19\nLABEL test=1\n").unwrap();
         let config_path = temp_dir.path().join("devcontainer.json");
 
-        let result = extract_build_config(&config, &config_path);
+        let result = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        );
         assert!(result.is_ok());
         let build_config = result.unwrap();
         assert_eq!(build_config.dockerfile, "Dockerfile");
@@ -3966,7 +4419,11 @@ mod tests {
             "options": [ "--label", "test_build_options=success" ]
         }));
 
-        let result = extract_build_config(&config, &config_path);
+        let result = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        );
         assert!(result.is_ok());
         let build_config = result.unwrap();
         assert_eq!(build_config.context, "docker");
@@ -3999,7 +4456,11 @@ mod tests {
             "args": { "FOO": "bar" }
         }));
 
-        let result = extract_build_config(&config, &config_path);
+        let result = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        );
         assert!(
             result.is_ok(),
             "build.dockerfile should be recognized: {:?}",
@@ -4028,7 +4489,12 @@ mod tests {
             "context": ".."
         }));
 
-        let build_config = extract_build_config(&config, &config_path).unwrap();
+        let build_config = extract_build_config(
+            &config,
+            &config_path,
+            deacon_core::strict::Strictness::Reference,
+        )
+        .unwrap();
         assert_eq!(build_config.dockerfile_path, config_dir.join("Dockerfile"));
         assert_eq!(build_config.context_folder, config_dir);
         assert_eq!(build_config.context, "..");
@@ -4071,6 +4537,8 @@ mod tests {
                 map
             },
             options: vec!["--label".to_string(), "x=y".to_string()],
+            cache_from: Vec::new(),
+            pull_on_no_cache: true,
         };
 
         let dockerfile_path = temp_dir.path().join("Dockerfile");
@@ -4146,6 +4614,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         let digest_a = feature_set_digest_value(&serde_json::json!({
@@ -4834,6 +5304,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         // Create Dockerfile
@@ -4877,6 +5349,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         // Create Dockerfile
@@ -4918,6 +5392,8 @@ mod tests {
             target: None,
             build_args: HashMap::new(),
             options: Vec::new(),
+            cache_from: Vec::new(),
+            pull_on_no_cache: false,
         };
 
         // Create Dockerfile
@@ -4994,6 +5470,8 @@ mod tests {
                 target: None,
                 build_args: HashMap::new(),
                 options: Vec::new(),
+                cache_from: Vec::new(),
+                pull_on_no_cache: false,
             },
         };
 

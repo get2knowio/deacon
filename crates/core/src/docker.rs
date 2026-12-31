@@ -33,10 +33,6 @@ fn is_pty_allocation_error(error_msg: &str) -> bool {
         || (lower.contains("tty") && (lower.contains("not a") || lower.contains("cannot")))
 }
 
-fn shell_quote_arg(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 /// Resolve the exit code from a finished docker child process.
 ///
 /// Containerd encodes signal-killed inner processes into ExitCode as 128+N
@@ -276,8 +272,12 @@ pub fn validate_image_tag(image_tag: &str) -> Result<()> {
 }
 
 /// Container information returned by Docker operations
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// `Debug` is implemented by hand and prints `env`/`env_list` as variable NAMES
+/// only: a container's `Config.Env` carries `containerEnv`, whose values are often
+/// `${localEnv:…}`-substituted host credentials, and an inspect recorded as a span
+/// field would otherwise copy them into every log line under it (#999).
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ContainerInfo {
     /// Container ID
     pub id: String,
@@ -295,6 +295,12 @@ pub struct ContainerInfo {
     pub port_mappings: Vec<PortMapping>,
     /// Container environment variables (from Config.Env)
     pub env: HashMap<String, String>,
+    /// `Config.Env` verbatim: the `KEY=VALUE` strings in the order the runtime reports
+    /// them, which [`env`](Self::env) cannot keep. The reference CLI writes the
+    /// container's `/etc/environment` from exactly this list, in this order (#965).
+    /// Empty when the source does not carry it (`docker ps` output, test doubles).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_list: Vec<String>,
     /// Container labels (from Config.Labels)
     pub labels: HashMap<String, String>,
     /// Container mounts (from Mounts array)
@@ -305,6 +311,51 @@ pub struct ContainerInfo {
     /// the source does not carry it (`docker ps` output).
     #[serde(default)]
     pub user: Option<String>,
+    /// When the container was created (`Created`), verbatim as the runtime reports
+    /// it. Keys the in-container completion markers of the create-time lifecycle
+    /// hooks (see `container_markers`), so it is kept as the exact string rather
+    /// than parsed: the reference CLI compares the string. `None` when the source
+    /// does not carry it (`docker ps` output, test doubles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<String>,
+    /// When the container was last started (`State.StartedAt`), verbatim. Keys the
+    /// `postStartCommand` completion marker, so a restart re-arms that hook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// The id of the image the container was created from (`inspect`'s top-level
+    /// `Image`, what `inspect --format {{.Image}}` prints), as opposed to
+    /// [`image`](Self::image), the configured reference. Lets a caller holding an
+    /// inspect skip a second one for the id. `None` when the source does not carry
+    /// it (`docker ps` output, test doubles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
+}
+
+impl std::fmt::Debug for ContainerInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_list_names: Vec<&str> = self
+            .env_list
+            .iter()
+            .map(|entry| entry.split_once('=').map_or(entry.as_str(), |(k, _)| k))
+            .collect();
+        f.debug_struct("ContainerInfo")
+            .field("id", &self.id)
+            .field("names", &self.names)
+            .field("image", &self.image)
+            .field("status", &self.status)
+            .field("state", &self.state)
+            .field("exposed_ports", &self.exposed_ports)
+            .field("port_mappings", &self.port_mappings)
+            .field("env", &crate::redaction::env_var_names(self.env.keys()))
+            .field("env_list", &env_list_names)
+            .field("labels", &self.labels)
+            .field("mounts", &self.mounts)
+            .field("user", &self.user)
+            .field("created", &self.created)
+            .field("started_at", &self.started_at)
+            .field("image_id", &self.image_id)
+            .finish()
+    }
 }
 
 /// Image information returned by Docker operations
@@ -324,6 +375,18 @@ pub struct ImageInfo {
     /// base image, and the reference resolves that through this map
     /// (`findUserStatement`'s `baseImageEnv`) — see #686.
     pub env: HashMap<String, String>,
+    /// The image's platform, `Os/Architecture/Variant` with the parts it reports
+    /// (`linux/amd64`, `linux/arm64/v8`); `None` when it reports none. What
+    /// `updateRemoteUserUID` builds its `-uid` image for.
+    pub platform: Option<String>,
+    /// The image's `Config.Entrypoint` (empty when it declares none). With
+    /// `overrideCommand: false` the reference runs it, then [`Self::cmd`], after the
+    /// keep-alive script's `exec "$@"` (`singleContainer.ts` 0.93.0 :391-396).
+    #[serde(default)]
+    pub entrypoint: Vec<String>,
+    /// The image's `Config.Cmd` (empty when it declares none).
+    #[serde(default)]
+    pub cmd: Vec<String>,
 }
 
 /// Represents an exposed port from a container
@@ -666,7 +729,7 @@ impl Drop for TerminalResizeGuard {
 
 /// Result of executing a command in a container
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecResult {
     /// Exit code of the command
     pub exit_code: i32,
@@ -780,41 +843,94 @@ pub trait Docker {
         })
     }
 
+    /// Open a [`ShellSession`](crate::shell_session::ShellSession) in `container_id`
+    /// as `user`, for deacon's own short internal scripts (the completion-marker
+    /// checks): the reference CLI's `shellServer`.
+    ///
+    /// The default runs each script as its own [`exec`](Self::exec), which is what
+    /// the test doubles want (their exec history keeps recording every script). The
+    /// real runtime ([`CliRuntime`]) keeps one shell open instead, and every wrapper
+    /// runtime forwards it.
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        Ok(crate::shell_session::ShellSession::per_exec(
+            container_id,
+            user.map(str::to_string),
+        ))
+    }
+
     /// Stop a container with optional timeout
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()>;
+
+    /// Ask the engine whether it can give a container a GPU (`docker info -f
+    /// {{.Runtimes.nvidia}}`). Best-effort: a failure is reported in
+    /// [`HostGpuCapability::probe_error`](crate::gpu::HostGpuCapability), never as an error.
+    ///
+    /// Only [`crate::gpu::resolve_gpu_request`] should call this, and only for a
+    /// configuration whose `hostRequirements.gpu` asks for a GPU.
+    ///
+    /// The default reports a probe failure rather than a quiet "no GPU", so a runtime that
+    /// forgets to forward it surfaces a warning instead of silently dropping GPU access.
+    /// Every real and wrapper runtime overrides it.
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        crate::gpu::HostGpuCapability::probe_failed(
+            "this container runtime cannot probe for GPU support",
+        )
+    }
 }
 
 /// Docker client abstraction trait extended with container lifecycle operations
 #[allow(async_fn_in_trait)]
 pub trait DockerLifecycle: Docker + ContainerOps {
-    /// Execute the complete `up` workflow: find existing containers, reuse or create new
+    /// Create and start the container for `up`'s create path.
+    ///
+    /// Only reached once `up` has established that the workspace has no container to
+    /// reattach to: its id-label lookup (`devcontainer.local_folder` +
+    /// `devcontainer.config_file`) found none, or `--remove-existing-container` removed
+    /// what it found. So nothing is looked up here, as in the reference, which creates
+    /// straight after its own id-label lookup (`singleContainer.ts`). This used to list
+    /// containers by `configHash` first and reuse or remove what it found: a guard for
+    /// containers the id-label lookup cannot see, in practice an `--override-config`
+    /// container from a release before v0.6.0-rc.3, which recorded the override file as
+    /// `devcontainer.config_file`. Such a container is now left alone and a new one is
+    /// created next to it, as the reference does: the generated name follows the id labels
+    /// ([`ContainerIdentity::container_name`]), so it cannot collide with a container the
+    /// lookup did not find. See `docs/MIGRATION.md`.
+    ///
+    /// Returns, beside the result, the inspect that confirmed the container running
+    /// after its start. It is the source of the image id, and the caller keeps it: it was
+    /// taken after the container's only start, so everything `up` reads from an inspect
+    /// later (`Config.Env` for `/etc/environment`, `Config.User`, the `postStartCommand`
+    /// marker's `State.StartedAt`) is already in it and needs no second engine call.
     #[allow(clippy::too_many_arguments)]
     async fn up(
         &self,
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult>;
+    ) -> Result<(ContainerResult, ContainerInfo)>;
 }
 
 /// Bring an EXISTING container back for `up`: start it (a no-op for one already running)
 /// and confirm it is running, without creating anything (#882).
 ///
 /// The reference's `startExistingContainer` (`singleContainer.ts:303`): `docker start`, then
-/// re-find. Not gated on the runtime's `start` event, for the reason the reuse branch of
-/// [`DockerLifecycle::up`] gives — a container that is already running emits none.
+/// re-find. Not gated on the runtime's `start` event: a container that is already running
+/// emits none, so the wait could only ever expire.
 pub async fn start_existing_container<D>(docker: &D, container_id: &str) -> Result<ContainerResult>
 where
     D: Docker + ContainerOps + ?Sized,
 {
     docker.start_container(container_id).await?;
-    ensure_container_running(docker, container_id).await?;
-    let image_id = docker.get_container_image(container_id).await?;
+    let info = ensure_container_running(docker, container_id).await?;
+    let image_id = image_id_of(docker, container_id, &info).await?;
     Ok(ContainerResult {
         container_id: container_id.to_string(),
         reused: true,
@@ -822,17 +938,84 @@ where
     })
 }
 
+/// [`start_existing_container`] for a caller that already inspected the container,
+/// returning the inspect that describes it from here on.
+///
+/// The same outcome with fewer runtime calls. A container `found` running is not
+/// started again (`docker start` on a running container does nothing) and is not
+/// inspected again, and its image id is read from `found` rather than asked for.
+/// Anything else is started, then inspected ONCE: that inspect is the running guard
+/// and the source of the image id, and it is what this returns, because a start moves
+/// `State.StartedAt`, which keys the `postStartCommand` completion marker. A caller
+/// must never key that marker on the pre-start `found`.
+pub async fn start_inspected_container<D>(
+    docker: &D,
+    container_id: &str,
+    found: ContainerInfo,
+) -> Result<(ContainerResult, ContainerInfo)>
+where
+    D: Docker + ContainerOps + ?Sized,
+{
+    let container_id = container_id.to_string();
+    let info = if found.state.eq_ignore_ascii_case("running") {
+        found
+    } else {
+        docker.start_container(&container_id).await?;
+        let info = docker
+            .inspect_container(&container_id)
+            .await?
+            .ok_or_else(|| DockerError::ContainerNotFound {
+                id: container_id.clone(),
+            })?;
+        require_running_after_start(&container_id, &info)?;
+        info
+    };
+    let image_id = image_id_of(docker, &container_id, &info).await?;
+    Ok((
+        ContainerResult {
+            container_id,
+            reused: true,
+            image_id,
+        },
+        info,
+    ))
+}
+
+/// Inspect a container that was just started and require it to be running, returning
+/// the inspect so the caller need not ask for it again.
 async fn ensure_container_running<D: Docker + ?Sized>(
     docker: &D,
     container_id: &str,
-) -> Result<()> {
+) -> Result<ContainerInfo> {
     let info = docker
         .inspect_container(container_id)
         .await?
         .ok_or_else(|| DockerError::ContainerNotFound {
             id: container_id.to_string(),
         })?;
+    require_running_after_start(container_id, &info)?;
+    Ok(info)
+}
 
+/// The id of the image `container_id` was created from, read from an inspect of it the
+/// caller already holds.
+///
+/// `ContainerInfo::image_id` is the inspect document's top-level `Image`, the field
+/// `inspect --format {{.Image}}` prints, so asking the runtime for it again would return
+/// the same value. Only when the held inspect does not carry it is the runtime asked,
+/// explicitly, rather than reporting an empty id.
+async fn image_id_of<D: ContainerOps + ?Sized>(
+    docker: &D,
+    container_id: &str,
+    info: &ContainerInfo,
+) -> Result<String> {
+    match info.image_id.clone() {
+        Some(image_id) => Ok(image_id),
+        None => docker.get_container_image(container_id).await,
+    }
+}
+
+fn require_running_after_start(container_id: &str, info: &ContainerInfo) -> Result<()> {
     if !info.state.eq_ignore_ascii_case("running") {
         return Err(DockerError::CLIError(format!(
             "Container '{}' is not running after start (state='{}', status='{}')",
@@ -880,8 +1063,20 @@ impl<T: Docker> Docker for &T {
         (*self).exec(container_id, command, config).await
     }
 
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        (*self).open_shell_session(container_id, user).await
+    }
+
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         (*self).stop_container(container_id, timeout).await
+    }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        (*self).detect_gpu_capability().await
     }
 }
 
@@ -912,6 +1107,10 @@ pub struct CliRuntime {
     /// Global CLI arguments (`--docker-arg`) placed before the subcommand of
     /// EVERY invocation of `runtime_path`; see [`crate::runtime_cli`].
     global_args: Vec<String>,
+    /// The standalone Compose executable (`--docker-compose-path`) to fall back
+    /// to when `<runtime_path> compose` is unavailable; see
+    /// [`crate::compose::select_compose_cli`].
+    compose_path: String,
 }
 
 impl CliRuntime {
@@ -921,6 +1120,7 @@ impl CliRuntime {
             runtime_path: "docker".to_string(),
             flavor: RuntimeFlavor::Docker,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -930,6 +1130,7 @@ impl CliRuntime {
             runtime_path: "podman".to_string(),
             flavor: RuntimeFlavor::Podman,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -953,6 +1154,7 @@ impl CliRuntime {
             runtime_path,
             flavor,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -962,6 +1164,7 @@ impl CliRuntime {
             runtime_path,
             flavor,
             global_args: Vec::new(),
+            compose_path: crate::compose::DEFAULT_COMPOSE_PATH.to_string(),
         }
     }
 
@@ -991,6 +1194,20 @@ impl CliRuntime {
     /// The global CLI arguments every invocation carries; see [`Self::with_global_args`].
     pub fn global_args(&self) -> &[String] {
         &self.global_args
+    }
+
+    /// The standalone Compose executable (`--docker-compose-path`) every Compose
+    /// client built from this runtime falls back to when `<runtime> compose` is
+    /// unavailable, as the reference does; see [`crate::compose::select_compose_cli`].
+    #[must_use]
+    pub fn with_compose_path(mut self, compose_path: String) -> Self {
+        self.compose_path = compose_path;
+        self
+    }
+
+    /// The Compose fallback executable; see [`Self::with_compose_path`].
+    pub fn compose_path(&self) -> &str {
+        &self.compose_path
     }
 
     /// A command for this runtime's binary with the global arguments in place;
@@ -1034,8 +1251,9 @@ impl CliRuntime {
     /// building from. Same reasoning as `private_build_temp_dir` in the build
     /// command, which is where that lesson was already paid for.
     ///
-    /// The generated Dockerfile is written OUTSIDE the content directory so it
-    /// does not become part of the content it describes.
+    /// The generated Dockerfile is written OUTSIDE the content directory, so it
+    /// does not become part of the content it describes, and into a private
+    /// directory of its own, so no concurrent build shares its directory.
     pub async fn build_feature_content_image(
         &self,
         source_dir: &Path,
@@ -1047,11 +1265,24 @@ impl CliRuntime {
             std::process::id()
         );
 
-        let dockerfile = std::env::temp_dir().join(format!(
-            "deacon-feature-content-{}-{}.Dockerfile",
-            discriminator,
-            std::process::id()
-        ));
+        // In a directory of its own, never loose in the shared temp dir (#1066).
+        // BuildKit transfers the directory holding a `-f` Dockerfile as the build's
+        // `dockerfile` local source, and a concurrent build whose Dockerfile sits in
+        // the SAME directory can make it fail with "failed to read dockerfile: open
+        // <name>: no such file or directory" — measured: 1 in 24 concurrent
+        // `docker build -f /tmp/<unique>.Dockerfile` runs failed that way, 0 in 40
+        // with one private directory each. The reference writes its
+        // `Dockerfile.buildContent` into the per-build `dstFolder`
+        // (`containerFeatures.ts:325-339`), a directory no other build shares.
+        let dockerfile_dir = tempfile::Builder::new()
+            .prefix("deacon-feature-content-")
+            .tempdir()
+            .map_err(|e| {
+                DockerError::CLIError(format!(
+                    "Failed to create a temp directory for the Feature-content Dockerfile: {e}"
+                ))
+            })?;
+        let dockerfile = dockerfile_dir.path().join("Dockerfile");
         tokio::fs::write(&dockerfile, "FROM scratch\nCOPY . /tmp/build-features/\n")
             .await
             .map_err(|e| {
@@ -1075,9 +1306,10 @@ impl CliRuntime {
                 DockerError::CLIError(format!("Failed to build the Feature-content image: {e}"))
             });
 
-        // Best-effort: the build is what matters, and a leaked temp Dockerfile is
-        // not worth failing an otherwise successful build over.
-        let _ = tokio::fs::remove_file(&dockerfile).await;
+        // Removed only once the build has returned: dropping the directory is
+        // best-effort, and a leaked temp Dockerfile is not worth failing an
+        // otherwise successful build over.
+        drop(dockerfile_dir);
 
         let output = output?;
         if !output.status.success() {
@@ -1089,6 +1321,131 @@ impl CliRuntime {
         }
 
         Ok(tag)
+    }
+
+    /// Build the `updateRemoteUserUID` image `plan` describes (#1044).
+    ///
+    /// The reference's `updateRemoteUserUID` (`containerFeatures.ts:456-496`): its own
+    /// `updateUID.Dockerfile` ([`crate::user_mapping::UPDATE_UID_DOCKERFILE`]) built over
+    /// an empty context with `<runtime> build`, before the container is created. The
+    /// Dockerfile and the empty context live in a private temp directory, removed when
+    /// the build returns, so concurrent `up`s never share either.
+    ///
+    /// Under Podman `BASE_IMAGE` is qualified the way `create` qualifies an image
+    /// ([`Self::qualify_image_ref`]): a locally-built image is `localhost/<name>`, as the
+    /// reference's own Podman rule writes it (`containerFeatures.ts:484`), and a short
+    /// remote name is `docker.io/library/<name>`, which Podman can resolve where the
+    /// reference's `localhost/` prefix on it could not.
+    ///
+    /// A failed build is an error: the caller fails `up` before anything is created
+    /// (#1041). The script's own refusals ("Remote user not found…", "User with UID
+    /// exists…") exit 0 and are not failures; the lines it printed are returned (see
+    /// [`crate::user_mapping::script_messages`]) so the caller can report them.
+    pub async fn build_update_uid_image(
+        &self,
+        plan: &crate::user_mapping::UidImageBuild,
+        io: crate::docker_retry::BuildIo<'_>,
+    ) -> Result<Vec<String>> {
+        let dir = tempfile::Builder::new()
+            .prefix("deacon-update-uid-")
+            .tempdir()
+            .map_err(|e| {
+                DockerError::CLIError(format!(
+                    "Failed to create a temp directory for the updateRemoteUserUID build: {e}"
+                ))
+            })?;
+        let dockerfile = dir
+            .path()
+            .join(crate::user_mapping::UPDATE_UID_DOCKERFILE_NAME);
+        let context = dir.path().join("empty-folder");
+        tokio::fs::create_dir_all(&context).await.map_err(|e| {
+            DockerError::CLIError(format!(
+                "Failed to create the empty build context {}: {e}",
+                context.display()
+            ))
+        })?;
+        tokio::fs::write(&dockerfile, crate::user_mapping::UPDATE_UID_DOCKERFILE)
+            .await
+            .map_err(|e| {
+                DockerError::CLIError(format!("Failed to write {}: {e}", dockerfile.display()))
+            })?;
+
+        let mut plan = plan.clone();
+        plan.base_image = self.qualify_image_ref(&plan.base_image).await;
+        let args = plan.build_args(&dockerfile, &context);
+        debug!(
+            "updateRemoteUserUID build: {} {}",
+            self.runtime_path,
+            args.join(" ")
+        );
+
+        let output = crate::docker_retry::run_build_with_retry(
+            Path::new(&self.runtime_path),
+            &self.global_args,
+            &args,
+            io,
+        )
+        .await?;
+        let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+        text.push('\n');
+        text.push_str(&String::from_utf8_lossy(&output.stdout));
+        Ok(crate::user_mapping::script_messages(&text))
+    }
+
+    /// The image's own `/etc/passwd` and `/etc/group`, read in a throwaway container
+    /// (`run --rm`, no network, as root, never pulling), for strict mode's check that the
+    /// `updateRemoteUserUID` remap can be honoured (#1048).
+    ///
+    /// The remap script decides from exactly these two files, as root, with `/bin/sh`
+    /// (its `SHELL`), so the read asks no more of the image than the build would. A
+    /// missing file reads as empty, as the script's `sed` over it finds nothing. The two
+    /// are separated by a NUL byte, which neither can contain.
+    ///
+    /// Only strict mode calls this: the default mode makes no engine call beyond the
+    /// reference's.
+    pub async fn read_image_passwd_and_group(
+        &self,
+        image: &str,
+        platform: Option<&str>,
+    ) -> Result<(String, String)> {
+        let image = self.qualify_image_ref(image).await;
+        let mut cmd = self.command();
+        cmd.args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--user",
+            "0",
+        ]);
+        if let Some(p) = platform {
+            cmd.args(["--platform", p]);
+        }
+        cmd.args(["--entrypoint", "/bin/sh", &image, "-c"])
+            .arg("cat /etc/passwd 2>/dev/null; printf '\\000'; cat /etc/group 2>/dev/null; exit 0");
+        let output = cmd.output().await.map_err(|e| {
+            DockerError::CLIError(format!(
+                "Failed to run `{} run` to read /etc/passwd and /etc/group from '{image}': {e}",
+                self.runtime_path
+            ))
+        })?;
+        if !output.status.success() {
+            return Err(DockerError::CLIError(format!(
+                "Reading /etc/passwd and /etc/group from '{image}' failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
+            .into());
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let Some((passwd, group)) = text.split_once('\0') else {
+            return Err(DockerError::CLIError(format!(
+                "Reading /etc/passwd and /etc/group from '{image}' printed no separator; \
+                 its /bin/sh did not run the read"
+            ))
+            .into());
+        };
+        Ok((passwd.to_string(), group.to_string()))
     }
 
     pub fn runtime_path(&self) -> &str {
@@ -1252,26 +1609,13 @@ impl CliRuntime {
         }
     }
 
-    /// Extract the user named by a `--user`/`-u` flag in `run_args`, if any.
+    /// Extract the user named by the last `--user`/`-u` flag in `run_args`, if any.
     ///
     /// Accepts both the split form (`--user`, `<value>`) and the joined form
-    /// (`--user=<value>` / `-u=<value>`). Mirrors upstream `findUserArg`.
+    /// (`--user=<value>` / `-u=<value>`). Mirrors upstream `findUserArg`, which scans
+    /// from the end ([`crate::user_mapping::find_user_arg`]).
     fn find_user_arg(run_args: &[String]) -> Option<String> {
-        let mut iter = run_args.iter();
-        while let Some(arg) = iter.next() {
-            if let Some(value) = arg
-                .strip_prefix("--user=")
-                .or_else(|| arg.strip_prefix("-u="))
-            {
-                return Some(value.to_string());
-            }
-            if arg == "--user" || arg == "-u" {
-                if let Some(value) = iter.next() {
-                    return Some(value.to_string());
-                }
-            }
-        }
-        None
+        crate::user_mapping::find_user_arg(run_args)
     }
 
     /// Podman-specific `create` arguments for rootless/SELinux Linux hosts,
@@ -1429,20 +1773,6 @@ impl CliRuntime {
         self.check_runtime_installed()
     }
 
-    /// Detect GPU capability on this container runtime.
-    ///
-    /// This is a convenience wrapper around `crate::gpu::detect_gpu_capability`,
-    /// asked of THIS runtime's binary. See that function for detailed
-    /// documentation. The podman short-circuit there is decided by the binary's
-    /// name, so it is decided here by the flavor first: `--runtime podman` with a
-    /// `--docker-path` that does not say "podman" is still podman.
-    pub async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
-        if self.is_podman() {
-            return crate::gpu::HostGpuCapability::unavailable();
-        }
-        crate::gpu::detect_gpu_capability(&self.runtime_path, &self.global_args).await
-    }
-
     /// Execute container runtime command and return stdout
     #[instrument(skip(self))]
     #[allow(dead_code)] // Used by future features
@@ -1490,6 +1820,7 @@ impl CliRuntime {
         let mut result = Vec::new();
         for container in containers {
             let container_info = ContainerInfo {
+                env_list: Vec::new(),
                 // Accept both docker (`ID`) and podman (`Id`) key casing.
                 id: container
                     .get("ID")
@@ -1532,6 +1863,9 @@ impl CliRuntime {
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
                 user: None,             // Not available in list format (requires inspect)
+                created: None,
+                started_at: None,
+                image_id: None,
             };
             result.push(container_info);
         }
@@ -1553,6 +1887,53 @@ impl CliRuntime {
             .and_then(|v| v.as_str())
             .filter(|user| !user.is_empty())
             .map(str::to_string)
+    }
+
+    /// `Created` and `State.StartedAt`, verbatim, from one `inspect` document.
+    ///
+    /// Kept as the runtime's own strings: they key the in-container completion
+    /// markers, which the reference CLI compares as strings, so a reparse/reformat
+    /// here would make deacon and the reference disagree about the same container.
+    /// The id of the image the container was created from: `inspect`'s top-level
+    /// `Image`, the same value `inspect --format {{.Image}}` prints. `None` when the
+    /// source does not carry it or it is empty.
+    fn parse_image_id(container: &serde_json::Value) -> Option<String> {
+        container
+            .get("Image")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    }
+
+    fn parse_lifecycle_timestamps(
+        container: &serde_json::Value,
+    ) -> (Option<String>, Option<String>) {
+        let non_empty = |v: Option<&serde_json::Value>| {
+            v.and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        (
+            non_empty(container.get("Created")),
+            non_empty(container.get("State").and_then(|s| s.get("StartedAt"))),
+        )
+    }
+
+    /// `Config.Env` of an inspect document as the runtime reports it, entries that are
+    /// not strings dropped. See [`ContainerInfo::env_list`].
+    fn parse_config_env_list(container: &serde_json::Value) -> Vec<String> {
+        container
+            .get("Config")
+            .and_then(|config| config.get("Env"))
+            .and_then(|env| env.as_array())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Parse environment variables from KEY=VALUE format
@@ -1660,6 +2041,7 @@ impl CliRuntime {
             })
             .unwrap_or_default();
 
+        let (created, started_at) = Self::parse_lifecycle_timestamps(container);
         let container_info = ContainerInfo {
             id: container
                 .get("Id")
@@ -1692,9 +2074,13 @@ impl CliRuntime {
             exposed_ports,
             port_mappings,
             env,
+            env_list: Self::parse_config_env_list(container),
             labels,
             mounts,
             user: Self::parse_config_user(container),
+            created,
+            started_at,
+            image_id: Self::parse_image_id(container),
         };
 
         Ok(Some(container_info))
@@ -1941,6 +2327,7 @@ impl Docker for CliRuntime {
             // discovery (start/exec/down) resolves a real ID under podman instead
             // of falling back to "unknown".
             let container_info = ContainerInfo {
+                env_list: Vec::new(),
                 id: container
                     .get("ID")
                     .or_else(|| container.get("Id"))
@@ -1981,6 +2368,9 @@ impl Docker for CliRuntime {
                 labels: HashMap::new(), // Not available in list format (requires inspect)
                 mounts: vec![],         // Not available in list format (requires inspect)
                 user: None,             // Not available in list format (requires inspect)
+                created: None,
+                started_at: None,
+                image_id: None,
             };
             containers.push(container_info);
         }
@@ -2100,6 +2490,7 @@ impl Docker for CliRuntime {
                 })
                 .unwrap_or_default();
 
+            let (created, started_at) = Self::parse_lifecycle_timestamps(container);
             let container_info = ContainerInfo {
                 id: container
                     .get("Id")
@@ -2132,9 +2523,13 @@ impl Docker for CliRuntime {
                 exposed_ports,
                 port_mappings,
                 env,
+                env_list: Self::parse_config_env_list(container),
                 labels,
                 mounts,
                 user: Self::parse_config_user(container),
+                created,
+                started_at,
+                image_id: Self::parse_image_id(container),
             };
 
             Ok(Some(container_info))
@@ -2244,11 +2639,38 @@ impl Docker for CliRuntime {
             })
             .unwrap_or_default();
 
+        let field = |name: &str| image.get(name).and_then(|v| v.as_str());
+        let platform = crate::user_mapping::image_platform(
+            field("Os"),
+            field("Architecture"),
+            field("Variant"),
+        );
+
+        // `Config.Entrypoint` / `Config.Cmd` are string arrays, or null when unset.
+        let string_array = |name: &str| -> Vec<String> {
+            image
+                .get("Config")
+                .and_then(|c| c.get(name))
+                .and_then(|v| v.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let entrypoint = string_array("Entrypoint");
+        let cmd = string_array("Cmd");
+
         Ok(Some(ImageInfo {
             id,
             labels,
             user,
             env,
+            platform,
+            entrypoint,
+            cmd,
         }))
     }
 
@@ -2448,6 +2870,33 @@ impl Docker for CliRuntime {
         }
     }
 
+    #[instrument(skip(self))]
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        // The argv a per-script `exec … sh -c <script>` would have had, with `-i` so
+        // the scripts can arrive on stdin and no `-c` so `sh` reads them from there.
+        let mut config = crate::shell_session::internal_exec_config(user.map(str::to_string));
+        config.interactive = true;
+        let args = build_exec_args(container_id, &["sh".to_string()], &config);
+        debug!(
+            "Runtime shell session args: {:?}",
+            sanitize_runtime_args(&args)
+        );
+        let mut cmd = self.command();
+        cmd.args(&args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let child = cmd
+            .spawn()
+            .map_err(|e| DockerError::CLIError(format!("Failed to execute runtime exec: {}", e)))?;
+        crate::shell_session::ShellSession::persistent(child)
+    }
+
     #[instrument(skip(self, command, stdin, config))]
     async fn exec_with_stdin(
         &self,
@@ -2606,22 +3055,23 @@ impl Docker for CliRuntime {
         debug!("Container {} stopped successfully", container_id);
         Ok(())
     }
+
+    /// Detect GPU capability on this container runtime.
+    ///
+    /// This is a convenience wrapper around `crate::gpu::detect_gpu_capability`,
+    /// asked of THIS runtime's binary. See that function for detailed
+    /// documentation. The podman short-circuit there is decided by the binary's
+    /// name, so it is decided here by the flavor first: `--runtime podman` with a
+    /// `--docker-path` that does not say "podman" is still podman.
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        if self.is_podman() {
+            return crate::gpu::HostGpuCapability::unavailable();
+        }
+        crate::gpu::detect_gpu_capability(&self.runtime_path, &self.global_args).await
+    }
 }
 
 impl ContainerOps for CliRuntime {
-    #[instrument(skip(self))]
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        debug!("Finding containers with identity: {:?}", identity);
-
-        let label_selector = identity.label_selector();
-        let containers = self.list_containers(Some(&label_selector)).await?;
-
-        let container_ids: Vec<String> = containers.into_iter().map(|c| c.id).collect();
-        debug!("Found {} matching containers", container_ids.len());
-
-        Ok(container_ids)
-    }
-
     #[instrument(skip(self, config, merged_security, merged_mounts, entrypoint_chain))]
     async fn create_container(
         &self,
@@ -2762,55 +3212,27 @@ impl ContainerOps for CliRuntime {
             args.push(container_user.clone());
         }
 
-        // Respect overrideCommand semantics (default: true)
+        // Every container starts with the reference's keep-alive: `--entrypoint /bin/sh`
+        // and the script as the command (`singleContainer.ts` 0.93.0 :384-396), whatever
+        // `overrideCommand` says. `overrideCommand` (default `true`) decides only whether
+        // the image's own Entrypoint and Cmd follow the script, for its `exec "$@"` to run.
         let override_cmd = config.override_command.unwrap_or(true);
-
-        // Apply entrypoint from chain (features + config). When overrideCommand
-        // is enabled we mirror the reference process shape: /bin/sh entrypoint
-        // plus a command wrapper, and fold feature/config entrypoints into that
-        // wrapper command instead of Docker Config.Entrypoint.
-        if override_cmd {
-            args.push("--entrypoint".to_string());
-            args.push("/bin/sh".to_string());
-        } else {
-            match entrypoint_chain {
-                crate::features::EntrypointChain::None => {
-                    // Use image default entrypoint
-                }
-                crate::features::EntrypointChain::Single(path) => {
-                    args.push("--entrypoint".to_string());
-                    args.push(path.clone());
-                }
-                crate::features::EntrypointChain::Chained { wrapper_path, .. } => {
-                    args.push("--entrypoint".to_string());
-                    args.push(wrapper_path.clone());
-                }
-            }
-        }
+        args.push("--entrypoint".to_string());
+        args.push(crate::keepalive::SINGLE_CONTAINER_ENTRYPOINT.to_string());
 
         // Add published ports from forwardPorts and appPort configuration.
         // Both map to docker `-p host:container` bindings; a bare port number
         // publishes to the same port on the host.
         args.extend(port_publish_args(config));
 
-        // Add GPU flags based on GPU mode
-        // Note: GpuMode::Detect is resolved to All or None by the caller (e.g., in up.rs)
-        match gpu_mode {
-            crate::gpu::GpuMode::All => {
-                args.push("--gpus".to_string());
-                args.push("all".to_string());
-                debug!("Added --gpus all flag for GpuMode::All");
-            }
-            crate::gpu::GpuMode::None => {
-                // Silent no-op per FR-006: no GPU requests, no GPU-related logs
-            }
-            crate::gpu::GpuMode::Detect => {
-                // This should never happen - Detect mode should be resolved upstream
-                warn!(
-                    "GpuMode::Detect passed to docker.rs - this indicates a bug. Skipping GPU flags."
-                );
-            }
+        // GPU flags. `gpu_mode` was resolved on the create path by
+        // `gpu::resolve_gpu_request`, so it is `All` or `None`.
+        if gpu_mode == crate::gpu::GpuMode::Detect {
+            warn!(
+                "GpuMode::Detect passed to docker.rs - this indicates a bug. Skipping GPU flags."
+            );
         }
+        args.extend(crate::gpu::gpu_create_args(gpu_mode));
 
         // Podman rootless/SELinux args (no-op under docker / non-Linux):
         // `--security-opt label=disable` always, and `--userns=keep-id` when the
@@ -2839,45 +3261,25 @@ impl ContainerOps for CliRuntime {
         // No-op under docker.
         args.push(self.qualify_image_ref(image).await);
 
-        // When enabled, ensure the container stays running so lifecycle commands can execute.
-        // Use a minimal keep-alive command that is broadly available.
-        // Reference: DevContainer spec "overrideCommand".
-        if override_cmd {
-            let keepalive_cmd = "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; \
-                 trap \"exit 0\" TERM INT; \
-                 (sleep infinity || tail -f /dev/null) & wait $!";
-            // Portable keep-alive: prefer `sleep infinity` (GNU coreutils), fall
-            // back to `tail -f /dev/null` (BusyBox/Alpine, where `sleep infinity`
-            // is rejected). Prepend a standard PATH first: some features (e.g.
-            // `node`, via nvm) replace the image's `PATH` with their own bin dir,
-            // which would otherwise drop `/usr/bin`+`/bin` and make the bare
-            // `sleep`/`tail` here resolve to "not found" (exit 127 → the
-            // container dies before any lifecycle command can run).
-            //
-            // The `trap` + background + `wait` shape is what makes SIGTERM WORK, and it
-            // is not cosmetic. A foreground `sleep infinity` as PID 1 leaves the shell
-            // unable to run the handler until the child exits, so `docker stop` waited
-            // the FULL 10s grace period and then SIGKILLed: measured at 10,258 ms against
-            // the reference CLI's 215 ms on the same image (024, `chan-container-state`
-            // differential). Backgrounding the sleep and `wait`ing lets the shell service
-            // the signal immediately. The reference does the same thing for the same
-            // reason (`trap "exit 0" 15` + `while sleep 1 & wait $!`).
-            let wrapped_cmd = match entrypoint_chain {
-                crate::features::EntrypointChain::None => keepalive_cmd.to_string(),
-                crate::features::EntrypointChain::Single(path) => format!(
-                    "{} /bin/sh -c {}",
-                    shell_quote_arg(path),
-                    shell_quote_arg(keepalive_cmd)
-                ),
-                crate::features::EntrypointChain::Chained { wrapper_path, .. } => format!(
-                    "{} /bin/sh -c {}",
-                    shell_quote_arg(wrapper_path),
-                    shell_quote_arg(keepalive_cmd)
-                ),
-            };
-            args.push("-c".to_string());
-            args.push(wrapped_cmd);
-        }
+        // The keep-alive script, with the Feature entrypoints one per line, then — when the
+        // command is not overridden — the image's Entrypoint and Cmd as the script's `$@`
+        // (see `crate::keepalive`). The reference reads them from the image it starts.
+        let user_args: Vec<String> = if override_cmd {
+            Vec::new()
+        } else {
+            let details = self.inspect_image(image).await?.ok_or_else(|| {
+                DockerError::CLIError(format!(
+                    "Image '{}' not found: its Entrypoint and Cmd are needed because \
+                     overrideCommand is false",
+                    image
+                ))
+            })?;
+            details.entrypoint.into_iter().chain(details.cmd).collect()
+        };
+        args.extend(crate::keepalive::single_container_cmd(
+            entrypoint_chain.entrypoints(),
+            &user_args,
+        ));
 
         // Execute container create command
         let output = self
@@ -2984,55 +3386,15 @@ impl DockerLifecycle for CliRuntime {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         debug!(
             "Starting up container workflow with gpu_mode: {:?}",
             gpu_mode
         );
-
-        // Find existing containers
-        let existing_containers = self.find_matching_containers(identity).await?;
-
-        if !existing_containers.is_empty() && !remove_existing {
-            // Reuse existing container
-            let container_id = existing_containers[0].clone();
-            debug!("Reusing existing container: {}", container_id);
-
-            // Start the container if it's not running.
-            //
-            // Deliberately NOT gated on the runtime's `start` event, and that follows the
-            // reference rather than merely omitting the gate: `startExistingContainer`
-            // (`singleContainer.ts:303`) calls `docker start` and re-finds the container,
-            // and is the one path in the reference that does not go through
-            // `startEventSeen`. Gating it would also be unsound here in a way it is not on
-            // the create path — deacon reaches this line for a container that may ALREADY
-            // be running, and `start` on a running container emits no event at all, so the
-            // wait could only ever expire.
-            self.start_container(&container_id).await?;
-            ensure_container_running(self, &container_id).await?;
-
-            // Get the image ID
-            let image_id = self.get_container_image(&container_id).await?;
-
-            return Ok(ContainerResult {
-                container_id,
-                reused: true,
-                image_id,
-            });
-        }
-
-        // Remove existing containers if requested
-        if remove_existing {
-            for container_id in existing_containers {
-                debug!("Removing existing container: {}", container_id);
-                self.remove_container(&container_id).await?;
-            }
-        }
 
         // Create new container
         let container_id = self
@@ -3071,21 +3433,24 @@ impl DockerLifecycle for CliRuntime {
         if let Some(watch) = start_watch {
             watch.wait_and_log().await;
         }
-        ensure_container_running(self, &container_id).await?;
-
-        // Get the image ID
-        let image_id = self.get_container_image(&container_id).await?;
+        // The running guard's inspect is also the source of the image id and is handed
+        // back to the caller, so neither needs another engine call.
+        let info = ensure_container_running(self, &container_id).await?;
+        let image_id = image_id_of(self, &container_id, &info).await?;
 
         debug!(
             "Successfully created and started new container: {}",
             container_id
         );
 
-        Ok(ContainerResult {
-            container_id,
-            reused: false,
-            image_id,
-        })
+        Ok((
+            ContainerResult {
+                container_id,
+                reused: false,
+                image_id,
+            },
+            info,
+        ))
     }
 }
 
@@ -3364,6 +3729,10 @@ pub mod mock {
         pub labels: HashMap<String, String>,
         /// Environment variables on the container
         pub env: HashMap<String, String>,
+        /// `Created`, as `inspect` would report it (`None` = not reported).
+        pub created: Option<String>,
+        /// `State.StartedAt`, as `inspect` would report it (`None` = not reported).
+        pub started_at: Option<String>,
     }
 
     impl MockContainer {
@@ -3377,7 +3746,21 @@ pub mod mock {
                 state: "running".to_string(),
                 labels: HashMap::new(),
                 env: HashMap::new(),
+                created: None,
+                started_at: None,
             }
+        }
+
+        /// Report `Created` / `State.StartedAt` from `inspect`, which arms the
+        /// in-container lifecycle completion markers for this container.
+        pub fn with_lifecycle_timestamps(
+            mut self,
+            created: impl Into<String>,
+            started_at: impl Into<String>,
+        ) -> Self {
+            self.created = Some(created.into());
+            self.started_at = Some(started_at.into());
+            self
         }
 
         /// Set container labels
@@ -3417,6 +3800,8 @@ pub mod mock {
         pub state_after_start: String,
         /// Container status reported after `start_container`
         pub status_after_start: String,
+        /// What `detect_gpu_capability` reports: whether the "engine" has a GPU runtime
+        pub gpu_runtime_available: bool,
     }
 
     impl Default for MockDockerConfig {
@@ -3429,6 +3814,7 @@ pub mod mock {
                 daemon_unavailable: false,
                 state_after_start: "running".to_string(),
                 status_after_start: "Up 1 second".to_string(),
+                gpu_runtime_available: false,
             }
         }
     }
@@ -3442,6 +3828,8 @@ pub mod mock {
         containers: Arc<Mutex<Vec<MockContainer>>>,
         /// History of exec calls made (for testing verification)
         exec_history: Arc<Mutex<Vec<MockExecCall>>>,
+        /// How many times `detect_gpu_capability` (the `docker info` GPU probe) was asked
+        gpu_probe_calls: Arc<Mutex<usize>>,
     }
 
     /// Record of an exec call for verification in tests
@@ -3469,7 +3857,13 @@ pub mod mock {
                 config: Arc::new(Mutex::new(config)),
                 containers: Arc::new(Mutex::new(Vec::new())),
                 exec_history: Arc::new(Mutex::new(Vec::new())),
+                gpu_probe_calls: Arc::new(Mutex::new(0)),
             }
+        }
+
+        /// How many times the GPU probe (`docker info -f {{.Runtimes.nvidia}}`) ran.
+        pub fn gpu_probe_count(&self) -> usize {
+            *self.gpu_probe_calls.lock().unwrap()
         }
 
         /// Add a mock container to the system
@@ -3514,6 +3908,7 @@ pub mod mock {
         /// Convert MockContainer to ContainerInfo for trait compatibility
         fn container_to_info(&self, container: &MockContainer) -> ContainerInfo {
             ContainerInfo {
+                env_list: Vec::new(),
                 id: container.id.clone(),
                 names: container.names.clone(),
                 image: container.image.clone(),
@@ -3525,6 +3920,9 @@ pub mod mock {
                 labels: container.labels.clone(),
                 mounts: vec![], // Not implemented for mock
                 user: None,
+                created: container.created.clone(),
+                started_at: container.started_at.clone(),
+                image_id: None,
             }
         }
 
@@ -3659,6 +4057,8 @@ pub mod mock {
                 labels: HashMap::new(),
                 user: None,
                 env: HashMap::new(),
+                platform: None,
+                ..Default::default()
             }))
         }
 
@@ -3752,28 +4152,19 @@ pub mod mock {
             debug!("MockDocker container not found for stopping");
             Err(DockerError::CLIError(format!("Container {} not found", container_id)).into())
         }
+
+        async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+            *self.gpu_probe_calls.lock().unwrap() += 1;
+            if self.config.lock().unwrap().gpu_runtime_available {
+                crate::gpu::HostGpuCapability::available("nvidia")
+            } else {
+                crate::gpu::HostGpuCapability::unavailable()
+            }
+        }
     }
 
     #[allow(async_fn_in_trait)]
     impl ContainerOps for MockDocker {
-        #[instrument(skip(self))]
-        async fn find_matching_containers(
-            &self,
-            identity: &ContainerIdentity,
-        ) -> Result<Vec<String>> {
-            debug!("MockDocker find_matching_containers called");
-
-            let label_selector = identity.label_selector();
-            let containers = self.list_containers(Some(&label_selector)).await?;
-            let container_ids: Vec<String> = containers.into_iter().map(|c| c.id).collect();
-
-            debug!(
-                "MockDocker found {} matching containers",
-                container_ids.len()
-            );
-            Ok(container_ids)
-        }
-
         #[instrument(skip(
             self,
             config,
@@ -3955,43 +4346,12 @@ pub mod mock {
             identity: &ContainerIdentity,
             config: &DevContainerConfig,
             workspace_path: &Path,
-            remove_existing: bool,
             gpu_mode: crate::gpu::GpuMode,
             merged_security: &crate::features::MergedSecurityOptions,
             merged_mounts: &crate::mount::MergedMounts,
             entrypoint_chain: &crate::features::EntrypointChain,
-        ) -> Result<ContainerResult> {
+        ) -> Result<(ContainerResult, ContainerInfo)> {
             debug!("MockDocker up called with gpu_mode: {:?}", gpu_mode);
-
-            // Find existing containers
-            let existing_containers = self.find_matching_containers(identity).await?;
-
-            if !existing_containers.is_empty() && !remove_existing {
-                // Reuse existing container
-                let container_id = existing_containers[0].clone();
-                debug!("MockDocker reusing existing container: {}", container_id);
-
-                // Start the container if it's not running
-                self.start_container(&container_id).await?;
-                super::ensure_container_running(self, &container_id).await?;
-
-                // Get the image ID
-                let image_id = self.get_container_image(&container_id).await?;
-
-                return Ok(ContainerResult {
-                    container_id,
-                    reused: true,
-                    image_id,
-                });
-            }
-
-            // Remove existing containers if requested
-            if remove_existing {
-                for container_id in existing_containers {
-                    debug!("MockDocker removing existing container: {}", container_id);
-                    self.remove_container(&container_id).await?;
-                }
-            }
 
             // Create new container
             let container_id = self
@@ -4006,21 +4366,22 @@ pub mod mock {
                 )
                 .await?;
             self.start_container(&container_id).await?;
-            super::ensure_container_running(self, &container_id).await?;
-
-            // Get the image ID
-            let image_id = self.get_container_image(&container_id).await?;
+            let info = super::ensure_container_running(self, &container_id).await?;
+            let image_id = super::image_id_of(self, &container_id, &info).await?;
 
             debug!(
                 "MockDocker successfully created and started new container: {}",
                 container_id
             );
 
-            Ok(ContainerResult {
-                container_id,
-                reused: false,
-                image_id,
-            })
+            Ok((
+                ContainerResult {
+                    container_id,
+                    reused: false,
+                    image_id,
+                },
+                info,
+            ))
         }
     }
 }
@@ -4028,6 +4389,34 @@ pub mod mock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #999: an inspect's `{:?}` names its environment variables, never their values.
+    #[test]
+    fn container_info_debug_names_env_but_never_prints_values() {
+        const VALUE: &str = "s3cr3t-sentinel";
+        let info = ContainerInfo {
+            id: "abc123".to_string(),
+            names: vec!["box".to_string()],
+            image: "alpine:3.18".to_string(),
+            status: "Up".to_string(),
+            state: "running".to_string(),
+            exposed_ports: Vec::new(),
+            port_mappings: Vec::new(),
+            env: HashMap::from([("DEACON_TEST_SECRET".to_string(), VALUE.to_string())]),
+            env_list: vec![format!("DEACON_TEST_SECRET={VALUE}"), "BARE".to_string()],
+            labels: HashMap::new(),
+            mounts: Vec::new(),
+            user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
+        };
+        let rendered = format!("{info:?}");
+        assert!(!rendered.contains(VALUE), "a value leaked: {rendered}");
+        assert!(rendered.contains("DEACON_TEST_SECRET"), "{rendered}");
+        assert!(rendered.contains("BARE"), "{rendered}");
+        assert!(rendered.contains("abc123"), "{rendered}");
+    }
 
     #[test]
     fn sanitize_runtime_args_hides_env_and_secret_values() {
@@ -4463,6 +4852,7 @@ mod tests {
     #[test]
     fn test_container_info_serialization() {
         let container = ContainerInfo {
+            env_list: Vec::new(),
             id: "abc123".to_string(),
             names: vec!["test".to_string()],
             image: "ubuntu:20.04".to_string(),
@@ -4474,6 +4864,9 @@ mod tests {
             labels: HashMap::new(),
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
         };
 
         let serialized = serde_json::to_string(&container).unwrap();
@@ -4808,7 +5201,7 @@ mod tests {
 
         let merged_security = crate::features::MergedSecurityOptions::default();
         let merged_mounts = crate::mount::MergedMounts::default();
-        let entrypoint_chain = crate::features::EntrypointChain::None;
+        let entrypoint_chain = crate::features::EntrypointChain::default();
         let container_id = mock_docker
             .create_container(
                 &identity,
@@ -4861,14 +5254,13 @@ mod tests {
         let identity = ContainerIdentity::new(workspace_path, &devcontainer);
         let merged_security = crate::features::MergedSecurityOptions::default();
         let merged_mounts = crate::mount::MergedMounts::default();
-        let entrypoint_chain = crate::features::EntrypointChain::None;
+        let entrypoint_chain = crate::features::EntrypointChain::default();
 
         let result = mock_docker
             .up(
                 &identity,
                 &devcontainer,
                 workspace_path,
-                false,
                 crate::gpu::GpuMode::None,
                 &merged_security,
                 &merged_mounts,
@@ -5548,41 +5940,33 @@ mod tests {
 
     /// The keep-alive command must be able to service SIGTERM (024).
     ///
-    /// A foreground `sleep infinity` as PID 1 cannot run the shell's trap handler until
-    /// its child exits, so `docker stop` burned the FULL 10s grace period and then
-    /// SIGKILLed: measured at 10,258 ms against the reference CLI's 215 ms on the same
-    /// image, exit 137 rather than 0. The trap plus backgrounding plus `wait` is what
-    /// makes the signal deliverable; asserting the shape here keeps a future
-    /// simplification back to a bare foreground `sleep` from silently costing every user
-    /// ten seconds on every container stop.
+    /// A foreground `sleep` as PID 1 cannot run the shell's trap handler until its child
+    /// exits, so `docker stop` burned the FULL 10s grace period and then SIGKILLed:
+    /// measured at 10,258 ms against the reference CLI's 215 ms on the same image, exit
+    /// 137 rather than 0. The reference's script (which `create_container` now emits,
+    /// `crate::keepalive`) traps SIGTERM and backgrounds the `sleep` with the shell
+    /// `wait`ing on it; this keeps a future edit from losing either half.
     ///
-    /// Sibling assertion for the compose path:
-    /// `compose::tests::test_generate_injection_override_command_default_on`.
+    /// The byte-for-byte pin is `keepalive::tests`; sibling assertion for the compose
+    /// path: `compose::tests::test_generate_injection_override_command_default_on`.
     #[test]
     fn keepalive_command_traps_sigterm_and_waits_on_a_background_child() {
-        // Mirrors the literal built in `create_container` (docker.rs) — kept in sync by
-        // this test failing loudly if the shape changes.
-        let keepalive = "export PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}\"; \
-             trap \"exit 0\" TERM INT; \
-             (sleep infinity || tail -f /dev/null) & wait $!";
-
-        assert!(
-            keepalive.contains("trap \"exit 0\" TERM INT;"),
-            "keep-alive must trap SIGTERM/SIGINT so `docker stop` is fast and clean"
+        let cmd = crate::keepalive::single_container_cmd(&[], &[]);
+        let keepalive = &cmd[1];
+        assert_eq!(cmd[0], "-c");
+        assert_eq!(
+            cmd[2], "-",
+            "`-` must occupy $0 so `exec \"$@\"` runs user args"
         );
         assert!(
-            keepalive.contains("& wait $!"),
+            keepalive.contains("trap \"exit 0\" 15\n"),
+            "keep-alive must trap SIGTERM so `docker stop` is fast and clean"
+        );
+        assert!(
+            keepalive.ends_with("while sleep 1 & wait $!; do :; done"),
             "the sleep must run in the BACKGROUND with the shell waiting on it — a \
              foreground child makes the trap undeliverable until it exits"
         );
-        // The portable fallback must survive: BusyBox/Alpine rejects `sleep infinity`.
-        assert!(
-            keepalive.contains("sleep infinity || tail -f /dev/null"),
-            "the BusyBox fallback must be preserved"
-        );
-        // And the PATH prefix that keeps `sleep`/`tail` resolvable after a feature
-        // rewrites PATH (exit 127 → container dies before any lifecycle command).
-        assert!(keepalive.starts_with("export PATH="));
     }
 
     /// #785: after the reference's 7 `already in progress` answers, absence is
@@ -5688,5 +6072,167 @@ esac
             rm_lines, 28,
             "seven attempts, four times, not a longer retry: {logged}"
         );
+    }
+}
+
+#[cfg(test)]
+mod reattach_tests {
+    use super::*;
+    use crate::container::{ContainerIdentity, ContainerOps};
+    use std::sync::Mutex;
+
+    /// Records every runtime call `start_inspected_container` makes.
+    #[derive(Default)]
+    struct Calls {
+        log: Mutex<Vec<String>>,
+        /// The state an inspect reports once `start` was called.
+        started_state: &'static str,
+    }
+
+    fn container(state: &str, started_at: &str, image_id: Option<&str>) -> ContainerInfo {
+        ContainerInfo {
+            env_list: Vec::new(),
+            id: "c1".to_string(),
+            names: vec![],
+            image: "alpine:3.20".to_string(),
+            status: state.to_string(),
+            state: state.to_string(),
+            exposed_ports: vec![],
+            port_mappings: vec![],
+            env: HashMap::new(),
+            labels: HashMap::new(),
+            mounts: vec![],
+            user: None,
+            created: Some("2026-01-01T00:00:00Z".to_string()),
+            started_at: Some(started_at.to_string()),
+            image_id: image_id.map(str::to_string),
+        }
+    }
+
+    impl Calls {
+        fn record(&self, call: &str) {
+            self.log.lock().unwrap().push(call.to_string());
+        }
+        fn calls(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+    }
+
+    impl Docker for Calls {
+        async fn ping(&self) -> Result<()> {
+            Ok(())
+        }
+        async fn list_containers(&self, _: Option<&str>) -> Result<Vec<ContainerInfo>> {
+            unreachable!("not listed")
+        }
+        async fn inspect_container(&self, _: &str) -> Result<Option<ContainerInfo>> {
+            self.record("inspect");
+            Ok(Some(container(
+                self.started_state,
+                "2026-01-02T00:00:00Z",
+                Some("sha256:after"),
+            )))
+        }
+        async fn inspect_image(&self, _: &str) -> Result<Option<ImageInfo>> {
+            unreachable!("not inspected")
+        }
+        async fn exec(&self, _: &str, _: &[String], _: ExecConfig) -> Result<ExecResult> {
+            unreachable!("no exec")
+        }
+        async fn stop_container(&self, _: &str, _: Option<u32>) -> Result<()> {
+            unreachable!("not stopped")
+        }
+    }
+
+    impl ContainerOps for Calls {
+        async fn create_container(
+            &self,
+            _: &ContainerIdentity,
+            _: &crate::config::DevContainerConfig,
+            _: &Path,
+            _: crate::gpu::GpuMode,
+            _: &crate::features::MergedSecurityOptions,
+            _: &crate::mount::MergedMounts,
+            _: &crate::features::EntrypointChain,
+        ) -> Result<String> {
+            unreachable!()
+        }
+        async fn start_container(&self, _: &str) -> Result<()> {
+            self.record("start");
+            Ok(())
+        }
+        async fn remove_container(&self, _: &str) -> Result<()> {
+            unreachable!()
+        }
+        async fn get_container_image(&self, _: &str) -> Result<String> {
+            self.record("image");
+            Ok("sha256:asked".to_string())
+        }
+        async fn commit_container(&self, _: &str, _: &str) -> Result<()> {
+            unreachable!()
+        }
+    }
+
+    /// A running container is neither started nor inspected again, and its image id
+    /// comes from the inspect already in hand.
+    #[tokio::test]
+    async fn a_running_container_costs_no_runtime_call() {
+        let docker = Calls::default();
+        let found = container("running", "2026-01-01T00:00:00Z", Some("sha256:found"));
+        let (result, info) = start_inspected_container(&docker, "c1", found)
+            .await
+            .unwrap();
+        assert!(docker.calls().is_empty(), "{:?}", docker.calls());
+        assert!(result.reused);
+        assert_eq!(result.image_id, "sha256:found");
+        assert_eq!(info.started_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+    }
+
+    /// A stopped container is started and inspected ONCE, and that post-start inspect is
+    /// what the caller gets back: its `StartedAt` keys the `postStartCommand` marker.
+    #[tokio::test]
+    async fn a_stopped_container_is_started_and_described_by_the_post_start_inspect() {
+        let docker = Calls {
+            started_state: "running",
+            ..Default::default()
+        };
+        let found = container("exited", "2026-01-01T00:00:00Z", Some("sha256:found"));
+        let (result, info) = start_inspected_container(&docker, "c1", found)
+            .await
+            .unwrap();
+        assert_eq!(docker.calls(), ["start", "inspect"]);
+        assert_eq!(result.image_id, "sha256:after");
+        assert_eq!(info.started_at.as_deref(), Some("2026-01-02T00:00:00Z"));
+    }
+
+    /// The fail-fast guard survives: a container that is not running after its start
+    /// fails the reattach with the same message as before.
+    #[tokio::test]
+    async fn a_container_that_does_not_stay_up_fails_the_reattach() {
+        let docker = Calls {
+            started_state: "exited",
+            ..Default::default()
+        };
+        let found = container("exited", "2026-01-01T00:00:00Z", None);
+        let error = start_inspected_container(&docker, "c1", found)
+            .await
+            .expect_err("not running after start");
+        assert!(
+            error.to_string().contains("is not running after start"),
+            "{error}"
+        );
+    }
+
+    /// An inspect that carries no image id (a test double, an older runtime) still asks
+    /// for it, as before.
+    #[tokio::test]
+    async fn a_missing_image_id_is_asked_for() {
+        let docker = Calls::default();
+        let found = container("running", "2026-01-01T00:00:00Z", None);
+        let (result, _) = start_inspected_container(&docker, "c1", found)
+            .await
+            .unwrap();
+        assert_eq!(docker.calls(), ["image"]);
+        assert_eq!(result.image_id, "sha256:asked");
     }
 }

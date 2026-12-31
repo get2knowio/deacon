@@ -38,9 +38,12 @@
 
 mod auth;
 mod auth_diagnostics;
+mod auth_policy;
 mod client;
 mod credentials;
+mod direct_tarball;
 mod fetcher;
+mod github_release;
 mod types;
 mod utils;
 
@@ -49,11 +52,18 @@ pub use auth::{RegistryAuth, RegistryCredentials};
 pub use auth_diagnostics::{
     OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupBlockedReason, OciAuthLookupKind,
 };
+pub use auth_policy::{OciAuthPolicy, OciAuthPolicyError};
 pub use client::{HttpClient, MockHttpClient, ReqwestClient};
 pub use credentials::{CREDENTIAL_HELPER_TIMEOUT, CredentialEnv, CredentialResolver};
+pub use direct_tarball::fetch_direct_tarball_feature;
 pub use fetcher::{
-    FEATURE_FETCH_TIMEOUT, FeatureFetcher, default_fetcher, default_fetcher_with_config,
-    fallback_features_cache_dir, feature_fetch_retry_config,
+    FEATURE_FETCH_TIMEOUT, FeatureFetcher, default_fetcher, default_fetcher_with_cache_dir,
+    default_fetcher_with_config, fallback_features_cache_dir, feature_fetch_retry_config,
+};
+pub use github_release::{
+    ReleaseFeatureLayout, ReleaseHttp, ReleaseHttpError, ReqwestReleaseHttp, V1_FEATURES_ENV_FILE,
+    V1_FEATURES_METADATA_FILE, V2_FEATURE_METADATA_FILE, fetch_github_release_feature, safe_id,
+    v1_feature_entry, v1_feature_env_lines, write_v1_feature_env,
 };
 pub use types::{
     CollectionFeature, CollectionMetadata, CollectionSourceInfo, CollectionTemplate,

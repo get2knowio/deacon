@@ -70,40 +70,36 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
   `parity/SPEC_STATUS.md` as a deacon extension (`ext-secrets-file-env-format`, backed
   by scenario `case-secrets-dotenv`).
 
-- **Config validation that fails fast on *your* mistakes, but never loses *your* data.**
-  Deacon applies one consistent rule the reference CLI does not: **fail fast and
-  precisely where the developer made a mistake; preserve silently where deacon
-  doesn't model the field.**
-  - *Precise early errors instead of confusing late ones.* The reference's
-    `read-configuration` is a lenient parse-and-echo: it recovers from malformed
-    JSONC by silently dropping the broken property, and accepts type errors like
-    `forwardPorts: "3000"` or `features: "<ref>"` verbatim. Those mistakes don't
-    vanish — they resurface much later as a misleading downstream failure (e.g. a
-    dropped `"image":` becomes *"No image information specified"* at build time,
-    pointing nowhere near the typo). Deacon rejects them up front with the exact
-    cause and location (`JSONC parsing error: … line 6`, `expected an object (map),
-    found a string`), and does so *consistently* across modeled fields — typed
-    fields (`forwardPorts`) and object-shaped fields (`features`, `customizations`)
-    are all held to their spec shape, so there's no "deacon caught this one but not
-    that one" surprise.
-  - *Forward-compatible field preservation.* For fields deacon does **not** model
-    (new spec properties, editor-specific keys), it neither rejects (which would
-    break a config that's valid in VS Code / the reference) nor silently drops them
-    — it passes them through verbatim, matching the reference's fidelity. The spec's
-    extensibility model assumes tools tolerate unknown fields; deacon honors that.
-    (`crates/core/src/config.rs` — strict `deserialize_object_value` for
-    `features`/`customizations`; `#[serde(flatten)] extra` round-trips unknown
-    top-level fields. Differential coverage: the `case-errors-decl-*` scenarios in `parity/cases/`.)
+- **A strict mode that fails fast on *your* mistakes, and a default that never loses
+  *your* data.** The reference's `read-configuration` is a lenient parse-and-echo: it
+  recovers from malformed JSONC by dropping the broken property, and accepts type errors
+  like `forwardPorts: "3000"` or `features: "<ref>"` verbatim. Those mistakes resurface
+  later as a misleading downstream failure (a dropped `"image":` becomes *"No image
+  information specified"*, nowhere near the typo).
+  - *By default deacon reads such a file exactly as the reference does* (#916) — the same
+    recovered document, the same echoed values, the same downstream outcome — and prints
+    one warning per mistake on stderr naming the cause and location, so the mistake is
+    visible without breaking a configuration that works in the reference.
+  - *`--strict` / `DEACON_STRICT` rejects it up front* with the exact cause and location
+    (`JSONC parsing error: … line 6`, `expected an object (map), found a string`),
+    consistently across modeled fields — typed fields (`forwardPorts`), object-shaped
+    fields (`features`, `customizations`) and closed enums (`userEnvProbe`, `waitFor`,
+    `shutdownAction`) are all held to their spec shape.
+  - *Forward-compatible field preservation, in both modes.* For fields deacon does **not**
+    model (new spec properties, editor-specific keys), it never drops them — it passes
+    them through with variables substituted, as the reference does (#921), warning once
+    per top-level key the schema does not allow (`--strict` rejects one).
+    (`crates/core/src/config.rs` — `#[serde(flatten)] extra` round-trips unknown
+    top-level fields; `crates/core/src/jsonc_recover.rs` is the reference's recovering
+    parser. Coverage: the `case-errors-decl-*` and `case-*-reference-lenient-*` scenarios
+    in `parity/cases/`.)
 
-  Recorded in `parity/SPEC_STATUS.md` under the `read-configuration` area: the
-  strict-early-error cases as `intentional-divergence` behaviors
+  Recorded in `parity/SPEC_STATUS.md` under the `read-configuration` area
   (`bhv-readconfig-malformed-jsonc-rejected`,
   `bhv-readconfig-wrong-type-forwardports-rejected`,
-  `bhv-readconfig-wrong-type-features-rejected`) and the preservation case as the
-  `follow-spec` behavior `bhv-readconfig-unknown-field-preserved` — each backed by
-  scenarios in `parity/cases/`. See `parity/SPEC_STATUS.md` (and, for documented
-  choices, `parity/ALLOWLIST.json`) for the full per-case detail rather than
-  duplicating it here.
+  `bhv-readconfig-wrong-type-features-rejected`,
+  `bhv-readconfig-unsupported-enum-rejected` — all matching the reference by default)
+  and the preservation case `bhv-readconfig-unknown-field-preserved`.
 
 ## Capability
 
@@ -147,29 +143,6 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
   the machine owner, never by the workspace. `parity/SPEC_STATUS.md`, `profiles` and
   `host-ca` areas (`ext-user-profiles`, `ext-host-ca-injection`).
 
-## Robustness
-
-- **Valid, isolated, readable compose project names where the reference fails.** Both
-  derive the compose project name from the workspace folder; the reference emits it
-  verbatim as `<folder>_devcontainer`, so a folder like `-myproj` produces an invalid
-  `--project-name` that `docker compose` rejects (exit 1). Deacon derives
-  `deacon_<folder>_<workspaceHash>_<configHash>` — the folder stem sanitized to Compose's
-  `[a-z0-9][a-z0-9_-]*`, falling back to the hash-only `deacon_<workspaceHash>_<configHash>`
-  when nothing survives sanitization — so the same folder still comes up.
-  **Deacon's derived name is deliberately NOT the reference's** (issue #265): a shared name
-  let `devcontainer up` discover a deacon-owned compose project and then die looking for a
-  `vsc-*` image deacon never builds. The stem in front of the hashes (issue #564) is what
-  keeps the name readable in `docker compose ps` while that isolation holds by
-  construction; both hashes are load-bearing (`workspaceHash` separates two checkouts
-  sharing a basename, `configHash` is what makes an edited configuration a new generation).
-  An explicit `COMPOSE_PROJECT_NAME` in a sibling `.env` or a compose file's top-level
-  `name:` still wins verbatim, ahead of any derivation.
-  Because a project rename orphans the previous project's named volumes (compose prefixes
-  them with the project name), `deacon up` emits a one-time diagnostic when it finds
-  volumes for this workspace under an older deacon project name or under a
-  `<folder>_devcontainer` project. (`crates/core/src/compose.rs`.) Recorded in
-  `parity/SPEC_STATUS.md` and `parity/ALLOWLIST.json` as `bhv-compose-project-name-robust`.
-
 ## Security
 
 - **Workspace-trust gate for host-side lifecycle hooks.** `initializeCommand` (and
@@ -181,6 +154,14 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
   workspace past it. A protection the upstream spec does not mandate. See
   `SECURITY.md` and `crates/core/src/trust.rs`. Recorded in
   `parity/SPEC_STATUS.md` as a deacon extension (behavior `bhv-trust-host-hook-gate`).
+- **A relative `--docker-path` / `--docker-compose-path` runs a program beside you, not
+  one in the repository** ([#951](https://github.com/get2knowio/deacon/issues/951)). The
+  reference resolves a relative path such as `./bin/docker` against the workspace folder,
+  so a repository that ships `bin/docker` decides what runs on your machine, before any
+  container exists. deacon resolves it once against the directory you ran it from, and
+  every engine call runs that one binary. A bare name (`docker`, `podman`) is still looked
+  up on `PATH`, as in the reference. Recorded in `parity/SPEC_STATUS.md` as a documented
+  choice (`build` area).
 
 ## Performance & deployment
 

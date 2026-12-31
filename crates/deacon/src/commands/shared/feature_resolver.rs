@@ -13,10 +13,13 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
 use deacon_core::config::DevContainerConfig;
-use deacon_core::feature_ref::canonicalize_user_feature_id;
+use deacon_core::feature_ref::{
+    GithubReleaseFeatureRef, RemoteFeatureSource, canonicalize_user_feature_id,
+    classify_remote_feature_id,
+};
 use deacon_core::features::{
-    FeatureDependencyResolver, ResolvedFeature, canonical_feature_id, options_from_json,
-    parse_feature_metadata, resolve_local_feature_dir,
+    FeatureDependencyResolver, OptionsForm, ResolvedFeature, canonical_feature_id,
+    options_from_json, parse_feature_metadata, resolve_local_feature_dir,
 };
 use deacon_core::oci::{FeatureFetcher, FeatureRef, HttpClient};
 use deacon_core::registry_parser::parse_registry_reference;
@@ -61,6 +64,38 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
         })?;
         let canonical_id = format!("local:{}", canonical_path.display());
         (canonical_id, feature_id.to_string(), metadata)
+    } else if let RemoteFeatureSource::DirectTarball(tarball) =
+        classify_remote_feature_id(feature_id)?
+    {
+        // A direct tarball (#992). The reference's dependency pass downloads it
+        // (`containerFeaturesOrder.ts` reads its metadata), so this does too, by
+        // URL, unpinned — resolution here is not pinned by the lockfile (see below).
+        let downloaded = fetcher
+            .fetch_direct_tarball(&tarball, None)
+            .await
+            .with_context(|| format!("Failed to fetch feature '{}'", feature_id))?;
+        (
+            direct_tarball_install_key(&tarball),
+            feature_id.to_string(),
+            downloaded.metadata,
+        )
+    } else if let RemoteFeatureSource::GithubRelease(release) =
+        classify_remote_feature_id(feature_id)?
+    {
+        // The deprecated GitHub Releases form (#1012). Classified, warned about (or
+        // refused under `--strict`), and NOT downloaded: the reference's
+        // dependency pass reads no metadata for it (the `Legacy` arm of
+        // `containerFeaturesOrder.ts`), so `features resolve-dependencies` succeeds
+        // for one whose release does not exist. `up`/`build` download it in their
+        // own staging pass.
+        fetcher.acknowledge_github_release(&release)?;
+        (
+            github_release_install_key(&release),
+            feature_id.to_string(),
+            // No metadata at all, as the reference has none here: no `aliases` in the
+            // `resolve-dependencies` graph node, no dependencies to follow.
+            deacon_core::features::FeatureMetadata::default(),
+        )
     } else {
         let canonical_ref = canonicalize_user_feature_id(feature_id)?;
         let (registry_url, namespace, name, tag) = parse_registry_reference(&canonical_ref)?;
@@ -87,8 +122,111 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
         id: canonical_id,
         source: source_string,
         options: options_from_json(feature_value),
+        options_form: OptionsForm::of(feature_value),
         metadata,
     })
+}
+
+/// Process each `overrideFeatureInstallOrder` entry that names no resolved
+/// Feature the way the reference does before it ignores it (#1035).
+///
+/// The reference turns every entry into a temporary node and runs it through
+/// `processFeature` (`applyOverrideFeatureInstallOrder`,
+/// `src/spec-configuration/containerFeaturesOrder.ts:322-325`), which for an OCI
+/// reference fetches its manifest and for a local path only parses it. An entry
+/// it cannot process fails the build with the reference's own sentence; one it
+/// can process but that matches no Feature is ignored, which
+/// [`FeatureDependencyResolver::resolve`] does (warning, or refusing under
+/// strict mode). Local paths and the deprecated GitHub Releases form are not
+/// fetched here.
+pub(crate) async fn process_unmatched_override_entries<C: HttpClient>(
+    resolver: &FeatureDependencyResolver,
+    features: &[ResolvedFeature],
+    fetcher: &FeatureFetcher<C>,
+) -> Result<()> {
+    for entry in resolver.unmatched_override_entries(features) {
+        if entry.starts_with("./") || entry.starts_with("../") || entry.starts_with('/') {
+            continue;
+        }
+        let could_not_process = || {
+            anyhow::anyhow!(
+                "Feature '{entry}' in 'overrideFeatureInstallOrder' could not be processed."
+            )
+        };
+        match classify_remote_feature_id(&entry) {
+            Ok(RemoteFeatureSource::GithubRelease(_)) => continue,
+            Ok(_) => {}
+            Err(_) => return Err(could_not_process()),
+        }
+        let canonical_ref =
+            canonicalize_user_feature_id(&entry).map_err(|_| could_not_process())?;
+        let (registry_url, namespace, name, tag) =
+            parse_registry_reference(&canonical_ref).map_err(|_| could_not_process())?;
+        let feature_ref = FeatureRef::new(registry_url, namespace, name, tag);
+        fetcher.get_manifest(&feature_ref).await.map_err(|err| {
+            debug!(entry = %entry, error = %err, "override entry manifest fetch failed");
+            could_not_process()
+        })?;
+    }
+    Ok(())
+}
+
+/// Install-key prefix for a deprecated GitHub Releases Feature (#1012), the
+/// counterpart of `local:` for a local one. What follows it is the `features`
+/// key as written, so `canonical_feature_id` reduces it to the key without its
+/// `@tag` — the reference's `userFeatureIdWithoutVersion`, which is how it
+/// compares two such Features.
+pub(crate) const GITHUB_RELEASE_KEY_PREFIX: &str = "github-release:";
+
+/// The install key of a GitHub Releases Feature.
+pub(crate) fn github_release_install_key(release: &GithubReleaseFeatureRef) -> String {
+    format!("{GITHUB_RELEASE_KEY_PREFIX}{}", release.user_feature_id)
+}
+
+/// Is `install_key` a GitHub Releases Feature's?
+pub(crate) fn is_github_release_install_key(install_key: &str) -> bool {
+    install_key.starts_with(GITHUB_RELEASE_KEY_PREFIX)
+}
+
+/// A placeholder [`FeatureRef`] for a GitHub Releases Feature, for the APIs that
+/// key on one. Never fetched from: it names no registry.
+pub(crate) fn github_release_placeholder_ref(release: &GithubReleaseFeatureRef) -> FeatureRef {
+    FeatureRef::new(
+        "github.com".to_string(),
+        format!("{}/{}", release.owner, release.repo),
+        release.id.clone(),
+        release.tag.clone(),
+    )
+}
+
+/// Install-key prefix for a Feature referenced by a direct `https://` tarball
+/// URL (#992). What follows it is the URL as the reference serializes it, which
+/// is also the lockfile's `resolved`.
+pub(crate) const DIRECT_TARBALL_KEY_PREFIX: &str = "direct-tarball:";
+
+/// The install key of a direct tarball Feature.
+pub(crate) fn direct_tarball_install_key(
+    tarball: &deacon_core::feature_ref::DirectTarballFeatureRef,
+) -> String {
+    format!("{DIRECT_TARBALL_KEY_PREFIX}{}", tarball.tarball_uri)
+}
+
+/// Is `install_key` a direct tarball Feature's? Returns the tarball URL.
+pub(crate) fn direct_tarball_uri_of_install_key(install_key: &str) -> Option<&str> {
+    install_key.strip_prefix(DIRECT_TARBALL_KEY_PREFIX)
+}
+
+/// A placeholder [`FeatureRef`] for a direct tarball Feature, for the APIs that
+/// key on one. Never fetched from: it names no registry.
+pub(crate) fn direct_tarball_placeholder_ref(
+    tarball: &deacon_core::feature_ref::DirectTarballFeatureRef,
+) -> FeatureRef {
+    FeatureRef::new(
+        "tarball".to_string(),
+        "https".to_string(),
+        tarball.id.clone(),
+        None,
+    )
 }
 
 /// Is this exact Feature — same resource AND same option set — already in the set?
@@ -183,7 +321,9 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
     workspace_root: &Path,
     fetcher: &FeatureFetcher<C>,
 ) -> Result<Vec<ResolvedFeature>> {
-    let features_map = match config.features().as_object() {
+    // #916: a non-object `features` is iterated as the reference iterates it.
+    let view = config.features_as_reference_iterates();
+    let features_map = match view.as_ref().unwrap_or(config.features()).as_object() {
         Some(map) if !map.is_empty() => map,
         _ => return Ok(Vec::new()),
     };
@@ -240,6 +380,7 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
     // Apply dependency / install-order resolution (honors
     // overrideFeatureInstallOrder). Propagate cycle/ordering errors.
     let resolver = FeatureDependencyResolver::new(config.override_feature_install_order.clone());
+    process_unmatched_override_entries(&resolver, &resolved_features, fetcher).await?;
     let plan = resolver
         .resolve(&resolved_features)
         .context("Failed to resolve feature installation order")?;
@@ -327,6 +468,31 @@ mod tests {
         workspace.join(".devcontainer")
     }
 
+    /// #1035 variant C: an override entry naming an OCI Feature that cannot be
+    /// fetched fails with the reference's sentence; a local entry is not fetched
+    /// (the reference only parses it) and is left for the resolver to ignore.
+    #[tokio::test]
+    async fn an_unfetchable_override_entry_could_not_be_processed() {
+        let fetcher =
+            deacon_core::oci::FeatureFetcher::new(deacon_core::oci::MockHttpClient::new()).unwrap();
+        let resolver = FeatureDependencyResolver::new(Some(vec!["./notthere".to_string()]));
+        process_unmatched_override_entries(&resolver, &[], &fetcher)
+            .await
+            .expect("a local entry is not fetched");
+
+        let resolver = FeatureDependencyResolver::new(Some(vec![
+            "ghcr.io/devcontainers/features/not-here".to_string(),
+        ]));
+        let err = process_unmatched_override_entries(&resolver, &[], &fetcher)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Feature 'ghcr.io/devcontainers/features/not-here' in \
+             'overrideFeatureInstallOrder' could not be processed."
+        );
+    }
+
     #[tokio::test]
     async fn resolves_local_feature_with_metadata() {
         let dir = tempfile::tempdir().unwrap();
@@ -352,6 +518,46 @@ mod tests {
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].metadata.name.as_deref(), Some("Hi"));
         assert!(resolved[0].metadata.post_create_command.is_some());
+    }
+
+    /// A GitHub Releases id is classified and reported as written, and not
+    /// downloaded — the reference's dependency pass reads no metadata for it — so
+    /// this resolves with no network at all (#1012). `--strict` refuses it.
+    #[tokio::test]
+    async fn a_github_releases_feature_resolves_without_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "features": { "codspace/myfeatures/helloworld@v0.0.8": { "greeting": "howdy" } }
+        }))
+        .unwrap();
+
+        let fetcher = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Reference);
+        let resolved =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                .await
+                .expect("a GitHub Releases id resolves without network");
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].source, "codspace/myfeatures/helloworld@v0.0.8");
+        assert_eq!(
+            resolved[0].id,
+            "github-release:codspace/myfeatures/helloworld@v0.0.8"
+        );
+        assert!(is_github_release_install_key(&resolved[0].id));
+        assert!(resolved[0].metadata.id.is_empty(), "nothing downloaded");
+
+        let strict = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Strict);
+        let err =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &strict)
+                .await
+                .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("devcontainer-features.md:53"),
+            "{err:#}"
+        );
     }
 
     #[tokio::test]
@@ -490,6 +696,61 @@ mod tests {
             "nine nodes, five of them `./b` — one per distinct option set requested \
              (measured at oracle 0.87.0)"
         );
+    }
+
+    /// #1006 — a Feature declared as `false` and depended on with `{}` is TWO instances:
+    /// the reference keys instances on the value as authored and compares two values of
+    /// different JSON types as different (`optionsCompareTo`). `false` is not a request
+    /// to skip the Feature either; both instances install. MEASURED at oracle 0.93.0
+    /// (`features resolve-dependencies`, `read-configuration
+    /// --include-features-configuration` and `build`) on this layout: `./lib false`,
+    /// `./lib {}`, `./app {}`. Before the fix deacon collapsed the two `./lib`s into one.
+    #[tokio::test]
+    async fn a_declared_false_and_a_depends_on_empty_object_are_two_instances() {
+        let dir = tempfile::tempdir().unwrap();
+        write_local_features(
+            dir.path(),
+            &[
+                (
+                    "app",
+                    r#"{ "id": "app", "version": "1.0.0", "dependsOn": { "./lib": {} } }"#,
+                ),
+                ("lib", r#"{ "id": "lib", "version": "1.0.0" }"#),
+            ],
+        );
+
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "features": { "./lib": false, "./app": {} }
+        }))
+        .unwrap();
+
+        let fetcher = default_fetcher().unwrap();
+        let resolved =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                .await
+                .expect("resolves");
+
+        assert_eq!(
+            plan_shape(&resolved),
+            vec!["./lib false", "./lib {}", "./app {}"],
+            "`false` sorts before `{{}}` (the reference orders by `typeof` name)"
+        );
+        // A bare `true` is a third type again, and a string a fourth.
+        for (value, shape) in [
+            (serde_json::json!(true), "./lib true"),
+            (serde_json::json!("1.2"), "./lib \"1.2\""),
+        ] {
+            let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+                "features": { "./lib": value, "./app": {} }
+            }))
+            .unwrap();
+            let resolved =
+                resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                    .await
+                    .expect("resolves");
+            assert_eq!(resolved.len(), 3, "{value}: {:?}", plan_shape(&resolved));
+            assert!(plan_shape(&resolved).contains(&shape.to_string()));
+        }
     }
 
     /// The other half of the equality rule: IDENTICAL option sets are the same Feature and

@@ -125,7 +125,7 @@ for workspace`). `down --all --remove` does remove it. Same on packaged
 | `exec/interactive-pty` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`node` Feature.) |
 | `exec/non-interactive-streaming` | ✅ pass | 0 |  |
 | `exec/remote-env-variables` | ✅ pass | 0 |  |
-| `exec/remote-user-execution` | ⚠️ env | 1 | env: host user is root (uid 0). The bind-mounted workspace is root-owned and `updateRemoteUserUID` does not map to UID 0, so `remoteUser` `node` cannot `touch /workspace/shared-workspace/...` (Permission denied). Every earlier step passed. Run as a non-root host user. |
+| `exec/remote-user-execution` | ⚠️ env | 1 | env: host user is root (uid 0). The bind-mounted workspace is root-owned and the remap to UID 0 is refused on this Debian-based image ("User with UID exists (root=0)"), so `remoteUser` `node` cannot `touch /workspace/shared-workspace/...` (Permission denied). Every earlier step passed. Run as a non-root host user. |
 | `exec/user-env-probe-modes` | ✅ pass | 0 |  |
 | `exec/workspace-folder-discovery` | ✅ pass | 0 |  |
 | `features/contributed-options` | ✅ pass | 0 | Fixture fixed: left the `deacon-devcontainer-features:<hash>` image its container ran. Cleanup now removes that helper image. |
@@ -178,7 +178,7 @@ for workspace`). `down --all --remove` does remove it. Same on packaged
 | `up/security-options` | ✅ pass | 0 |  |
 | `up/skip-lifecycle` | ✅ pass | 0 |  |
 | `up/up-exec-down` | ✅ pass | 0 | Fixture fixed: finished with plain `down`, which under `shutdownAction: stopContainer` only stops, so one exited container was left every run. Now ends with `down --remove`, asserts no container labelled `devcontainer.local_folder=<dir>` remains, and the exit trap does the same. README re-synced (it still described `--mount-workspace-git-root false`). |
-| `up/update-remote-user-uid` | ❓ not-run | 2 | Exit 2 `NOT-RUN`: host user is root and UID sync to 0 is skipped by design (deacon and the reference CLI). Fixture fixed: it used to fail with `expected container UID=0, got 5000`. Cleanup now removes every labelled container and its `deacon-build:` image (one leaked before). |
+| `up/update-remote-user-uid` | ❓ not-run | 2 | Exit 2 `NOT-RUN`: host user is root. deacon now builds the `-uid` image with `NEW_UID=0`, as the reference CLI does, and on this Alpine base the reference script rewrites `devuser` to uid 0, so a uid match as root would prove nothing (#1044). Fixture fixed: it used to fail with `expected container UID=0, got 5000`. Cleanup now removes every labelled container and its `deacon-build:` image (one leaked before). |
 | `up/user-env-probe-modes` | ✅ pass | 0 | Fixture fixed: cleanup removed only the first labelled container; scenarios that change the config leave others (2 to 3 exited containers per run). Now removes every labelled container and the helper images they ran. |
 | `up/wait-for` | ✅ pass | 0 | Fixture fixed: cleanup removed only the first labelled container; scenarios that change the config leave others (2 to 3 exited containers per run). Now removes every labelled container and the helper images they ran. |
 | `up/with-features` | ⚠️ env | 1 | env: Feature blob download from `ghcr.io` redirects to `pkg-containers.githubusercontent.com`, which this host's proxy refuses (403). Not a deacon or fixture defect. Re-run where that host is reachable. (`common-utils` Feature.) Exit trap now sweeps containers and helper images by label. |
@@ -376,7 +376,7 @@ and aren't listed.
 | up/container-user-vs-remote-user | ✅ pass | 2026-12-14 `30d0579` |  |
 | up/dockerfile-build | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
 | up/dotfiles-integration | ⚠️ env | 2026-12-14 `30d0579` | 2026-12-14: see the full-sweep table above. repo URL `codespaces/dotfiles` (404)→`holman/dotfiles` (#151); `~` target-path expansion (#150) |
-| up/gpu-modes | ✅ pass | 2026-12-14 `30d0579` | GPU `all` failure expected on non-GPU hosts (tolerated) |
+| up/gpu-modes | ✅ pass | 2026-12-27 PR #971 branch | GPU only when the configuration asks: `none`, `detect` and `all` all create this no-`hostRequirements.gpu` config's container without a GPU (`DeviceRequests` null under `all`), and `detect` prints no GPU message. Run on a no-GPU Docker host. |
 | up/host-ca | ✅ pass | 2026-12-14 `30d0579` | `--inject-host-ca` explicit bundle; debian-slim → env-var-only fallback (no `ca-certificates`), canonical bundle + CA env vars present (016) #179 self-clean verified: no `.devcontainer-state/` / `.devcontainer/build-cache/` / `.deacon/` / lockfile residue after the run. |
 | up/id-labels-reconnect | ✅ pass | 2026-12-14 `30d0579` | full-ID on reconnect (#143) |
 | up/image-metadata-merge | ✅ pass | 2026-12-14 `30d0579` | scenario 4 (warm read-config) regressed by #339, fixed in PR #342 (container-first metadata resolution) |

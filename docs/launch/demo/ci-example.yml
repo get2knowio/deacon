@@ -1,0 +1,24 @@
+# Example: run a project's tests inside its dev container on GitHub Actions.
+# Draft for the "Dev Containers for CI and coding agents" article; not used by
+# this repository's own CI.
+name: test-in-devcontainer
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6        # pin to a full commit SHA in real use
+      - name: Install deacon
+        env:
+          DEACON_VERSION: "0.6.0"          # pin the version you qualified
+          GH_TOKEN: ${{ github.token }}    # lets the installer verify the attestation
+        run: curl -fsSL https://get2knowio.github.io/deacon/install.sh | bash
+      - name: Start the dev container
+        run: |
+          deacon up --workspace-folder . > up.json
+          jq -e '.outcome == "success"' up.json
+      - name: Run the tests inside it
+        run: deacon exec --workspace-folder . make test
+      - name: Tear down
+        if: always()
+        run: deacon down --workspace-folder . --remove

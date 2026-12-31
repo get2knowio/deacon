@@ -25,6 +25,7 @@
 use crate::container_env_probe::ContainerProbeMode;
 use crate::errors::{ConfigError, DeaconError, Result};
 use crate::features::canonical_feature_id;
+use crate::strict::Strictness;
 use crate::variable::{SubstitutionContext, SubstitutionReport, VariableSubstitution};
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -115,6 +116,119 @@ fn combine_if_authored<T, U>(
     combine: impl FnOnce() -> U,
 ) -> Option<U> {
     (base.is_some() || overlay.is_some()).then(combine)
+}
+
+/// Every top-level property the pinned dev container schema allows (#921).
+///
+/// The union of the top-level `properties` reachable from the root of
+/// `parity/spec/c95ffeed/devContainer.base.schema.json` (spec commit
+/// `c95ffeed`) through its `oneOf`/`allOf`/`$ref` branches: `devContainerCommon`,
+/// `nonComposeBase`, `imageContainer`, `dockerfileContainer` and
+/// `composeContainer`. That schema closes the top level with
+/// `"unevaluatedProperties": false`. The combined `devContainer.schema.json`
+/// adds the VS Code and Codespaces schemas through `allOf`, but an
+/// `unevaluatedProperties` inside the referenced base schema only sees what the
+/// base itself evaluates, so their top-level `codespaces`, `settings`,
+/// `extensions` and `devPort` are NOT allowed by the combined schema either
+/// (measured with a 2019-09 validator; the latter three are migrated into
+/// `customizations.vscode` before this check anyway, #486).
+///
+/// `additionalProperties` is listed because the schema itself declares a
+/// PROPERTY by that name in `devContainerCommon` (an object), not because it is
+/// the JSON-Schema keyword. Kept in sync with the pinned file by
+/// `schema_top_level_properties_match_the_pinned_schema`.
+pub const SCHEMA_TOP_LEVEL_PROPERTIES: &[&str] = &[
+    "$schema",
+    "additionalProperties",
+    "appPort",
+    "build",
+    "capAdd",
+    "containerEnv",
+    "containerUser",
+    "context",
+    "customizations",
+    "dockerComposeFile",
+    "dockerFile",
+    "features",
+    "forwardPorts",
+    "hostRequirements",
+    "image",
+    "init",
+    "initializeCommand",
+    "mounts",
+    "name",
+    "onCreateCommand",
+    "otherPortsAttributes",
+    "overrideCommand",
+    "overrideFeatureInstallOrder",
+    "portsAttributes",
+    "postAttachCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "privileged",
+    "remoteEnv",
+    "remoteUser",
+    "runArgs",
+    "runServices",
+    "secrets",
+    "securityOpt",
+    "service",
+    "shutdownAction",
+    "updateContentCommand",
+    "updateRemoteUserUID",
+    "userEnvProbe",
+    "waitFor",
+    "workspaceFolder",
+    "workspaceMount",
+];
+
+/// Top-level properties deacon understands that the pinned schema does not
+/// declare: `extends` (the configuration-inheritance extension; see
+/// `ext-extends-resolution`). Never warned about or rejected as unknown.
+pub const DEACON_TOP_LEVEL_EXTENSIONS: &[&str] = &["extends"];
+
+/// [`Strictness::tolerate`], but warning at most once per process for a message.
+///
+/// A subcommand can read the same document more than once (`read-configuration`
+/// re-reads the entry file for its `configuration` block; an extends chain can
+/// reach one file twice), and the contract is ONE warning per mistake (#916).
+fn tolerate_once(
+    strictness: Strictness,
+    message: String,
+) -> std::result::Result<(), crate::strict::StrictViolation> {
+    static WARNED: LazyLock<std::sync::Mutex<HashSet<String>>> =
+        LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+    if !strictness.is_strict() {
+        let first = WARNED
+            .lock()
+            .map(|mut warned| warned.insert(message.clone()))
+            .unwrap_or(true);
+        if !first {
+            return Ok(());
+        }
+    }
+    strictness.tolerate(message)
+}
+
+/// Drop a passthrough entry that a typed property of the same name now shadows.
+///
+/// In default mode a modelled property that does not type is kept verbatim in
+/// `extra` under its own name (#916). Once a merge has also produced a TYPED
+/// value for that name, both would serialize under one key; the typed value is
+/// the one deacon acts on, so it is the one kept.
+fn drop_shadowed_extra(config: &mut DevContainerConfig) {
+    if config.extra.is_empty() {
+        return;
+    }
+    let extra = std::mem::take(&mut config.extra);
+    let typed_keys: HashSet<String> = match serde_json::to_value(&*config) {
+        Ok(serde_json::Value::Object(typed)) => typed.keys().cloned().collect(),
+        _ => HashSet::new(),
+    };
+    config.extra = extra
+        .into_iter()
+        .filter(|(key, _)| !typed_keys.contains(key))
+        .collect();
 }
 
 /// Deep-merge two flattened "extra" maps of unmodeled fields, with the overlay
@@ -602,6 +716,11 @@ pub struct LifecycleHookLayer {
     pub post_start_command: Option<serde_json::Value>,
     /// `postAttachCommand` contributed by this layer.
     pub post_attach_command: Option<serde_json::Value>,
+    /// The contributing metadata entry's `id`: a Feature's entry records the
+    /// Feature's id as authored, the configuration's own entry has none. Only
+    /// attribution (the `Running the <hook> from Feature '<id>'...` header); it
+    /// is never compared, merged or written back.
+    pub origin: Option<String>,
 }
 
 impl LifecycleHookLayer {
@@ -613,6 +732,7 @@ impl LifecycleHookLayer {
             post_create_command: config.post_create_command.clone(),
             post_start_command: config.post_start_command.clone(),
             post_attach_command: config.post_attach_command.clone(),
+            origin: None,
         }
     }
 
@@ -623,8 +743,16 @@ impl LifecycleHookLayer {
     /// `mcr.microsoft.com/devcontainers/*` base-image shape) contributes no
     /// layer rather than an empty one.
     pub fn from_config(config: &DevContainerConfig) -> Option<Self> {
-        let layer = Self::of(config);
-        (layer != Self::default()).then_some(layer)
+        let mut layer = Self::of(config);
+        if layer == Self::default() {
+            return None;
+        }
+        layer.origin = config
+            .extra
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        Some(layer)
     }
 
     /// Write these hooks back over a configuration's five singular hook fields.
@@ -689,18 +817,9 @@ pub struct DevContainerConfig {
     /// Reference: [Container Configuration - name](https://containers.dev/implementors/json_reference/#name)
     ///
     /// An authored `"name": null` — schema-invalid, since the schema types this as a
-    /// string — collapses into the same `None` as an omission, so `read-configuration`
-    /// cannot tell them apart where the reference can (#398 residual). That is real, but
-    /// it is **not** a `name`-shaped problem and a double-`Option` here would not close
-    /// it: measured against the pinned oracle, the reference preserves an authored `null`
-    /// on *every* property, because its `read-configuration` echoes the parsed document.
-    /// deacon drops it on every `Option<T>` field (`remoteUser`, `forwardPorts`, `capAdd`,
-    /// `postCreateCommand`, `workspaceFolder`, `shutdownAction`, `init`, … all verified),
-    /// flattens it inside nested structs (`hostRequirements: {cpus: null}` → `{}`), and
-    /// **rejects** it outright on the strict object fields (`features`/`customizations`
-    /// via `deserialize_object_value`). Reaching parity is therefore a whole-struct
-    /// three-state change plus a reversal of that strictness for a schema-invalid value,
-    /// not a one-field patch. Left as measured pending adjudication.
+    /// string — loads as `None`, exactly like an omission; the `null` itself is kept
+    /// on [`Self::authored_nulls`] and echoed by `read-configuration`, as the reference
+    /// does for every property (#916).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 
@@ -1062,15 +1181,47 @@ pub struct DevContainerConfig {
     #[serde(skip)]
     pub metadata_customizations_layers: Vec<serde_json::Value>,
 
-    /// Unknown / unmodeled fields, preserved verbatim for forward-compatibility.
+    /// Every property the author wrote as `null`, as a key path from the document
+    /// root through objects, in document order (#916).
     ///
-    /// The spec's extensibility model assumes tools tolerate fields they don't
-    /// understand (new spec properties, editor-specific keys). Silently dropping
-    /// them on `read-configuration` is a fidelity loss versus the reference CLI,
-    /// which echoes them. We neither reject (that would break configs valid in
-    /// VS Code / the reference) nor drop (that loses data) — we preserve and pass
-    /// them through unchanged. They are intentionally *not* substituted: deacon
-    /// does not know their semantics, so it leaves them exactly as authored.
+    /// An authored `null` is schema-invalid for every modeled property, but the
+    /// reference CLI accepts it and `read-configuration` echoes the parsed document,
+    /// so `{"name": null}` is reported as `"name": null` and
+    /// `{"hostRequirements": {"cpus": null}}` keeps its `cpus: null` — not as a
+    /// property that was never written. deacon's typed fields cannot hold that third
+    /// state (`None` means "not authored"), so the loader records each path here
+    /// ([`ConfigLoader::load_from_path`]) and `read-configuration` re-inserts the
+    /// `null` wherever the serialized document has no value for it
+    /// ([`Self::insert_authored_nulls`]). The typed configuration is exactly as if
+    /// the key were omitted, so an authored `null` changes no behavior.
+    ///
+    /// TOP-LEVEL `null`s are also stripped from the document before typing. That is
+    /// what lets `"features": null` and `"customizations": null` load: the reference
+    /// accepts both, and their object-only deserializers would otherwise reject them.
+    /// A nested `null` is left for its field's own deserializer (arrays are not
+    /// walked: a `null` inside one is a type question, not an authored-null one).
+    ///
+    /// Across an `extends` chain the paths are UNIONED (see `merge_two_configs`), and
+    /// the `null` is re-inserted only where no layer supplies a value — a `null`
+    /// contributes nothing, it never clears a lower layer's value.
+    ///
+    /// Not serialized: [`Self::insert_authored_nulls`] is the one writer.
+    #[serde(skip)]
+    pub authored_nulls: Vec<Vec<String>>,
+
+    /// Unknown / unmodeled top-level properties, preserved for forward-compatibility.
+    ///
+    /// The reference CLI never drops a property it does not understand (new spec
+    /// properties, editor-specific keys, typos): it echoes it on
+    /// `read-configuration`, with variables substituted inside it like any other
+    /// string in the document (#921). deacon does the same — it never drops them,
+    /// and both substitution passes resolve their string leaves (object keys stay
+    /// as written). A property the pinned schema does not allow
+    /// ([`SCHEMA_TOP_LEVEL_PROPERTIES`]) is warned about once in default mode and
+    /// rejected under `--strict` / `DEACON_STRICT` (see
+    /// `ConfigLoader::check_unknown_properties`). Schema properties deacon does
+    /// not model (`$schema`, the legacy `context`, `additionalProperties`) and
+    /// wrong-typed properties set aside by #916 also live here, without warning.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -1108,6 +1259,65 @@ pub struct SecretMetadata {
 /// Field and method share a name; `config.cap_add` is the authored-or-not `Option`,
 /// `config.cap_add()` is the flat view.
 impl DevContainerConfig {
+    /// Re-insert each [`Self::authored_nulls`] path as `null` into a serialized
+    /// document of this configuration, wherever the path's parent object exists and
+    /// has no value for the key, and `skip` does not exclude the path (#916).
+    ///
+    /// A recorded path holding the string `"null"` gets its `null` back too: that
+    /// string is what the loader typed a `containerEnv` `null` as (#932).
+    ///
+    /// `skip` lets a caller leave out properties it synthesizes rather than echoes:
+    /// `mergedConfiguration` recomputes some properties from every metadata entry,
+    /// and an authored `null` on those is not what the reference reports there.
+    pub fn insert_authored_nulls(
+        &self,
+        document: &mut serde_json::Value,
+        skip: impl Fn(&[String]) -> bool,
+    ) {
+        for path in &self.authored_nulls {
+            let Some((key, parents)) = path.split_last() else {
+                continue;
+            };
+            if skip(path) {
+                continue;
+            }
+            // A JSON Pointer to the parent object, with `~` and `/` escaped (RFC 6901).
+            let pointer: String = parents
+                .iter()
+                .map(|p| format!("/{}", p.replace('~', "~0").replace('/', "~1")))
+                .collect();
+            if let Some(serde_json::Value::Object(obj)) = document.pointer_mut(&pointer) {
+                // The string `"null"` at an authored-`null` path is the loader's own
+                // coercion of that `null` (a `containerEnv` value, #932), not a value
+                // anyone wrote, so the `null` is put back in its place.
+                let coerced =
+                    matches!(obj.get(key), Some(serde_json::Value::String(s)) if s == "null");
+                if !obj.contains_key(key) || coerced {
+                    obj.insert(key.clone(), serde_json::Value::Null);
+                }
+            }
+        }
+    }
+
+    /// [`Self::insert_authored_nulls`] for the `containerEnv` values alone (#932).
+    ///
+    /// The reference's merge builds `containerEnv` with `Object.assign`, so a `null`
+    /// value from ANY entry — the configuration's or a `devcontainer.metadata` entry's —
+    /// is reported as `null` in a merged document. Call it on the MERGED configuration,
+    /// whose paths are the union of every entry's.
+    pub fn insert_container_env_nulls(&self, document: &mut serde_json::Value) {
+        self.insert_authored_nulls(document, |path| {
+            !(path.len() == 2 && path[0] == "containerEnv")
+        });
+    }
+
+    /// Whether the author wrote this top-level property as `null` (#916).
+    pub fn authored_null_at_top_level(&self, key: &str) -> bool {
+        self.authored_nulls
+            .iter()
+            .any(|path| path.len() == 1 && path[0] == key)
+    }
+
     /// Compose services to start alongside the primary one, empty when unauthored.
     pub fn run_services(&self) -> &[String] {
         self.run_services.as_deref().unwrap_or(&[])
@@ -1116,6 +1326,177 @@ impl DevContainerConfig {
     /// Features to install, an empty object when unauthored.
     pub fn features(&self) -> &serde_json::Value {
         self.features.as_ref().unwrap_or(&EMPTY_OBJECT)
+    }
+
+    /// The `userEnvProbe` this configuration asks for, as the reference reads it.
+    ///
+    /// A recognized value is the typed field. A value outside the closed enum is
+    /// kept verbatim in the passthrough by default (#916), and the reference
+    /// probes with a plain `shell -c` for any truthy value it does not recognize
+    /// (its mode comparisons all miss); a falsy one (`""`, `0`, `false`, `null`)
+    /// selects the default, as if unset.
+    pub fn effective_user_env_probe(&self) -> Option<ContainerProbeMode> {
+        if self.user_env_probe.is_some() {
+            return self.user_env_probe;
+        }
+        let truthy = match self.extra.get("userEnvProbe")? {
+            serde_json::Value::Null | serde_json::Value::Bool(false) => false,
+            serde_json::Value::String(text) => !text.is_empty(),
+            serde_json::Value::Number(number) => number.as_f64().is_some_and(|n| n != 0.0),
+            _ => true,
+        };
+        truthy.then_some(ContainerProbeMode::PlainShell)
+    }
+
+    /// `features` the way the reference CLI iterates it, when it is not an object.
+    ///
+    /// The reference reads Feature ids with `Object.keys(config.features || {})`
+    /// and never checks the type (#916). For a non-empty string or array that is
+    /// the INDEX keys — `"ghcr.io/…"` iterates as Features `"0"`, `"1"`, … whose
+    /// options are its characters, so the first id is the bare `"0"` and the run
+    /// fails with "Legacy feature '0' not supported" — and for anything else (an
+    /// empty string or array, a number, a boolean, `null`) it is no Features at
+    /// all. A consumer that RESOLVES Features goes through this view so it fails or
+    /// proceeds exactly where the reference does; `read-configuration` still
+    /// reports `features` as authored.
+    ///
+    /// `None` when `features` is absent or already an object.
+    pub fn features_as_reference_iterates(&self) -> Option<serde_json::Value> {
+        let mut view = serde_json::Map::new();
+        match self.features.as_ref()? {
+            serde_json::Value::Object(_) => return None,
+            // JavaScript indexes a string by UTF-16 code unit.
+            serde_json::Value::String(text) => {
+                for (index, unit) in text.encode_utf16().enumerate() {
+                    view.insert(
+                        index.to_string(),
+                        serde_json::Value::String(String::from_utf16_lossy(&[unit])),
+                    );
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    view.insert(index.to_string(), item.clone());
+                }
+            }
+            _ => {}
+        }
+        Some(serde_json::Value::Object(view))
+    }
+
+    /// Take up the container-creation properties that were set aside because they
+    /// did not type, the way the reference CLI's `docker run` uses them (#932).
+    ///
+    /// In default mode a `capAdd`, `securityOpt`, `runArgs` or `appPort` that does not
+    /// type is kept verbatim in `extra` (#916), where no typed consumer sees it, so
+    /// `up` silently created the container without it — a `"capAdd": ["SYS_PTRACE",
+    /// null]` lost `SYS_PTRACE` as well. MEASURED at oracle 0.93.0, the reference:
+    ///
+    /// - merges `capAdd` / `securityOpt` with `[].concat` (a string is one entry) and
+    ///   interpolates each entry into the argument list, so `null` reaches Docker as
+    ///   `null` and the run fails there (`unknown capability: "CAP_NULL"`), while a
+    ///   string `"SYS_PTRACE"` adds that capability. deacon now does the same.
+    /// - fails on any `runArgs` that is not a list of strings (`Cannot read properties
+    ///   of null (reading 'startsWith')`) and any `appPort` it cannot publish
+    ///   (`-p null`). deacon fails too, before creating anything.
+    ///
+    /// - fails on a `forwardPorts` holding an object at any depth, in its merge
+    ///   (`Cannot convert object to primitive value`, #955). deacon fails too, before
+    ///   creating anything. Any other `forwardPorts` stays set aside: `up` publishes
+    ///   nothing for it.
+    /// - merges `mounts` with `hU`, so a single string or object is one mount, and
+    ///   mounts it (#952). deacon adopts it the same way.
+    /// - merges `containerEnv` with `Object.assign` and interpolates each value into an
+    ///   `-e NAME=value` entry: a number or boolean is passed stringified (`A=1`,
+    ///   `C=true`, #953), a list joined with `,`, a string spreads to index keys (`0=a`,
+    ///   `1=b`, #954), and an object value fails the run (`Cannot convert object to
+    ///   primitive value`). deacon does the same.
+    ///
+    /// Strict mode never gets here: the loader rejects these at read. Called by `up`
+    /// on its runtime configuration only, after the identity snapshot, so the label
+    /// and the identity still describe the configuration as authored.
+    pub fn adopt_set_aside_container_properties(&mut self) -> Result<()> {
+        use crate::reference_merge as js;
+        let refused = |message: String| DeaconError::Config(ConfigError::Validation { message });
+        if let Some(value) = self.extra.get("forwardPorts") {
+            js::merge_forward_ports([value]).map_err(|e| {
+                refused(format!(
+                    "`forwardPorts` holds an object, which is not a port ({value}); the \
+                     reference CLI fails on it too: {e}"
+                ))
+            })?;
+        }
+        for key in ["runArgs", "appPort"] {
+            if let Some(value) = self.extra.get(key) {
+                return Err(DeaconError::Config(ConfigError::Validation {
+                    message: format!(
+                        "`{key}` cannot be passed to the container runtime as written ({value}); \
+                         the reference CLI fails on it too"
+                    ),
+                }));
+            }
+        }
+        for key in ["capAdd", "securityOpt"] {
+            let Some(value) = self.extra.remove(key) else {
+                continue;
+            };
+            let adopted: Vec<String> = crate::reference_merge::concat_truthy([&value])
+                .iter()
+                .map(crate::reference_merge::to_js_string)
+                .collect();
+            let field = match key {
+                "capAdd" => &mut self.cap_add,
+                _ => &mut self.security_opt,
+            };
+            let merged = ConfigMerger::union_arrays(field.as_deref().unwrap_or(&[]), &adopted);
+            *field = Some(merged);
+        }
+        if let Some(value) = self.extra.remove("mounts") {
+            if let Some(serde_json::Value::Array(adopted)) = js::merge_mounts([&value]) {
+                self.mounts.get_or_insert_default().extend(adopted);
+            }
+        }
+        if let Some(value) = self.extra.remove("containerEnv") {
+            let assigned = js::merge_container_env([&value]);
+            let mut adopted = IndexMap::with_capacity(assigned.len());
+            for (name, entry) in &assigned {
+                let text = js::try_to_js_string(entry).map_err(|e| {
+                    refused(format!(
+                        "`containerEnv.{name}` holds an object, which cannot be passed to the \
+                         container as a string ({entry}); the reference CLI fails on it too: {e}"
+                    ))
+                })?;
+                adopted.insert(name.clone(), text);
+            }
+            if !adopted.is_empty() {
+                self.container_env.get_or_insert_default().extend(adopted);
+            }
+        }
+        Ok(())
+    }
+
+    /// Take a substituted `userEnvProbe` that was set aside as a template (#939).
+    ///
+    /// The loader sets a `userEnvProbe` holding `${` aside untyped, because only the
+    /// substituted value can be checked against the enum. A value that is now a
+    /// known mode becomes the typed field; anything else stays in `extra`, substituted,
+    /// which is what the reference reports, and is checked by
+    /// [`ConfigLoader::validate_substituted`].
+    fn adopt_substituted_user_env_probe(&mut self, substituted: String) {
+        match serde_json::from_value::<ContainerProbeMode>(serde_json::Value::String(
+            substituted.clone(),
+        )) {
+            Ok(mode) => {
+                self.extra.remove("userEnvProbe");
+                self.user_env_probe = Some(mode);
+            }
+            Err(_) => {
+                self.extra.insert(
+                    "userEnvProbe".to_string(),
+                    serde_json::Value::String(substituted),
+                );
+            }
+        }
     }
 
     /// Tool-specific customizations, an empty object when unauthored.
@@ -1260,7 +1641,7 @@ impl DevContainerConfig {
         // Substitute customizations: template strings inside customizations (e.g.
         // `terminal.integrated.cwd = "${localWorkspaceFolder}/src"`) are resolved by
         // the reference CLI; deacon emitted them literally (#312). Recursively
-        // substitute string leaves. (Unmodeled `extra` passthrough stays verbatim.)
+        // substitute string leaves.
         if let Some(ref customizations) = config.customizations {
             config.customizations = Some(VariableSubstitution::substitute_json_value(
                 customizations,
@@ -1268,6 +1649,23 @@ impl DevContainerConfig {
                 &mut report,
             ));
         }
+
+        // Substitute the unmodelled passthrough (#921). The reference CLI
+        // substitutes its whole configuration document generically, so a
+        // top-level property deacon does not model (an unknown key, `$schema`,
+        // the legacy `context`, or a wrong-typed property set aside by #916) has
+        // its string leaves resolved like any modelled object field. Object KEYS
+        // stay as written, as the reference leaves them.
+        config.extra = config
+            .extra
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    VariableSubstitution::substitute_json_value(value, context, &mut report),
+                )
+            })
+            .collect();
 
         // …and the per-layer copies the deep merge above cannot represent (#532).
         // The reference substitutes every metadata entry with the very same
@@ -1287,6 +1685,41 @@ impl DevContainerConfig {
                 context,
                 &mut report,
             ));
+        }
+
+        // `shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd`
+        // and `securityOpt` (#939). The reference substitutes the whole document, so a template in any of
+        // them resolves in `configuration` and `mergedConfiguration` (MEASURED at oracle
+        // 0.93.0: `"${localEnv:SA}"` with `SA=none` reports `none`). Their enum checks
+        // run on the substituted value ([`ConfigLoader::validate_substituted`]).
+        for field in [
+            &mut config.shutdown_action,
+            &mut config.wait_for,
+            &mut config.service,
+        ] {
+            if let Some(value) = field.as_ref() {
+                *field = Some(VariableSubstitution::substitute_string(
+                    value,
+                    context,
+                    &mut report,
+                ));
+            }
+        }
+        for services in [
+            config.run_services.as_mut(),
+            config.cap_add.as_mut(),
+            config.security_opt.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for service in services.iter_mut() {
+                *service = VariableSubstitution::substitute_string(service, context, &mut report);
+            }
+        }
+        if let Some(serde_json::Value::String(probe)) = config.extra.get("userEnvProbe") {
+            let substituted = VariableSubstitution::substitute_string(probe, context, &mut report);
+            config.adopt_substituted_user_env_probe(substituted);
         }
 
         // Substitute workspace_mount
@@ -1503,6 +1936,40 @@ impl DevContainerConfig {
             )?);
         }
 
+        // `shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd`
+        // and `securityOpt`, as in
+        // `apply_variable_substitution` (#939).
+        for field in [
+            &mut config.shutdown_action,
+            &mut config.wait_for,
+            &mut config.service,
+        ] {
+            if let Some(value) = field.as_ref() {
+                *field = Some(VariableSubstitution::substitute_string_advanced(
+                    value, context, options, report,
+                )?);
+            }
+        }
+        for services in [
+            config.run_services.as_mut(),
+            config.cap_add.as_mut(),
+            config.security_opt.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for service in services.iter_mut() {
+                *service = VariableSubstitution::substitute_string_advanced(
+                    service, context, options, report,
+                )?;
+            }
+        }
+        if let Some(serde_json::Value::String(probe)) = config.extra.get("userEnvProbe") {
+            let substituted =
+                VariableSubstitution::substitute_string_advanced(probe, context, options, report)?;
+            config.adopt_substituted_user_env_probe(substituted);
+        }
+
         // Substitute workspace_mount
         if let Some(ref workspace_mount) = config.workspace_mount {
             config.workspace_mount = Some(VariableSubstitution::substitute_string_advanced(
@@ -1530,6 +1997,18 @@ impl DevContainerConfig {
                 report,
             )?);
         }
+
+        // Substitute the unmodelled passthrough — see apply_variable_substitution (#921).
+        let mut substituted_extra = serde_json::Map::with_capacity(config.extra.len());
+        for (key, value) in &config.extra {
+            substituted_extra.insert(
+                key.clone(),
+                VariableSubstitution::substitute_json_value_with_options(
+                    value, context, options, report,
+                )?,
+            );
+        }
+        config.extra = substituted_extra;
 
         // …and the per-layer copies (#532) — see apply_variable_substitution.
         let mut substituted_layers =
@@ -1744,6 +2223,33 @@ impl DevContainerConfig {
         self.docker_compose_file.is_some() && self.service.is_some()
     }
 
+    /// Whether this is a Dockerfile configuration: a top-level `dockerFile` or a
+    /// `build.dockerfile` is set, whatever else the document says. The reference's
+    /// `isDockerFileConfig` (`src/spec-configuration/configuration.ts:221-223`,
+    /// `'dockerFile' in config || ('build' in config && 'dockerfile' in
+    /// config.build)`), so a Dockerfile wins over `image` (#1033, #1034).
+    pub fn is_dockerfile_config(&self) -> bool {
+        self.dockerfile.is_some()
+            || self
+                .build
+                .as_ref()
+                .and_then(|build| build.as_object())
+                .is_some_and(|build| build.contains_key("dockerfile"))
+    }
+
+    /// Drop `image` when the document is a Dockerfile configuration, so every
+    /// site that branches on `image` builds the Dockerfile, as the reference does
+    /// (#1033, #1034). Returns the dropped image reference. The loader has already
+    /// warned (strict: refused) per document; `build` and `up` call this on the
+    /// configuration they act on, never on what `read-configuration` echoes.
+    pub fn drop_image_for_dockerfile(&mut self) -> Option<String> {
+        if self.is_dockerfile_config() {
+            self.image.take()
+        } else {
+            None
+        }
+    }
+
     /// Get all services to start (primary service + run services)
     ///
     /// ## Returns
@@ -1771,6 +2277,120 @@ impl DevContainerConfig {
     }
 }
 
+/// The value a `remoteEnv` entry is exported with. An entry authored as `null` is
+/// exported as the string `"null"`, which is what the reference CLI's string
+/// interpolation produces for it in `exec` and in every lifecycle hook (MEASURED at
+/// oracle 0.93.0, #932). deacon used to export the empty string.
+pub fn remote_env_value(value: Option<&str>) -> String {
+    value.unwrap_or("null").to_string()
+}
+
+/// Record every `null` in a configuration document as a key path (through objects
+/// only), then remove the TOP-LEVEL ones so the document types as if they were
+/// omitted (#916). See [`DevContainerConfig::authored_nulls`].
+pub fn take_authored_nulls(document: &mut serde_json::Value) -> Vec<Vec<String>> {
+    fn walk(value: &serde_json::Value, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        if let serde_json::Value::Object(obj) = value {
+            for (key, child) in obj {
+                prefix.push(key.clone());
+                if child.is_null() {
+                    out.push(prefix.clone());
+                } else {
+                    walk(child, prefix, out);
+                }
+                prefix.pop();
+            }
+        }
+    }
+    let mut paths = Vec::new();
+    walk(document, &mut Vec::new(), &mut paths);
+    if let Some(obj) = document.as_object_mut() {
+        for path in paths.iter().filter(|p| p.len() == 1) {
+            obj.remove(&path[0]);
+        }
+    }
+    paths
+}
+
+/// `base` followed by every path in `overlay` that `base` does not already hold.
+fn union_in_order(base: &[Vec<String>], overlay: &[Vec<String>]) -> Vec<Vec<String>> {
+    let mut out = base.to_vec();
+    for path in overlay {
+        if !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
+/// Type one `devcontainer.metadata` entry.
+///
+/// An entry records the configuration as authored, so a `containerEnv` value written
+/// as `null` is recorded as `null` (#932). It is typed as the string `"null"`, which is
+/// what the reference passes to the container for it, so that one such value does not
+/// make the whole label unreadable.
+///
+/// Each such value is recorded in [`DevContainerConfig::authored_nulls`], so a document
+/// built from a merge that includes this entry can print the `null` back
+/// ([`DevContainerConfig::insert_container_env_nulls`]).
+pub fn type_metadata_entry(
+    mut entry: serde_json::Value,
+) -> std::result::Result<DevContainerConfig, serde_json::Error> {
+    let mut nulls = Vec::new();
+    if let Some(serde_json::Value::Object(env)) = entry.get_mut("containerEnv") {
+        for (name, value) in env.iter_mut().filter(|(_, v)| v.is_null()) {
+            *value = serde_json::Value::String("null".to_string());
+            nulls.push(vec!["containerEnv".to_string(), name.clone()]);
+        }
+    }
+    let mut config = type_setting_aside(entry)?;
+    config.authored_nulls = nulls;
+    Ok(config)
+}
+
+/// Type a document, setting aside each top-level property that does not type ON ITS
+/// OWN: `features` into its raw-JSON field, anything else into `extra`, verbatim.
+///
+/// The label is a record of a configuration the reference accepted, so a property
+/// the configuration's own load set aside (#916) is recorded as written and must not
+/// make the whole label unreadable when it is read back (#931).
+fn type_setting_aside(
+    document: serde_json::Value,
+) -> std::result::Result<DevContainerConfig, serde_json::Error> {
+    let whole_error = match serde_json::from_value::<DevContainerConfig>(document.clone()) {
+        Ok(config) => return Ok(config),
+        Err(e) => e,
+    };
+    let serde_json::Value::Object(mut map) = document else {
+        return Err(whole_error);
+    };
+    let mut set_aside = Vec::new();
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for key in keys {
+        let mut single = serde_json::Map::new();
+        if let Some(value) = map.get(&key) {
+            single.insert(key.clone(), value.clone());
+        }
+        if serde_json::from_value::<DevContainerConfig>(single.into()).is_err() {
+            if let Some(value) = map.shift_remove(&key) {
+                set_aside.push((key, value));
+            }
+        }
+    }
+    if set_aside.is_empty() {
+        return Err(whole_error);
+    }
+    let mut config: DevContainerConfig = serde_json::from_value(serde_json::Value::Object(map))?;
+    for (key, value) in set_aside {
+        if key == "features" {
+            config.features = Some(value);
+        } else {
+            config.extra.insert(key, value);
+        }
+    }
+    Ok(config)
+}
+
 /// Parse a `devcontainer.metadata` image LABEL value into partial config entries.
 ///
 /// Per the containers.dev image-metadata specification, the LABEL may hold either
@@ -1784,13 +2404,10 @@ pub fn parse_image_metadata_label(
 ) -> std::result::Result<Vec<DevContainerConfig>, serde_json::Error> {
     let value: serde_json::Value = serde_json::from_str(label_json)?;
     match value {
-        serde_json::Value::Array(values) => values
-            .into_iter()
-            .map(serde_json::from_value::<DevContainerConfig>)
-            .collect(),
+        serde_json::Value::Array(values) => values.into_iter().map(type_metadata_entry).collect(),
         // A single object (or any other scalar, which will fail deserialization
         // below with a precise serde error) is treated as one entry.
-        other => Ok(vec![serde_json::from_value::<DevContainerConfig>(other)?]),
+        other => Ok(vec![type_metadata_entry(other)?]),
     }
 }
 
@@ -1839,6 +2456,7 @@ impl Default for DevContainerConfig {
             secrets: None,
             metadata_lifecycle_layers: Vec::new(),
             metadata_customizations_layers: Vec::new(),
+            authored_nulls: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -1892,7 +2510,7 @@ impl ConfigMerger {
         base: &DevContainerConfig,
         overlay: &DevContainerConfig,
     ) -> DevContainerConfig {
-        DevContainerConfig {
+        let mut merged = DevContainerConfig {
             // extends is not merged - it's resolved before merging
             extends: overlay.extends.clone().or_else(|| base.extends.clone()),
 
@@ -2084,10 +2702,17 @@ impl ConfigMerger {
                 .cloned()
                 .collect(),
 
+            // Authored `null`s: UNIONED, base first (#916). A `null` contributes no
+            // value, so it never clears a lower layer's; `insert_authored_nulls`
+            // re-emits it only where the merged document has no value for the key.
+            authored_nulls: union_in_order(&base.authored_nulls, &overlay.authored_nulls),
+
             // Unmodeled fields: deep-merge, overlay wins (preserved for
             // forward-compat rather than dropped). Mirrors customizations/features.
             extra: merge_extra_maps(&base.extra, &overlay.extra),
-        }
+        };
+        drop_shadowed_extra(&mut merged);
+        merged
     }
 
     /// Merge two optional secrets maps, with the overlay (leaf) winning
@@ -2603,7 +3228,7 @@ async fn enumerate_named_configs(devcontainer_dir: &Path) -> Result<Vec<PathBuf>
 /// use std::path::Path;
 ///
 /// # async fn example() -> anyhow::Result<()> {
-/// let config = ConfigLoader::load_from_path(Path::new("devcontainer.jsonc")).await?;
+/// let config = ConfigLoader::load_from_path(Path::new("devcontainer.jsonc"), deacon_core::strict::Strictness::default()).await?;
 /// println!("Loaded configuration: {}", config.name.unwrap_or_default());
 /// # Ok(())
 /// # }
@@ -2636,7 +3261,8 @@ impl ConfigLoader {
     ///
     /// ## Errors
     ///
-    /// - `ConfigError::WorkspaceNotFound` if `workspace` does not exist
+    /// - `ConfigError::NotFound`, naming `<workspace>/.devcontainer/devcontainer.json`,
+    ///   if `workspace` does not exist
     /// - `ConfigError::Io` if filesystem enumeration fails
     ///
     /// ## Example
@@ -2662,11 +3288,18 @@ impl ConfigLoader {
             workspace.display()
         );
 
-        // Check if workspace exists. This names the WORKSPACE, not a config file:
-        // nothing has been searched for yet, and `workspace` is a directory (#644).
+        // A workspace that does not exist holds no configuration, and is reported
+        // the way the reference reports it: `Dev container config
+        // (<workspace>/.devcontainer/devcontainer.json) not found.` (#988). The
+        // reference never checks the folder separately; it simply finds no
+        // document at the default location.
         if !workspace.exists() {
-            return Err(DeaconError::Config(ConfigError::WorkspaceNotFound {
-                path: workspace.display().to_string(),
+            return Err(DeaconError::Config(ConfigError::NotFound {
+                path: workspace
+                    .join(".devcontainer")
+                    .join("devcontainer.json")
+                    .display()
+                    .to_string(),
             }));
         }
 
@@ -2767,7 +3400,7 @@ impl ConfigLoader {
     /// use std::path::Path;
     ///
     /// # async fn example() -> anyhow::Result<()> {
-    /// let config = ConfigLoader::load_from_path(Path::new(".devcontainer/devcontainer.json")).await?;
+    /// let config = ConfigLoader::load_from_path(Path::new(".devcontainer/devcontainer.json"), deacon_core::strict::Strictness::default()).await?;
     /// if let Some(name) = &config.name {
     ///     println!("Container name: {}", name);
     /// }
@@ -2775,7 +3408,7 @@ impl ConfigLoader {
     /// # }
     /// ```
     #[instrument(skip_all, fields(path = %path.display()))]
-    pub async fn load_from_path(path: &Path) -> Result<DevContainerConfig> {
+    pub async fn load_from_path(path: &Path, strictness: Strictness) -> Result<DevContainerConfig> {
         debug!("Loading DevContainer configuration from {}", path.display());
 
         // Check if file exists
@@ -2791,11 +3424,15 @@ impl ConfigLoader {
             DeaconError::Config(ConfigError::Io(e))
         })?;
 
-        // Parse JSONC (JSON with comments and trailing commas).
-        let mut raw_value: serde_json::Value = crate::jsonc::parse(&content).map_err(|e| {
-            debug!("Failed to parse configuration file: {}", e);
-            e
-        })?;
+        // Parse JSONC (JSON with comments and trailing commas). A document that is
+        // not valid JSONC is recovered the way the reference CLI recovers it
+        // (#916) unless strict mode is on, in which case the parse error stands.
+        // Warnings name the file by its absolute path: a subcommand can read one
+        // document through two spellings of its path (`read-configuration` re-reads
+        // the entry file as given on the command line), and the one-warning-per-
+        // mistake contract (#916) dedupes on the message.
+        let shown_path = crate::workspace::absolutize(path);
+        let mut raw_value = Self::parse_document(&content, &shown_path, strictness)?;
 
         // Ensure root is a JSON object per spec
         if !raw_value.is_object() {
@@ -2818,21 +3455,26 @@ impl ConfigLoader {
         // reads `devPort` only on a configuration.
         crate::features::migrate_legacy_vscode_properties(&mut raw_value, true);
 
-        // Log unknown top-level keys at DEBUG level
+        // Warn about (strict: reject) each top-level property the pinned schema
+        // does not allow (#921). Checked after the legacy migration above, which
+        // moves `settings`/`extensions`/`devPort` out of the top level, and before
+        // authored nulls are set aside, so `"typo": null` is still named.
         if let serde_json::Value::Object(obj) = &raw_value {
-            Self::log_unknown_keys(obj);
+            Self::check_unknown_properties(obj, &shown_path, strictness)?;
         }
 
+        // Set aside every top-level property authored as `null` before typing (#916),
+        // so it loads exactly as an omission and is echoed back by
+        // `read-configuration` as the reference does. See `authored_nulls`.
+        let authored_nulls = take_authored_nulls(&mut raw_value);
+
         // Deserialize into strongly typed structure
-        let config: DevContainerConfig = serde_json::from_value(raw_value).map_err(|e| {
-            debug!("Failed to deserialize configuration: {}", e);
-            DeaconError::Config(ConfigError::Validation {
-                message: format!("Deserialization error: {}", e),
-            })
-        })?;
+        let mut config = Self::type_document(raw_value, &shown_path, strictness)?;
+
+        config.authored_nulls = authored_nulls;
 
         // Basic validation
-        Self::validate_config(&config)?;
+        Self::validate_config(&config, &shown_path, strictness)?;
 
         debug!(
             "Successfully loaded configuration with name: {:?}",
@@ -2861,20 +3503,23 @@ impl ConfigLoader {
     /// use std::path::Path;
     ///
     /// # async fn example() -> anyhow::Result<()> {
-    /// let config = ConfigLoader::load_with_extends(Path::new(".devcontainer/devcontainer.json")).await?;
+    /// let config = ConfigLoader::load_with_extends(Path::new(".devcontainer/devcontainer.json"), deacon_core::strict::Strictness::default()).await?;
     /// println!("Loaded merged config: {:?}", config.name);
     /// # Ok(())
     /// # }
     /// ```
     #[instrument(skip_all, fields(path = %path.display()))]
-    pub async fn load_with_extends(path: &Path) -> Result<DevContainerConfig> {
+    pub async fn load_with_extends(
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<DevContainerConfig> {
         debug!(
             "Loading configuration with extends resolution from {}",
             path.display()
         );
 
         let mut visited = HashSet::new();
-        let configs = Self::resolve_extends_chain(path, &mut visited).await?;
+        let configs = Self::resolve_extends_chain(path, &mut visited, strictness).await?;
 
         debug!(
             "Resolved extends chain with {} configurations",
@@ -2905,6 +3550,7 @@ impl ConfigLoader {
     fn resolve_extends_chain<'a>(
         config_path: &'a Path,
         visited: &'a mut HashSet<PathBuf>,
+        strictness: Strictness,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Vec<DevContainerConfig>>> + Send + 'a>,
     > {
@@ -2952,7 +3598,7 @@ impl ConfigLoader {
             visited.insert(canonical_path.clone());
 
             // Load the current configuration
-            let config = Self::load_from_path(&canonical_path).await?;
+            let config = Self::load_from_path(&canonical_path, strictness).await?;
 
             let mut all_configs = Vec::new();
 
@@ -2987,7 +3633,7 @@ impl ConfigLoader {
 
                     // Recursively resolve the extended configuration
                     let mut extended_configs =
-                        Self::resolve_extends_chain(&resolved_path, visited).await?;
+                        Self::resolve_extends_chain(&resolved_path, visited, strictness).await?;
                     all_configs.append(&mut extended_configs);
                 }
             }
@@ -3026,6 +3672,7 @@ impl ConfigLoader {
     pub async fn load_with_extends_and_metadata(
         path: &Path,
         include_metadata: bool,
+        strictness: Strictness,
     ) -> Result<crate::config::merge::MergedDevContainerConfig> {
         debug!(
             "Loading configuration with extends resolution and metadata from {}",
@@ -3033,7 +3680,8 @@ impl ConfigLoader {
         );
 
         let mut visited = HashSet::new();
-        let configs_with_paths = Self::resolve_extends_chain_with_paths(path, &mut visited).await?;
+        let configs_with_paths =
+            Self::resolve_extends_chain_with_paths(path, &mut visited, strictness).await?;
 
         debug!(
             "Resolved extends chain with {} configurations",
@@ -3071,6 +3719,7 @@ impl ConfigLoader {
     fn resolve_extends_chain_with_paths<'a>(
         config_path: &'a Path,
         visited: &'a mut HashSet<PathBuf>,
+        strictness: Strictness,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<Vec<(DevContainerConfig, PathBuf)>>>
@@ -3122,7 +3771,7 @@ impl ConfigLoader {
             visited.insert(canonical_path.clone());
 
             // Load the current configuration
-            let config = Self::load_from_path(&canonical_path).await?;
+            let config = Self::load_from_path(&canonical_path, strictness).await?;
 
             let mut all_configs = Vec::new();
 
@@ -3157,7 +3806,8 @@ impl ConfigLoader {
 
                     // Recursively resolve the extended configuration
                     let mut extended_configs =
-                        Self::resolve_extends_chain_with_paths(&resolved_path, visited).await?;
+                        Self::resolve_extends_chain_with_paths(&resolved_path, visited, strictness)
+                            .await?;
                     all_configs.append(&mut extended_configs);
                 }
             }
@@ -3203,6 +3853,7 @@ impl ConfigLoader {
         secrets: Option<&crate::secrets::SecretsCollection>,
         workspace_path: &Path,
         include_metadata: bool,
+        strictness: Strictness,
     ) -> Result<(
         crate::config::merge::MergedDevContainerConfig,
         crate::variable::SubstitutionReport,
@@ -3215,7 +3866,7 @@ impl ConfigLoader {
         // Load base config with extends resolution and path tracking
         let mut configs_with_paths = {
             let mut visited = HashSet::new();
-            Self::resolve_extends_chain_with_paths(path, &mut visited).await?
+            Self::resolve_extends_chain_with_paths(path, &mut visited, strictness).await?
         };
 
         // Add override config if provided
@@ -3224,7 +3875,7 @@ impl ConfigLoader {
                 "Loading override configuration from {}",
                 override_path.display()
             );
-            let override_config = Self::load_from_path(override_path).await?;
+            let override_config = Self::load_from_path(override_path, strictness).await?;
             configs_with_paths.push((override_config, override_path.to_path_buf()));
         }
 
@@ -3257,6 +3908,8 @@ impl ConfigLoader {
         let (substituted_config, substitution_report) = merged_result
             .config
             .apply_variable_substitution(&substitution_context);
+        substitution_report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
 
         // Reconstruct the result with the substituted config
         let final_result = crate::config::merge::MergedDevContainerConfig {
@@ -3300,6 +3953,7 @@ impl ConfigLoader {
         secrets: Option<&crate::secrets::SecretsCollection>,
         workspace_path: &Path,
         resolve_devcontainer_id: bool,
+        strictness: Strictness,
     ) -> Result<(DevContainerConfig, crate::variable::SubstitutionReport)> {
         let (_raw, substituted, report) = Self::load_with_overrides_raw_and_substituted(
             path,
@@ -3310,6 +3964,7 @@ impl ConfigLoader {
             // No `--id-label` on this convenience wrapper: it is used where the
             // default `{local_folder, config_file}` pair is the answer.
             &[],
+            strictness,
         )
         .await?;
         Ok((substituted, report))
@@ -3366,6 +4021,7 @@ impl ConfigLoader {
         workspace_path: &Path,
         resolve_devcontainer_id: bool,
         id_labels: &[(String, String)],
+        strictness: Strictness,
     ) -> Result<(
         DevContainerConfig,
         DevContainerConfig,
@@ -3379,7 +4035,7 @@ impl ConfigLoader {
         // Load base config with extends resolution
         let mut configs = {
             let mut visited = HashSet::new();
-            Self::resolve_extends_chain(path, &mut visited).await?
+            Self::resolve_extends_chain(path, &mut visited, strictness).await?
         };
 
         // Deep-overlay each merge fragment in order (low→high precedence).
@@ -3387,7 +4043,7 @@ impl ConfigLoader {
         // chain the caller expects.
         for merge_path in merge_config_paths {
             debug!("Loading merge fragment from {}", merge_path.display());
-            let merge_fragment = Self::load_from_path(merge_path).await?;
+            let merge_fragment = Self::load_from_path(merge_path, strictness).await?;
             configs.push(merge_fragment);
         }
 
@@ -3442,6 +4098,8 @@ impl ConfigLoader {
 
         let (substituted_config, substitution_report) =
             merged.apply_variable_substitution(&substitution_context);
+        substitution_report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
 
         debug!("Configuration loading with overrides and substitution complete");
         Ok((merged, substituted_config, substitution_report))
@@ -3471,7 +4129,8 @@ impl ConfigLoader {
     /// # async fn example() -> anyhow::Result<()> {
     /// let (config, report) = ConfigLoader::load_with_substitution(
     ///     Path::new(".devcontainer/devcontainer.json"),
-    ///     Path::new("/workspace")
+    ///     Path::new("/workspace"),
+    ///     deacon_core::strict::Strictness::default(),
     /// ).await?;
     ///
     /// println!("Loaded config with {} substitutions", report.replacements.len());
@@ -3482,6 +4141,7 @@ impl ConfigLoader {
     pub async fn load_with_substitution(
         path: &Path,
         workspace: &Path,
+        strictness: Strictness,
     ) -> Result<(DevContainerConfig, SubstitutionReport)> {
         debug!(
             "Loading configuration with substitution from {}",
@@ -3489,13 +4149,15 @@ impl ConfigLoader {
         );
 
         // Load base configuration
-        let config = Self::load_from_path(path).await?;
+        let config = Self::load_from_path(path, strictness).await?;
 
         // Create substitution context
         let context = SubstitutionContext::new(workspace)?;
 
         // Apply variable substitution
         let (substituted_config, report) = config.apply_variable_substitution(&context);
+        report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
 
         debug!(
             "Configuration loaded and substituted - {} replacements",
@@ -3505,98 +4167,312 @@ impl ConfigLoader {
         Ok((substituted_config, report))
     }
 
-    /// Log unknown top-level keys at DEBUG level.
+    /// Warn about — or, in strict mode, reject — each top-level property the
+    /// pinned dev container schema does not allow (#921).
     ///
-    /// This helps with forward compatibility by informing users of configuration
-    /// keys that are not yet supported without failing the configuration load.
-    fn log_unknown_keys(obj: &serde_json::Map<String, serde_json::Value>) {
-        let known_keys = [
-            "extends",
-            "name",
-            "image",
-            "dockerFile",
-            "build",
-            "dockerComposeFile",
-            "service",
-            "runServices",
-            "features",
-            "customizations",
-            "workspaceFolder",
-            "mounts",
-            "containerEnv",
-            "remoteEnv",
-            "containerUser",
-            "remoteUser",
-            "updateRemoteUserUID",
-            "forwardPorts",
-            "appPort",
-            "portsAttributes",
-            "otherPortsAttributes",
-            "runArgs",
-            "shutdownAction",
-            "overrideCommand",
-            "onCreateCommand",
-            "postStartCommand",
-            "postCreateCommand",
-            "postAttachCommand",
-            "initializeCommand",
-            "updateContentCommand",
-            "hostRequirements",
-            "privileged",
-            "capAdd",
-            "securityOpt",
-        ];
-
+    /// The reference CLI accepts such a property silently and echoes it, with
+    /// variables substituted, so by default deacon keeps it too and prints ONE
+    /// stderr warning naming it (a typo of a known property, such as
+    /// `forwardsPorts`, is the usual cause). Under `--strict` / `DEACON_STRICT`
+    /// it is an error, as the schema's top-level `"unevaluatedProperties": false`
+    /// requires. Nested values (`customizations.*` and the inside of any
+    /// property) are never checked here: they stay free-form in both modes.
+    ///
+    /// A wrong-typed MODELLED property is not "unknown" — it is named in the
+    /// schema, and the typing step warns about it once instead (#916) — so no
+    /// property is warned about twice.
+    fn check_unknown_properties(
+        obj: &serde_json::Map<String, serde_json::Value>,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
         for key in obj.keys() {
-            if !known_keys.contains(&key.as_str()) {
-                debug!("Unknown configuration key '{}' - will be ignored", key);
+            if SCHEMA_TOP_LEVEL_PROPERTIES.contains(&key.as_str())
+                || DEACON_TOP_LEVEL_EXTENSIONS.contains(&key.as_str())
+            {
+                continue;
             }
+            let problem = format!(
+                "{}: unknown property `{key}`; the dev container schema does not allow it",
+                path.display()
+            );
+            tolerate_once(
+                strictness,
+                format!("{problem} (kept as written, as the reference CLI does)"),
+            )
+            .map_err(|_| {
+                DeaconError::Config(ConfigError::Validation {
+                    message: crate::strict::StrictViolation { message: problem }.to_string(),
+                })
+            })?;
         }
+        Ok(())
     }
 
     /// Perform basic validation on the loaded configuration.
     ///
     /// Validates that the configuration is internally consistent and contains
     /// valid combinations of fields.
-    fn validate_config(config: &DevContainerConfig) -> Result<()> {
-        // Validate that either image or dockerfile is specified (but not both)
-        match (&config.image, &config.dockerfile) {
-            (Some(_), Some(_)) => {
-                return Err(DeaconError::Config(ConfigError::Validation {
-                    message: "Cannot specify both 'image' and 'dockerFile' - choose one"
-                        .to_string(),
-                }));
+    /// Parse a configuration document's JSONC text.
+    ///
+    /// A document that is not valid JSONC is, by default, recovered exactly as the
+    /// reference CLI recovers it (#916): its `jsonc-parser` skips what it cannot
+    /// parse and keeps the rest, so `"image":` with no value yields a document
+    /// with no `image`. deacon warns once and goes on with that document
+    /// ([`crate::jsonc_recover`] is a port of the reference's parser). Strict mode
+    /// keeps the parse error.
+    fn parse_document(
+        content: &str,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<serde_json::Value> {
+        let error = match crate::jsonc::parse(content) {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        debug!("Failed to parse configuration file: {}", error);
+        let detail = match &error {
+            DeaconError::Config(ConfigError::Parsing { message }) => message.clone(),
+            other => other.to_string(),
+        };
+        let warning = format!(
+            "{}: {detail}; recovered by dropping what could not be parsed, as the reference CLI does",
+            path.display()
+        );
+        tolerate_once(strictness, warning).map_err(|_| error)?;
+        Ok(crate::jsonc_recover::parse_recovering(content)
+            .value
+            .unwrap_or(serde_json::Value::Null))
+    }
+
+    /// Type a parsed configuration document.
+    ///
+    /// The reference CLI never types its configuration: a modelled property with
+    /// the wrong JSON type (`"features": "ghcr.io/…"`, `"forwardPorts": "3000"`)
+    /// or a value outside a closed enum (`"userEnvProbe": "telepathy"`) is kept
+    /// as written and echoed by `read-configuration` (#916). By default deacon
+    /// does the same: each top-level property that does not type ON ITS OWN is
+    /// set aside with one warning, the rest is typed, and the set-aside value is
+    /// put back verbatim — `features` into its own (raw-JSON) field, anything
+    /// else into the unmodelled passthrough, so it is reported where it was
+    /// authored and no typed consumer acts on it. Strict mode keeps today's
+    /// deserialization error.
+    fn type_document(
+        raw: serde_json::Value,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<DevContainerConfig> {
+        let typing_error = |e: serde_json::Error| {
+            debug!("Failed to deserialize configuration: {}", e);
+            DeaconError::Config(ConfigError::Validation {
+                message: format!("Deserialization error: {}", e),
+            })
+        };
+        // A `userEnvProbe` that is a template can only be checked once it is
+        // substituted (#939), in either mode: set it aside untyped, with no warning, and
+        // let substitution type it (`adopt_substituted_user_env_probe`).
+        let mut raw = raw;
+        let template_probe = match raw.as_object_mut() {
+            Some(map)
+                if map
+                    .get("userEnvProbe")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| v.contains("${")) =>
+            {
+                map.shift_remove("userEnvProbe")
             }
-            (None, None) => {
-                debug!(
-                    "Neither 'image' nor 'dockerFile' specified - this may be intended for extends or compose configurations"
-                );
-            }
-            _ => {
-                // Valid: exactly one is specified
+            _ => None,
+        };
+        if let Some(probe) = template_probe {
+            let mut config = Self::type_document(raw, path, strictness)?;
+            config.extra.insert("userEnvProbe".to_string(), probe);
+            return Ok(config);
+        }
+        let whole_error = match serde_json::from_value::<DevContainerConfig>(raw.clone()) {
+            Ok(config) => return Ok(config),
+            Err(e) => e,
+        };
+        if strictness.is_strict() {
+            return Err(typing_error(whole_error));
+        }
+        let serde_json::Value::Object(mut map) = raw else {
+            return Err(typing_error(whole_error));
+        };
+
+        // A `null` value in `containerEnv` reaches the reference's `docker run` as
+        // `-e NAME=null` (string interpolation), with every other entry intact (#932).
+        // Pass it the same way rather than setting the whole map aside, which would
+        // drop the valid entries with it. The `null` is still recorded in
+        // `authored_nulls`, so the documents that echo the configuration print it.
+        if let Some(serde_json::Value::Object(env)) = map.get_mut("containerEnv") {
+            for (name, value) in env.iter_mut().filter(|(_, v)| v.is_null()) {
+                tolerate_once(
+                    strictness,
+                    format!(
+                        "{}: `containerEnv.{name}`: invalid type: null, expected a string; \
+                         passed to the container as the string \"null\", as the reference CLI does",
+                        path.display()
+                    ),
+                )
+                .map_err(|violation| {
+                    DeaconError::Config(ConfigError::Validation {
+                        message: violation.message,
+                    })
+                })?;
+                *value = serde_json::Value::String("null".to_string());
             }
         }
+        if let Ok(config) =
+            serde_json::from_value::<DevContainerConfig>(serde_json::Value::Object(map.clone()))
+        {
+            return Ok(config);
+        }
 
-        // Validate shutdown action values
+        let mut set_aside = Vec::new();
+        let keys: Vec<String> = map.keys().cloned().collect();
+        for key in keys {
+            let mut single = serde_json::Map::new();
+            if let Some(value) = map.get(&key) {
+                single.insert(key.clone(), value.clone());
+            }
+            let Err(error) = serde_json::from_value::<DevContainerConfig>(single.into()) else {
+                continue;
+            };
+            tolerate_once(
+                strictness,
+                format!(
+                    "{}: `{key}`: {error}; kept as written, as the reference CLI does",
+                    path.display()
+                ),
+            )
+            .map_err(|_| typing_error(error))?;
+            if let Some(value) = map.shift_remove(&key) {
+                set_aside.push((key, value));
+            }
+        }
+        if set_aside.is_empty() {
+            return Err(typing_error(whole_error));
+        }
+
+        let mut config: DevContainerConfig =
+            serde_json::from_value(serde_json::Value::Object(map)).map_err(typing_error)?;
+        for (key, value) in set_aside {
+            if key == "features" {
+                config.features = Some(value);
+            } else {
+                config.extra.insert(key, value);
+            }
+        }
+        Ok(config)
+    }
+
+    fn validate_config(
+        config: &DevContainerConfig,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
+        // A document naming both an image and a Dockerfile (#1033, #1034). The
+        // reference decides the configuration type with `isDockerFileConfig`
+        // (`src/spec-configuration/configuration.ts:221-223`): a Dockerfile makes
+        // it a Dockerfile configuration and `image` is ignored. Default mode does
+        // the same with one warning; strict mode refuses it, because the schema's
+        // root `oneOf [dockerfileContainer, imageContainer]`
+        // (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no
+        // document that matches both.
+        if config.image.is_some() && config.is_dockerfile_config() {
+            let dockerfile_key = if config.dockerfile.is_some() {
+                "dockerFile"
+            } else {
+                "build.dockerfile"
+            };
+            let problem = format!(
+                "{}: `image` and `{dockerfile_key}` are both set; a configuration is either \
+                 an image or a Dockerfile configuration",
+                path.display()
+            );
+            tolerate_once(
+                strictness,
+                format!(
+                    "{problem} (the Dockerfile is built and `image` is ignored, as the \
+                     reference CLI does)"
+                ),
+            )
+            .map_err(|_| {
+                DeaconError::Config(ConfigError::Validation {
+                    message: crate::strict::StrictViolation { message: problem }.to_string(),
+                })
+            })?;
+        }
+
+        // A template is checked once it is substituted (#939).
+        Self::check_shutdown_action(config, path, strictness, false)?;
+
+        // Validate port attributes references
+        Self::validate_port_attributes(config)?;
+
+        Ok(())
+    }
+
+    /// The enum checks that must see the SUBSTITUTED configuration (#939): a
+    /// `shutdownAction` or `userEnvProbe` written as `${localEnv:X}` is valid or not
+    /// only once `X` is known. Default mode warns once and keeps the value, as the
+    /// reference does; strict mode rejects it. `waitFor` is checked where it is used
+    /// (`lifecycle::wait_for_phase_with`), which is already after substitution.
+    pub fn validate_substituted(
+        config: &DevContainerConfig,
+        path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
+        Self::check_shutdown_action(config, path, strictness, true)?;
+        if let Some(probe) = config.extra.get("userEnvProbe").and_then(|v| v.as_str()) {
+            let message = format!(
+                "Invalid userEnvProbe '{probe}' - must be 'none', 'loginShell', \
+                 'interactiveShell', or 'loginInteractiveShell'"
+            );
+            tolerate_once(
+                strictness,
+                format!(
+                    "{}: {message}; kept as written, as the reference CLI does",
+                    path.display()
+                ),
+            )
+            .map_err(|_| DeaconError::Config(ConfigError::Validation { message }))?;
+        }
+        Ok(())
+    }
+
+    fn check_shutdown_action(
+        config: &DevContainerConfig,
+        path: &Path,
+        strictness: Strictness,
+        substituted: bool,
+    ) -> Result<()> {
         if let Some(action) = &config.shutdown_action {
+            if !substituted && action.contains("${") {
+                return Ok(());
+            }
             match action.as_str() {
                 "none" | "stopContainer" | "stopCompose" => {
                     // Valid values
                 }
                 _ => {
-                    return Err(DeaconError::Config(ConfigError::Validation {
-                        message: format!(
-                            "Invalid shutdownAction '{}' - must be 'none', 'stopContainer', or 'stopCompose'",
-                            action
+                    let message = format!(
+                        "Invalid shutdownAction '{}' - must be 'none', 'stopContainer', or 'stopCompose'",
+                        action
+                    );
+                    // The reference never reads `shutdownAction` (an editor
+                    // concern): it echoes the value and carries on (#916).
+                    tolerate_once(
+                        strictness,
+                        format!(
+                            "{}: {message}; kept as written, as the reference CLI does",
+                            path.display()
                         ),
-                    }));
+                    )
+                    .map_err(|_| DeaconError::Config(ConfigError::Validation { message }))?;
                 }
             }
         }
-
-        // Validate port attributes references
-        Self::validate_port_attributes(config)?;
-
         Ok(())
     }
 
@@ -3663,6 +4539,296 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[tokio::test]
+    async fn authored_nulls_load_as_omissions_and_are_echoed_back() {
+        // #916: the reference echoes an authored `null` on every property, modeled or
+        // not, top-level or nested; `features` / `customizations` included.
+        let (_dir, path) = write_devcontainer_json(
+            r#"{
+                "image": "alpine:3.19",
+                "name": null,
+                "features": null,
+                "customizations": null,
+                "unknownKey": null,
+                "hostRequirements": {"cpus": null, "memory": "4gb"},
+                "portsAttributes": {"3000": {"label": null}}
+            }"#,
+        );
+        let config = ConfigLoader::load_from_path(&path, Strictness::Reference)
+            .await
+            .unwrap();
+        assert!(config.name.is_none());
+        assert!(config.features.is_none());
+        assert!(config.customizations.is_none());
+        assert!(!config.extra.contains_key("unknownKey"));
+
+        let mut document = serde_json::to_value(&config).unwrap();
+        config.insert_authored_nulls(&mut document, |_| false);
+        assert_eq!(
+            document,
+            serde_json::json!({
+                "image": "alpine:3.19",
+                "name": null,
+                "features": null,
+                "customizations": null,
+                "unknownKey": null,
+                "hostRequirements": {"cpus": null, "memory": "4gb"},
+                "portsAttributes": {"3000": {"label": null}}
+            })
+        );
+    }
+
+    /// #932: one `null` in `containerEnv` used to set the whole map aside, so `up`
+    /// gave the container none of it. The reference passes every entry, the `null` one
+    /// as the string `null`; strict mode still rejects it.
+    #[tokio::test]
+    async fn a_container_env_null_is_typed_as_the_string_null_and_echoed_as_null() {
+        let text = r#"{"image": "alpine:3.20", "containerEnv": {"CA": "1", "CB": null}}"#;
+        let (_dir, path) = write_devcontainer_json(text);
+        let config = ConfigLoader::load_from_path(&path, Strictness::Reference)
+            .await
+            .unwrap();
+        assert_eq!(
+            config.container_env().iter().collect::<Vec<_>>(),
+            [
+                (&"CA".to_string(), &"1".to_string()),
+                (&"CB".to_string(), &"null".to_string())
+            ]
+        );
+        assert!(!config.extra.contains_key("containerEnv"));
+
+        let mut document = serde_json::to_value(&config).unwrap();
+        config.insert_authored_nulls(&mut document, |_| false);
+        assert_eq!(
+            document["containerEnv"],
+            serde_json::json!({"CA": "1", "CB": null})
+        );
+
+        let (_dir, path) = write_devcontainer_json(text);
+        let err = ConfigLoader::load_from_path(&path, Strictness::Strict)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("invalid type: null"), "{err}");
+    }
+
+    /// A label records the configuration as authored, so its `containerEnv` `null`s
+    /// and set-aside properties must not make it unreadable (#931, #932).
+    #[test]
+    fn a_metadata_entry_types_around_nulls_and_wrong_types() {
+        let entry = type_metadata_entry(serde_json::json!({
+            "containerEnv": {"CB": null},
+            "forwardPorts": "3000",
+            "remoteUser": "node"
+        }))
+        .unwrap();
+        assert_eq!(
+            entry.container_env().get("CB").map(String::as_str),
+            Some("null")
+        );
+        assert_eq!(
+            entry.authored_nulls,
+            vec![vec!["containerEnv".to_string(), "CB".to_string()]]
+        );
+        assert_eq!(
+            entry.extra.get("forwardPorts"),
+            Some(&serde_json::json!("3000"))
+        );
+        assert_eq!(entry.remote_user.as_deref(), Some("node"));
+
+        let mut document = serde_json::to_value(&entry).unwrap();
+        entry.insert_container_env_nulls(&mut document);
+        assert_eq!(document["containerEnv"], serde_json::json!({"CB": null}));
+    }
+
+    /// #932: what the reference's `docker run` does with a set-aside `capAdd`,
+    /// `securityOpt`, `runArgs` or `appPort`, MEASURED at oracle 0.93.0.
+    #[test]
+    fn set_aside_container_properties_are_used_as_the_reference_uses_them() {
+        let mut config = DevContainerConfig::default();
+        config.extra.insert(
+            "capAdd".to_string(),
+            serde_json::json!(["SYS_PTRACE", null]),
+        );
+        config.extra.insert(
+            "securityOpt".to_string(),
+            serde_json::json!("seccomp=unconfined"),
+        );
+        config.adopt_set_aside_container_properties().unwrap();
+        // `null` reaches Docker as `null`, which Docker then refuses, as it does there.
+        assert_eq!(config.cap_add(), ["SYS_PTRACE", "null"]);
+        assert_eq!(config.security_opt(), ["seccomp=unconfined"]);
+        assert!(config.extra.is_empty());
+
+        for (key, value) in [
+            ("runArgs", serde_json::json!(["--init", null])),
+            ("runArgs", serde_json::json!("--init")),
+            ("appPort", serde_json::json!([null])),
+        ] {
+            let mut config = DevContainerConfig::default();
+            config.extra.insert(key.to_string(), value);
+            let err = config.adopt_set_aside_container_properties().unwrap_err();
+            assert!(err.to_string().contains(key), "{err}");
+        }
+    }
+
+    /// Load `text` in default mode, then adopt what `up` adopts.
+    async fn adopted(text: &str) -> Result<DevContainerConfig> {
+        let (_dir, path) = write_devcontainer_json(text);
+        let mut config = ConfigLoader::load_from_path(&path, Strictness::Reference)
+            .await
+            .unwrap();
+        config.adopt_set_aside_container_properties()?;
+        Ok(config)
+    }
+
+    /// #952: a `mounts` written as one string (or one object) is one mount on the
+    /// reference's `up` (`hU` is `[].concat`), MEASURED at oracle 0.93.0. Strict mode
+    /// still rejects it at load: the schema types `mounts` as an array.
+    #[tokio::test]
+    async fn a_single_mount_is_adopted_as_a_one_entry_list() {
+        let config =
+            adopted(r#"{"image": "alpine:3.20", "mounts": "type=tmpfs,target=/bdiffdata"}"#)
+                .await
+                .unwrap();
+        assert_eq!(
+            config.mounts(),
+            [serde_json::json!("type=tmpfs,target=/bdiffdata")]
+        );
+        assert!(!config.extra.contains_key("mounts"));
+
+        let object = r#"{"image": "alpine:3.20", "mounts": {"type": "tmpfs", "target": "/m"}}"#;
+        let config = adopted(object).await.unwrap();
+        assert_eq!(
+            config.mounts(),
+            [serde_json::json!({"type": "tmpfs", "target": "/m"})]
+        );
+
+        let (_dir, path) = write_devcontainer_json(
+            r#"{"image": "alpine:3.20", "mounts": "type=tmpfs,target=/bdiffdata"}"#,
+        );
+        assert!(
+            ConfigLoader::load_from_path(&path, Strictness::Strict)
+                .await
+                .is_err()
+        );
+    }
+
+    /// #953 / #954: the `-e` entries the reference's `up` creates the container with,
+    /// MEASURED at oracle 0.93.0. Strict mode still rejects each at load: the schema
+    /// types `containerEnv` as an object of strings.
+    #[tokio::test]
+    async fn a_set_aside_container_env_is_passed_as_the_reference_passes_it() {
+        let env = |config: &DevContainerConfig| {
+            config
+                .container_env()
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+        };
+        for (value, expected) in [
+            (
+                r#"{"A": 1, "B": "x", "C": true, "D": 1.50}"#,
+                &["A=1", "B=x", "C=true", "D=1.5"][..],
+            ),
+            (r#"{"A": [1, 2], "B": "x"}"#, &["A=1,2", "B=x"][..]),
+            (r#"{"A": null, "B": 1}"#, &["A=null", "B=1"][..]),
+            (r#""ab""#, &["0=a", "1=b"][..]),
+            (r#"["a", "bc"]"#, &["0=a", "1=bc"][..]),
+            ("7", &[][..]),
+        ] {
+            let text = format!(r#"{{"image": "alpine:3.20", "containerEnv": {value}}}"#);
+            let config = adopted(&text).await.unwrap();
+            assert_eq!(env(&config), expected, "{value}");
+            assert!(!config.extra.contains_key("containerEnv"), "{value}");
+
+            let (_dir, path) = write_devcontainer_json(&text);
+            assert!(
+                ConfigLoader::load_from_path(&path, Strictness::Strict)
+                    .await
+                    .is_err(),
+                "{value}"
+            );
+        }
+
+        // An object value cannot be stringified there: the run fails, creating nothing.
+        let err = adopted(r#"{"image": "alpine:3.20", "containerEnv": {"A": {"x": 1}}}"#)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("containerEnv.A"), "{err}");
+    }
+
+    /// #955: an object anywhere in `forwardPorts` fails the reference's `up` in its
+    /// merge, MEASURED at oracle 0.93.0; a nested list of numbers does not.
+    #[tokio::test]
+    async fn an_object_in_forward_ports_fails_up() {
+        for value in [r#"{"a": 3000}"#, r#"[{"a": 1}]"#, r#"[[3000, {"a": 1}]]"#] {
+            let text = format!(r#"{{"image": "alpine:3.20", "forwardPorts": {value}}}"#);
+            let err = adopted(&text).await.unwrap_err();
+            assert!(err.to_string().contains("forwardPorts"), "{value}: {err}");
+        }
+        let config = adopted(r#"{"image": "alpine:3.20", "forwardPorts": [[3000]]}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            config.extra.get("forwardPorts"),
+            Some(&serde_json::json!([[3000]]))
+        );
+    }
+
+    #[test]
+    fn a_remote_env_null_is_exported_as_the_string_null() {
+        assert_eq!(remote_env_value(None), "null");
+        assert_eq!(remote_env_value(Some("")), "");
+        assert_eq!(remote_env_value(Some("x")), "x");
+    }
+
+    #[test]
+    fn authored_nulls_are_inserted_only_where_nothing_else_answers() {
+        let config = DevContainerConfig {
+            name: Some("kept".into()),
+            authored_nulls: vec![
+                vec!["name".to_string()],
+                vec!["remoteUser".to_string()],
+                vec!["missing".to_string(), "child".to_string()],
+            ],
+            ..Default::default()
+        };
+        let mut document = serde_json::to_value(&config).unwrap();
+        config.insert_authored_nulls(&mut document, |p| p[0] == "remoteUser");
+        // A value wins over a null; a skipped path stays out; an absent parent is not
+        // invented.
+        assert_eq!(document, serde_json::json!({"name": "kept"}));
+    }
+
+    #[test]
+    fn authored_nulls_union_across_an_extends_merge_and_never_clear_a_value() {
+        let base = DevContainerConfig {
+            remote_user: Some("vscode".into()),
+            authored_nulls: vec![vec!["workspaceFolder".to_string()]],
+            ..Default::default()
+        };
+        let overlay = DevContainerConfig {
+            authored_nulls: vec![
+                vec!["remoteUser".to_string()],
+                vec!["workspaceFolder".to_string()],
+            ],
+            ..Default::default()
+        };
+        let merged = ConfigMerger::merge_configs(&[base, overlay]);
+        assert_eq!(merged.remote_user.as_deref(), Some("vscode"));
+        assert_eq!(
+            merged.authored_nulls,
+            vec![
+                vec!["workspaceFolder".to_string()],
+                vec!["remoteUser".to_string()],
+            ]
+        );
+        let mut document = serde_json::to_value(&merged).unwrap();
+        merged.insert_authored_nulls(&mut document, |_| false);
+        assert_eq!(document["remoteUser"], "vscode");
+        assert!(document["workspaceFolder"].is_null());
+    }
+
     /// A test-owned TempDir, not `NamedTempFile::new()`: `.tmpXXXXXX` names in
     /// the shared %TEMP% root can collide with a sibling test's delete-pending
     /// file on Windows, which surfaces as PermissionDenied (os error 5) that the
@@ -3727,25 +4893,45 @@ mod tests {
         assert_eq!(out["x-tool-specific"], serde_json::json!("hello"));
     }
 
-    /// Unknown fields are preserved verbatim — NOT variable-substituted. deacon
-    /// does not know their semantics, so it leaves `${...}` exactly as authored.
+    /// Unknown fields are variable-substituted, as the reference substitutes them
+    /// (#921) — string leaves only, in both passes; object keys stay as written.
     #[test]
-    fn test_unknown_fields_not_substituted() {
+    fn test_unknown_fields_are_substituted_in_both_passes() {
         let raw = serde_json::json!({
             "image": "alpine:3.18",
-            "x-custom": "${localWorkspaceFolder}/keep-literal"
+            "x-custom": "${localWorkspaceFolderBasename}/sub",
+            "x-nested": {
+                "${localWorkspaceFolderBasename}": ["${localWorkspaceFolderBasename}", 1, null]
+            }
         });
         let config: DevContainerConfig = serde_json::from_value(raw).expect("parse");
         let workspace = TempDir::new().expect("tempdir");
+        let base = workspace
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("basename")
+            .to_string();
         let ctx = SubstitutionContext::new(workspace.path()).expect("ctx");
+        let expected_custom = serde_json::Value::String(format!("{base}/sub"));
+        let expected_nested = serde_json::json!({
+            "${localWorkspaceFolderBasename}": [base, 1, null]
+        });
+
         let (substituted, _report) = config.apply_variable_substitution(&ctx);
-        assert_eq!(
-            substituted.extra.get("x-custom"),
-            Some(&serde_json::Value::String(
-                "${localWorkspaceFolder}/keep-literal".to_string()
-            )),
-            "unmodeled fields must be preserved verbatim, not substituted"
-        );
+        assert_eq!(substituted.extra.get("x-custom"), Some(&expected_custom));
+        assert_eq!(substituted.extra.get("x-nested"), Some(&expected_nested));
+
+        let mut report = SubstitutionReport::new();
+        let advanced = config
+            .apply_variable_substitution_advanced(
+                &ctx,
+                &crate::variable::SubstitutionOptions::default(),
+                &mut report,
+            )
+            .expect("advanced pass");
+        assert_eq!(advanced.extra.get("x-custom"), Some(&expected_custom));
+        assert_eq!(advanced.extra.get("x-nested"), Some(&expected_nested));
     }
 
     /// `features` is spec-shaped as `map<string, …>`. A non-object value is a
@@ -3884,7 +5070,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(config.name, Some("Test Container".to_string()));
         assert_eq!(config.image, Some("ubuntu:20.04".to_string()));
@@ -3901,7 +5087,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_load_file_not_found() {
-        let result = ConfigLoader::load_from_path(Path::new("nonexistent.json")).await;
+        let result =
+            ConfigLoader::load_from_path(Path::new("nonexistent.json"), Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::NotFound { path }) => {
@@ -3920,7 +5107,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Parsing { message }) => {
@@ -3946,16 +5133,69 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
-                assert!(message.contains("Cannot specify both 'image' and 'dockerFile'"));
+                assert!(
+                    message.contains("`image` and `dockerFile` are both set"),
+                    "{message}"
+                );
+                assert!(message.contains("rejected because strict mode is on"));
             }
             _ => panic!("Expected Config(Validation) error"),
         }
 
         Ok(())
+    }
+
+    /// #1033/#1034: the reference picks the Dockerfile (`isDockerFileConfig`) and
+    /// ignores `image`; default mode loads the document, keeping both properties
+    /// for `read-configuration` to echo, and `drop_image_for_dockerfile` is what
+    /// `build`/`up` act on.
+    #[tokio::test]
+    async fn image_beside_a_dockerfile_loads_by_default_and_the_dockerfile_wins() {
+        for (content, key) in [
+            (
+                r#"{"image": "alpine:3.19", "dockerFile": "Dockerfile"}"#,
+                "dockerFile",
+            ),
+            (
+                r#"{"image": "alpine:3.19", "build": {"dockerfile": "Dockerfile"}}"#,
+                "build.dockerfile",
+            ),
+        ] {
+            let (_temp_dir, config_path) = write_devcontainer_json(content);
+            let mut config = ConfigLoader::load_from_path(&config_path, Strictness::Reference)
+                .await
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+            assert_eq!(config.image.as_deref(), Some("alpine:3.19"), "{key}");
+            assert!(config.is_dockerfile_config(), "{key}");
+            assert_eq!(
+                config.drop_image_for_dockerfile().as_deref(),
+                Some("alpine:3.19"),
+                "{key}"
+            );
+            assert!(config.image.is_none(), "{key}");
+
+            let err = ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+                .await
+                .expect_err(key);
+            assert!(
+                err.to_string()
+                    .contains(&format!("`image` and `{key}` are both set")),
+                "{key}: {err}"
+            );
+        }
+
+        // An image configuration keeps its image.
+        let (_temp_dir, config_path) = write_devcontainer_json(r#"{"image": "alpine:3.19"}"#);
+        let mut config = ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+            .await
+            .unwrap();
+        assert!(!config.is_dockerfile_config());
+        assert!(config.drop_image_for_dockerfile().is_none());
+        assert_eq!(config.image.as_deref(), Some("alpine:3.19"));
     }
 
     #[tokio::test]
@@ -3968,7 +5208,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -3990,7 +5230,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_ok());
         let config = result.unwrap();
         assert_eq!(
@@ -4006,7 +5246,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_ok());
         let config = result.unwrap();
         assert_eq!(
@@ -4055,7 +5295,9 @@ mod tests {
         std::fs::write(&a, r#"{ "name": "A", "extends": "b.json" }"#)?;
         std::fs::write(&b, r#"{ "name": "B", "extends": "a.json" }"#)?;
 
-        let err = ConfigLoader::load_with_extends(&a).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&a, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("Cycle detected"),
@@ -4083,7 +5325,9 @@ mod tests {
         let a = dir.path().join("a.json");
         std::fs::write(&a, r#"{ "name": "A", "extends": "a.json" }"#)?;
 
-        let err = ConfigLoader::load_with_extends(&a).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&a, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("Cycle detected"),
@@ -4110,7 +5354,7 @@ mod tests {
         }
 
         let top = dir.path().join("c0.json");
-        let config = ConfigLoader::load_with_extends(&top).await?;
+        let config = ConfigLoader::load_with_extends(&top, Strictness::Strict).await?;
         // Innermost extends has highest precedence, so the leaf (c19) wins for "name".
         assert_eq!(config.name, Some("c0".to_string()));
         Ok(())
@@ -4132,7 +5376,9 @@ mod tests {
         }
 
         let top = dir.path().join("c0.json");
-        let err = ConfigLoader::load_with_extends(&top).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&top, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("too deep"),
@@ -4160,7 +5406,9 @@ mod tests {
         // c re-extends b to close the cycle
         std::fs::write(&c, r#"{ "name": "C", "extends": "b.json" }"#)?;
 
-        let err = ConfigLoader::load_with_extends(&a).await.unwrap_err();
+        let err = ConfigLoader::load_with_extends(&a, Strictness::Strict)
+            .await
+            .unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("b.json"),
@@ -4181,10 +5429,23 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        // This should succeed despite unknown keys
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        // Default mode keeps unknown keys (with one warning each, #921)...
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Reference).await?;
         assert_eq!(config.name, Some("Test".to_string()));
         assert_eq!(config.image, Some("ubuntu:20.04".to_string()));
+        assert_eq!(
+            config.extra.get("anotherUnknown"),
+            Some(&serde_json::json!(42))
+        );
+
+        // ...and strict mode rejects the first one.
+        let err = ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("unknown property `unknownField`"),
+            "{err}"
+        );
 
         Ok(())
     }
@@ -4205,7 +5466,7 @@ mod tests {
         }"#;
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         let customizations = config.customizations.expect("migrated customizations");
         assert_eq!(
             customizations.pointer("/vscode"),
@@ -4248,7 +5509,9 @@ mod tests {
         }"#;
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        // The unmigrated top-level `devPort` left behind is a property the schema
+        // does not allow, so this loads in default mode (one warning, #921).
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Reference).await?;
         let customizations = config.customizations.clone().expect("customizations");
         assert_eq!(
             customizations.pointer("/vscode/extensions"),
@@ -4281,7 +5544,7 @@ mod tests {
     async fn test_load_without_legacy_properties_leaves_customizations_absent() -> anyhow::Result<()>
     {
         let (_temp_dir, config_path) = write_devcontainer_json(r#"{ "image": "ubuntu:20.04" }"#);
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert!(config.customizations.is_none());
         Ok(())
     }
@@ -4295,7 +5558,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         // Arrays should default to empty
         assert_eq!(config.mounts().len(), 0);
@@ -4375,49 +5638,34 @@ mod tests {
         Ok(())
     }
 
+    /// A workspace that does not exist and an existing workspace with no
+    /// configuration are both "no configuration found", and both say so in the
+    /// reference's sentence, naming the default document (#988).
     #[tokio::test]
-    async fn test_discover_config_workspace_not_exists() {
-        let result = ConfigLoader::discover_config(Path::new("/nonexistent/workspace")).await;
-        assert!(result.is_err());
-        match result.unwrap_err() {
-            DeaconError::Config(ConfigError::WorkspaceNotFound { path }) => {
-                assert!(path.contains("nonexistent"));
-            }
-            other => panic!("Expected Config(WorkspaceNotFound) error, got: {other}"),
-        }
-    }
-
-    /// A missing workspace DIRECTORY and a missing configuration FILE are two
-    /// different failures, and each diagnostic must name the thing that is
-    /// actually absent (#644).
-    ///
-    /// The regression this pins is not a wording preference: the missing-directory
-    /// guard used to reuse `ConfigError::NotFound`, so it announced
-    /// `Configuration file not found: <a directory>` — calling a directory a file,
-    /// and naming a path that had never been searched for. Asserting on the
-    /// rendered sentences rather than only the variant is deliberate, because the
-    /// sentence is the whole of what a developer sees.
-    #[tokio::test]
-    async fn missing_workspace_and_missing_config_name_different_things() {
-        // (1) The directory does not exist: name the DIRECTORY.
-        let missing_ws = Path::new("/nonexistent/workspace-644");
+    async fn missing_workspace_reports_the_default_config_document() {
+        let missing_ws = Path::new("/nonexistent/workspace-988");
         let err = ConfigLoader::discover_config(missing_ws)
             .await
             .expect_err("a workspace that does not exist must not discover a config");
+        match &err {
+            DeaconError::Config(ConfigError::NotFound { path }) => {
+                let normalized = path.replace('\\', "/");
+                assert!(
+                    normalized.ends_with("workspace-988/.devcontainer/devcontainer.json"),
+                    "must name the default document: {path}"
+                );
+            }
+            other => panic!("Expected Config(NotFound), got: {other}"),
+        }
         let rendered = err.to_string();
         assert!(
-            rendered.contains("Failed to resolve workspace path")
-                && rendered.contains("workspace-644"),
-            "missing workspace must name the workspace: {rendered}"
-        );
-        assert!(
-            !rendered.contains("Configuration file not found"),
-            "a directory must never be announced as a configuration file: {rendered}"
+            rendered.starts_with("Dev container config (") && rendered.ends_with(") not found."),
+            "the reference's sentence, bare: {rendered}"
         );
 
-        // (2) The directory exists with no config: discovery does NOT error, it
-        // reports the document it looked for, which the caller then reports as a
-        // missing FILE. That path keeps `ConfigError::NotFound` and its wording.
+        // The directory exists with no config: discovery does NOT error, it
+        // reports the document it looked for, which the caller then reports with
+        // the same sentence.
         let temp = TempDir::new().expect("temp dir");
         let discovered = ConfigLoader::discover_config(temp.path())
             .await
@@ -4426,20 +5674,6 @@ mod tests {
             discovered,
             DiscoveryResult::None(temp.path().join(".devcontainer").join("devcontainer.json")),
             "an existing workspace must report the document it looked for"
-        );
-        let file_err = DeaconError::Config(ConfigError::NotFound {
-            path: temp
-                .path()
-                .join(".devcontainer")
-                .join("devcontainer.json")
-                .display()
-                .to_string(),
-        })
-        .to_string();
-        assert!(
-            file_err.contains("Configuration file not found")
-                && file_err.contains("devcontainer.json"),
-            "missing config must name the file: {file_err}"
         );
     }
 
@@ -4740,7 +5974,8 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         let (config, report) =
-            ConfigLoader::load_with_substitution(&config_path, workspace).await?;
+            ConfigLoader::load_with_substitution(&config_path, workspace, Strictness::Strict)
+                .await?;
 
         // Check that substitution was applied
         assert!(report.has_substitutions());
@@ -4851,6 +6086,98 @@ mod tests {
             .unwrap();
         assert!(compose_file.ends_with("/compose.yml"));
         assert!(!compose_file.contains("${"));
+    }
+
+    /// #939: the reference substitutes the whole document, enum-valued strings and
+    /// Compose service names included (MEASURED at oracle 0.93.0), in both passes.
+    #[test]
+    fn test_substitution_covers_enum_strings_and_compose_services() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut context = SubstitutionContext::new(temp_dir.path()).unwrap();
+        for (k, v) in [
+            ("SA", "none"),
+            ("WF", "onCreateCommand"),
+            ("UP", "loginShell"),
+            ("SVC", "app"),
+        ] {
+            context.local_env.insert(k.to_string(), v.to_string());
+        }
+        let mut config = DevContainerConfig {
+            shutdown_action: Some("${localEnv:SA}".to_string()),
+            wait_for: Some("${localEnv:WF}".to_string()),
+            service: Some("${localEnv:SVC}".to_string()),
+            run_services: Some(vec!["${localEnv:SVC}-db".to_string()]),
+            cap_add: Some(vec!["${localEnv:SVC}_CAP".to_string()]),
+            security_opt: Some(vec!["label=${localEnv:SVC}".to_string()]),
+            ..Default::default()
+        };
+        config.extra.insert(
+            "userEnvProbe".to_string(),
+            serde_json::json!("${localEnv:UP}"),
+        );
+        let check = |substituted: &DevContainerConfig| {
+            assert_eq!(substituted.shutdown_action.as_deref(), Some("none"));
+            assert_eq!(substituted.wait_for.as_deref(), Some("onCreateCommand"));
+            assert_eq!(substituted.service.as_deref(), Some("app"));
+            assert_eq!(substituted.run_services(), ["app-db"]);
+            assert_eq!(substituted.cap_add(), ["app_CAP"]);
+            assert_eq!(substituted.security_opt(), ["label=app"]);
+            assert_eq!(
+                substituted.user_env_probe,
+                Some(ContainerProbeMode::LoginShell)
+            );
+            assert!(!substituted.extra.contains_key("userEnvProbe"));
+        };
+        check(&config.apply_variable_substitution(&context).0);
+        let mut report = SubstitutionReport::new();
+        check(
+            &config
+                .apply_variable_substitution_advanced(
+                    &context,
+                    &crate::variable::SubstitutionOptions::default(),
+                    &mut report,
+                )
+                .unwrap(),
+        );
+
+        // A substituted value outside the enum stays as substituted, and strict mode
+        // rejects it; the template itself is never what is checked.
+        context
+            .local_env
+            .insert("UP".to_string(), "bogus".to_string());
+        context
+            .local_env
+            .insert("SA".to_string(), "bogus".to_string());
+        let (substituted, _) = config.apply_variable_substitution(&context);
+        assert_eq!(
+            substituted.extra["userEnvProbe"],
+            serde_json::json!("bogus")
+        );
+        let path = Path::new("/w/.devcontainer/devcontainer.json");
+        assert!(
+            ConfigLoader::validate_substituted(&substituted, path, Strictness::Strict).is_err()
+        );
+        assert!(
+            ConfigLoader::validate_substituted(&substituted, path, Strictness::Reference).is_ok()
+        );
+        assert!(ConfigLoader::validate_config(&config, path, Strictness::Strict).is_ok());
+    }
+
+    /// #939: a template `userEnvProbe` loads in strict mode too; only its substituted
+    /// value can be wrong.
+    #[tokio::test]
+    async fn a_template_user_env_probe_loads_in_strict_mode() {
+        let (_dir, path) = write_devcontainer_json(
+            r#"{"image": "alpine:3.20", "userEnvProbe": "${localEnv:UP}", "shutdownAction": "${localEnv:SA}"}"#,
+        );
+        let config = ConfigLoader::load_from_path(&path, Strictness::Strict)
+            .await
+            .unwrap();
+        assert_eq!(
+            config.extra["userEnvProbe"],
+            serde_json::json!("${localEnv:UP}")
+        );
+        assert_eq!(config.shutdown_action.as_deref(), Some("${localEnv:SA}"));
     }
 
     #[test]
@@ -5038,6 +6365,7 @@ mod tests {
                 None,
                 temp_dir.path(),
                 true,
+                Strictness::Strict,
             ))
             .unwrap();
         assert_eq!(
@@ -5304,7 +6632,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(
             config.app_port,
@@ -5343,7 +6671,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(config.name, Some("Test Container".to_string()));
         assert_eq!(config.forward_ports().len(), 2);
@@ -5418,7 +6746,7 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         // This should not fail validation
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.ports_attributes().len(), 3);
 
         Ok(())
@@ -5438,7 +6766,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.ports_attributes().len(), 2);
 
         Ok(())
@@ -5459,7 +6787,7 @@ mod tests {
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
         // This should load but log warnings about missing port 8080
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
         assert_eq!(config.ports_attributes().len(), 2);
 
         Ok(())
@@ -5489,7 +6817,7 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path).await?;
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
 
         assert_eq!(
             config.name,
@@ -5534,7 +6862,7 @@ mod tests {
     async fn test_load_root_is_array() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json("[]");
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -5555,7 +6883,7 @@ mod tests {
     async fn test_load_root_is_null() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json("null");
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -5576,7 +6904,7 @@ mod tests {
     async fn test_load_root_is_number() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json("123");
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -5597,7 +6925,7 @@ mod tests {
     async fn test_load_root_is_string() -> anyhow::Result<()> {
         let (_temp_dir, config_path) = write_devcontainer_json(r#""hello""#);
 
-        let result = ConfigLoader::load_from_path(&config_path).await;
+        let result = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             DeaconError::Config(ConfigError::Validation { message }) => {
@@ -6886,7 +8214,7 @@ pub mod merge {
                 container_env: if metadata.container_env.is_empty() {
                     None
                 } else {
-                    Some(metadata.container_env.clone())
+                    Some(metadata.container_env.clone().into_iter().collect())
                 },
                 customizations: metadata.customizations.clone(),
                 provenance: Some(Provenance {
@@ -7388,5 +8716,260 @@ pub mod merge {
             assert_eq!(meta.layers[1].precedence, 1);
             assert_eq!(meta.layers[2].precedence, 2);
         }
+    }
+}
+
+/// #916: default mode reads a mistake the reference tolerates the way the
+/// reference does; strict mode keeps today's rejection.
+#[cfg(test)]
+mod reference_leniency {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write_devcontainer_json(contents: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer.json");
+        std::fs::write(&path, contents).unwrap();
+        (dir, path)
+    }
+
+    async fn load(text: &str, strictness: Strictness) -> Result<DevContainerConfig> {
+        let (_dir, path) = write_devcontainer_json(text);
+        ConfigLoader::load_from_path(&path, strictness).await
+    }
+
+    #[tokio::test]
+    async fn malformed_jsonc_is_recovered_by_default_and_rejected_when_strict() {
+        let text = "{\n\t\"name\": \"m\",\n\t\"image\":\n}\n";
+        let config = load(text, Strictness::Reference).await.expect("recovered");
+        assert_eq!(config.name.as_deref(), Some("m"));
+        // The broken property is dropped, as the reference drops it.
+        assert_eq!(config.image, None);
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("JSONC parsing error"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_string_features_is_kept_as_written_by_default() {
+        let text = r#"{"image": "alpine:3.20", "features": "ghcr.io/x/y:1"}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        assert_eq!(config.features, Some(serde_json::json!("ghcr.io/x/y:1")));
+        // Resolution iterates it as the reference's Object.keys does.
+        let view = config.features_as_reference_iterates().expect("a view");
+        assert_eq!(view.as_object().map(|m| m.len()), Some(13));
+        assert_eq!(view["0"], serde_json::json!("g"));
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("expected an object"), "{err}");
+    }
+
+    #[test]
+    fn a_falsy_or_scalar_features_iterates_as_no_features() {
+        for raw in [
+            serde_json::json!(""),
+            serde_json::json!(5),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!([]),
+        ] {
+            let config = DevContainerConfig {
+                features: Some(raw.clone()),
+                ..Default::default()
+            };
+            assert_eq!(
+                config.features_as_reference_iterates(),
+                Some(serde_json::json!({})),
+                "{raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_string_forward_ports_is_echoed_and_not_applied() {
+        let text = r#"{"image": "alpine:3.20", "forwardPorts": "3000"}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        assert!(config.forward_ports.is_none());
+        let echoed = serde_json::to_value(&config).unwrap();
+        assert_eq!(echoed["forwardPorts"], serde_json::json!("3000"));
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("invalid type: string"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn out_of_range_enums_are_echoed_by_default() {
+        let text = r#"{"image": "alpine:3.20", "userEnvProbe": "telepathy",
+            "shutdownAction": "detonate", "waitFor": "neverCommand"}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        let echoed = serde_json::to_value(&config).unwrap();
+        assert_eq!(echoed["userEnvProbe"], serde_json::json!("telepathy"));
+        assert_eq!(echoed["shutdownAction"], serde_json::json!("detonate"));
+        // The reference probes an unrecognized mode with a plain `shell -c`.
+        assert_eq!(
+            config.effective_user_env_probe(),
+            Some(ContainerProbeMode::PlainShell)
+        );
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        assert!(err.to_string().contains("unknown variant"), "{err}");
+    }
+
+    /// Run `load` under a tracing subscriber and return the WARN lines it logged.
+    fn load_capturing_warnings(
+        text: &str,
+        strictness: Strictness,
+    ) -> (Result<DevContainerConfig>, Vec<String>) {
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let buf = Buf::default();
+        let writer = buf.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(load(text, strictness))
+        });
+        let out = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let warnings = out
+            .lines()
+            .filter(|l| l.contains("WARN"))
+            .map(str::to_string)
+            .collect();
+        (result, warnings)
+    }
+
+    #[test]
+    fn an_unknown_property_is_kept_and_warned_about_once_by_default() {
+        let text = r#"{"image": "alpine:3.20", "forwardsPorts": [3000],
+            "fooNull": null, "$schema": "x", "extends": [],
+            "customizations": {"anything": {"goes": 1}}}"#;
+        let (config, warnings) = load_capturing_warnings(text, Strictness::Reference);
+        let config = config.expect("tolerated");
+        assert_eq!(
+            config.extra.get("forwardsPorts"),
+            Some(&serde_json::json!([3000]))
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("unknown property `forwardsPorts`"),
+            "{warnings:#?}"
+        );
+        // An unknown property authored as `null` is still named.
+        assert!(
+            warnings[1].contains("unknown property `fooNull`"),
+            "{warnings:#?}"
+        );
+    }
+
+    #[test]
+    fn a_wrong_typed_modelled_property_is_not_also_warned_about_as_unknown() {
+        let text = r#"{"image": "alpine:3.20", "forwardPorts": "3000"}"#;
+        let (config, warnings) = load_capturing_warnings(text, Strictness::Reference);
+        config.expect("tolerated");
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(!warnings[0].contains("unknown property"), "{warnings:#?}");
+    }
+
+    #[tokio::test]
+    async fn strict_mode_rejects_an_unknown_top_level_property() {
+        let text = r#"{"image": "alpine:3.20", "forwardsPorts": [3000]}"#;
+        let err = load(text, Strictness::Strict).await.unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("unknown property `forwardsPorts`"),
+            "{message}"
+        );
+        assert!(message.contains("strict mode is on"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn strict_mode_accepts_every_schema_property_and_free_form_customizations() {
+        let text = r#"{"$schema": "https://example.invalid/s.json", "image": "alpine:3.20",
+            "extends": [], "secrets": {}, "init": true, "waitFor": "postCreateCommand",
+            "settings": {}, "extensions": [], "devPort": 1,
+            "customizations": {"anything": {"unknownNested": true}}}"#;
+        load(text, Strictness::Strict).await.expect("accepted");
+    }
+
+    /// The list deacon checks against must be exactly the pinned schema's
+    /// top-level properties (#921), so neither side drifts silently.
+    #[test]
+    fn schema_top_level_properties_match_the_pinned_schema() {
+        fn collect(
+            node: &serde_json::Value,
+            root: &serde_json::Value,
+            out: &mut std::collections::BTreeSet<String>,
+        ) {
+            let Some(obj) = node.as_object() else {
+                return;
+            };
+            if let Some(props) = obj.get("properties").and_then(|p| p.as_object()) {
+                out.extend(props.keys().cloned());
+            }
+            for combinator in ["allOf", "oneOf", "anyOf"] {
+                for branch in obj
+                    .get(combinator)
+                    .and_then(|b| b.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    collect(branch, root, out);
+                }
+            }
+            if let Some(reference) = obj.get("$ref").and_then(|r| r.as_str()) {
+                let pointer = reference
+                    .strip_prefix('#')
+                    .expect("the base schema only refers within itself");
+                collect(root.pointer(pointer).expect("resolvable $ref"), root, out);
+            }
+        }
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../parity/spec/c95ffeed/devContainer.base.schema.json");
+        let text = std::fs::read_to_string(&path).expect("the pinned schema");
+        let schema = crate::jsonc::parse(&text).expect("parse the pinned schema");
+        assert_eq!(
+            schema["unevaluatedProperties"],
+            serde_json::json!(false),
+            "the pinned schema closes its top level"
+        );
+        let mut from_schema = std::collections::BTreeSet::new();
+        collect(&schema, &schema, &mut from_schema);
+        let ours: std::collections::BTreeSet<String> = SCHEMA_TOP_LEVEL_PROPERTIES
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(ours, from_schema);
+    }
+
+    #[test]
+    fn a_typed_value_shadows_a_set_aside_one_after_a_merge() {
+        let mut base = DevContainerConfig::default();
+        base.extra
+            .insert("forwardPorts".into(), serde_json::json!("3000"));
+        let overlay = DevContainerConfig {
+            forward_ports: Some(vec![PortSpec::Number(8080)]),
+            ..Default::default()
+        };
+        let merged = ConfigMerger::merge_configs(&[base, overlay]);
+        assert!(!merged.extra.contains_key("forwardPorts"));
+        let echoed = serde_json::to_string(&merged).unwrap();
+        assert_eq!(echoed.matches("forwardPorts").count(), 1, "{echoed}");
     }
 }

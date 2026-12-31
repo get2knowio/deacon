@@ -54,8 +54,17 @@ pub enum BuildOutputMode {
 /// - Scope: applies to the entire `up` run and must be threaded to both Dockerfile and feature builds
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildOptions {
-    /// Skip Docker layer cache during build (--no-cache flag).
+    /// Skip Docker layer cache during build (--no-cache flag). With it, no
+    /// `--cache-from` is passed, as the reference does (#949).
     pub no_cache: bool,
+
+    /// With [`Self::no_cache`], also pass `--pull` so the base image is fetched
+    /// fresh (#949). The reference sets it on a Dockerfile configuration's build
+    /// when BuildKit runs it or no Feature stage is built
+    /// (`singleContainer.ts:217-222`); never on an image configuration's Feature
+    /// build. Ignored without `no_cache`.
+    #[serde(default)]
+    pub pull: bool,
 
     /// Ordered list of external cache sources (e.g., `type=registry,ref=<image>`).
     /// Order is preserved when passing to BuildKit/buildx.
@@ -136,11 +145,14 @@ impl BuildOptions {
 
         if self.no_cache {
             args.push("--no-cache".to_string());
-        }
-
-        for cache_source in &self.cache_from {
-            args.push("--cache-from".to_string());
-            args.push(cache_source.clone());
+            if self.pull {
+                args.push("--pull".to_string());
+            }
+        } else {
+            for cache_source in &self.cache_from {
+                args.push("--cache-from".to_string());
+                args.push(cache_source.clone());
+            }
         }
 
         if let Some(cache_dest) = &self.cache_to {
@@ -222,7 +234,7 @@ impl BuildRequest {
         // Validate push/output mutual exclusivity
         if self.push && self.output.is_some() {
             return Err(crate::errors::DeaconError::Runtime(
-                "Cannot use both --push and --output; they are mutually exclusive".to_string(),
+                "--push true cannot be used with --output.".to_string(),
             ));
         }
 
@@ -557,7 +569,8 @@ mod tests {
     #[test]
     fn test_build_options_to_docker_args_full() {
         let opts = BuildOptions {
-            no_cache: true,
+            no_cache: false,
+            pull: false,
             cache_from: vec![
                 "type=registry,ref=repo/cache:v1".to_string(),
                 "type=local,src=/tmp/cache".to_string(),
@@ -570,18 +583,39 @@ mod tests {
         };
         let args = opts.to_docker_args();
 
-        assert_eq!(args.len(), 11);
-        assert_eq!(args[0], "--no-cache");
-        assert_eq!(args[1], "--cache-from");
-        assert_eq!(args[2], "type=registry,ref=repo/cache:v1");
-        assert_eq!(args[3], "--cache-from");
-        assert_eq!(args[4], "type=local,src=/tmp/cache");
-        assert_eq!(args[5], "--cache-to");
-        assert_eq!(args[6], "type=registry,ref=repo/cache:latest");
-        assert_eq!(args[7], "--builder");
-        assert_eq!(args[8], "mybuilder");
-        assert_eq!(args[9], "--platform");
-        assert_eq!(args[10], "linux/amd64");
+        assert_eq!(
+            args,
+            [
+                "--cache-from",
+                "type=registry,ref=repo/cache:v1",
+                "--cache-from",
+                "type=local,src=/tmp/cache",
+                "--cache-to",
+                "type=registry,ref=repo/cache:latest",
+                "--builder",
+                "mybuilder",
+                "--platform",
+                "linux/amd64",
+            ]
+        );
+    }
+
+    /// #949: with `--no-cache` the reference passes `--pull` (when asked) and no
+    /// `--cache-from` at all (`singleContainer.ts:217-231`).
+    #[test]
+    fn no_cache_drops_cache_from_and_adds_pull_when_asked() {
+        let mut opts = BuildOptions {
+            no_cache: true,
+            pull: true,
+            cache_from: vec!["alpine:3.19".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(opts.to_docker_args(), ["--no-cache", "--pull"]);
+        opts.pull = false;
+        assert_eq!(opts.to_docker_args(), ["--no-cache"]);
+        opts.no_cache = false;
+        opts.pull = true;
+        assert_eq!(opts.to_docker_args(), ["--cache-from", "alpine:3.19"]);
     }
 
     /// The features/stamp builds emit `to_docker_args()` only when the options are

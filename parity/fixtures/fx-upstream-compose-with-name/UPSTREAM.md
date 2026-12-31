@@ -11,10 +11,9 @@ assert.equal(upResult!.composeProjectName, 'custom-project-name');
 ```
 
 The whole fixture is the compose file's top-level `name:` key. It is the one input that
-overrides a CLI's own project-name derivation, which is why this fixture and its two
-siblings are the only place deacon's deacon-namespaced default (`bhv-compose-project-name-robust`,
-issues #265/#564) is expected NOT to apply — an explicitly authored name is a user
-decision, and both CLIs honour it verbatim.
+overrides a CLI's own project-name derivation (`<folder>_devcontainer` for both CLIs;
+deacon's namespaced default before issue #997) — an explicitly authored name is a user
+decision, and both CLIs honour it.
 
 Adapted for this suite:
 

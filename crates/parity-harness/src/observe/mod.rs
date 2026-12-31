@@ -70,10 +70,11 @@ pub struct RunContext {
     /// Which implementation produced this evidence.
     ///
     /// Carried so the normalizer can apply a rule to the SIDE whose behavior it
-    /// compensates rather than to both (024 US5, T123): `drop_absent_optional` exists for
-    /// deacon's unconditional serialization of modeled optionals, and applying it to the
-    /// reference as well erased the reference's faithful null/empty/omitted distinction —
-    /// the one FR-055 requires be preserved.
+    /// compensates rather than to both (024 US5, T123): the since-deleted
+    /// `drop_absent_optional` (#916) compensated for deacon's unconditional serialization
+    /// of modeled optionals, and applying it to the reference as well erased the
+    /// reference's faithful null/empty/omitted distinction — the one FR-055 requires be
+    /// preserved.
     pub side: crate::exec::Side,
     /// The container id, once the case has brought one up. `None` for pure CLI-process
     /// cases that never create a container.

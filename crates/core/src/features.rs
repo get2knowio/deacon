@@ -336,7 +336,7 @@ pub struct FeatureMetadata {
 
     /// Container environment variables
     #[serde(default)]
-    pub container_env: HashMap<String, String>,
+    pub container_env: indexmap::IndexMap<String, String>,
 
     /// Product-specific customizations contributed by the feature.
     #[serde(default)]
@@ -1053,6 +1053,12 @@ pub struct ResolvedFeature {
     /// on exactly that map. Defaults are applied where options are *consumed*
     /// (`DockerfileGenerator::build_environment_variables`), not here.
     pub options: HashMap<String, OptionValue>,
+    /// The JSON TYPE the options were authored as: an object (whose entries are
+    /// [`ResolvedFeature::options`]), or a bare `true`/`false`, string or number,
+    /// which the reference keeps as written rather than normalizing to `{}` (#1006).
+    /// Part of the Feature's identity (see [`OptionSetKey`]) and of the install
+    /// environment (see [`OptionsForm::main_value`]).
+    pub options_form: OptionsForm,
     /// Feature metadata
     pub metadata: FeatureMetadata,
 }
@@ -1060,7 +1066,7 @@ pub struct ResolvedFeature {
 impl ResolvedFeature {
     /// The option-set half of this Feature's identity — see [`OptionSetKey`].
     pub fn option_set(&self) -> OptionSetKey {
-        OptionSetKey::of(&self.options)
+        OptionSetKey::of_authored(&self.options_form, &self.options)
     }
 
     /// A human-readable instance identity (`<id>` plus its option set), used in
@@ -1097,36 +1103,65 @@ impl ResolvedFeature {
 /// requires the options to be "compared value by value" — so the wider comparison is the
 /// conformant side, and narrowing it to match the reference would reintroduce exactly the
 /// silent substitution #489 was about.
+///
+/// The JSON TYPE of the authored value comes first (#1006). The reference keeps a
+/// `features` / `dependsOn` value as written — `false`, `true`, a string or an object —
+/// and its `optionsCompareTo` compares two values of different types by the NAME of
+/// their JavaScript type (`(typeof a).localeCompare(typeof b)`), so `false` and `{}` are
+/// two instances, and so are `"1.2"` and `{"version": "1.2"}`. [`OptionsForm`]'s variant
+/// order is that `typeof` order. Within one type: `false` before `true`, strings by
+/// their text, objects as described above.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct OptionSetKey {
-    /// Number of authored options. Leads the ordering, so it must stay first.
+    /// The authored JSON type. Leads the ordering, so it must stay first.
+    form: OptionsForm,
+    /// Number of authored options. Leads the ordering among objects.
     count: usize,
     /// `(key, rendered value)` sorted by key.
     entries: Vec<(String, String)>,
 }
 
 impl OptionSetKey {
-    /// Derive the key from an authored option map.
+    /// Derive the key from an option map authored as an OBJECT.
     pub fn of(options: &HashMap<String, OptionValue>) -> Self {
+        Self::of_authored(&OptionsForm::Object, options)
+    }
+
+    /// Derive the key from an authored value's form and its object entries (empty
+    /// unless `form` is [`OptionsForm::Object`]).
+    pub fn of_authored(form: &OptionsForm, options: &HashMap<String, OptionValue>) -> Self {
         let mut entries: Vec<(String, String)> = options
             .iter()
             .map(|(k, v)| (k.clone(), render_option_value(v)))
             .collect();
         entries.sort();
         Self {
+            form: form.clone(),
             count: entries.len(),
             entries,
         }
     }
 
-    /// Whether no options were authored.
+    /// Derive the key from a `features` / `dependsOn` map VALUE as authored.
+    pub fn of_json(value: &serde_json::Value) -> Self {
+        Self::of_authored(&OptionsForm::of(value), &options_from_json(value))
+    }
+
+    /// Whether no options were authored: an empty OBJECT. A bare `false` is not empty —
+    /// it is a distinct instance from `{}` (#1006).
     pub fn is_empty(&self) -> bool {
-        self.count == 0
+        self.form == OptionsForm::Object && self.count == 0
     }
 }
 
 impl std::fmt::Display for OptionSetKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.form {
+            OptionsForm::Object => {}
+            OptionsForm::Boolean(b) => return write!(f, "{b}"),
+            OptionsForm::Number(n) => return f.write_str(n),
+            OptionsForm::String(s) => return write!(f, "{s:?}"),
+        }
         f.write_str("{")?;
         for (idx, (key, value)) in self.entries.iter().enumerate() {
             if idx > 0 {
@@ -1138,10 +1173,66 @@ impl std::fmt::Display for OptionSetKey {
     }
 }
 
+/// The JSON type a `features` / `dependsOn` map VALUE was authored as.
+///
+/// The reference keeps the value as written (`DevContainerFeature.options`, typed
+/// `string | boolean | Record<…>`) and both keys instances on it and derives the
+/// install environment from it (`getFeatureValueObject`), so deacon carries it rather
+/// than normalizing a bare `true`/`false`/string into an option map (#1006).
+///
+/// The variants are declared in the order of the JavaScript `typeof` names the
+/// reference compares two differently-typed values by (`boolean` < `number` <
+/// `object` < `string`); `null` and arrays are `typeof` `object` there, so they are
+/// [`OptionsForm::Object`] here, with the entries [`options_from_json`] gives them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum OptionsForm {
+    /// A bare `true` or `false`.
+    Boolean(bool),
+    /// A bare number, as its JSON text.
+    Number(String),
+    /// An object (the usual form); its entries are the option map.
+    #[default]
+    Object,
+    /// A bare string.
+    String(String),
+}
+
+impl OptionsForm {
+    /// Classify an authored value.
+    pub fn of(value: &serde_json::Value) -> Self {
+        match value {
+            serde_json::Value::Bool(b) => OptionsForm::Boolean(*b),
+            serde_json::Value::Number(n) => OptionsForm::Number(n.to_string()),
+            serde_json::Value::String(s) => OptionsForm::String(s.clone()),
+            serde_json::Value::Object(_)
+            | serde_json::Value::Array(_)
+            | serde_json::Value::Null => OptionsForm::Object,
+        }
+    }
+
+    /// The value a non-object form sets the Feature's `version` option to, when the
+    /// Feature declares one: the reference's `getFeatureValueObject` overlays a bare
+    /// value onto the declared defaults as `{[mainProperty]: value}`, where the main
+    /// property is `version` if the Feature has that option and nothing otherwise
+    /// (`getFeatureMainProperty`). So `"x": false` installs with `VERSION="false"`,
+    /// `"x": "1.2"` with `VERSION="1.2"`, and on a Feature with no `version` option
+    /// either installs with its defaults. `None` for an object.
+    pub fn main_value(&self) -> Option<String> {
+        match self {
+            OptionsForm::Object => None,
+            OptionsForm::Boolean(b) => Some(b.to_string()),
+            OptionsForm::Number(n) => Some(n.clone()),
+            OptionsForm::String(s) => Some(s.clone()),
+        }
+    }
+}
+
 /// Convert a `features` / `dependsOn` map VALUE into a typed option map.
 ///
-/// An object yields its entries; a bare string is the documented shorthand for
-/// `{"version": <string>}`; anything else (`true`, `null`) authors no options.
+/// An object yields its entries; anything else (`true`, `false`, a string, `null`)
+/// authors no option ENTRIES — what it does author is its [`OptionsForm`], which keeps
+/// `false` distinct from `{}` and carries a bare string to the `version` option where
+/// the Feature declares one (#1006).
 pub fn options_from_json(value: &serde_json::Value) -> HashMap<String, OptionValue> {
     match value {
         serde_json::Value::Object(map) => map
@@ -1158,9 +1249,6 @@ pub fn options_from_json(value: &serde_json::Value) -> HashMap<String, OptionVal
                 (k.clone(), option_value)
             })
             .collect(),
-        serde_json::Value::String(s) => {
-            HashMap::from([("version".to_string(), OptionValue::String(s.clone()))])
-        }
         _ => HashMap::new(),
     }
 }
@@ -1476,6 +1564,15 @@ impl FeatureIdResolver {
         if let Some(canonical) = self.source_notag_to_canonical.get(dep_notag) {
             return Some(canonical.clone());
         }
+        // 5. An OCI reference is case-insensitive: the reference's `getRef` downcases
+        //    the whole input, and `canonicalize_user_feature_id` folds the sources the
+        //    same way, so `…/dependson/C` names the Feature fetched as `…/dependson/c`.
+        //    A local path is a filesystem path and stays case-sensitive.
+        let is_local =
+            dep_id.starts_with("./") || dep_id.starts_with("../") || dep_id.starts_with('/');
+        if !is_local && dep_id.contains('/') && dep_id.chars().any(char::is_uppercase) {
+            return self.resolve(&dep_id.to_lowercase());
+        }
         None
     }
 }
@@ -1485,12 +1582,49 @@ impl FeatureIdResolver {
 pub struct FeatureDependencyResolver {
     /// Override install order if present
     override_order: Option<Vec<String>>,
+    /// How an `overrideFeatureInstallOrder` entry that names no resolved Feature
+    /// is treated (#1035).
+    strictness: crate::strict::Strictness,
 }
 
 impl FeatureDependencyResolver {
-    /// Create a new dependency resolver
+    /// Create a new dependency resolver. The strictness is the invocation's
+    /// ([`crate::strict::Strictness::invocation`]); see [`Self::with_strictness`].
     pub fn new(override_order: Option<Vec<String>>) -> Self {
-        Self { override_order }
+        Self {
+            override_order,
+            strictness: crate::strict::Strictness::invocation(),
+        }
+    }
+
+    /// Use `strictness` instead of the invocation's mode.
+    pub fn with_strictness(mut self, strictness: crate::strict::Strictness) -> Self {
+        self.strictness = strictness;
+        self
+    }
+
+    /// The `overrideFeatureInstallOrder` entries that name no Feature in
+    /// `features`, in the order written. The reference raises nothing for these
+    /// as long as it can process the entry (#1035), which for an OCI reference
+    /// means fetching it: callers that can reach a registry check these before
+    /// [`Self::resolve`].
+    pub fn unmatched_override_entries(&self, features: &[ResolvedFeature]) -> Vec<String> {
+        let Some(order) = self.override_order.as_ref() else {
+            return Vec::new();
+        };
+        let id_resolver = FeatureIdResolver::new(features);
+        let feature_ids: HashSet<&str> = features.iter().map(|f| f.id.as_str()).collect();
+        order
+            .iter()
+            .filter(|entry| {
+                let resolved = id_resolver.resolve(entry);
+                !resolved
+                    .as_deref()
+                    .is_some_and(|id| feature_ids.contains(id))
+                    && !feature_ids.contains(entry.as_str())
+            })
+            .cloned()
+            .collect()
     }
 
     /// Resolve feature dependencies and return installation plan
@@ -1531,6 +1665,15 @@ impl FeatureDependencyResolver {
             }
             self.validate_override_order(features, override_order)?;
         }
+        // Entries that matched nothing raise no Feature's priority, as in the
+        // reference (`applyOverrideFeatureInstallOrder`), so they are dropped here.
+        let override_order = override_order.map(|order| {
+            let feature_ids: HashSet<&str> = features.iter().map(|f| f.id.as_str()).collect();
+            order
+                .into_iter()
+                .filter(|entry| feature_ids.contains(entry.as_str()))
+                .collect::<Vec<_>>()
+        });
 
         // Build dependency graph
         let graph = self.build_dependency_graph(features)?;
@@ -1571,7 +1714,17 @@ impl FeatureDependencyResolver {
         ))
     }
 
-    /// Validate that all features in override order exist
+    /// An override entry that names no Feature in the set (#1035).
+    ///
+    /// The reference turns each entry into a temporary node and raises the
+    /// priority of every worklist Feature that satisfies it, which may be none
+    /// (`applyOverrideFeatureInstallOrder`,
+    /// `src/spec-configuration/containerFeaturesOrder.ts:296-340`): an unmatched
+    /// entry is ignored. Default mode does the same with one warning; strict mode
+    /// keeps the refusal the spec allows: "If a Feature is indicated in
+    /// `overrideFeatureInstallOrder` but not a member of the dependency graph (i.e.
+    /// it is not queued to be installed), the orchestrating tool may fail the
+    /// dependency resolution step." (`parity/spec/c95ffeed/devcontainer-features.md:353`).
     fn validate_override_order(
         &self,
         features: &[ResolvedFeature],
@@ -1581,12 +1734,17 @@ impl FeatureDependencyResolver {
 
         for feature_id in override_order {
             if !feature_ids.contains(feature_id) {
-                return Err(FeatureError::DependencyResolution {
-                    message: format!(
-                        "Feature '{}' in overrideFeatureInstallOrder does not exist in feature set",
-                        feature_id
-                    ),
-                });
+                let problem = format!(
+                    "Feature '{}' in overrideFeatureInstallOrder does not exist in feature set",
+                    feature_id
+                );
+                self.strictness
+                    .tolerate(format!(
+                        "{problem}; ignoring the entry, as the reference CLI does"
+                    ))
+                    .map_err(|_| FeatureError::DependencyResolution {
+                        message: crate::strict::StrictViolation { message: problem }.to_string(),
+                    })?;
             }
         }
 
@@ -1676,7 +1834,7 @@ impl FeatureDependencyResolver {
             // `./b` with `{optA: a}` must be ordered behind that instance and not behind
             // whichever `./b` somebody else requested (#489).
             for (depend_id, depend_options) in &feature.metadata.depends_on {
-                let requested = OptionSetKey::of(&options_from_json(depend_options));
+                let requested = OptionSetKey::of_json(depend_options);
                 match id_resolver.hard_dependency_instance(features, depend_id, &requested) {
                     Some(instance) => {
                         dependencies.insert(instance);
@@ -1986,69 +2144,54 @@ fn node_label(features: &[ResolvedFeature], node: usize) -> String {
         .unwrap_or_else(|| format!("<node {}>", node))
 }
 
-/// Entrypoint configuration after chaining feature entrypoints
+/// The Feature entrypoints a single container's keep-alive script runs, in order.
 ///
-/// When multiple features define entrypoints, they must be chained via a wrapper
-/// script to ensure all initialization occurs in the correct order.
+/// The reference CLI does not chain them through a wrapper file: it writes each one as
+/// its own line of the keep-alive script, between the `trap` and `exec "$@"`
+/// (`singleContainer.ts` 0.93.0, `spawnDevContainer`, :384-390; the Compose override does
+/// the same, `dockerCompose.ts` :558-562). See [`crate::keepalive`].
 ///
 /// # Examples
 ///
 /// ```
 /// use deacon_core::features::EntrypointChain;
 ///
-/// // No entrypoint specified
-/// let none = EntrypointChain::None;
+/// let none = EntrypointChain::default();
+/// assert!(none.is_empty());
 ///
-/// // Single entrypoint (no wrapper needed)
-/// let single = EntrypointChain::Single("/usr/local/bin/init.sh".to_string());
-///
-/// // Multiple entrypoints requiring wrapper
-/// let chained = EntrypointChain::Chained {
-///     wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-///     entrypoints: vec![
-///         "/feature1/init.sh".to_string(),
-///         "/feature2/init.sh".to_string(),
-///     ],
-/// };
+/// let chain = EntrypointChain::new(vec![
+///     "/feature1/init.sh".to_string(),
+///     "/feature2/init.sh".to_string(),
+/// ]);
+/// assert_eq!(chain.entrypoints(), ["/feature1/init.sh", "/feature2/init.sh"]);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EntrypointChain {
-    /// No entrypoint specified by any source
-    None,
-    /// Single entrypoint (no wrapper needed)
-    Single(String),
-    /// Multiple entrypoints requiring wrapper
-    Chained {
-        /// Path to wrapper script in container
-        wrapper_path: String,
-        /// Original entrypoints in execution order
-        entrypoints: Vec<String>,
-    },
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntrypointChain {
+    entrypoints: Vec<String>,
 }
 
-/// Default wrapper script path inside the container.
-const DEFAULT_WRAPPER_PATH: &str = "/devcontainer/entrypoint-wrapper.sh";
+impl EntrypointChain {
+    /// A chain running `entrypoints`, in this order.
+    pub fn new(entrypoints: Vec<String>) -> Self {
+        Self { entrypoints }
+    }
+
+    /// The entrypoints, in execution order.
+    pub fn entrypoints(&self) -> &[String] {
+        &self.entrypoints
+    }
+
+    /// Whether there is no entrypoint to run.
+    pub fn is_empty(&self) -> bool {
+        self.entrypoints.is_empty()
+    }
+}
 
 /// Build entrypoint chain from features and config.
 ///
 /// Collects entrypoints from resolved features (in installation order) and an
 /// optional config entrypoint. Feature entrypoints come first, config entrypoint
-/// comes last.
-///
-/// # Arguments
-/// * `features` - Resolved features in installation order
-/// * `config_entrypoint` - Optional entrypoint from devcontainer config
-///
-/// # Returns
-/// An [`EntrypointChain`] describing how to set the container entrypoint.
-///
-/// # Rules
-/// 1. Feature entrypoints execute in installation order (features array order)
-/// 2. Features without entrypoints are skipped
-/// 3. Config entrypoint comes LAST (after all feature entrypoints)
-/// 4. Single total entrypoint → `EntrypointChain::Single`
-/// 5. Multiple → `EntrypointChain::Chained` with a default wrapper path
-/// 6. None → `EntrypointChain::None`
+/// comes last; features without an entrypoint are skipped.
 #[instrument(level = "debug", skip(features))]
 pub fn build_entrypoint_chain(
     features: &[ResolvedFeature],
@@ -2070,66 +2213,8 @@ pub fn build_entrypoint_chain(
         entrypoints.push(ep.to_string());
     }
 
-    match entrypoints.len() {
-        0 => {
-            debug!("No entrypoints found");
-            EntrypointChain::None
-        }
-        1 => {
-            // Safety: length is checked by match arm, but we avoid expect() per project conventions
-            if let Some(ep) = entrypoints.into_iter().next() {
-                debug!(entrypoint = %ep, "Single entrypoint, no wrapper needed");
-                EntrypointChain::Single(ep)
-            } else {
-                EntrypointChain::None
-            }
-        }
-        n => {
-            debug!(count = n, "Multiple entrypoints, wrapper required");
-            EntrypointChain::Chained {
-                wrapper_path: DEFAULT_WRAPPER_PATH.to_string(),
-                entrypoints,
-            }
-        }
-    }
-}
-
-/// Generate wrapper script content for chained entrypoints.
-///
-/// Produces a `/bin/sh` script that executes each entrypoint in order with
-/// fail-fast semantics (`|| exit $?`) and finishes with `exec "$@"` to pass
-/// through the user command.
-///
-/// # Arguments
-/// * `entrypoints` - List of entrypoint paths in execution order
-///
-/// # Returns
-/// Shell script content as a string.
-/// Shell-quote a string for safe embedding in a /bin/sh script.
-///
-/// Uses single-quote escaping to prevent shell injection: any single quote
-/// in the input is replaced with `'\''` (end quote, escaped quote, start quote).
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-#[instrument(level = "debug", skip(entrypoints))]
-pub fn generate_wrapper_script(entrypoints: &[String]) -> String {
-    let mut script = String::from("#!/bin/sh\n");
-    script.push_str("# Feature entrypoints\n");
-
-    for ep in entrypoints {
-        debug!(entrypoint = %ep, "Adding entrypoint to wrapper script");
-        let quoted = shell_quote(ep);
-        script.push_str(&quoted);
-        script.push_str(" || exit $?\n");
-    }
-
-    script.push_str("# Pass control to command\n");
-    script.push_str("exec \"$@\"\n");
-
-    debug!(lines = entrypoints.len() + 2, "Generated wrapper script");
-    script
+    debug!(count = entrypoints.len(), "Collected entrypoints");
+    EntrypointChain::new(entrypoints)
 }
 
 /// Configuration for feature merging behavior
@@ -3463,16 +3548,49 @@ mod tests {
         ];
 
         let override_order = vec!["feature-a".to_string(), "nonexistent".to_string()];
-        let resolver = FeatureDependencyResolver::new(Some(override_order));
+        let resolver = FeatureDependencyResolver::new(Some(override_order))
+            .with_strictness(crate::strict::Strictness::Strict);
         let result = resolver.resolve(&features);
 
         assert!(result.is_err());
         if let Err(FeatureError::DependencyResolution { message }) = result {
             assert!(message.contains("nonexistent"));
             assert!(message.contains("overrideFeatureInstallOrder"));
+            assert!(message.contains("rejected because strict mode is on"));
         } else {
             panic!("Expected dependency resolution error");
         }
+    }
+
+    /// #1035: the reference ignores an override entry that names no Feature in
+    /// the set (`applyOverrideFeatureInstallOrder` raises no node's priority);
+    /// the remaining entries still order the plan.
+    #[test]
+    fn override_entry_outside_the_set_is_ignored_by_default() {
+        let features = vec![
+            create_test_feature("feature-a", vec![], HashMap::new()),
+            create_test_feature("feature-b", vec![], HashMap::new()),
+        ];
+        let resolver = FeatureDependencyResolver::new(Some(vec![
+            "./notthere".to_string(),
+            "feature-b".to_string(),
+            "ghcr.io/devcontainers/features/git:1".to_string(),
+        ]))
+        .with_strictness(crate::strict::Strictness::Reference);
+        assert_eq!(
+            resolver.unmatched_override_entries(&features),
+            vec![
+                "./notthere".to_string(),
+                "ghcr.io/devcontainers/features/git:1".to_string()
+            ]
+        );
+        let ids = resolver.resolve(&features).unwrap().feature_ids();
+        assert_eq!(ids, vec!["feature-b", "feature-a"]);
+
+        // An absolute entry is still refused in both modes (#495).
+        let resolver = FeatureDependencyResolver::new(Some(vec!["/abs/feature".to_string()]))
+            .with_strictness(crate::strict::Strictness::Reference);
+        assert!(resolver.resolve(&features).is_err());
     }
 
     #[test]
@@ -3485,6 +3603,7 @@ mod tests {
         // with "does not exist in feature set" — including when a local feature
         // (canonical `local:/abs/path`) coexists.
         let common_utils = ResolvedFeature {
+            options_form: Default::default(),
             id: "common-utils".to_string(),
             source: "ghcr.io/devcontainers/features/common-utils:2".to_string(),
             options: HashMap::new(),
@@ -3494,6 +3613,7 @@ mod tests {
             },
         };
         let node = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node:1".to_string(),
             options: HashMap::new(),
@@ -3503,6 +3623,7 @@ mod tests {
             },
         };
         let apache = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/path/apache-config".to_string(),
             source: "./local-features/apache-config".to_string(),
             options: HashMap::new(),
@@ -3552,6 +3673,7 @@ mod tests {
 
         // lib: canonical id `local:/abs/feature-lib`, source `./feature-lib`.
         let lib = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-lib".to_string(),
             source: "./feature-lib".to_string(),
             metadata: FeatureMetadata {
@@ -3562,6 +3684,7 @@ mod tests {
         };
         // app depends on lib by its local path reference.
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3598,6 +3721,68 @@ mod tests {
         assert!(pos_app > pos_lib);
     }
 
+    /// An OCI `dependsOn` key is matched case-insensitively, as the reference's `getRef`
+    /// downcases it: `…/dependson/C` names the Feature fetched as `…/dependson/c`. A local
+    /// path stays case-sensitive.
+    #[test]
+    fn test_oci_depends_on_matches_case_insensitively() {
+        let oci = |name: &str, depends_on: HashMap<String, serde_json::Value>| {
+            let source = format!("ghcr.io/codspace/dependson/{name}:latest");
+            ResolvedFeature {
+                options_form: Default::default(),
+                id: source.clone(),
+                source,
+                metadata: FeatureMetadata {
+                    id: name.to_uppercase(),
+                    depends_on,
+                    ..Default::default()
+                },
+                options: HashMap::new(),
+            }
+        };
+        let c = oci("c", HashMap::new());
+        let b = oci(
+            "b",
+            HashMap::from([(
+                "ghcr.io/codspace/dependson/C".to_string(),
+                serde_json::json!({}),
+            )]),
+        );
+        let resolver = FeatureDependencyResolver::new(None);
+        let graph = resolver
+            .build_dependency_graph(&[c.clone(), b.clone()])
+            .expect("an uppercase OCI dependsOn key resolves");
+        assert!(graph[&1].contains(&0), "{graph:?}");
+
+        let mut local_dep = HashMap::new();
+        local_dep.insert("./Feature-Lib".to_string(), serde_json::json!({}));
+        let lib = ResolvedFeature {
+            options_form: Default::default(),
+            id: "local:/abs/feature-lib".to_string(),
+            source: "./feature-lib".to_string(),
+            metadata: FeatureMetadata {
+                id: "lib".to_string(),
+                ..Default::default()
+            },
+            options: HashMap::new(),
+        };
+        let app = ResolvedFeature {
+            options_form: Default::default(),
+            id: "local:/abs/feature-app".to_string(),
+            source: "./feature-app".to_string(),
+            metadata: FeatureMetadata {
+                id: "app".to_string(),
+                depends_on: local_dep,
+                ..Default::default()
+            },
+            options: HashMap::new(),
+        };
+        assert!(
+            resolver.build_dependency_graph(&[lib, app]).is_err(),
+            "a local path is case-sensitive"
+        );
+    }
+
     #[test]
     fn test_unresolvable_depends_on_is_hard_error() {
         // A dependsOn key that matches no feature (by id, metadata id, or
@@ -3608,6 +3793,7 @@ mod tests {
             serde_json::Value::Bool(true),
         );
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3638,6 +3824,7 @@ mod tests {
         // installsAfter is a SOFT dependency: an unresolvable entry is warned and
         // skipped, not an error. Per #155.
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3667,6 +3854,7 @@ mod tests {
     #[test]
     fn test_absolute_installs_after_is_rejected_not_soft_skipped() {
         let app = ResolvedFeature {
+            options_form: Default::default(),
             id: "local:/abs/feature-app".to_string(),
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
@@ -3851,7 +4039,7 @@ mod tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init: None,
@@ -3872,6 +4060,7 @@ mod tests {
             source: canonical_id.to_string(),
             options: HashMap::new(),
             metadata,
+            options_form: Default::default(),
         }
     }
 
@@ -4007,6 +4196,29 @@ mod tests {
         );
     }
 
+    /// #1006 — the authored JSON TYPE leads the key, in the order of the JavaScript
+    /// `typeof` names the reference's `optionsCompareTo` falls back to.
+    #[test]
+    fn option_set_key_distinguishes_and_orders_the_authored_type() {
+        let of = |v: serde_json::Value| OptionSetKey::of_json(&v);
+        assert_ne!(of(serde_json::json!(false)), of(serde_json::json!({})));
+        assert_ne!(of(serde_json::json!(true)), of(serde_json::json!({})));
+        assert_ne!(
+            of(serde_json::json!("1.2")),
+            of(serde_json::json!({ "version": "1.2" }))
+        );
+        assert!(of(serde_json::json!(false)) < of(serde_json::json!(true)));
+        assert!(of(serde_json::json!(true)) < of(serde_json::json!(1)));
+        assert!(of(serde_json::json!(1)) < of(serde_json::json!({})));
+        assert!(of(serde_json::json!({ "z": "z" })) < of(serde_json::json!("a")));
+        assert!(of(serde_json::json!("a")) < of(serde_json::json!("b")));
+        assert_eq!(of(serde_json::json!(false)), of(serde_json::json!(false)));
+        assert!(of(serde_json::json!({})).is_empty());
+        assert!(!of(serde_json::json!(false)).is_empty());
+        assert_eq!(of(serde_json::json!(false)).to_string(), "false");
+        assert_eq!(of(serde_json::json!("1.2")).to_string(), "\"1.2\"");
+    }
+
     /// #489 — the option set is part of a Feature's identity, so one Feature requested
     /// with five different option sets is five nodes that all install, ordered by
     /// §Round Stable Sort. Measured against oracle 0.87.0 on the reference's own
@@ -4108,7 +4320,7 @@ mod tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init: None,
@@ -4130,6 +4342,7 @@ mod tests {
             source: format!("test://features/{}", id),
             options: HashMap::new(),
             metadata,
+            options_form: Default::default(),
         }
     }
 
@@ -4439,7 +4652,7 @@ mod security_merge_tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: vec![],
             init,
@@ -4461,6 +4674,7 @@ mod security_merge_tests {
             source: format!("test://features/{}", id),
             options: HashMap::new(),
             metadata,
+            options_form: Default::default(),
         }
     }
 
@@ -5359,6 +5573,7 @@ mod entrypoint_tests {
     /// Helper to create a ResolvedFeature with an optional entrypoint.
     fn make_feature(id: &str, entrypoint: Option<&str>) -> ResolvedFeature {
         ResolvedFeature {
+            options_form: Default::default(),
             id: id.to_string(),
             source: format!("test://features/{}", id),
             options: HashMap::new(),
@@ -5372,133 +5587,66 @@ mod entrypoint_tests {
 
     // ==================== T037: build_entrypoint_chain tests ====================
 
+    fn chain(eps: &[&str]) -> EntrypointChain {
+        EntrypointChain::new(eps.iter().map(|s| s.to_string()).collect())
+    }
+
     #[test]
     fn test_build_entrypoint_chain_no_entrypoints() {
-        // No features, no config entrypoint -> None
         let features: Vec<ResolvedFeature> = vec![];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(result, EntrypointChain::None);
+        assert_eq!(result, EntrypointChain::default());
+        assert!(result.is_empty());
     }
 
     #[test]
     fn test_build_entrypoint_chain_single_feature_entrypoint() {
-        // One feature with entrypoint, no config -> Single
         let features = vec![make_feature("node", Some("/usr/local/share/node-init.sh"))];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(
-            result,
-            EntrypointChain::Single("/usr/local/share/node-init.sh".to_string())
-        );
+        assert_eq!(result, chain(&["/usr/local/share/node-init.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_single_config_entrypoint() {
-        // No feature entrypoints, one config entrypoint -> Single
         let features: Vec<ResolvedFeature> = vec![];
         let result = build_entrypoint_chain(&features, Some("/docker-entrypoint.sh"));
-        assert_eq!(
-            result,
-            EntrypointChain::Single("/docker-entrypoint.sh".to_string())
-        );
+        assert_eq!(result, chain(&["/docker-entrypoint.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_multiple_feature_entrypoints() {
-        // Two features with entrypoints -> Chained, in order
         let features = vec![
             make_feature("feature-a", Some("/f-a/init.sh")),
             make_feature("feature-b", Some("/f-b/init.sh")),
         ];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(
-            result,
-            EntrypointChain::Chained {
-                wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-                entrypoints: vec!["/f-a/init.sh".to_string(), "/f-b/init.sh".to_string(),],
-            }
-        );
+        assert_eq!(result, chain(&["/f-a/init.sh", "/f-b/init.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_features_and_config() {
-        // One feature + config entrypoint -> Chained, feature first, config last
+        // Feature first, config last
         let features = vec![make_feature("git", Some("/git/init.sh"))];
         let result = build_entrypoint_chain(&features, Some("/config-entrypoint.sh"));
-        assert_eq!(
-            result,
-            EntrypointChain::Chained {
-                wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-                entrypoints: vec![
-                    "/git/init.sh".to_string(),
-                    "/config-entrypoint.sh".to_string(),
-                ],
-            }
-        );
+        assert_eq!(result, chain(&["/git/init.sh", "/config-entrypoint.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_skips_features_without_entrypoint() {
-        // Three features, middle one has no entrypoint -> only two in chain
         let features = vec![
             make_feature("first", Some("/first/init.sh")),
             make_feature("middle", None),
             make_feature("last", Some("/last/init.sh")),
         ];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(
-            result,
-            EntrypointChain::Chained {
-                wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-                entrypoints: vec!["/first/init.sh".to_string(), "/last/init.sh".to_string(),],
-            }
-        );
+        assert_eq!(result, chain(&["/first/init.sh", "/last/init.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_all_features_no_entrypoints_with_config() {
-        // Features without entrypoints + config entrypoint -> Single(config)
         let features = vec![make_feature("no-ep-1", None), make_feature("no-ep-2", None)];
         let result = build_entrypoint_chain(&features, Some("/config-ep.sh"));
-        assert_eq!(result, EntrypointChain::Single("/config-ep.sh".to_string()));
-    }
-
-    // ==================== T038: generate_wrapper_script tests ====================
-
-    #[test]
-    fn test_generate_wrapper_script_single_entrypoint() {
-        let eps = vec!["/init.sh".to_string()];
-        let script = generate_wrapper_script(&eps);
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("# Feature entrypoints\n"));
-        assert!(script.contains("'/init.sh' || exit $?"));
-        assert!(script.contains("# Pass control to command\n"));
-        assert!(script.ends_with("exec \"$@\"\n"));
-    }
-
-    #[test]
-    fn test_generate_wrapper_script_multiple_entrypoints() {
-        let eps = vec!["/f1/init.sh".to_string(), "/f2/init.sh".to_string()];
-        let script = generate_wrapper_script(&eps);
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("# Feature entrypoints\n"));
-        assert!(script.contains("'/f1/init.sh' || exit $?"));
-        assert!(script.contains("'/f2/init.sh' || exit $?"));
-        // f1 must come before f2 in the script
-        let f1_pos = script.find("/f1/init.sh").expect("f1 entrypoint not found");
-        let f2_pos = script.find("/f2/init.sh").expect("f2 entrypoint not found");
-        assert!(f1_pos < f2_pos);
-        assert!(script.contains("# Pass control to command\n"));
-        assert!(script.ends_with("exec \"$@\"\n"));
-    }
-
-    #[test]
-    fn test_generate_wrapper_script_empty() {
-        let eps: Vec<String> = vec![];
-        let script = generate_wrapper_script(&eps);
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("# Feature entrypoints\n"));
-        assert!(script.contains("# Pass control to command\n"));
-        assert!(script.contains("exec \"$@\""));
+        assert_eq!(result, chain(&["/config-ep.sh"]));
     }
 }
 

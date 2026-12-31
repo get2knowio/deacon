@@ -46,6 +46,15 @@ pub enum ContainerProbeMode {
     InteractiveShell,
     /// Login + Interactive shell (`shell -lic 'env'`)
     LoginInteractiveShell,
+    /// A plain shell, neither login nor interactive (`shell -c 'env'`).
+    ///
+    /// Not a spec value, and never parsed from a configuration or the command
+    /// line: it is what the reference CLI runs for a `userEnvProbe` value it does
+    /// not recognize, which falls through every comparison to its `-c` branch
+    /// (#916). Reached only through
+    /// [`crate::config::DevContainerConfig::effective_user_env_probe`].
+    #[serde(skip)]
+    PlainShell,
 }
 
 impl std::str::FromStr for ContainerProbeMode {
@@ -86,6 +95,52 @@ pub struct ContainerProbeResult {
     pub var_count: usize,
 }
 
+/// A probe this invocation has already run, handed to a later consumer so the
+/// container is not probed again.
+///
+/// `up` resolves the environment once (for its result and `remoteEnv`) and then
+/// runs the lifecycle hooks, which need the same probed environment. Probing a second time cost a `docker exec` per shell candidate
+/// plus another login-shell `env`, on every `up`. The reference probes once per
+/// invocation too. A consumer uses it only when it would have probed as the same
+/// `user` in the same `mode`; anything else probes afresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PriorProbe {
+    /// User the probe ran as (`None` = the container's default user).
+    pub user: Option<String>,
+    /// Probe mode it ran in.
+    pub mode: ContainerProbeMode,
+    /// Environment it captured.
+    pub env_vars: HashMap<String, String>,
+}
+
+impl PriorProbe {
+    /// Record a completed probe. `None` for `ContainerProbeMode::None`, which
+    /// captured nothing worth reusing.
+    pub fn from_result(
+        user: Option<&str>,
+        mode: ContainerProbeMode,
+        result: &ContainerProbeResult,
+    ) -> Option<Self> {
+        if mode == ContainerProbeMode::None {
+            return None;
+        }
+        Some(Self {
+            user: user.map(String::from),
+            mode,
+            env_vars: result.env_vars.clone(),
+        })
+    }
+
+    /// The environment captured for `user` in `mode`, if this probe matches both.
+    pub fn env_for(
+        &self,
+        user: Option<&str>,
+        mode: ContainerProbeMode,
+    ) -> Option<&HashMap<String, String>> {
+        (self.user.as_deref() == user && self.mode == mode).then_some(&self.env_vars)
+    }
+}
+
 /// Container environment prober
 #[derive(Debug)]
 pub struct ContainerEnvironmentProber {
@@ -98,6 +153,133 @@ impl Default for ContainerEnvironmentProber {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The one-exec shell detection script run by
+/// [`ContainerEnvironmentProber::detect_container_shell`].
+///
+/// With `consult_passwd`, it also tries the login shell the passwd database
+/// records for the user the exec runs as (`id -un`, which is the user passed to
+/// `docker exec -u`), so no user name is ever spliced into the command. It prints
+/// the chosen shell on its last line.
+///
+/// It uses no `case`: [`detect_and_probe_script`] embeds it in a `$( … )`, and bash
+/// before 4.0 (macOS's `/bin/sh`, and any image whose `sh` is an old bash) reads an
+/// unparenthesized `case` pattern's `)` as the end of the substitution and fails with
+/// a syntax error.
+pub fn shell_detection_script(consult_passwd: bool) -> &'static str {
+    if consult_passwd {
+        concat!(
+            r#"s="$SHELL"; if [ -n "$s" ] && [ "$s" != /bin/sh ] && [ "$s" != sh ] && test -x "$s"; then echo "$s"; exit 0; fi; "#,
+            r#"u=$(id -un 2>/dev/null); "#,
+            r#"p=$( (getent passwd "$u" || grep "^$u:" /etc/passwd) 2>/dev/null | head -n 1 | cut -d: -f7); "#,
+            r#"if [ -n "$p" ] && test -x "$p"; then echo "$p"; exit 0; fi; "#,
+            r#"for s in /bin/zsh /usr/bin/zsh /bin/bash /bin/sh; do if test -x "$s"; then echo "$s"; exit 0; fi; done; echo sh"#,
+        )
+    } else {
+        concat!(
+            r#"s="$SHELL"; if [ -n "$s" ] && [ "$s" != /bin/sh ] && [ "$s" != sh ] && test -x "$s"; then echo "$s"; exit 0; fi; "#,
+            r#"for s in /bin/zsh /usr/bin/zsh /bin/bash /bin/sh; do if test -x "$s"; then echo "$s"; exit 0; fi; done; echo sh"#,
+        )
+    }
+}
+
+/// The flags the probe runs the detected shell with, or `None` for
+/// [`ContainerProbeMode::None`], which runs no probe.
+fn probe_shell_flags(mode: ContainerProbeMode) -> Option<&'static str> {
+    match mode {
+        ContainerProbeMode::None => None,
+        ContainerProbeMode::LoginShell => Some("-lc"),
+        ContainerProbeMode::InteractiveShell => Some("-ic"),
+        ContainerProbeMode::LoginInteractiveShell => Some("-lic"),
+        ContainerProbeMode::PlainShell => Some("-c"),
+    }
+}
+
+/// The error a failed probe command reports.
+fn probe_command_failed(result: &crate::docker::ExecResult) -> DeaconError {
+    DeaconError::Internal(crate::errors::InternalError::Generic {
+        message: format!(
+            "Container command failed with exit code {}: {}",
+            result.exit_code,
+            result.stderr.trim()
+        ),
+    })
+}
+
+/// The first word of the line [`detect_and_probe_script`] prints between the
+/// detection's output and the probe's.
+pub const DETECT_AND_PROBE_MARKER: &str = "__DEACON_SHELL_PROBE_8d1f4c2a__";
+
+/// Shell detection ([`shell_detection_script`]) and the userEnvProbe in ONE script, for
+/// one `docker exec` where they used to take two (about 80 ms each).
+///
+/// The detection runs in a command substitution with its stderr discarded (it
+/// discards it itself, and its stderr was never reported), so its `exit 0`s leave the
+/// substitution and nothing it sets reaches the probe. Its output is printed back
+/// verbatim, then one line, `<marker> <detection exit code> run|skip`. With `run`,
+/// the probe follows as the script's last command, `"<shell>" <flags> 'env 2>/dev/null'`
+/// — what the separate probe exec ran under `sh -c` — so the exec's exit status,
+/// stdout after the marker line and stderr are the probe's. It runs only when the
+/// detection exited 0 and printed exactly one plain path (letters, digits, `/._+-`):
+/// then the shell the caller picks from the output by its rule is that very string,
+/// and quoting it changes nothing. Anything else prints `skip`, and the caller probes
+/// with its own pick in a separate exec, as before.
+pub fn detect_and_probe_script(consult_passwd: bool, shell_flags: &str) -> String {
+    let detection = shell_detection_script(consult_passwd);
+    format!(
+        "__deacon_shell=$( {{ {detection}\n}} 2>/dev/null ); __deacon_rc=$?; \
+         printf '%s\n' \"$__deacon_shell\"; \
+         case \"$__deacon_rc:$__deacon_shell\" in \
+         0:*[!A-Za-z0-9/._+-]*|0:) printf '%s %s skip\n' {DETECT_AND_PROBE_MARKER} \"$__deacon_rc\" ;; \
+         0:*) printf '%s %s run\n' {DETECT_AND_PROBE_MARKER} \"$__deacon_rc\"; \
+         \"$__deacon_shell\" {shell_flags} 'env 2>/dev/null' ;; \
+         *) printf '%s %s skip\n' {DETECT_AND_PROBE_MARKER} \"$__deacon_rc\" ;; \
+         esac"
+    )
+}
+
+/// What one run of [`detect_and_probe_script`] printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DetectAndProbe<'a> {
+    /// The detection's stdout (trailing newlines stripped by the substitution).
+    detection_output: &'a str,
+    /// The detection's exit status.
+    detection_exit: i32,
+    /// Whether the script went on to run the probe.
+    probe_ran: bool,
+    /// The probe's stdout, when it ran.
+    probe_output: &'a str,
+}
+
+/// Split [`detect_and_probe_script`]'s stdout at its marker line; `None` when there is
+/// no well-formed one (the script never got that far).
+fn parse_detect_and_probe(stdout: &str) -> Option<DetectAndProbe<'_>> {
+    let mut offset = 0;
+    for line in stdout.split_inclusive('\n') {
+        let mut words = line.trim_end_matches(['\n', '\r']).split(' ');
+        if words.next() == Some(DETECT_AND_PROBE_MARKER) {
+            let detection_exit = words.next()?.parse().ok()?;
+            let probe_ran = match words.next()? {
+                "run" => true,
+                "skip" => false,
+                _ => return None,
+            };
+            if words.next().is_some() || offset == 0 {
+                return None;
+            }
+            // The detection's output, without the newline `printf '%s\n'` added.
+            let detection_output = &stdout[..offset - 1];
+            return Some(DetectAndProbe {
+                detection_output,
+                detection_exit,
+                probe_ran,
+                probe_output: &stdout[offset + line.len()..],
+            });
+        }
+        offset += line.len();
+    }
+    None
 }
 
 impl ContainerEnvironmentProber {
@@ -187,15 +369,10 @@ impl ContainerEnvironmentProber {
         // Cache miss - execute fresh probe
         debug!(container_id = %container_id, user = ?user, "Cache miss: executing fresh probe");
 
-        // Detect shell in container
-        let shell = self
-            .detect_container_shell(docker, container_id, user)
-            .await?;
-        info!("Detected shell in container: {}", shell);
-
-        // Execute probe based on mode
-        let env_output = self
-            .execute_probe_in_container(docker, container_id, &shell, mode, user)
+        // Detect the shell and run the probe with it: one `docker exec` (see
+        // [`detect_and_probe_script`]), two when the combined run cannot settle it.
+        let (shell, env_output) = self
+            .detect_shell_and_probe(docker, container_id, mode, user)
             .await?;
 
         // Parse environment output
@@ -253,10 +430,16 @@ impl ContainerEnvironmentProber {
 
     /// Detect the shell to use in the container
     ///
-    /// Order of detection:
-    /// 1. Check $SHELL environment variable (if valid and executable)
-    /// 2. Check /etc/passwd for user's shell
-    /// 3. Fallback chain: zsh → bash → sh
+    /// Order of detection, unchanged from when each step was its own `docker exec`:
+    /// 1. `$SHELL`, if it is set, is not `sh`/`/bin/sh`, and is executable
+    /// 2. when a user is given, that user's login shell from the passwd database,
+    ///    if executable
+    /// 3. the first executable of `/bin/zsh`, `/usr/bin/zsh`, `/bin/bash`, `/bin/sh`
+    /// 4. `sh`
+    ///
+    /// All four steps run as ONE script in ONE `docker exec` (see
+    /// [`shell_detection_script`]). They used to cost up to six round trips, about
+    /// 90 ms each, on every `up` and `exec`.
     pub async fn detect_container_shell<D>(
         &self,
         docker: &D,
@@ -275,156 +458,106 @@ impl ContainerEnvironmentProber {
             ));
         }
 
-        // Try $SHELL first - but verify it's valid and executable
-        if let Ok(shell) = self
-            .exec_simple_command(
-                docker,
-                container_id,
-                &["sh", "-c", "echo $SHELL 2>/dev/null"],
-                user,
-            )
+        let script = shell_detection_script(user.is_some());
+        match self
+            .exec_simple_command(docker, container_id, &["sh", "-c", script], user)
             .await
         {
-            let shell = shell.trim();
-            if !shell.is_empty() && shell != "/bin/sh" && shell != "sh" {
-                // Verify the shell actually exists and is executable
-                if self
-                    .check_shell_exists(docker, container_id, shell, user)
-                    .await
-                    .unwrap_or(false)
-                {
-                    debug!("Using verified $SHELL from container: {}", shell);
+            Ok(output) => {
+                if let Some(shell) = output.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+                    debug!("Detected container shell: {}", shell);
                     return Ok(shell.to_string());
-                } else {
-                    debug!("$SHELL '{}' is not executable, trying alternatives", shell);
                 }
+                debug!("Shell detection printed nothing; using ultimate fallback: sh");
+            }
+            Err(e) => {
+                debug!(
+                    "Shell detection failed ({}); using ultimate fallback: sh",
+                    e
+                );
             }
         }
-
-        // Try reading from /etc/passwd if user is specified
-        if let Some(user) = user {
-            if let Ok(shell) = self
-                .read_shell_from_passwd(docker, container_id, user, user)
-                .await
-            {
-                // Verify this shell is also executable
-                if self
-                    .check_shell_exists(docker, container_id, &shell, Some(user))
-                    .await
-                    .unwrap_or(false)
-                {
-                    debug!(
-                        "Using verified shell from /etc/passwd for user {}: {}",
-                        user, shell
-                    );
-                    return Ok(shell);
-                } else {
-                    debug!(
-                        "Shell from /etc/passwd '{}' is not executable, trying fallbacks",
-                        shell
-                    );
-                }
-            }
-        }
-
-        // Fallback chain: zsh → bash → sh
-        for shell in &["/bin/zsh", "/usr/bin/zsh", "/bin/bash", "/bin/sh"] {
-            if self
-                .check_shell_exists(docker, container_id, shell, user)
-                .await
-                .unwrap_or(false)
-            {
-                debug!("Using fallback shell: {}", shell);
-                return Ok(shell.to_string());
-            }
-        }
-
-        // Ultimate fallback - sh should always exist
-        debug!("Using ultimate fallback: sh");
         Ok("sh".to_string())
     }
 
-    /// Read shell from /etc/passwd for a user
-    async fn read_shell_from_passwd<D>(
+    /// Detect the shell ([`detect_container_shell`](Self::detect_container_shell)) and
+    /// run the probe with it, in ONE `docker exec` when it can (see
+    /// [`detect_and_probe_script`]); returns the shell and the probe's stdout.
+    ///
+    /// The outcome is the two separate execs' outcome. The detection's result is
+    /// chosen by the same rule (its last non-empty line, `sh` when it failed or printed
+    /// nothing), and the probe's exit status, stdout and stderr are the combined exec's,
+    /// since the probe runs last and nothing else writes to its output after the
+    /// marker line. Whenever the combined run cannot settle it — the exec did not
+    /// return the marker line (no `sh`, a runtime error), the detection failed, or the
+    /// shell it chose is not a plain path the script may run quoted — this falls back
+    /// to the separate exec(s), so a rare shape costs a round trip, never a
+    /// different answer.
+    async fn detect_shell_and_probe<D>(
         &self,
         docker: &D,
         container_id: &str,
-        user: &str,
-        exec_user: &str,
-    ) -> Result<String>
-    where
-        D: Docker,
-    {
-        let output = self
-            .exec_simple_command(
-                docker,
-                container_id,
-                &[
-                    "sh",
-                    "-c",
-                    &format!(
-                        "getent passwd {} 2>/dev/null || grep '^{}:' /etc/passwd 2>/dev/null || echo ''",
-                        user, user
-                    ),
-                ],
-                Some(exec_user),
-            )
-            .await?;
-
-        // Parse passwd line: username:x:uid:gid:comment:home:shell
-        if let Some(line) = output.lines().next() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.len() >= 7 {
-                let shell = parts[6].trim();
-                if !shell.is_empty() {
-                    return Ok(shell.to_string());
-                }
-            }
-        }
-
-        Err(DeaconError::Internal(
-            crate::errors::InternalError::Generic {
-                message: format!("Could not read shell from /etc/passwd for user {}", user),
-            },
-        ))
-    }
-
-    /// Check if a shell exists in the container
-    async fn check_shell_exists<D>(
-        &self,
-        docker: &D,
-        container_id: &str,
-        shell_path: &str,
+        mode: ContainerProbeMode,
         user: Option<&str>,
-    ) -> Result<bool>
+    ) -> Result<(String, String)>
     where
         D: Docker,
     {
-        use crate::docker::ExecConfig;
-
-        let command = vec![
-            "sh".to_string(),
-            "-c".to_string(),
-            format!("test -x {} 2>/dev/null", shell_path),
-        ];
-
-        let exec_config = ExecConfig {
-            user: user.map(String::from),
-            working_dir: None,
-            env: HashMap::new(),
-            tty: false,
-            interactive: false,
-            detach: false,
-            silent: true, // Suppress output for shell detection probes
-            stdout_to_stderr: false,
-            terminal_size: None,
+        let combined = match probe_shell_flags(mode) {
+            Some(flags) => {
+                let script = detect_and_probe_script(user.is_some(), flags);
+                self.exec_command(docker, container_id, &["sh", "-c", &script], user)
+                    .await
+                    .ok()
+            }
+            None => None,
+        };
+        let parsed = combined
+            .as_ref()
+            .and_then(|result| parse_detect_and_probe(&result.stdout));
+        let Some((result, parsed)) = combined.as_ref().zip(parsed) else {
+            debug!("Combined shell detection and probe did not report; running them separately");
+            let shell = self
+                .detect_container_shell(docker, container_id, user)
+                .await?;
+            info!("Detected shell in container: {}", shell);
+            let env_output = self
+                .execute_probe_in_container(docker, container_id, &shell, mode, user)
+                .await?;
+            return Ok((shell, env_output));
         };
 
-        // Use exit code to determine if shell exists (0 = exists, non-zero = doesn't exist)
-        match docker.exec(container_id, &command, exec_config).await {
-            Ok(result) => Ok(result.success && result.exit_code == 0),
-            Err(_) => Ok(false),
+        // `detect_container_shell`'s rule, applied to the detection's own output.
+        let shell = if parsed.detection_exit != 0 {
+            debug!(
+                "Shell detection failed (exit code {}); using ultimate fallback: sh",
+                parsed.detection_exit
+            );
+            "sh".to_string()
+        } else if let Some(shell) = parsed
+            .detection_output
+            .lines()
+            .map(str::trim)
+            .rfind(|l| !l.is_empty())
+        {
+            debug!("Detected container shell: {}", shell);
+            shell.to_string()
+        } else {
+            debug!("Shell detection printed nothing; using ultimate fallback: sh");
+            "sh".to_string()
+        };
+        info!("Detected shell in container: {}", shell);
+
+        if !parsed.probe_ran || parsed.detection_output != shell {
+            let env_output = self
+                .execute_probe_in_container(docker, container_id, &shell, mode, user)
+                .await?;
+            return Ok((shell, env_output));
         }
+        if !result.success {
+            return Err(probe_command_failed(result));
+        }
+        Ok((shell, parsed.probe_output.to_string()))
     }
 
     /// Execute probe command in container
@@ -441,17 +574,12 @@ impl ContainerEnvironmentProber {
         D: Docker,
     {
         // Build shell command based on mode
-        let shell_flags = match mode {
-            ContainerProbeMode::None => {
-                return Err(DeaconError::Internal(
-                    crate::errors::InternalError::Generic {
-                        message: "None mode should be handled earlier".to_string(),
-                    },
-                ));
-            }
-            ContainerProbeMode::LoginShell => "-lc",
-            ContainerProbeMode::InteractiveShell => "-ic",
-            ContainerProbeMode::LoginInteractiveShell => "-lic",
+        let Some(shell_flags) = probe_shell_flags(mode) else {
+            return Err(DeaconError::Internal(
+                crate::errors::InternalError::Generic {
+                    message: "None mode should be handled earlier".to_string(),
+                },
+            ));
         };
 
         let probe_cmd = format!("{} {} 'env 2>/dev/null'", shell, shell_flags);
@@ -472,6 +600,29 @@ impl ContainerEnvironmentProber {
     where
         D: Docker,
     {
+        let result = self
+            .exec_command(docker, container_id, command, user)
+            .await?;
+
+        if !result.success {
+            return Err(probe_command_failed(&result));
+        }
+
+        // Return the captured stdout
+        Ok(result.stdout)
+    }
+
+    /// Run `command` the way every probe exec runs: as `user`, silently, output captured.
+    async fn exec_command<D>(
+        &self,
+        docker: &D,
+        container_id: &str,
+        command: &[&str],
+        user: Option<&str>,
+    ) -> Result<crate::docker::ExecResult>
+    where
+        D: Docker,
+    {
         use crate::docker::ExecConfig;
 
         let command_strings: Vec<String> = command.iter().map(|s| s.to_string()).collect();
@@ -488,24 +639,9 @@ impl ContainerEnvironmentProber {
             terminal_size: None,
         };
 
-        let result = docker
+        docker
             .exec(container_id, &command_strings, exec_config)
-            .await?;
-
-        if !result.success {
-            return Err(DeaconError::Internal(
-                crate::errors::InternalError::Generic {
-                    message: format!(
-                        "Container command failed with exit code {}: {}",
-                        result.exit_code,
-                        result.stderr.trim()
-                    ),
-                },
-            ));
-        }
-
-        // Return the captured stdout
-        Ok(result.stdout)
+            .await
     }
 
     /// Parse environment output from shell
@@ -587,9 +723,15 @@ impl ContainerEnvironmentProber {
     ///
     /// Rules:
     /// - Start from `probed_env` (lowest precedence)
-    /// - Overlay `config_remote_env` (values are `Option<String>`; `None` means set empty string)
-    /// - Overlay `cli_env` (highest precedence, preserves CLI argument order)
+    /// - Overlay `cli_env` (`--remote-env`, in CLI argument order)
+    /// - Overlay `config_remote_env` (highest precedence; values are `Option<String>`,
+    ///   `None` means set empty string)
     /// - Preserve empty string values explicitly set
+    ///
+    /// The configuration beating the command line is the reference CLI's order, not
+    /// the intuitive one: `exec`, `up` and `run-user-commands` all merge
+    /// `{...shellEnv, ...cliRemoteEnv, ...config.remoteEnv}` (oracle 0.92.0).
+    /// deacon used to apply the CLI last.
     pub fn build_effective_env(
         &self,
         probed_env: &HashMap<String, String>,
@@ -599,7 +741,12 @@ impl ContainerEnvironmentProber {
     ) -> HashMap<String, String> {
         let mut result = probed_env.clone();
 
-        // Apply config.remoteEnv (Option<String> -> String, None -> empty string).
+        // `--remote-env`, beneath the configuration's `remoteEnv` (see above).
+        for (k, v) in cli_env {
+            result.insert(k.clone(), v.clone());
+        }
+
+        // Apply config.remoteEnv (Option<String> -> String, None -> "null", #932).
         //
         // remoteEnv values may reference `${containerEnv:VAR}` (e.g. the
         // canonical PATH-append `"${containerEnv:PATH}:/custom/bin"`). That
@@ -642,62 +789,28 @@ impl ContainerEnvironmentProber {
                         result.insert(k.clone(), resolved);
                     }
                     None => {
-                        // Explicit null in remoteEnv should result in empty string override
-                        result.insert(k.clone(), String::new());
+                        // An authored `null`: the reference exports the string `null` (#932).
+                        result.insert(k.clone(), crate::config::remote_env_value(None));
                     }
                 }
             }
-        }
-
-        // Apply CLI env overrides (highest precedence)
-        for (k, v) in cli_env {
-            result.insert(k.clone(), v.clone());
         }
 
         result
     }
 }
 
-/// Get shell command for lifecycle execution.
+/// The argv a string-form lifecycle hook runs with: `/bin/sh -c <command>`.
 ///
-/// The shell's login/interactive flags follow the `userEnvProbe` `mode`, so a
-/// lifecycle command sources exactly the startup files the reference CLI would
-/// for that mode:
-///
-/// | mode                    | shell invocation        | sources                       |
-/// |-------------------------|-------------------------|-------------------------------|
-/// | `none`                  | `sh -c`                 | nothing (minimal env)         |
-/// | `loginShell`            | `<shell> -l -c`         | `/etc/profile`, `~/.profile`  |
-/// | `interactiveShell`      | `<shell> -i -c`         | `~/.bashrc` (interactive rc)  |
-/// | `loginInteractiveShell` | `<shell> -l -i -c`      | both (the default)            |
-///
-/// Login+interactive is what puts feature-installed tools (nvm/node, which hook
-/// the *interactive* startup files) on `PATH`, so it stays the default; the
-/// other modes are honored verbatim for parity (deacon previously always used
-/// `-l -i`, ignoring `none`/`loginShell`/`interactiveShell`).
-pub fn get_shell_command_for_lifecycle(
-    shell: &str,
-    command: &str,
-    mode: ContainerProbeMode,
-) -> Vec<String> {
-    // `none` opts out of startup-file sourcing entirely: a plain `sh -c` with no
-    // probed env injected (the caller skips the probe for `none`).
-    if mode == ContainerProbeMode::None {
-        return vec!["sh".to_string(), "-c".to_string(), command.to_string()];
-    }
-
-    let flags: &[&str] = match mode {
-        ContainerProbeMode::None => unreachable!("handled above"),
-        ContainerProbeMode::LoginShell => &["-l", "-c"],
-        ContainerProbeMode::InteractiveShell => &["-i", "-c"],
-        ContainerProbeMode::LoginInteractiveShell => &["-l", "-i", "-c"],
-    };
-
-    let mut args = Vec::with_capacity(flags.len() + 2);
-    args.push(shell.to_string());
-    args.extend(flags.iter().map(|f| f.to_string()));
-    args.push(command.to_string());
-    args
+/// The reference's own invocation for every string-form hook, in `up`,
+/// `run-user-commands` and `set-up` alike (`runLifecycleCommand` in
+/// `src/spec-common/injectHeadless.ts`: `['/bin/sh', '-c', postCommand]`). The hook
+/// shell is neither a login nor an interactive shell, and it is always `/bin/sh`,
+/// whatever shell the user has: the `userEnvProbe` result is what carries the
+/// startup files' environment, passed to the exec as `-e` flags, so the startup
+/// files are sourced once, by the probe, and not again inside every hook (#966).
+pub fn lifecycle_hook_argv(command: &str) -> Vec<String> {
+    vec!["/bin/sh".to_string(), "-c".to_string(), command.to_string()]
 }
 
 /// Resolve the container user's home directory.
@@ -941,55 +1054,41 @@ mod tests {
     }
 
     #[test]
-    fn test_get_shell_command_none_is_plain() {
-        // `none` opts out of startup-file sourcing: plain `sh -c`, no shell rc.
-        let cmd =
-            get_shell_command_for_lifecycle("/bin/bash", "echo hello", ContainerProbeMode::None);
-        assert_eq!(cmd, vec!["sh", "-c", "echo hello"]);
+    fn prior_probe_matches_only_its_own_user_and_mode() {
+        let result = |shell: &str| ContainerProbeResult {
+            env_vars: HashMap::from([("A".to_string(), "1".to_string())]),
+            shell_used: shell.to_string(),
+            var_count: 1,
+        };
+        let mode = ContainerProbeMode::LoginShell;
+        let fresh = PriorProbe::from_result(Some("dev"), mode, &result("/bin/zsh")).unwrap();
+        assert!(fresh.env_for(Some("dev"), mode).is_some());
+        assert!(fresh.env_for(Some("root"), mode).is_none(), "another user");
+        assert!(
+            fresh.env_for(None, mode).is_none(),
+            "the default user is another user"
+        );
+        assert!(
+            fresh
+                .env_for(Some("dev"), ContainerProbeMode::LoginInteractiveShell)
+                .is_none(),
+            "another mode captures another environment"
+        );
+
+        let cached = PriorProbe::from_result(Some("dev"), mode, &result("cache")).unwrap();
+        assert!(cached.env_for(Some("dev"), mode).is_some());
+
+        assert!(PriorProbe::from_result(None, ContainerProbeMode::None, &result("none")).is_none());
     }
 
+    /// #966: whatever the probe mode, a hook is `/bin/sh -c`, never a login or
+    /// interactive shell and never the user's own shell.
     #[test]
-    fn test_get_shell_command_bash_login_interactive() {
-        // The default mode keeps login + interactive so feature-installed tools
-        // hooked into interactive bashrc (nvm/node) are on PATH for lifecycle.
-        let cmd = get_shell_command_for_lifecycle(
-            "/bin/bash",
-            "echo hello",
-            ContainerProbeMode::LoginInteractiveShell,
+    fn a_lifecycle_hook_runs_in_plain_bin_sh() {
+        assert_eq!(
+            lifecycle_hook_argv("echo hello"),
+            vec!["/bin/sh", "-c", "echo hello"]
         );
-        assert_eq!(cmd, vec!["/bin/bash", "-l", "-i", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_login_shell_only() {
-        // loginShell sources /etc/profile (+ ~/.profile), not the interactive rc.
-        let cmd = get_shell_command_for_lifecycle(
-            "/bin/bash",
-            "echo hello",
-            ContainerProbeMode::LoginShell,
-        );
-        assert_eq!(cmd, vec!["/bin/bash", "-l", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_interactive_shell_only() {
-        // interactiveShell sources ~/.bashrc, not the login profile.
-        let cmd = get_shell_command_for_lifecycle(
-            "/bin/bash",
-            "echo hello",
-            ContainerProbeMode::InteractiveShell,
-        );
-        assert_eq!(cmd, vec!["/bin/bash", "-i", "-c", "echo hello"]);
-    }
-
-    #[test]
-    fn test_get_shell_command_zsh_login_interactive() {
-        let cmd = get_shell_command_for_lifecycle(
-            "/usr/bin/zsh",
-            "echo hello",
-            ContainerProbeMode::LoginInteractiveShell,
-        );
-        assert_eq!(cmd, vec!["/usr/bin/zsh", "-l", "-i", "-c", "echo hello"]);
     }
 
     #[test]
@@ -1003,12 +1102,16 @@ mod tests {
         let mut config_remote_env: IndexMap<String, Option<String>> = IndexMap::new();
         // Config sets A to Some -> should override probed
         config_remote_env.insert("A".to_string(), Some("from_config".to_string()));
-        // Config sets B to None -> should result in empty string
+        // Config sets B to None (an authored `null`) -> the string `null`, as the
+        // reference interpolates it (#932)
         config_remote_env.insert("B".to_string(), None);
 
         let mut cli_env: IndexMap<String, String> = IndexMap::new();
-        // CLI sets B to 'from_cli' -> CLI should override config's explicit empty
+        // CLI sets B to 'from_cli' -> the config's explicit null wins, as in the
+        // reference (`{...cliRemoteEnv, ...config.remoteEnv}`)
         cli_env.insert("B".to_string(), "from_cli".to_string());
+        // CLI sets A too -> the config's value wins
+        cli_env.insert("A".to_string(), "from_cli_a".to_string());
         // CLI sets C to value -> should be present
         cli_env.insert("C".to_string(), "from_cli_c".to_string());
 
@@ -1021,8 +1124,8 @@ mod tests {
 
         // A should come from config (overrides probed)
         assert_eq!(result.get("A"), Some(&"from_config".to_string()));
-        // B should come from CLI (overrides config explicit None)
-        assert_eq!(result.get("B"), Some(&"from_cli".to_string()));
+        // B should come from config's explicit None (the CLI does not override it)
+        assert_eq!(result.get("B"), Some(&"null".to_string()));
         // C should be present from CLI
         assert_eq!(result.get("C"), Some(&"from_cli_c".to_string()));
         // KEEP should be preserved from probed since not overridden
@@ -1316,5 +1419,241 @@ mod tests {
         assert!(!is_safe_username("a;rm -rf /"));
         assert!(!is_safe_username("$(whoami)"));
         assert!(!is_safe_username("a b"));
+    }
+
+    fn marker_line(rc: i32, verdict: &str) -> String {
+        format!("{DETECT_AND_PROBE_MARKER} {rc} {verdict}\n")
+    }
+
+    #[test]
+    fn detect_and_probe_output_splits_at_the_marker_line() {
+        let stdout = format!(
+            "/bin/bash\n{}HOME=/root\nPATH=/bin\n",
+            marker_line(0, "run")
+        );
+        let parsed = parse_detect_and_probe(&stdout).expect("well-formed");
+        assert_eq!(parsed.detection_output, "/bin/bash");
+        assert_eq!(parsed.detection_exit, 0);
+        assert!(parsed.probe_ran);
+        assert_eq!(parsed.probe_output, "HOME=/root\nPATH=/bin\n");
+    }
+
+    #[test]
+    fn detect_and_probe_output_keeps_a_skipped_run_and_an_empty_detection() {
+        let stdout = format!("\n{}", marker_line(3, "skip"));
+        let parsed = parse_detect_and_probe(&stdout).expect("well-formed");
+        assert_eq!(parsed.detection_output, "");
+        assert_eq!(parsed.detection_exit, 3);
+        assert!(!parsed.probe_ran);
+        assert_eq!(parsed.probe_output, "");
+    }
+
+    /// The probe's own output may contain anything, the marker included: only the
+    /// FIRST marker line separates the two halves.
+    #[test]
+    fn only_the_first_marker_line_counts() {
+        let stdout = format!(
+            "/bin/sh\n{}X={}",
+            marker_line(0, "run"),
+            marker_line(0, "skip")
+        );
+        let parsed = parse_detect_and_probe(&stdout).expect("well-formed");
+        assert!(parsed.probe_ran);
+        assert_eq!(parsed.probe_output, format!("X={}", marker_line(0, "skip")));
+    }
+
+    #[test]
+    fn output_without_a_well_formed_marker_line_is_not_understood() {
+        for stdout in [
+            String::new(),
+            "/bin/sh\n".to_string(),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} 0\n"),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} x run\n"),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} 0 maybe\n"),
+            format!("/bin/sh\n{DETECT_AND_PROBE_MARKER} 0 run extra\n"),
+            marker_line(0, "run"),
+        ] {
+            assert_eq!(parse_detect_and_probe(&stdout), None, "{stdout:?}");
+        }
+    }
+
+    #[test]
+    fn the_combined_script_embeds_the_detection_and_the_probe_flags() {
+        for consult in [false, true] {
+            let script = detect_and_probe_script(consult, "-lic");
+            assert!(script.contains(shell_detection_script(consult)));
+            assert!(script.contains("\"$__deacon_shell\" -lic 'env 2>/dev/null'"));
+        }
+    }
+
+    fn combined_probe_command(consult: bool, flags: &str) -> String {
+        format!("sh -c {}", detect_and_probe_script(consult, flags))
+    }
+
+    /// The warm-`up` saving: shell detection and the probe are ONE exec.
+    #[tokio::test]
+    async fn detection_and_probe_take_one_exec() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(true, "-lic"),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some(format!(
+                    "/bin/bash\n{}HOME=/home/dev\nPROBED=1\n",
+                    marker_line(0, "run")
+                )),
+                ..Default::default()
+            },
+        );
+        let result = ContainerEnvironmentProber::new()
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::LoginInteractiveShell,
+                Some("dev"),
+                None,
+            )
+            .await
+            .expect("probe");
+        assert_eq!(result.shell_used, "/bin/bash");
+        assert_eq!(result.env_vars.get("PROBED").map(String::as_str), Some("1"));
+        assert_eq!(result.var_count, 2);
+        let history = docker.get_exec_history();
+        assert_eq!(history.len(), 1, "{history:#?}");
+        assert_eq!(history[0].config.user.as_deref(), Some("dev"));
+    }
+
+    /// A probe that fails inside the combined exec fails exactly as the separate probe
+    /// exec did, with its exit code and stderr.
+    #[tokio::test]
+    async fn a_failed_probe_in_the_combined_exec_reports_like_the_separate_one() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(false, "-lc"),
+            MockExecResponse {
+                exit_code: 7,
+                success: false,
+                stdout: Some(format!("/bin/sh\n{}", marker_line(0, "run"))),
+                stderr: Some("probe broke\n".to_string()),
+                ..Default::default()
+            },
+        );
+        let error = ContainerEnvironmentProber::new()
+            .probe_container_environment(&docker, "cid", ContainerProbeMode::LoginShell, None, None)
+            .await
+            .expect_err("the probe failed");
+        assert!(
+            error
+                .to_string()
+                .contains("Container command failed with exit code 7: probe broke"),
+            "{error}"
+        );
+        assert_eq!(docker.get_exec_history().len(), 1);
+    }
+
+    /// When the script did not run the probe (here: detection failed), the shell is
+    /// chosen by `detect_container_shell`'s rule and the probe runs on its own exec.
+    #[tokio::test]
+    async fn a_skipped_probe_runs_separately_with_the_fallback_shell() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(false, "-lic"),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some(format!("/bin/zsh\n{}", marker_line(1, "skip"))),
+                ..Default::default()
+            },
+        );
+        docker.set_exec_response(
+            "sh -c sh -lic 'env 2>/dev/null'".to_string(),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some("FROM_SEPARATE=1\n".to_string()),
+                ..Default::default()
+            },
+        );
+        let result = ContainerEnvironmentProber::new()
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::LoginInteractiveShell,
+                None,
+                None,
+            )
+            .await
+            .expect("probe");
+        assert_eq!(result.shell_used, "sh");
+        assert_eq!(
+            result.env_vars.get("FROM_SEPARATE").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(docker.get_exec_history().len(), 2);
+    }
+
+    /// An exec that never reached the marker line (no `sh`, a runtime error, a test
+    /// double that knows nothing of the script) falls back to the two separate execs.
+    #[tokio::test]
+    async fn an_unreported_combined_run_falls_back_to_separate_execs() {
+        use crate::docker::mock::MockDocker;
+        let docker = MockDocker::new();
+        ContainerEnvironmentProber::new()
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::LoginInteractiveShell,
+                None,
+                None,
+            )
+            .await
+            .expect("probe");
+        let history = docker.get_exec_history();
+        assert_eq!(history.len(), 3, "combined, then detection, then probe");
+        assert_eq!(
+            history[1].command,
+            ["sh", "-c", shell_detection_script(false)]
+        );
+    }
+
+    /// bash before 4.0 cannot parse a `case` inside `$( … )`, and the combined script
+    /// puts the detection there. Linux CI has no such bash; macOS's `/bin/sh` is one.
+    #[test]
+    fn the_detection_script_uses_no_case_so_old_bash_can_embed_it() {
+        for consult_passwd in [false, true] {
+            let script = shell_detection_script(consult_passwd);
+            assert!(!script.contains("case "), "{script}");
+            assert!(!script.contains("esac"), "{script}");
+        }
+    }
+
+    /// The script is real POSIX shell: run it with the host's `sh` and read it back.
+    #[cfg(unix)]
+    #[test]
+    fn the_combined_script_runs_under_a_posix_sh() {
+        let script = detect_and_probe_script(false, "-c");
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("SHELL", "/bin/sh")
+            .env("PROBE_MARK", "seen")
+            .output()
+            .expect("run sh");
+        assert!(out.status.success(), "{out:?}");
+        let stdout = String::from_utf8(out.stdout).expect("utf-8");
+        let parsed = parse_detect_and_probe(&stdout).expect("marker line");
+        assert_eq!(parsed.detection_exit, 0);
+        assert!(parsed.probe_ran, "{stdout}");
+        assert!(parsed.detection_output.starts_with('/'), "{stdout}");
+        assert!(parsed.probe_output.contains("PROBE_MARK=seen"), "{stdout}");
+        assert!(
+            !parsed.probe_output.contains("__deacon_"),
+            "the script's own variables are not exported to the probe: {stdout}"
+        );
     }
 }

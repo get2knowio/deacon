@@ -640,10 +640,11 @@ pub const CONSUMER_SUBCOMMANDS: &[&str] = &[
 /// that possibility, and the note says which applies:
 ///
 /// - the reference implements **no such command at all** (`down`, `doctor`); or
-/// - it implements one that **cannot be invoked with the same argv** (`templates apply`,
-///   whose required `--template-id` accepts only an OCI registry reference, while deacon
-///   takes a template path or reference positionally). The runner sends one argv to both
-///   sides by construction, so there is no shared invocation to compare.
+/// - it implements one that **cannot be invoked with the same argv**. The runner sends one
+///   argv to both sides by construction, so there is then no shared invocation to compare.
+///   `templates apply` was listed here until deacon accepted the reference's
+///   `--template-id`/`--workspace-folder`/`--template-args` (#899); a case naming its
+///   template with `--template-id` from a registry now runs on both sides.
 ///
 /// Either way the cases are evaluated against the declared **specification expectation**,
 /// and the per-operation report says so — a reader who sees `up` compared against a
@@ -665,14 +666,6 @@ pub const OPERATIONS_WITHOUT_RUNNABLE_DIFFERENTIAL: &[(&str, &str)] = &[
         "the pinned reference exposes no `doctor` command — host and runtime diagnostics \
          are a deacon surface with no reference analogue — so these cases are evaluated \
          against the declared specification expectation instead of a differential",
-    ),
-    (
-        "templates-apply",
-        "the pinned reference implements `templates apply`, but its required \
-         `--template-id` accepts only an OCI registry reference while deacon takes the \
-         template positionally, so the two cannot be invoked with the one argv the runner \
-         sends to both sides; these cases are evaluated against the declared specification \
-         expectation instead of a differential",
     ),
 ];
 
@@ -902,6 +895,9 @@ pub struct Operation {
 /// "localRegistry": { "features": { "feat/marker": "fx-up-local-feature/features/marker" } }
 /// ```
 ///
+/// `templates` publishes Template directories the same way (#899), for `templates apply
+/// --template-id ${REGISTRY}/tmpl/name:latest`. At least one of the two must be non-empty.
+///
 /// Each entry publishes one Feature directory — a path relative to the FIXTURES ROOT whose
 /// first component is a fixture id — under an OCI repository name, tagged with the Feature's
 /// version, major, major.minor and `latest`. The case addresses the registry as
@@ -915,7 +911,13 @@ pub struct Operation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalRegistryDeclaration {
     /// OCI repository name → fixtures-root-relative Feature directory.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub features: std::collections::BTreeMap<String, String>,
+    /// OCI repository name → fixtures-root-relative Template directory (a
+    /// `devcontainer-template.json` and the files it scaffolds), for `templates apply`
+    /// (#899). Packaged and tagged exactly like a Feature.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub templates: std::collections::BTreeMap<String, String>,
 }
 
 /// A metamorphic/invariant relationship asserted across operations (data-model §2).
@@ -1488,7 +1490,8 @@ pub struct SpecDocument {
     /// Document key used in clause IDs, classification files, and diff sort order.
     /// Lowercase `[a-z0-9-]+`, unique within the manifest.
     pub key: String,
-    /// Filename of the vendored Markdown document, a sibling of the manifest.
+    /// Filename of the vendored document (spec Markdown, or one of the pinned JSON
+    /// schemas, #921), a sibling of the manifest.
     pub file: String,
     /// Upstream URL at the pinned commit — provenance only, never fetched.
     pub upstream_url: String,
@@ -2201,6 +2204,47 @@ mod tests {
         assert_eq!(value["document"], json!("features"));
         let back: ClauseClassification = serde_json::from_value(value).unwrap();
         assert_eq!(back, doc_scope);
+    }
+
+    /// Every document `parity/spec/<pin>/manifest.json` records — the prose and,
+    /// since #921, the two JSON schemas strict mode cites — is present and has the
+    /// recorded `sha256`, so a pinned copy cannot be edited in place unnoticed.
+    #[test]
+    fn spec_manifest_fingerprints_match_the_vendored_files() {
+        use sha2::{Digest, Sha256};
+
+        let spec_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/spec");
+        let pins: Vec<_> = std::fs::read_dir(&spec_root)
+            .expect("parity/spec")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| path.is_dir())
+            .collect();
+        assert_eq!(pins.len(), 1, "exactly one pinned spec commit: {pins:?}");
+        let dir = &pins[0];
+        let manifest: SpecManifest = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("manifest.json")).expect("manifest.json"),
+        )
+        .expect("a valid spec manifest");
+        let pin = dir.file_name().and_then(|n| n.to_str()).expect("pin name");
+        for document in &manifest.documents {
+            let bytes = std::fs::read(dir.join(&document.file)).expect(&document.file);
+            let actual: String = Sha256::digest(&bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(actual, document.sha256, "{}", document.file);
+            assert!(
+                document.upstream_url.contains(&format!("/{pin}/")),
+                "{} names the pinned commit",
+                document.upstream_url
+            );
+        }
+        for key in ["schema-base", "schema"] {
+            assert!(
+                manifest.documents.iter().any(|d| d.key == key),
+                "the pinned schema `{key}` is recorded"
+            );
+        }
     }
 
     #[test]

@@ -68,14 +68,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "Decision half of the migrated `parity_corpus_errors::bad-config-path` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects an explicit --config that does not exist, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-bad-config-path` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type."
+      "notes": "Decision half of the migrated `parity_corpus_errors::bad-config-path` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects an explicit --config that does not exist, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-bad-config-path` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-errors-decl-duplicate-keys",
@@ -185,14 +185,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects an extends target that does not exist where the reference leniently accepts it — characterized by ext-extends-resolution (the duplicate waiver wvr-extends-missing was retired 2026-08-01). See case-errors-decl-extends-cycle for why this is a spec-expectation."
+      "notes": "deacon rejects an extends target that does not exist where the reference leniently accepts it — characterized by ext-extends-resolution (the duplicate waiver wvr-extends-missing was retired 2026-08-01). See case-errors-decl-extends-cycle for why this is a spec-expectation.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-errors-decl-malformed-json",
@@ -211,7 +211,10 @@
           ],
           "fixtures": [
             "fx-errors-malformed-json"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -233,7 +236,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects a hard JSONC syntax error where the reference leniently recovers — waiver wvr-malformed-json (deacon-stricter). See case-errors-decl-extends-cycle for why this is a spec-expectation. The stderr assertion is ANCHORED at end-of-text rather than a bare `contains`: the parse diagnostic must be the LAST thing deacon writes, so trailing bytes after it — a stray print, a partially written second error, an un-flushed buffer landing late — are a difference this case notices. A `contains` cannot see appended output at all, which made chan-stderr inert by construction (024 US6, reg-stderr-diagnostic-truncated)."
+      "notes": "Strict mode rejects a hard JSONC syntax error, which the reference leniently recovers (and which default mode now tolerates; the waiver wvr-malformed-json was retired at #916). See case-errors-decl-extends-cycle for why this is a spec-expectation. The stderr assertion is ANCHORED at end-of-text rather than a bare `contains`: the parse diagnostic must be the LAST thing deacon writes, so trailing bytes after it — a stray print, a partially written second error, an un-flushed buffer landing late — are a difference this case notices. A `contains` cannot see appended output at all, which made chan-stderr inert by construction (024 US6, reg-stderr-diagnostic-truncated). STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-errors-decl-missing-config",
@@ -298,14 +301,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "Decision half of the migrated `parity_corpus_errors::missing-config` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects a workspace with no devcontainer configuration, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-missing-config` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type."
+      "notes": "Decision half of the migrated `parity_corpus_errors::missing-config` unit (023 T036/T072). The unit's `both-reject` waiver asserts TWO things — that deacon rejects a workspace with no devcontainer configuration, AND that the reference agrees — and one oracleType cannot express both. The sibling live-differential case `case-errors-decl-missing-config` keeps the cross-CLI agreement; this case PINS deacon's own rejection and its diagnostic, so the rejection cannot quietly evaporate if both CLIs ever start accepting the input. The two are variants of one behavior, distinguished by oracle type.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-errors-decl-unknown-field-preserved",
@@ -343,6 +346,92 @@
       "notes": "Both CLIs accept an unknown top-level field and preserve it verbatim (a both-accept agreement; the migrated waiver wvr-unknown-field-preserved was retired 2026-08-01 as tolerating no difference). See the D3 note on case-errors-decl-duplicate-keys for the structured-output channel."
     },
     {
+      "id": "case-readconfig-unknown-property-substituted",
+      "behaviors": [
+        "bhv-readconfig-unknown-property-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-unknown-property-substituted"
+          ],
+          "env": {
+            "PARITY_UNKNOWN_PROPERTY_VALUE": "from-the-host"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Added by #921. Default mode: an UNKNOWN top-level property (one the pinned schema `parity/spec/c95ffeed/devContainer.base.schema.json` does not declare) is kept and has its string leaves substituted exactly as the reference substitutes them, in `configuration` and in `mergedConfiguration`. Measured against oracle 0.93.0: `${localEnv:*}` (set, unset, and with a default), `${localWorkspaceFolder}`, `${localWorkspaceFolderBasename}`, `${containerWorkspaceFolder}` and `${containerWorkspaceFolderBasename}` resolve; `${containerEnv:*}` and `${devcontainerId}` stay literal because there is no container; strings nested in objects and arrays resolve, object KEYS stay as written, non-strings are untouched; the schema's own unmodelled `$schema` resolves too. Both blocks carry every unknown key. deacon warns once per unknown property on stderr (not compared; `forwardsPorts` is the typo the warning exists for). Perturbed: with the `extra` substitution removed from either pass the case diverges at every `x*` path."
+    },
+    {
+      "id": "case-readconfig-unknown-property-strict-rejected",
+      "behaviors": [
+        "bhv-readconfig-unknown-property-substituted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-unknown-property-substituted"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "unknown property `forwardsPorts`; the dev container schema does not allow it (rejected because strict mode is on"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Added by #921. Strict mode rejects an unknown top-level property, which the reference accepts: the pinned schema closes its top level with `\"unevaluatedProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json`), and the combined `devContainer.schema.json` adds no top-level key a 2019-09 validator accepts. The first unknown property in document order is the one named. STRICT MODE: runs with `DEACON_STRICT=1`; the default-mode agreement is asserted by the live-differential sibling `case-readconfig-unknown-property-substituted`."
+    },
+    {
       "id": "case-errors-decl-wrong-type-features",
       "behaviors": [
         "bhv-readconfig-wrong-type-features-rejected"
@@ -359,7 +448,10 @@
           ],
           "fixtures": [
             "fx-errors-wrong-type-features"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -381,7 +473,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects a `features` value that is a bare string where the reference accepts it — waiver wvr-wrong-type-features (deacon-stricter)."
+      "notes": "Strict mode rejects a `features` value that is a bare string, which the reference accepts it (and which default mode now tolerates; the waiver wvr-wrong-type-features was retired at #916). STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-errors-decl-wrong-type-forwardports",
@@ -400,7 +492,10 @@
           ],
           "fixtures": [
             "fx-errors-wrong-type-forwardports"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -422,7 +517,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "deacon rejects a `forwardPorts` value that is a bare string where the reference accepts it — waiver wvr-wrong-type-forwardports (deacon-stricter)."
+      "notes": "Strict mode rejects a `forwardPorts` value that is a bare string, which the reference accepts it (and which default mode now tolerates; the waiver wvr-wrong-type-forwardports was retired at #916). STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-merged-decl-bare-base-node-feature",
@@ -1614,6 +1709,94 @@
       "notes": "deacon and the pinned reference resolve the same configuration document for the `basic` fixture (migrated from parity_read_configuration). The workspace folder is the PARENT of the config directory, matching both CLIs' --workspace-folder/--config expectations in the legacy runner."
     },
     {
+      "id": "case-cli-reference-option-spellings",
+      "behaviors": [
+        "bhv-cli-reference-option-spellings"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspaceFolder",
+            "${WORKSPACE}",
+            "--mountWorkspaceGitRoot",
+            "false",
+            "--include-merged-configuration",
+            "true",
+            "--include-features-configuration",
+            "false"
+          ],
+          "fixtures": [
+            "fx-readconfig-config-alone"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "\"mergedConfiguration\""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#983](https://github.com/get2knowio/deacon/issues/983): the reference parses every subcommand with yargs, whose defaults give each option a camelCase alias (`--workspaceFolder`), let a boolean take `true`/`false` as the next argument (`--include-merged-configuration true`, `--mountWorkspaceGitRoot false`). deacon accepts both. yargs' third default, `--no-` negation, is one the reference turns OFF (`'boolean-negation': false`), so `--no-include-features-configuration` is an unknown argument on both CLIs and is not used here. The `mergedConfiguration` key is the proof that `--include-merged-configuration true` was read as the switch rather than dropped. Spec-silent (the spec defines no argument grammar), so the reference is the authority; same in strict mode. The sibling `case-cli-reference-option-spellings-differential` compares the whole document with the reference's."
+    },
+    {
+      "id": "case-cli-reference-option-spellings-differential",
+      "behaviors": [
+        "bhv-cli-reference-option-spellings"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspaceFolder",
+            "${WORKSPACE}",
+            "--mountWorkspaceGitRoot",
+            "false",
+            "--include-merged-configuration",
+            "false",
+            "--include-features-configuration",
+            "false"
+          ],
+          "fixtures": [
+            "fx-readconfig-config-alone"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#983](https://github.com/get2knowio/deacon/issues/983): the reference's yargs spellings of a plain image configuration's invocation — camelCase names and booleans with a value produce the same document on both CLIs (a `--no-` negation is an unknown argument on both, since the reference turns yargs' negation off). Pins the reference's own reading of those spellings, which `case-cli-reference-option-spellings` asserts for deacon alone. `--include-merged-configuration false` here (where the hermetic case passes `true`) keeps the merged document, whose computed parts are compared elsewhere, out of this case, so the only new input is the spelling."
+    },
+    {
       "id": "case-readconfig-decl-with-variables",
       "behaviors": [
         "bhv-readconfig-basic-parse",
@@ -1769,14 +1952,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-027, the negative half that makes the positive ones mean something: a plain `devcontainer.json` at the workspace ROOT is NOT one of the three discovery locations, so a workspace carrying only that file has no discoverable configuration. Without this case 'discovery works' would be satisfied by an implementation that searched everywhere."
+      "notes": "FR-027, the negative half that makes the positive ones mean something: a plain `devcontainer.json` at the workspace ROOT is NOT one of the three discovery locations, so a workspace carrying only that file has no discoverable configuration. Without this case 'discovery works' would be satisfied by an implementation that searched everywhere.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-readconfig-discovery-root-dotfile",
@@ -2351,26 +2534,91 @@
         {
           "channel": "chan-exit-code",
           "operation": "op-read"
-        }
-      ],
-      "allowedDifferences": [
+        },
         {
-          "behavior": "bhv-readconfig-malformed-jsonc-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects a hard JSONC syntax error at parse time; the reference tolerates it.",
-          "waiverId": "wvr-malformed-json"
+          "channel": "chan-structured-output",
+          "operation": "op-read"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The differential half of the migrated `malformed-json` unit. Its spec-expectation twin (`case-errors-decl-malformed-json`) pins that deacon rejects a hard JSONC syntax error; this half records that the reference does not, so the pair states BOTH the direction and the difference rather than either alone."
+      "notes": "The differential half of the migrated `malformed-json` unit. Its spec-expectation twin (`case-errors-decl-malformed-json`) pins that deacon rejects a hard JSONC syntax error; this half records that the reference does not, so the pair states BOTH the direction and the difference rather than either alone. Since #916 deacon recovers / echoes this input exactly as the reference does, so the case agrees with no tolerance, and it compares the reported document too: the recovered `configuration` (the broken property dropped, everything else kept) or the out-of-range values echoed as written."
+    },
+    {
+      "id": "case-readconfig-wrong-type-features-differential",
+      "behaviors": [
+        "bhv-readconfig-wrong-type-features-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-wrong-type-features"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode (#916): both CLIs accept a `features` written as a bare string and report it in `configuration` exactly as authored, exit 0. deacon warns once on stderr (not compared). The strict-mode rejection is pinned by the spec-expectation sibling run with `DEACON_STRICT=1`."
+    },
+    {
+      "id": "case-readconfig-wrong-type-forwardports-differential",
+      "behaviors": [
+        "bhv-readconfig-wrong-type-forwardports-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-wrong-type-forwardports"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode (#916): both CLIs accept a `forwardPorts` written as a bare string and report it in `configuration` exactly as authored, exit 0. deacon warns once on stderr (not compared). The strict-mode rejection is pinned by the spec-expectation sibling run with `DEACON_STRICT=1`."
     },
     {
       "id": "case-readconfig-merged-computed-empties",
       "behaviors": [
-        "bhv-readconfig-merged-computed-empties-omitted"
+        "bhv-readconfig-merged-computed-empties-emitted"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -2401,24 +2649,68 @@
           "operation": "op-read"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Closed by #916 (2026-12-26): the case now declares NO tolerance and passes because deacon emits what the reference synthesizes. Re-measured against oracle 0.93.0 on this fixture, which authors only `image`: the reference's `mergedConfiguration` carries `containerEnv: {}`, `remoteEnv: {}`, `portsAttributes: {}` and `hostRequirements: {cpus: null, memory: \"-Infinity\", storage: \"-Infinity\"}`, and deacon now emits all four. The first three are upstream's `Object.assign({}, ...entries.map(e => e.X))`, an object even when no entry contributed; `hostRequirements` is `Math.max()` over ZERO metadata entries — `-Infinity` is truthy, so the property is emitted, `cpus` serializing as `null` and the two byte counts as the template string `\"-Infinity\"`. That is why the FIXTURE CONSTRAINT below still holds and is now the subject of the case: any property upstream's `pickConfigProperties` names (`remoteUser`, `containerEnv`, ... — even one authored as `null`, because upstream tests `key in config`) or any Feature gives the merge an entry, and the property is then omitted on both sides. Since #916 `drop_absent_optional` no longer runs on `mergedConfiguration` either, so the three empty objects are COMPARED rather than elided: with the computed-empty emission removed from deacon, this case diverges at `mergedConfiguration.containerEnv` / `remoteEnv` / `portsAttributes` and `mergedConfiguration.hostRequirements`. History: first scenario for the behavior at #423, when it was a documented choice backed by `wvr-readconfig-merged-computed-empties` (deleted by #916). FIXTURE CONSTRAINT: the configuration must author `image` and at most `name`."
+    },
+    {
+      "id": "case-readconfig-merged-computed-empties-pinned",
+      "behaviors": [
+        "bhv-readconfig-merged-computed-empties-emitted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-merged-computed-empties-omitted",
-          "context": [],
-          "observablePath": "chan-structured-output.mergedConfiguration.hostRequirements",
-          "rationale": "`mergedConfiguration` is SYNTHESIZED by both CLIs rather than echoed, so a computed-empty value there carries no authorship information. For a configuration authoring only an image the reference emits `hostRequirements: {cpus: null, memory: \"-Infinity\", storage: \"-Infinity\"}` — `Math.max()` over an empty set, serialized — and deacon omits the property. Reproducing that shape would be adopting a quirk rather than achieving parity, so the difference is tolerated on this one path.",
-          "waiverId": "wvr-readconfig-merged-computed-empties"
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-merged-computed-empties"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "containerEnv": {},
+                "remoteEnv": {},
+                "portsAttributes": {},
+                "hostRequirements": {
+                  "cpus": null,
+                  "memory": "-Infinity",
+                  "storage": "-Infinity"
+                }
+              }
+            }
+          }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "First scenario for `bhv-readconfig-merged-computed-empties-omitted` (#423). Until now this was the one behavior whose SPEC_STATUS row cited an allowlist record and no scenario — and the record it cited did not exist: #435 folded the waiver files into `parity/ALLOWLIST.json`, whose loader rejects any record no case references, so the four waivers nothing consumed were dropped. The row read \"allowlist only\" over an empty allowlist. MEASURED at oracle 0.87.0 on this fixture rather than taken from the record: the reference emits `containerEnv: {}`, `remoteEnv: {}`, `portsAttributes: {}` and `hostRequirements: {cpus: null, memory: \"-Infinity\", storage: \"-Infinity\"}`; deacon emits none of the four. ONE of the four is observable, and the tolerance says so. `normalize.rs::drop_absent_optional` runs on BOTH sides of `mergedConfiguration` and removes a listed key whose value carries no information, so the reference's three empty objects and deacon's three absences normalize alike and AGREE; a tolerance naming them would be stale the day it was written. `hostRequirements` is the exception only because its value is a POPULATED object, so it survives the rule. Confirmed by running this case with no tolerance at all: the group reported exactly one divergence over 68 cases, `Diverge at chan-structured-output.mergedConfiguration.hostRequirements`, and nothing else. FIXTURE CONSTRAINT, measured while scoping this: the configuration must author `image` and at most `name`. Adding `remoteUser` or any `features` entry gives the merged configuration a metadata entry that contributes host requirements and the reference then emits `hostRequirements: null`, which `drop_absent_optional` removes — leaving nothing to observe and making this case vacuous. That is precisely why the 24 `case-merged-decl-*` variants, which all author more than an image, never surfaced this difference."
+      "notes": "Added by #916: deacon's side of `case-readconfig-merged-computed-empties`, pinned on the PR lane (the differential twin runs only nightly). The values are the pinned reference's, measured on the same fixture — including `hostRequirements`, upstream's `Math.max()` over zero metadata entries."
     },
     {
       "id": "case-readconfig-null-empty-omitted",
       "behaviors": [
-        "bhv-readconfig-authored-null-omitted-collapsed"
+        "bhv-readconfig-authored-null-echoed"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -2449,7 +2741,7 @@
           "assertion": {
             "jsonSubset": {
               "nullEmptyOmitted": {
-                "name": "omitted",
+                "name": "null",
                 "forwardPorts": "empty",
                 "containerEnv": "empty",
                 "image": "present",
@@ -2462,12 +2754,12 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-055, deacon's side pinned outright. Four states in one document: an authored `null`, two authored empty collections, a populated property, and `mounts`, which the configuration does NOT author — named in the fixture's `.conformance-observed-properties` sidecar, because nothing inside a document can name a property that is not in it. UPDATED BY #398: the three collection states now match the reference — `forwardPorts` and `containerEnv` are emitted because the author wrote them, and the unauthored `mounts` reports `omitted` where it previously reported `empty`, which WAS the defect. `name: \"omitted\"` is what remains: the author wrote `null` and deacon cannot tell that from an omission. Pinning deacon's side means the differential below cannot lose the direction if the difference ever stops reproducing."
+      "notes": "FR-055, deacon's side pinned outright. Four states in one document: an authored `null`, two authored empty collections, a populated property, and `mounts`, which the configuration does NOT author — named in the fixture's `.conformance-observed-properties` sidecar, because nothing inside a document can name a property that is not in it. UPDATED BY #916 (2026-12-26): `name` now classifies as `null`, as the reference's does — deacon records an authored `null` outside its typed fields and echoes it, so the authored null and the omitted `mounts` are finally different observations on deacon's side too. UPDATED BY #398: the three collection states match the reference — `forwardPorts` and `containerEnv` are emitted because the author wrote them, and the unauthored `mounts` reports `omitted`. Pinning deacon's side here keeps the direction on the PR lane, where the differential twin does not run."
     },
     {
       "id": "case-readconfig-null-empty-omitted-differential",
       "behaviors": [
-        "bhv-readconfig-authored-null-omitted-collapsed"
+        "bhv-readconfig-authored-null-echoed"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -2494,26 +2786,132 @@
           "operation": "op-read"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Closed by #916 (2026-12-26): the cross-CLI half of FR-055 now declares NO tolerance. Both CLIs report the authored `\"name\": null` as `null`, on the raw key and on the derived `nullEmptyOmitted.name` classification, as well as the two authored empty collections (`forwardPorts`, `containerEnv`) that #398 already made agree. deacon keeps the third state outside its typed fields: `ConfigLoader::load_from_path` records each authored-`null` key path in `DevContainerConfig::authored_nulls` before typing, and `read-configuration` re-inserts the `null` where the serialized document has no value for it. With that re-insertion removed, this case diverges at `configuration.name` and `nullEmptyOmitted.name`, which were the two tolerated paths before #916 (`wvr-readconfig-authored-empty-omitted`, deleted). The case the 024 US5 normalizer narrowing exists to make possible: while `drop_absent_optional` ran on both sides, all three states normalized to 'absent on both sides' and this comparison was green while proving nothing."
+    },
+    {
+      "id": "case-readconfig-authored-nulls-echoed",
+      "behaviors": [
+        "bhv-readconfig-authored-null-echoed",
+        "bhv-readconfig-merged-computed-empties-emitted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-authored-null-omitted-collapsed",
-          "context": [],
-          "observablePath": "chan-structured-output.configuration.name",
-          "rationale": "The author wrote `\"name\": null`. The reference echoes it; deacon now omits it, because #398 made unset optionals skip serialization and deacon holds an authored null and an omission in the same `None`. This is the null-vs-omitted half of the defect, which that fix deliberately left open — the boundary moved rather than closed: before the fix both CLIs emitted `null` here and agreed.",
-          "waiverId": "wvr-readconfig-authored-empty-omitted"
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-authored-nulls"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
         },
         {
-          "behavior": "bhv-readconfig-authored-null-omitted-collapsed",
-          "context": [],
-          "observablePath": "chan-structured-output.nullEmptyOmitted.name",
-          "rationale": "The same difference stated over the derived FR-055 field: the reference reports `null` for the authored null, deacon reports `omitted`. Named separately from `configuration.name` because the derived field is what makes the three-state distinction legible, and a tolerance on the raw key alone would leave the classification uncompared.",
-          "waiverId": "wvr-readconfig-authored-empty-omitted"
+          "channel": "chan-structured-output",
+          "operation": "op-read"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The cross-CLI half of FR-055, and the case the 024 US5 normalizer narrowing exists to make possible: while `drop_absent_optional` ran on both sides, all three states normalized to 'absent on both sides' and this comparison was green while proving nothing. UPDATED BY #398, which retired that rule on the `configuration` block entirely — nothing is compensated here now, so every tolerance below names a difference the two CLIs really produce. THREE TOLERANCES WERE DELETED, not narrowed: `configuration.forwardPorts`, `configuration.containerEnv` and `nullEmptyOmitted.mounts` stopped reproducing once deacon began emitting only what the author wrote, and a tolerance whose difference no longer reproduces is reported STALE by design. The two that remain both concern the authored `\"name\": null`, stated on the raw key and on the derived FR-055 classification, because a tolerance on the raw key alone would leave the classification uncompared."
+      "notes": "Added by #916. An authored `null` on every shape the configuration can carry it in, against both blocks. Measured against oracle 0.93.0: the reference's `configuration` echoes every `null` verbatim — top-level modeled (`name`, `remoteUser`, `postCreateCommand`), top-level object-typed (`features`, `customizations`, which deacon used to REJECT through `deserialize_object_value`), unmodeled (`x-unmodeled`), and nested inside a typed struct (`hostRequirements.cpus`, `portsAttributes.3000.label`, `otherPortsAttributes.label`, which deacon used to flatten away). Its `mergedConfiguration` keeps a `null` only where upstream's `{...config}` spread survives: `name`, `features` and `x-unmodeled` are there as `null`, while `remoteUser`, `postCreateCommand`, `customizations` and `hostRequirements` are RECOMPUTED from the metadata entries and so carry no `null` — and `portsAttributes` / `otherPortsAttributes` are the config's own objects carried through (`Object.assign`, `find`), so their nested `null`s survive. `hostRequirements` there is `{cpus: 0, memory: \"4294967296\"}`: upstream's `max(cpus || 0)` makes `cpus` a number whenever the property is emitted at all, which deacon used to omit. And because the configuration authors properties upstream's `pickConfigProperties` names, the merge has an entry, so this case also pins the OTHER branch of `case-readconfig-merged-computed-empties`: no `-Infinity` here. `chan-stdout` is deliberately not declared, for the key-order reason every sibling gives. Perturbed: with the authored-null re-insertion removed the case diverges at every path above; with the `cpus` default removed it diverges at `mergedConfiguration.hostRequirements.cpus`."
+    },
+    {
+      "id": "case-readconfig-authored-nulls-echoed-pinned",
+      "behaviors": [
+        "bhv-readconfig-authored-null-echoed",
+        "bhv-readconfig-merged-computed-empties-emitted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-authored-nulls"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "name": null,
+                "remoteUser": null,
+                "features": null,
+                "customizations": null,
+                "postCreateCommand": null,
+                "x-unmodeled": null,
+                "hostRequirements": {
+                  "cpus": null
+                },
+                "portsAttributes": {
+                  "3000": {
+                    "label": null
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": null
+                }
+              },
+              "mergedConfiguration": {
+                "name": null,
+                "features": null,
+                "x-unmodeled": null,
+                "containerEnv": {},
+                "remoteEnv": {},
+                "portsAttributes": {
+                  "3000": {
+                    "label": null
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": null
+                },
+                "hostRequirements": {
+                  "cpus": 0,
+                  "memory": "4294967296"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Added by #916: deacon's side of `case-readconfig-authored-nulls-echoed`, pinned on the PR lane (the differential twin runs only nightly). Every value here is what the pinned reference emitted for the same fixture. `jsonSubset` cannot assert an ABSENCE, so the recomputed properties that must NOT carry a `null` in `mergedConfiguration` (`remoteUser`, `postCreateCommand`, `customizations`) are left to the differential twin."
     },
     {
       "id": "case-readconfig-overlay-dockerfile-depends",
@@ -2936,21 +3334,16 @@
         {
           "channel": "chan-exit-code",
           "operation": "op-read"
-        }
-      ],
-      "allowedDifferences": [
+        },
         {
-          "behavior": "bhv-readconfig-unsupported-enum-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects a value outside a closed schema enum; the reference echoes the document unvalidated and exits 0.",
-          "waiverId": "wvr-unsupported-enum-values"
+          "channel": "chan-structured-output",
+          "operation": "op-read"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The reference's `read-configuration` is a lenient parse-and-echo: it accepts `userEnvProbe: telepathy` and prints it back unchanged, where deacon rejects it against the schema's closed value set. Characterized, not repaired — constitution IV is explicit that deacon validates modelled fields eagerly. The direction is pinned by the spec-expectation twin."
+      "notes": "The reference's `read-configuration` is a lenient parse-and-echo: it accepts `userEnvProbe: telepathy` and prints it back unchanged, where deacon rejects it against the schema's closed value set. Characterized, not repaired — constitution IV is explicit that deacon validates modelled fields eagerly. The direction is pinned by the spec-expectation twin. Since #916 deacon recovers / echoes this input exactly as the reference does, so the case agrees with no tolerance, and it compares the reported document too: the recovered `configuration` (the broken property dropped, everything else kept) or the out-of-range values echoed as written."
     },
     {
       "id": "case-readconfig-unsupported-enum-rejected",
@@ -2970,7 +3363,10 @@
           "fixtures": [
             "fx-readconfig-unsupported-values"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -2992,7 +3388,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "FR-040 unsupported class: `userEnvProbe` is a CLOSED enum in the pinned schema and `telepathy` is not one of its four values. The document is well-formed JSON and every field name is real — it names a value the format does not define — so this is not the malformed class, and deacon rejects it at configuration resolution with a diagnostic that names the offending variant and the permitted ones."
+      "notes": "FR-040 unsupported class: `userEnvProbe` is a CLOSED enum in the pinned schema and `telepathy` is not one of its four values. The document is well-formed JSON and every field name is real — it names a value the format does not define — so this is not the malformed class, and deacon rejects it at configuration resolution with a diagnostic that names the offending variant and the permitted ones. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-readconfig-workspace-file-present",
@@ -4708,14 +5104,14 @@
           "channel": "chan-stderr",
           "operation": "op-read",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The NEGATIVE arm of the cwd default: an EXISTING current directory with no devcontainer document, no `--workspace-folder`, no `--config` and no container selector exits 1 naming the absolute path it looked for. Upstream covers the same pair for `up` and `exec`; this is `read-configuration`'s.\n\nNOT VACUOUS, which is the whole reason it lands with the fix for [#615](https://github.com/get2knowio/deacon/issues/615) rather than ahead of it. Before the fix deacon also exited 1 here — but on a missing FLAG, printing `Missing required argument: …`, so an exit-code assertion would have been green for the wrong reason, the trap `docs/PARITY.md` names. The `chan-stderr` assertion is what distinguishes the two reasons, and it could not have passed at the parent commit.\n\nIt pins DEACON's answer rather than comparing, and the measurement is why: at oracle 0.87.0 in an empty directory the reference exits 1 and prints NOTHING on either stream beyond its version banner. deacon names the document it could not find (`Configuration file not found: <abs>/.devcontainer/devcontainer.json`), which is the more useful of the two answers and not a divergence to fix; a differential could only compare the exit code, which is `case-errors-decl-missing-config`'s job with the flag passed explicitly.\n\nDISTINCT from `bhv-readconfig-missing-config`, which passes `--workspace-folder` and fails on the same missing document: this one has to RESOLVE the workspace first, from the cwd, and the path a developer meets is `cd`-ing into the wrong directory.\n\nIt costs nothing to express: the runner already anchors each operation's cwd to the case's workspace — for a config-only case that is the committed fixture directory itself, read only, since only Docker-backed and `fs-heavy` cases are materialized into an isolated temp copy (`runner.rs`) — so OMITTING the flag is the whole test. That is also the case's one fragility, recorded here because it is invisible in an empty `argv`: if the runner ever stops anchoring cwd to the workspace, this case starts failing for a reason that has nothing to do with `read-configuration`. Its `up`, `exec` and `build` siblings carry the same note.\n\nHERMETIC, and `fx-errors-missing-config` (a directory holding only a `.gitkeep`) is a cwd with nothing in it by construction."
+      "notes": "The NEGATIVE arm of the cwd default: an EXISTING current directory with no devcontainer document, no `--workspace-folder`, no `--config` and no container selector exits 1 naming the absolute path it looked for. Upstream covers the same pair for `up` and `exec`; this is `read-configuration`'s.\n\nNOT VACUOUS, which is the whole reason it lands with the fix for [#615](https://github.com/get2knowio/deacon/issues/615) rather than ahead of it. Before the fix deacon also exited 1 here — but on a missing FLAG, printing `Missing required argument: …`, so an exit-code assertion would have been green for the wrong reason, the trap `docs/PARITY.md` names. The `chan-stderr` assertion is what distinguishes the two reasons, and it could not have passed at the parent commit.\n\nIt pins DEACON's answer rather than comparing, and the measurement is why: at oracle 0.87.0 in an empty directory the reference exits 1 and prints NOTHING on either stream beyond its version banner. deacon names the document it could not find (`Configuration file not found: <abs>/.devcontainer/devcontainer.json`), which is the more useful of the two answers and not a divergence to fix; a differential could only compare the exit code, which is `case-errors-decl-missing-config`'s job with the flag passed explicitly.\n\nDISTINCT from `bhv-readconfig-missing-config`, which passes `--workspace-folder` and fails on the same missing document: this one has to RESOLVE the workspace first, from the cwd, and the path a developer meets is `cd`-ing into the wrong directory.\n\nIt costs nothing to express: the runner already anchors each operation's cwd to the case's workspace — for a config-only case that is the committed fixture directory itself, read only, since only Docker-backed and `fs-heavy` cases are materialized into an isolated temp copy (`runner.rs`) — so OMITTING the flag is the whole test. That is also the case's one fragility, recorded here because it is invisible in an empty `argv`: if the runner ever stops anchoring cwd to the workspace, this case starts failing for a reason that has nothing to do with `read-configuration`. Its `up`, `exec` and `build` siblings carry the same note.\n\nHERMETIC, and `fx-errors-missing-config` (a directory holding only a `.gitkeep`) is a cwd with nothing in it by construction.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-readconfig-upstream-containerenv-resolved-against-container",
@@ -5070,9 +5466,9 @@
       "notes": "An authored `workspaceFolder` that is ITSELF a template seeds `${containerWorkspaceFolder}` with its RESOLVED value. deacon refused to seed any value containing `${` — a deliberate guard, with a comment saying so, in both the shared loader and `read-configuration` — so the token survived as a literal for exactly the common idiom `\"workspaceFolder\": \"/workspaces/${localWorkspaceFolderBasename}\"` ([#669](https://github.com/get2knowio/deacon/issues/669)).\n\nThe reference resolves that one value in `substitute()`'s prologue, before it substitutes the document (`spec-common/variableSubstitution.ts:30-32`), and tests the shape at `src/test/variableSubstitution.test.ts:60`.\n\n**`workspaceFolder` is asserted alongside the two probes on purpose, and it is the sharp part of the case.** That field was substituted correctly BEFORE the fix as well — the defect was never in the document, it was in the CONTEXT built from it. Asserting the resolved field and the two tokens together is what says the two agree; a case that asserted only `workspaceFolder` would have been green throughout.\n\nThe two neighbouring shapes are NOT in this fixture and are carried by hermetic tests instead (`the_untemplated_workspace_folder_shapes_are_unchanged`): a literal `workspaceFolder` is seeded verbatim, and an unauthored one falls back to the container-side default `/workspaces/<basename>`. Both already matched the reference, measured at 0.87.0, and both must keep matching — without them, \"seed whatever is authored\" and \"always use the default\" would each pass this case.\n\nWritten in POST-NORMALIZATION vocabulary: `<WORKSPACE_NAME>` is the normalizer's token for the workspace basename, which is what `${localWorkspaceFolderBasename}` resolves to and therefore appears inside `/baz/…` here rather than only in a `/workspaces/…` path. That token reaches `chan-structured-output` because #636's case brought it there.\n\nHermetic, so it gates every pull request on all three operating systems. Mined from the reference CLI's own unit suite at v0.87.0 ([#480](https://github.com/get2knowio/deacon/issues/480) batch 16).\n\nThe `live-differential` twin of `case-readconfig-upstream-templated-workspace-folder` — the hermetic one pins deacon's answer and gates every pull request, this one asserts the two CLIs still AGREE and runs only in the nightly lane, which gates nothing. Worth landing because the agreement was measured rather than assumed: at oracle 0.87.0, after the fix, both CLIs print the same `containerEnv` for this fixture, and before it they differed on the keys named above — so the comparison is over a surface where a real difference shows."
     },
     {
-      "id": "case-readconfig-upstream-env-name-missing-left-literal",
+      "id": "case-readconfig-upstream-env-name-missing-fails",
       "behaviors": [
-        "bhv-readconfig-env-name-missing-left-literal"
+        "bhv-readconfig-env-name-missing-fails"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -5091,34 +5487,33 @@
           "channel": "chan-exit-code",
           "operation": "op-read",
           "assertion": {
-            "equals": 0
+            "equals": 1
           }
         },
         {
-          "channel": "chan-structured-output",
+          "channel": "chan-stdout",
           "operation": "op-read",
           "assertion": {
-            "jsonSubset": {
-              "configuration": {
-                "containerEnv": {
-                  "BARE_LOCAL": "[${localEnv}]",
-                  "BARE_ALIAS": "[${env}]",
-                  "BARE_CONTAINER": "[${containerEnv}]"
-                }
-              }
-            }
+            "equals": ""
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given."
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "`${localEnv}` with NO variable name — and its `${env}` and `${containerEnv}` siblings — is left LITERAL, and `read-configuration` exits 0. **This case pins deacon's own answer, because the reference has no usable one to match.**\n\nMEASURED at oracle 0.87.0 on this fixture: the reference exits **1** and prints NOTHING to stdout, and nothing to stderr beyond its version banner. Its `lookupValue` throws a `ContainerError` whose message would read *\"'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given\"* (`spec-common/variableSubstitution.ts:156-158`), but on this path the message never reaches the caller — so what a user actually gets is a silent exit 1 on a whole configuration because one token in it was malformed.\n\n**DOCUMENTED CHOICE rather than a nonconformance, and the standing spec-silent rule is why the distinction has to be stated.** That rule — on a surface the spec does not describe, the reference is the authority — presupposes the reference produces an observable answer. A silent non-zero exit is a failure mode, not a behavior to conform to, and the spec describes neither this token nor any diagnostic for it. deacon's answer falls out of a rule it already has and applies everywhere else: an unrecognised variable is left unchanged (the module's documented workflow step 5, and the same answer this suite pins for `${notAVariable}`). `${localEnv}` names no variable, so it is not a variable reference.\n\nThe related shapes that DO agree are deliberately not in this fixture, and are pinned by `case-readconfig-upstream-env-default-multi-colon` instead: `${localEnv:}` — an empty name, which the reference resolves to the empty string rather than throwing — resolves to empty on both. The line between the two is one colon, which is exactly why this is worth a record: the neighbouring token is agreed behavior, not an error on either side.\n\nBacked by `bhv-readconfig-env-name-missing-left-literal` in `parity/ALLOWLIST.json`, whose tolerances live on the `live-differential` twin. The twin is worth having even though the two sides differ on BOTH declared channels, because the tolerances are SELF-INVALIDATING: if upstream ever lets that diagnostic reach the caller, or stops failing the whole document over one malformed token, the record fails as stale and that failure is the signal to revisit the choice. This case is the one that gates, and it is hermetic, so it gates every pull request on all three operating systems. Mined from the reference CLI's own unit suite at v0.87.0, `src/test/variableSubstitution.test.ts` ([#480](https://github.com/get2knowio/deacon/issues/480) batch 16)."
+      "notes": "`${localEnv}` with NO variable name — and its `${env}` alias — fails the whole `read-configuration`: exit 1 and NOTHING on stdout, as the reference does ([#916](https://github.com/get2knowio/deacon/issues/916)).\n\nMEASURED at oracle 0.93.0 on this fixture: the reference exits **1**, prints nothing to stdout and nothing to stderr past its version banner. Its `lookupValue` throws when a lookup carries no arguments (`spec-common/variableSubstitution.ts`), and the whole document fails with it. deacon matches the exit code and the empty stdout, and prints the sentence the reference's own code composes — `'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given.` — on stderr, where the reference loses it. stderr is not a channel the differential twin compares, so the diagnostic costs no parity.\n\n`${containerEnv}` in the same fixture does NOT fail here: with no container there is nothing to look it up in, and both CLIs leave it alone, exactly as every `${containerEnv:*}`. It fails once a container exists (`case-up-container-env-name-missing`).\n\nThis used to pin the opposite: deacon left all three tokens literal and exited 0, recorded as a documented choice (`bhv-readconfig-env-name-missing-left-literal`) on the grounds that a silent exit 1 is a failure mode rather than a behavior. #916 moved the default to match the reference; deacon's stderr line answers the silent-failure objection.\n\nThe neighbouring token AGREES and is pinned separately: `${localEnv:}`, with an EMPTY name, resolves to the empty string on both CLIs (`case-readconfig-upstream-env-default-multi-colon`). One colon separates the two. Mined from the reference CLI's own unit suite at v0.87.0, `src/test/variableSubstitution.test.ts` ([#480](https://github.com/get2knowio/deacon/issues/480) batch 16)."
     },
     {
       "id": "case-readconfig-upstream-env-name-missing-differential",
       "behaviors": [
-        "bhv-readconfig-env-name-missing-left-literal"
+        "bhv-readconfig-env-name-missing-fails"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -5138,30 +5533,1243 @@
           "operation": "op-read"
         },
         {
-          "channel": "chan-structured-output",
+          "channel": "chan-stdout",
           "operation": "op-read"
-        }
-      ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-readconfig-env-name-missing-left-literal",
-          "context": [],
-          "observablePath": "chan-exit-code",
-          "rationale": "deacon exits 0 and reports the configuration with the malformed tokens left literal; the reference exits 1. Measured at oracle 0.87.0.",
-          "divergenceId": "bhv-readconfig-env-name-missing-left-literal"
-        },
-        {
-          "behavior": "bhv-readconfig-env-name-missing-left-literal",
-          "context": [],
-          "observablePath": "chan-structured-output",
-          "rationale": "The reference prints no result document at all on this input, so there is no key to name — the tolerance is the channel, which is the honest scope here and nowhere else. Measured at oracle 0.87.0.",
-          "divergenceId": "bhv-readconfig-env-name-missing-left-literal"
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The `live-differential` twin of `case-readconfig-upstream-env-name-missing-left-literal`. Its sibling pins deacon's answer and gates every pull request; this one re-measures the difference every nightly run.\n\n**Both declared channels carry a tolerance, which is unusual enough to justify.** The reference exits 1 and prints NO result document at all, so there is no narrower path to name — the difference is the whole operation, not a key inside it. What makes the twin worth landing anyway is that the tolerances are self-invalidating: the day upstream surfaces the diagnostic its own code composes, or stops failing a whole configuration over one malformed token, this record fails as STALE rather than quietly outliving the difference it describes. That failure is the signal to reopen the choice recorded in `bhv-readconfig-env-name-missing-left-literal`.\n\nMEASURED at oracle 0.87.0: reference exit 1, empty stdout, nothing on stderr past its version banner; deacon exit 0 with the three tokens reported unchanged."
+      "notes": "The `live-differential` twin of `case-readconfig-upstream-env-name-missing-fails`, with NO tolerance since [#916](https://github.com/get2knowio/deacon/issues/916): both sides exit 1 with an empty stdout. It compares `chan-stdout` rather than `chan-structured-output` because neither side prints a document — the empty string is the observable, and naming it keeps a future deacon that prints a partial document from passing. Before #916 both declared channels carried a tolerance (the reference exits 1 with nothing; deacon exited 0 with the tokens literal), MEASURED at oracle 0.87.0; re-MEASURED at 0.93.0 with the same reference answer."
+    },
+    {
+      "id": "case-readconfig-cross-origin-auth-host-requires-hardening",
+      "behaviors": [
+        "bhv-oci-auth-flags-validated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--allow-cross-origin-auth-host",
+            "reg.example=auth.example"
+          ],
+          "fixtures": [
+            "fx-readconfig-basic"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "--allow-cross-origin-auth-host requires --oci-auth-hardening."
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "equals": ""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
+    },
+    {
+      "id": "case-readconfig-cross-origin-auth-host-needs-one-equals",
+      "behaviors": [
+        "bhv-oci-auth-flags-validated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--oci-auth-hardening",
+            "--allow-cross-origin-auth-host",
+            "reg.example"
+          ],
+          "fixtures": [
+            "fx-readconfig-basic"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Invalid cross-origin auth host 'reg.example'. Expected '<registry-host>=<auth-host>'."
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "equals": ""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
+    },
+    {
+      "id": "case-readconfig-cross-origin-auth-host-needs-bare-authorities",
+      "behaviors": [
+        "bhv-oci-auth-flags-validated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--oci-auth-hardening",
+            "--allow-cross-origin-auth-host",
+            "reg.example=auth.example/token"
+          ],
+          "fixtures": [
+            "fx-readconfig-basic"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Invalid authority 'auth.example/token'."
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "equals": ""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Part of #894. MEASURED against the reference CLI 0.92.0 on the same fixture: it refuses at argument validation (yargs `.check`, before any subcommand runs), prints its usage and this sentence to stderr, writes nothing to stdout and exits 1. deacon refuses in `Cli::dispatch` before the subcommand, with the same sentence and exit code; it does not reprint the usage. `spec-expectation` rather than `live-differential` so the refusal gates every pull request in the hermetic lane. Without the offending argument the same invocation succeeds on this fixture, so the refusal is what the case measures."
+    },
+    {
+      "id": "case-readconfig-merged-from-scratch-differential",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`read-configuration --include-merged-configuration` inspects the Dockerfile's base image for the `devcontainer.metadata` that seeds `mergedConfiguration`, and the reference fails the run when that image is `scratch` (MEASURED at oracle 0.93.0: exit 1, empty stdout, after five `docker pull scratch` retries). deacon fails at the same point without asking the engine ([#916](https://github.com/get2knowio/deacon/issues/916)). Without `--include-merged-configuration` neither side inspects anything and both exit 0."
+    },
+    {
+      "id": "case-readconfig-merged-wrong-type-arrays-differential",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-merged-wrong-type-arrays"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "forwardPorts": "localhost:3000",
+                "capAdd": "SYS_PTRACE",
+                "securityOpt": "",
+                "mounts": "type=volume,source=conformance-merged,target=/merged"
+              },
+              "mergedConfiguration": {
+                "forwardPorts": [
+                  3000
+                ],
+                "capAdd": [
+                  "SYS_PTRACE"
+                ],
+                "mounts": [
+                  "type=volume,source=conformance-merged,target=/merged"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `forwardPorts`, `capAdd`, `securityOpt` or `mounts` written as a scalar is echoed as written in `configuration` and merged into a LIST in `mergedConfiguration`, as the reference's `[].concat` merge does: `\"localhost:3000\"` becomes `[3000]` (the `localhost:N` normalization), a string becomes a one-element list, and the falsy `\"\"` contributes nothing, so `securityOpt` is omitted. MEASURED at oracle 0.93.0 ([#931](https://github.com/get2knowio/deacon/issues/931)): deacon reported each value unchanged in `mergedConfiguration`. The whole document is compared; `securityOpt`'s absence is part of it. Docker-backed because `mergedConfiguration` inspects the image. Perturbed: with `merge_set_aside_array_properties` not called, all four keys diverge. The strict-mode rejection of this document is `case-readconfig-merged-wrong-type-arrays-strict-rejected`."
+    },
+    {
+      "id": "case-readconfig-merged-wrong-type-arrays-strict-rejected",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-merged-wrong-type-arrays"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "expected a sequence"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a scalar where the schema declares a list, at configuration read and before any merge ([#931](https://github.com/get2knowio/deacon/issues/931)). Default mode merges it as the reference does (`case-readconfig-merged-wrong-type-arrays-differential`)."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-differential",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read-valid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "none",
+            "CONFORMANCE_WF": "onCreateCommand",
+            "CONFORMANCE_UP": "none"
+          }
+        },
+        {
+          "id": "op-read-bogus",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "bogus",
+            "CONFORMANCE_WF": "bogus",
+            "CONFORMANCE_UP": "bogus"
+          }
+        },
+        {
+          "id": "op-read-unset",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {}
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-valid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-valid",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "none",
+                "waitFor": "onCreateCommand",
+                "userEnvProbe": "none"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-bogus",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-bogus",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "bogus",
+                "waitFor": "bogus",
+                "userEnvProbe": "bogus"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-unset",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-unset",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "",
+                "waitFor": "",
+                "userEnvProbe": ""
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`shutdownAction`, `waitFor` and `userEnvProbe` written as `${localEnv:X}` are substituted in `configuration`, whatever `X` holds, as the reference substitutes the whole document. MEASURED at oracle 0.93.0 ([#939](https://github.com/get2knowio/deacon/issues/939)): deacon echoed all three templates literally, and warned about `shutdownAction` and `userEnvProbe` on the TEMPLATE. Three arms: values in each enum, values outside them (still substituted, kept with a warning in default mode), and an unset variable (the empty string). Perturbed: with the three fields left out of `apply_variable_substitution`, every arm diverges. `case-readconfig-enum-strings-substituted-merged-differential` covers `mergedConfiguration`; the strict-mode cases are `case-readconfig-enum-strings-substituted-strict-*`."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-merged-differential",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read-valid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "none",
+            "CONFORMANCE_WF": "onCreateCommand",
+            "CONFORMANCE_UP": "none"
+          }
+        },
+        {
+          "id": "op-read-unset",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {}
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-valid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-valid",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "shutdownAction": "none",
+                "waitFor": "onCreateCommand",
+                "userEnvProbe": "none"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-unset",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-unset"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `mergedConfiguration` half of `case-readconfig-enum-strings-substituted-differential` ([#939](https://github.com/get2knowio/deacon/issues/939)): the substituted value is merged. With the variable unset the three properties are ABSENT from `mergedConfiguration` (the reference keeps the last TRUTHY entry's value, and `\"\"` is falsy) while `configuration` reports `\"\"`; the whole document is compared. Docker-backed because the merge inspects the image."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-strict-valid",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "none",
+            "CONFORMANCE_WF": "onCreateCommand",
+            "CONFORMANCE_UP": "none",
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "shutdownAction": "none",
+                "waitFor": "onCreateCommand",
+                "userEnvProbe": "none"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Strict mode checks the SUBSTITUTED value, never the template ([#939](https://github.com/get2knowio/deacon/issues/939)): with values inside each enum the configuration is valid and is read. deacon used to exit 1 with `Invalid shutdownAction '${localEnv:SA}'` here, rejecting a valid configuration."
+    },
+    {
+      "id": "case-readconfig-enum-strings-substituted-strict-invalid",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-enum-strings-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SA": "bogus",
+            "CONFORMANCE_WF": "bogus",
+            "CONFORMANCE_UP": "bogus",
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Invalid shutdownAction 'bogus'"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a substituted `shutdownAction` outside the enum, as it rejects a literal one (#916, [#939](https://github.com/get2knowio/deacon/issues/939)). Default mode keeps it with a warning, as the reference does (`case-readconfig-enum-strings-substituted-differential`)."
+    },
+    {
+      "id": "case-readconfig-compose-service-substituted-differential",
+      "behaviors": [
+        "bhv-readconfig-enum-strings-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-compose-service-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_SVC": "app",
+            "CONFORMANCE_CAP": "SYS_PTRACE",
+            "CONFORMANCE_SO": "seccomp=unconfined"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "service": "app",
+                "runServices": [
+                  "app"
+                ],
+                "capAdd": [
+                  "SYS_PTRACE"
+                ],
+                "securityOpt": [
+                  "seccomp=unconfined"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`service`, `runServices`, `capAdd` and `securityOpt` are substituted too: MEASURED at oracle 0.93.0, the reference reports `${localEnv:SVC}` with `SVC=app` as `app`, and `${localEnv:CAP}` as its value. deacon left all four literal, a deliberate choice of #124 made without measuring the reference, and reversed in [#939](https://github.com/get2knowio/deacon/issues/939)."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-from-workspace-labels",
+      "behaviors": [
+        "bhv-readconfig-devcontainer-id-from-workspace-labels"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-container"
+          ]
+        },
+        {
+          "id": "op-read-container",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        },
+        {
+          "id": "op-read-discovered",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-container"
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-discovered"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-discovered"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#938](https://github.com/get2knowio/deacon/issues/938). `read-configuration` resolves `${devcontainerId}` against the container it finds from the id-labels the reference's `findContainerAndIdLabels` returns — `{devcontainer.local_folder, devcontainer.config_file}` built from the caller's workspace and config path, which is exactly the pair `up` hashed — and on BOTH routes to that container: named with `--container-id` next to `--workspace-folder` (`op-read-container`), and discovered from the workspace with no selector (`op-read-discovered`).\n\nMEASURED at oracle 0.93.0 before the fix, on a container `up` created: with `--container-id` and `--workspace-folder` the reference reported the container's own id (the value its `containerEnv.CID` carries) in `name`, `remoteEnv` and `mergedConfiguration`, and deacon reported `0h0jduhl…`, the spec hash of an EMPTY label set, because it computed the id before the lookup from `--id-label`'s pairs and there were none. On the discovered route deacon left the token literal where the reference resolved it.\n\n**The fixture is built so the comparison can SEE a wrong id, which a plain `${devcontainerId}` cannot.** The id is a hash of the per-side workspace path, so `devcontainer_id_token` must rewrite it to a token before two sides compare, and until #938 it rewrote EVERY id — and the unresolved template — to the one token `<ID>`. A side reporting the hash of `{}` and a side reporting the right id both became `<ID>`, and this case would have been green against the bug. `remoteEnv.UPID` reads `${containerEnv:CID}`, the id `up` itself put in the container's environment, so a correct document carries ONE id value and a wrong one carries TWO; the normalizer now numbers distinct ids per document (`<ID>`, `<ID2>`, …, NORMALIZER_VERSION 10), and a wrong id surfaces as `<ID2>` against the reference's `<ID>`. PERTURBED to confirm: restoring the empty label set, and separately restoring the discovered route's literal token, each made this case diverge.\n\nIts `spec-expectation` twin `case-readconfig-devcontainer-id-from-workspace-labels-gated` asserts the same one-id shape on deacon alone, so the claim also gates in `parity_docker`; this differential is the one that keeps it honest against the reference in the nightly lane. The no-workspace `--container-id` shape is deliberately NOT here — it is a documented difference (`case-readconfig-devcontainer-id-container-only-literal`). Image pinned to alpine:3.20."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-from-workspace-labels-gated",
+      "behaviors": [
+        "bhv-readconfig-devcontainer-id-from-workspace-labels"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-container"
+          ]
+        },
+        {
+          "id": "op-read-container",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        },
+        {
+          "id": "op-read-discovered",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-container",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "name": "n-<ID>",
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              },
+              "mergedConfiguration": {
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-discovered",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-discovered",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "name": "n-<ID>",
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              },
+              "mergedConfiguration": {
+                "containerEnv": {
+                  "CID": "<ID>"
+                },
+                "remoteEnv": {
+                  "DID": "<ID>",
+                  "UPID": "<ID>"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The gating twin of `case-readconfig-devcontainer-id-from-workspace-labels` ([#938](https://github.com/get2knowio/deacon/issues/938)): the same fixture and the same two reads, asserted on deacon alone so a regression fails `parity_docker` and the release gate rather than only the nightly differential, which gates nothing.\n\n`<ID>` in the subset is not a wildcard. `devcontainer_id_token` numbers the DISTINCT id values of a document, so every `<ID>` here asserts the SAME id — the one `up` stamped, which `remoteEnv.UPID` reads back through `${containerEnv:CID}`. A read that hashed a different label set, or left the token literal next to the resolved `UPID`, normalizes to `<ID2>` in those fields and fails the subset. PERTURBED to confirm, both ways."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-container-only-literal",
+      "behaviors": [
+        "bhv-readconfig-devcontainer-id-no-workspace-literal"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-container"
+          ]
+        },
+        {
+          "id": "op-read-container-only",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--include-merged-configuration"
+          ]
+        },
+        {
+          "id": "op-read-container-config",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/devcontainer.json",
+            "--include-merged-configuration"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container-only",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read-container-only",
+          "assertion": {
+            "contains": "\"DID\":\"${devcontainerId}\""
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-container-config",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read-container-config",
+          "assertion": {
+            "contains": "\"name\":\"n-${devcontainerId}\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The documented exception to [#938](https://github.com/get2knowio/deacon/issues/938), on data-safety grounds. With `--container-id` and NO workspace — alone (`op-read-container-only`) or with only `--config` (`op-read-container-config`) — `${devcontainerId}` stays LITERAL. The reference resolves it: its `findContainerAndIdLabels` builds the labels from an absent workspace as `devcontainer.local_folder=undefined` (and `devcontainer.config_file=undefined` or the `--config` path), MEASURED at oracle 0.93.0 as `106hjvvh…` for `--container-id` alone — one constant for every container on every host. `parity/spec/c95ffeed/devcontainer-id-variable.md` requires the id to be \"unique among other dev containers on the same Docker host\", and a Feature that keys a volume on it (docker-in-docker's `dind-var-lib-docker-${devcontainerId}`) would hand every such container the same volume. deacon leaves the token literal instead, as `run-user-commands --container-id` already does ([#765](https://github.com/get2knowio/deacon/issues/765)). It used to emit a DIFFERENT host-wide constant, the hash of `{}`.\n\n`spec-expectation` because it pins deacon's own answer to a recorded difference; a differential would only report that difference. Asserted on `chan-stdout`, which is not id-tokenized, so the literal is observed as the literal: on `chan-structured-output` the template and a resolved id would both normalize to `<ID>` in a document holding one id value. PERTURBED to confirm: resolving the id from the `undefined` labels fails both reads."
+    },
+    {
+      "id": "case-readconfig-merged-container-env-string-differential",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "containerEnv": "ab"
+              },
+              "mergedConfiguration": {
+                "containerEnv": {
+                  "0": "a",
+                  "1": "b"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: \"ab\"` is echoed as written in `configuration` and spread to `{\"0\": \"a\", \"1\": \"b\"}` in `mergedConfiguration`, as the reference's `Object.assign` merge does. MEASURED at oracle 0.93.0 ([#954](https://github.com/get2knowio/deacon/issues/954)): deacon reported `\"ab\"` in `mergedConfiguration`. Docker-backed because `mergedConfiguration` inspects the image. Perturbed: with the `containerEnv` merge in `merge_set_aside_array_properties` disabled, `mergedConfiguration.containerEnv` diverges."
+    },
+    {
+      "id": "case-readconfig-merged-forward-ports-object-differential",
+      "behaviors": [
+        "bhv-readconfig-merged-wrong-type-arrays-concatenated"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`forwardPorts: [{\"a\": 1}]` fails `read-configuration --include-merged-configuration` on both CLIs (`Cannot convert object to primitive value` in the reference's `forwardPorts` merge); a plain `read-configuration` exits 0 on both. MEASURED at oracle 0.93.0 ([#955](https://github.com/get2knowio/deacon/issues/955)): deacon exited 0. Exit code only. Perturbed: with the object check in `merge_forward_ports` disabled, deacon exits 0."
+    },
+    {
+      "id": "case-readconfig-image-beside-dockerfile-differential",
+      "behaviors": [
+        "bhv-config-image-beside-dockerfile-dockerfile-wins"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-dockerfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1033. A document that sets both `image` and a top-level `dockerFile` is a Dockerfile configuration to the reference (`isDockerFileConfig`, `src/spec-configuration/configuration.ts:221-223`); `read-configuration` echoes both properties and exits 0. deacon used to refuse it in both modes with `Cannot specify both 'image' and 'dockerFile'`. MEASURED at oracle 0.93.0 on this fixture: both CLIs exit 0 and print the same document (deacon also warns once on stderr). The `build` half (the Dockerfile is what gets built) is pinned by the hermetic shim test `crates/deacon/tests/build_shape_argv.rs`."
+    },
+    {
+      "id": "case-readconfig-image-beside-dockerfile-strict-rejected",
+      "behaviors": [
+        "bhv-config-image-beside-dockerfile-dockerfile-wins"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-dockerfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "`image` and `dockerFile` are both set; a configuration is either an image or a Dockerfile configuration (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1033 strict half. The schema's root `oneOf [dockerfileContainer, imageContainer]` (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no document matching both, so strict mode refuses it; default mode builds the Dockerfile with one warning (the live-differential sibling)."
+    },
+    {
+      "id": "case-readconfig-image-beside-build-dockerfile-strict-rejected",
+      "behaviors": [
+        "bhv-config-image-beside-dockerfile-dockerfile-wins"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-build-dockerfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "`image` and `build.dockerfile` are both set"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1034 strict half, on the same schema `oneOf` as `case-readconfig-image-beside-dockerfile-strict-rejected`. In default mode both CLIs already exited 0 on `read-configuration`; what #1034 changed is that `build` and `up` now build the Dockerfile rather than the image (shim test `crates/deacon/tests/build_shape_argv.rs`)."
+    },
+    {
+      "id": "case-readconfig-override-order-outside-set-differential",
+      "behaviors": [
+        "bhv-features-override-entry-outside-set-ignored"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-override-outside-set"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1035 variant B. `overrideFeatureInstallOrder` names `./notthere`, which is not in the resolved set. The reference turns the entry into a temporary node, processes it (a local path is only parsed) and raises the priority of no Feature (`applyOverrideFeatureInstallOrder`, `src/spec-configuration/containerFeaturesOrder.ts:296-340`), so it exits 0. deacon used to refuse with `does not exist in feature set`. MEASURED at oracle 0.93.0: both exit 0. Only the exit code is compared: `featuresConfiguration` carries per-run cache paths the normalizer does not own here."
+    },
+    {
+      "id": "case-readconfig-override-order-outside-set-strict-rejected",
+      "behaviors": [
+        "bhv-features-override-entry-outside-set-ignored"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-override-outside-set"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Feature './notthere' in overrideFeatureInstallOrder does not exist in feature set (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1035 strict half: `parity/spec/c95ffeed/devcontainer-features.md:353` — \"If a Feature is indicated in `overrideFeatureInstallOrder` but not a member of the dependency graph (i.e. it is not queued to be installed), the orchestrating tool may fail the dependency resolution step.\""
     }
   ]
 }

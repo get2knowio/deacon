@@ -6,6 +6,8 @@
 
 use assert_cmd::Command;
 use serde_json::Value;
+mod support;
+
 use std::fs;
 use tempfile::TempDir;
 
@@ -39,9 +41,12 @@ fn read_configuration_invalid_config_keeps_empty_stdout() {
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(config_dir.join("devcontainer.json"), "{ not json").unwrap();
 
+    // Strict mode: by default deacon recovers a malformed document as the
+    // reference does (#916), so the failure path is only reachable here.
     let output = deacon()
         .env("DEACON_NO_PROMPT", "1")
         .env("CI", "1")
+        .env("DEACON_STRICT", "1")
         .args(["--workspace-folder"])
         .arg(&workspace)
         .arg("read-configuration")
@@ -173,10 +178,16 @@ fn down_json_success_and_failure_shapes() {
     let workspace = tmp.path().join("empty-ws");
     fs::create_dir_all(&workspace).unwrap();
 
+    // With no configuration and no recorded state, `down` still asks the runtime
+    // for containers labelled for the folder (#854), so the success shape needs a
+    // runtime that answers: one whose `ps` lists nothing.
+    let runtime = support::empty_runtime(tmp.path());
     let ok = deacon()
         .args(["--workspace-folder"])
         .arg(&workspace)
-        .args(["--docker-path", NO_RUNTIME, "down", "--output", "json"])
+        .arg("--docker-path")
+        .arg(&runtime)
+        .args(["down", "--output", "json"])
         .output()
         .unwrap();
     assert!(

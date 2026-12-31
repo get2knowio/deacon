@@ -27,7 +27,8 @@ async fn test_security_options_in_config_parsing() -> anyhow::Result<()> {
     std::fs::write(&config_path, config_content.to_string())?;
 
     // Load and parse the configuration
-    let config = ConfigLoader::load_from_path(&config_path).await?;
+    let config =
+        ConfigLoader::load_from_path(&config_path, deacon_core::strict::Strictness::Strict).await?;
 
     // Verify security options are parsed correctly
     assert_eq!(config.privileged, Some(true));
@@ -53,6 +54,7 @@ fn test_security_options_merge_with_features() -> anyhow::Result<()> {
     use deacon_core::features::{FeatureMetadata, ResolvedFeature};
 
     let feature = ResolvedFeature {
+        options_form: Default::default(),
         id: "test-feature".to_string(),
         source: "test://features/test-feature".to_string(),
         options: HashMap::new(),
@@ -64,7 +66,7 @@ fn test_security_options_merge_with_features() -> anyhow::Result<()> {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: Vec::new(),
             init: None,

@@ -74,7 +74,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Closes #483, and is the first case to invoke `set-up` at all (the subcommand joined `CONSUMER_SUBCOMMANDS` / `CONTAINER_SUBCOMMANDS` for it). The claim is the SHAPE of the `--include-merged-configuration` block, which had three defects at once: deacon emitted its flat configuration under a snake_case `merged_configuration` key, with the five lifecycle hooks as SINGULAR fields, where the reference emits `mergedConfiguration` carrying the collected plural arrays. Two operations are needed because the merge has two sources that must both land, in order: `op-up` stamps the workspace config into the container's `devcontainer.metadata` label, and `op-set-up` layers a SECOND, differently-worded config on top with `--config`. So `onCreateCommands` must be `[\"echo base-onCreate\", \"echo overlay-onCreate\"]` — collected, and devcontainer.json-last per the spec's image-metadata Merge Logic. Identical hook text in both sources would have made the collection and the ordering unobservable, which is why the overlay's commands are worded differently rather than repeated. The differential is what pins ORDER (array comparison is positional); the `jsonSubset` assertion is the absolute claim on deacon's side, so a run where BOTH CLIs stopped collecting could not pass. `chan-stdout` is deliberately NOT declared: both sides emit the same document with different key ORDER, which is a difference in serialization rather than in behavior and is exactly what the structured channel exists to see past. Measured against oracle 0.87.0 on this fixture; the two sides' `mergedConfiguration` agree on every key after normalization, with the three synthesized empties (`remoteEnv`, `containerEnv`, `portsAttributes`) elided on both sides by the `drop_absent_optional` rule — the standing `bhv-readconfig-merged-computed-empties-omitted` characterization, not a tolerance this case declares. Image pinned to alpine:3.19 (V18)."
+      "notes": "Closes #483, and is the first case to invoke `set-up` at all (the subcommand joined `CONSUMER_SUBCOMMANDS` / `CONTAINER_SUBCOMMANDS` for it). The claim is the SHAPE of the `--include-merged-configuration` block, which had three defects at once: deacon emitted its flat configuration under a snake_case `merged_configuration` key, with the five lifecycle hooks as SINGULAR fields, where the reference emits `mergedConfiguration` carrying the collected plural arrays. Two operations are needed because the merge has two sources that must both land, in order: `op-up` stamps the workspace config into the container's `devcontainer.metadata` label, and `op-set-up` layers a SECOND, differently-worded config on top with `--config`. So `onCreateCommands` must be `[\"echo base-onCreate\", \"echo overlay-onCreate\"]` — collected, and devcontainer.json-last per the spec's image-metadata Merge Logic. Identical hook text in both sources would have made the collection and the ordering unobservable, which is why the overlay's commands are worded differently rather than repeated. The differential is what pins ORDER (array comparison is positional); the `jsonSubset` assertion is the absolute claim on deacon's side, so a run where BOTH CLIs stopped collecting could not pass. `chan-stdout` is deliberately NOT declared: both sides emit the same document with different key ORDER, which is a difference in serialization rather than in behavior and is exactly what the structured channel exists to see past. Measured against oracle 0.87.0 on this fixture; the two sides' `mergedConfiguration` agree on every key after normalization, with the three synthesized empties (`remoteEnv`, `containerEnv`, `portsAttributes`) elided on both sides by the `drop_absent_optional` rule — the standing `bhv-readconfig-merged-computed-empties-omitted` characterization, not a tolerance this case declares. Image pinned to alpine:3.19 (V18). UPDATED BY #916 (2026-12-26): the elision described above is gone — deacon now emits the computed `containerEnv` / `remoteEnv` / `portsAttributes` the reference synthesizes (`bhv-readconfig-merged-computed-empties-emitted`) and the normalizer's `drop_absent_optional` is deleted, so those keys are compared and agree."
     },
     {
       "id": "case-set-up-configuration-authored",
@@ -493,7 +493,489 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Closes #616, the `set-up` half of #608 — the same defect on the same output surface, left behind when #613 fixed `up`, and left behind ON PURPOSE with a `## Deferred (post-PR-6c)` note in `set_up.rs` naming exactly this pass. The claim is that the REPORTED blocks resolve `${containerEnv:*}` against the adopted container while what `set-up` EXECS does not — two halves that disagree in the reference itself, which is why the case declares two channels and why a fix that folded the pass into the executed configuration would go red rather than greener. Measured against oracle 0.87.0 on this fixture: the base config authors `containerEnv: {SETUP_PROBE_VAR: \"from-container-env\"}`, `op-up` applies it at create time so it lands in the container's `Config.Env` (the canonical source for the variable, which is why the fix reads `ContainerInfo::env` from the inspect `set-up` already does rather than probing a shell), and the overlay `--config` reads it back through `remoteEnv`. The reference reports `PROBE_CONTAINER_ENV: \"from-container-env\"` in BOTH `configuration` and `mergedConfiguration`; deacon reported the raw `${containerEnv:SETUP_PROBE_VAR}` in both, because its single substitution pass ran before the function knew anything about the container's environment. `PROBE_CONTAINER_ENV_MISSING` is not decoration: a key the container does not define resolves to the EMPTY STRING on both sides, which is the assertion that separates \"the pass ran\" from \"the pass ran and agreed\" — a fail-safe that skipped the pass would leave the token literal there and be caught, and so would one that errored. `postCreateCommand` is asserted in the reported blocks for the sharpest reason in the case: the reference REPORTS it resolved (`'from-container-env' ''`) and RUNS it literal, so the two surfaces are pinned to DIFFERENT values from one authored string, and no fix can satisfy both by accident. `chan-file-content` carries the execution half — the hook writes the two tokens into the bind-mounted `/work` the base fixture pins (host-visible, and immune to whatever cwd the two CLIs choose), and both sides write `cenv=[${containerEnv:SETUP_PROBE_VAR}] missing=[${containerEnv:NO_SUCH_VAR_XYZ}]` byte-for-byte, before AND after the fix. `--container-data-folder` is the trap #510 documented and every set-up case since has paid: `op-up` leaves the reference's lifecycle markers in the default folder and a marked phase does not re-run, so without a fresh folder the hook is silently skipped and the execution channel proves nothing. The overlay deliberately authors no `workspaceFolder` and no `${containerWorkspaceFolder}`: that variable is settled separately (#513, two sibling cases) and both sides leave it literal here, so including it would couple this case to a neighbour instead of pinning the one variable it is about. `chan-stdout` is deliberately NOT declared, for the same key-ordering reason as every sibling — the two sides emit the same document with different key order, and the structured channel exists to see past that. The two sides agree on every key after normalization, with `portsAttributes` elided on both by the standing `bhv-readconfig-merged-computed-empties-omitted` characterization, so the case declares no tolerance. Image pinned to alpine:3.19."
+      "notes": "Closes #616, the `set-up` half of #608 — the same defect on the same output surface, left behind when #613 fixed `up`, and left behind ON PURPOSE with a `## Deferred (post-PR-6c)` note in `set_up.rs` naming exactly this pass. The claim is that the REPORTED blocks resolve `${containerEnv:*}` against the adopted container while what `set-up` EXECS does not — two halves that disagree in the reference itself, which is why the case declares two channels and why a fix that folded the pass into the executed configuration would go red rather than greener. Measured against oracle 0.87.0 on this fixture: the base config authors `containerEnv: {SETUP_PROBE_VAR: \"from-container-env\"}`, `op-up` applies it at create time so it lands in the container's `Config.Env` (the canonical source for the variable, which is why the fix reads `ContainerInfo::env` from the inspect `set-up` already does rather than probing a shell), and the overlay `--config` reads it back through `remoteEnv`. The reference reports `PROBE_CONTAINER_ENV: \"from-container-env\"` in BOTH `configuration` and `mergedConfiguration`; deacon reported the raw `${containerEnv:SETUP_PROBE_VAR}` in both, because its single substitution pass ran before the function knew anything about the container's environment. `PROBE_CONTAINER_ENV_MISSING` is not decoration: a key the container does not define resolves to the EMPTY STRING on both sides, which is the assertion that separates \"the pass ran\" from \"the pass ran and agreed\" — a fail-safe that skipped the pass would leave the token literal there and be caught, and so would one that errored. `postCreateCommand` is asserted in the reported blocks for the sharpest reason in the case: the reference REPORTS it resolved (`'from-container-env' ''`) and RUNS it literal, so the two surfaces are pinned to DIFFERENT values from one authored string, and no fix can satisfy both by accident. `chan-file-content` carries the execution half — the hook writes the two tokens into the bind-mounted `/work` the base fixture pins (host-visible, and immune to whatever cwd the two CLIs choose), and both sides write `cenv=[${containerEnv:SETUP_PROBE_VAR}] missing=[${containerEnv:NO_SUCH_VAR_XYZ}]` byte-for-byte, before AND after the fix. `--container-data-folder` is the trap #510 documented and every set-up case since has paid: `op-up` leaves the reference's lifecycle markers in the default folder and a marked phase does not re-run, so without a fresh folder the hook is silently skipped and the execution channel proves nothing. The overlay deliberately authors no `workspaceFolder` and no `${containerWorkspaceFolder}`: that variable is settled separately (#513, two sibling cases) and both sides leave it literal here, so including it would couple this case to a neighbour instead of pinning the one variable it is about. `chan-stdout` is deliberately NOT declared, for the same key-ordering reason as every sibling — the two sides emit the same document with different key order, and the structured channel exists to see past that. The two sides agree on every key after normalization, with `portsAttributes` elided on both by the standing `bhv-readconfig-merged-computed-empties-omitted` characterization, so the case declares no tolerance. Image pinned to alpine:3.19. UPDATED BY #916 (2026-12-26): the elision described above is gone — deacon now emits the computed `containerEnv` / `remoteEnv` / `portsAttributes` the reference synthesizes (`bhv-readconfig-merged-computed-empties-emitted`) and the normalizer's `drop_absent_optional` is deleted, so those keys are compared and agree."
+    },
+    {
+      "id": "case-set-up-variable-name-missing-differential",
+      "behaviors": [
+        "bhv-container-subcommands-variable-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-container-env-name-missing-subcommands"
+          ]
+        },
+        {
+          "id": "op-set-up-bare",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/bare.json"
+          ]
+        },
+        {
+          "id": "op-set-up-local",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/local.json"
+          ]
+        },
+        {
+          "id": "op-set-up-env",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/env.json"
+          ]
+        },
+        {
+          "id": "op-set-up-empty",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/empty.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up-bare",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-set-up-bare",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${containerEnv}' in bare.json can not be resolved because no environment variable name is given.",
+              "description": "'${containerEnv}' in bare.json can not be resolved because no environment variable name is given."
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up-local",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-set-up-local",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${localEnv}' in local.json can not be resolved because no environment variable name is given.",
+              "description": "'${localEnv}' in local.json can not be resolved because no environment variable name is given."
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up-env",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-set-up-env",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${env}' in env.json can not be resolved because no environment variable name is given.",
+              "description": "'${env}' in env.json can not be resolved because no environment variable name is given."
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up-empty",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-set-up-empty"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`set-up` over a `--config` document holding `${containerEnv}`, `${localEnv}` or `${env}` with NO variable name fails before any hook runs, with the reference's sentence as both `message` and `description` of its result document; `${containerEnv:}` (an EMPTY name) is the control arm and succeeds. MEASURED at oracle 0.93.0 ([#930](https://github.com/get2knowio/deacon/issues/930)): `set-up` printed nothing on stdout and exited 0 for `${containerEnv}`, and for `${localEnv}` / `${env}` too, because it substitutes the `--config` document itself rather than through the shared loader that carries the pass-1 check; it also printed no result document on ANY failure, where the reference prints `{\"outcome\":\"error\",…}`. The result document carries no container id, so it is compared whole. Perturbed: with the `${containerEnv}` check removed, `op-set-up-bare` exits 0 on deacon and the case fails."
+    },
+    {
+      "id": "case-set-up-etc-environment-container-env",
+      "behaviors": [
+        "bhv-etc-environment-container-env-only"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--remote-env",
+            "PARITY_CLI_TOKEN=cli-remote-env-secret-must-not-persist"
+          ],
+          "fixtures": [
+            "fx-set-up-etc-environment"
+          ]
+        },
+        {
+          "id": "op-exec-after-up",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "cat",
+            "/etc/environment"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-overlay.json",
+            "--container-system-data-folder",
+            "/tmp/parity-etc-environment-sysdata",
+            "--remote-env",
+            "PARITY_CLI_TOKEN=cli-remote-env-secret-must-not-persist"
+          ]
+        },
+        {
+          "id": "op-exec-after-set-up",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "cat",
+            "/etc/environment"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-after-up",
+          "assertion": {
+            "equals": "\nPARITY_CONTAINER_ENV=\"from-container-env\"\nPATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-after-set-up",
+          "assertion": {
+            "equals": "\nPARITY_CONTAINER_ENV=\"from-container-env\"\nPATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n\nPARITY_CONTAINER_ENV=\"from-container-env\"\nPATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Closes #965. The reference appends the container's OWN environment (the inspected `Config.Env`) to `/etc/environment` once per container, as root, behind `<containerSystemDataFolder>/.patchEtcEnvironmentMarker`, on `up` and on `set-up`: a blank line, then `KEY=\"VALUE\"` per variable, values unescaped. It never writes `remoteEnv` or `--remote-env` there. MEASURED at oracle 0.93.0. Before the fix deacon's `up` never wrote the file (`cat` exits 1, `No such file or directory`) and its `set-up` wrote a `# >>> deacon set-up >>>` block of `containerEnv` + `remoteEnv` + `--remote-env` — persisting `remoteEnv` secrets in a world-readable file. `op-set-up` passes a fresh `--container-system-data-folder` because `op-up` already created the marker in the default folder and a marked container is never written again; with a fresh folder `set-up` appends a second copy of the same `Config.Env` block, which is what the second `equals` pins and what proves `set-up` writes `Config.Env` rather than the overlay's `remoteEnv` or the CLI's `--remote-env`. All three remote values end in `must-not-persist`; the `equals` assertions are what fail if any of them reaches the file. The fixture authors exactly ONE `containerEnv` entry so the expectation does not depend on the order the engine reports `Config.Env` in (Docker preserves the `--env` order; the image's `ENV PATH` follows). Image pinned to alpine:3.19. Same in strict mode: the spec says nothing about `/etc/environment`."
+    },
+    {
+      "id": "case-set-up-hook-environment-and-cwd",
+      "behaviors": [
+        "bhv-setup-hook-remote-env-not-container-env",
+        "bhv-setup-hook-cwd-home"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-set-up-hook-environment"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-overlay.json",
+            "--container-data-folder",
+            "/tmp/parity-set-up-hook-env",
+            "--remote-env",
+            "BOTH=cli",
+            "--remote-env",
+            "CLIONLY=x"
+          ],
+          "env": {
+            "PARITY_SET_UP_HOOK_LOCAL": "tok123"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "setup-hook-env.txt": "RE=[re-val] LE=[le-tok123] BOTH=[config] CLIONLY=[x] FROM_CE=[base] BASE_CE=[base] OVERLAY_CE=[] pwd=[/root]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "setup-hook-env.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#957, #967, #976. `set-up` hands its hooks the reference's `probeRemoteEnv`: the probed shell environment, then `--remote-env`, then the merged configuration's `remoteEnv` after the container pass (`${localEnv:…}` and `${containerEnv:…}` resolved), so the configuration's `BOTH` wins over the CLI's. The overlay's `containerEnv` is a create-time property `set-up` never applies, so `OVERLAY_CE` is empty; `BASE_CE` reaches the hook only because `op-up` created the container with it. The overlay authors no `workspaceFolder`, so the hook's cwd is the remote user's home (`remoteWorkspaceFolder || homeFolder`). Before the fix deacon's hook saw `containerEnv` with `--remote-env` over it, no `remoteEnv` at all, and ran in `/`. `--container-data-folder` is fresh so `postCreateCommand` runs again on a container `op-up` already set up. Image pinned to alpine:3.19. Same in strict mode."
+    },
+    {
+      "id": "case-set-up-user-env-probe-default",
+      "behaviors": [
+        "bhv-setup-user-env-probe",
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-set-up-user-env-probe"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-default.json",
+            "--container-data-folder",
+            "/tmp/parity-set-up-probe-default"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "setup-probe-default.txt": "rc=[yes] shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "setup-probe-default.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#964 and #966. The base `onCreateCommand` exports `FROMRC` from `/etc/bash.bashrc`, which only an INTERACTIVE bash reads. With no `userEnvProbe` and the default `--default-user-env-probe` (`loginInteractiveShell`) the probe is `bash -lic`, so `FROMRC` reaches the hook through the probed environment; the hook itself runs as `/bin/sh -c` (dash on Debian) with no login or interactive flags. Before the fix deacon's `set-up` probed with a hard-coded `-lc` and ran the hook as `/bin/bash -l -c`: `rc=[] shell=[/usr/bin/bash] flags=[hBc]`. Image pinned to debian:bookworm-slim. Same in strict mode."
+    },
+    {
+      "id": "case-set-up-user-env-probe-none",
+      "behaviors": [
+        "bhv-setup-user-env-probe",
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-set-up-user-env-probe"
+          ]
+        },
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "${CONTAINER_ID}",
+            "--config",
+            "${WORKSPACE}/setup-none.json",
+            "--container-data-folder",
+            "/tmp/parity-set-up-probe-none"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-set-up",
+          "assertion": {
+            "jsonSubset": {
+              "setup-probe-none.txt": "rc=[] shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "setup-probe-none.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#964, the negative of `case-set-up-user-env-probe-default` on the same fixture: the overlay authors `userEnvProbe: none`, so no probe runs and the interactive-only `FROMRC` never reaches the hook. Before the fix deacon's `set-up` probed with `-lc` whatever the configuration said. Image pinned to debian:bookworm-slim. Same in strict mode."
+    },
+    {
+      "id": "case-set-up-secrets-file-refused",
+      "behaviors": [
+        "bhv-setup-secrets-file-refused"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-set-up",
+          "subcommand": "set-up",
+          "argv": [
+            "--container-id",
+            "deacon-no-such-container-1010",
+            "--secrets-file",
+            "${WORKSPACE}/secrets.env"
+          ],
+          "fixtures": [
+            "fx-set-up-secrets-file-refused"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-set-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-set-up",
+          "assertion": {
+            "matches": "unexpected argument '--secrets-file' found"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1010](https://github.com/get2knowio/deacon/issues/1010). The reference declares `--secrets-file` on `up` and `run-user-commands` only (`devContainersSpecCLI.ts`), so its strict parser refuses it on `set-up`. MEASURED 2026-12-30 at oracle 0.93.0: `devcontainer set-up --container-id abc --secrets-file <file>` prints the command's help and `Unknown arguments: secrets-file, secretsFile` and exits 1, before touching any container. deacon's `--secrets-file` is global, so clap accepted it on `set-up`, which dropped it; it is now refused at argument parsing with a usage error (exit 1, the reference's usage-error exit). The stderr regex is what makes the case discriminate: the container id names no container, so before the fix `set-up` also exited 1, on the missing container. `docker-shared` because V16 requires a Docker group for every `set-up` case, although the refusal happens before any Docker call. A spec-expectation because the two CLIs' usage-error wording differs. PERTURBED: with the refusal disabled, the stderr assertion fails."
     }
   ]
 }

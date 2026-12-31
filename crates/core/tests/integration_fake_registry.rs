@@ -337,7 +337,8 @@ async fn test_fake_registry_template_operations() {
     // Should succeed with fake registry
     assert!(
         downloaded_template.is_ok(),
-        "Template fetch should succeed with fake registry"
+        "Template fetch should succeed with fake registry: {:?}",
+        downloaded_template.as_ref().err()
     );
 
     let template = downloaded_template.unwrap();

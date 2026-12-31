@@ -17,10 +17,12 @@ use crate::retry::{RetryConfig, retry_async};
 
 use super::auth_diagnostics::{OciAuthDiagnostics, OciAuthLookupKind};
 use super::client::{HttpClient, ReqwestClient};
+use super::github_release::{ReleaseHttp, ReqwestReleaseHttp, fetch_github_release_feature};
 use super::types::{
     DownloadedFeature, DownloadedTemplate, FeatureRef, Manifest, TagList, TemplateRef,
 };
 use super::utils::{classify_network_error, get_features_cache_dir, verify_content_digest};
+use crate::feature_ref::{DirectTarballFeatureRef, GithubReleaseFeatureRef, RemoteFeatureSource};
 
 /// The metadata file that makes a cached FEATURE entry complete.
 pub(crate) const FEATURE_METADATA_FILE: &str = "devcontainer-feature.json";
@@ -28,8 +30,37 @@ pub(crate) const FEATURE_METADATA_FILE: &str = "devcontainer-feature.json";
 /// The metadata file that makes a cached TEMPLATE entry complete.
 pub(crate) const TEMPLATE_METADATA_FILE: &str = "devcontainer-template.json";
 
+/// The extracted tree inside a cached TEMPLATE entry.
+const TEMPLATE_TREE_DIR: &str = "template";
+
+/// The owners a template's archive records, stored beside its tree (#969).
+const TEMPLATE_OWNERSHIP_FILE: &str = "ownership.json";
+
+/// The file that makes a cached TEMPLATE entry complete.
+const TEMPLATE_CACHE_MARKER: &str = "template/devcontainer-template.json";
+
+/// Separates the template cache's keys from the bare-tree entries older versions wrote.
+const TEMPLATE_CACHE_KEY_SUFFIX: &str = "#template+ownership";
+
+/// Fill a template cache staging directory: the archive's tree under
+/// [`TEMPLATE_TREE_DIR`] and its recorded owners in [`TEMPLATE_OWNERSHIP_FILE`] (#969).
+fn unpack_template_layer(layer_data: &[u8], staging: &Path) -> Result<()> {
+    let ownership = crate::templates::ownership::TemplateOwnership::from_tar(layer_data)?;
+    unpack_oci_layer(layer_data, &staging.join(TEMPLATE_TREE_DIR))?;
+    let json = serde_json::to_vec(&ownership).map_err(|e| FeatureError::Extraction {
+        message: format!("Failed to serialize template ownership: {e}"),
+    })?;
+    std::fs::write(staging.join(TEMPLATE_OWNERSHIP_FILE), json).map_err(|e| {
+        FeatureError::Extraction {
+            message: format!("Failed to write template ownership: {e}"),
+        }
+    })?;
+    Ok(())
+}
+
 /// Disambiguates staging directories created by the same process.
-static EXTRACTION_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static EXTRACTION_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// Is `dir` a COMPLETE cache entry?
 ///
@@ -49,7 +80,12 @@ pub(crate) fn is_complete_cache_entry(dir: &Path, marker: &str) -> bool {
 /// everyone else discovers a destination that is already complete — a benign
 /// outcome, since the entry is content-addressed by layer digest and every
 /// racer extracted identical bytes.
-fn publish_cache_entry(staging: &Path, dest: &Path, marker: &str, cache_dir: &Path) -> Result<()> {
+pub(crate) fn publish_cache_entry(
+    staging: &Path,
+    dest: &Path,
+    marker: &str,
+    cache_dir: &Path,
+) -> Result<()> {
     if std::fs::rename(staging, dest).is_ok() {
         return Ok(());
     }
@@ -144,12 +180,37 @@ fn relative_target_escapes(mut depth: usize, target: &Path) -> bool {
     false
 }
 
+/// True when a `..` follows a named component of `target` (`x/../y`).
+///
+/// A named component can be a symlink, and the kernel then climbs from where
+/// that link POINTS, not from where its name sits, so no lexical count of the
+/// target can bound it. A leading run of `..` (`../../bin/tool`) is safe: it
+/// climbs real directories, because no member is ever created beneath a link.
+/// The reference CLI's node-tar refuses the same shape ("contains '..' after a
+/// path portion").
+fn climbs_after_a_name(target: &Path) -> bool {
+    let mut named = false;
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => named = true,
+            Component::ParentDir if named => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Symlink targets are resolved against the link's parent directory.
 ///
 /// `./bin/tool` and `lib/tool -> ../bin/tool` stay. `/etc/passwd`,
-/// `\Windows\System32`, and a `..` chain that climbs out of the archive do not.
+/// `\Windows\System32`, a `..` chain that climbs out of the archive, and a
+/// `..` after a named component (see [`climbs_after_a_name`]) do not.
+///
+/// Counting the link's own path as its depth is exact only because
+/// [`symlink_in_tree`] refuses every member created beneath a symlink: the
+/// directories a link's name passes through are then real directories.
 fn symlink_target_escapes(entry_path: &Path, target: &Path) -> bool {
-    if entry_path_escapes(entry_path) || path_is_rooted(target) {
+    if entry_path_escapes(entry_path) || path_is_rooted(target) || climbs_after_a_name(target) {
         return true;
     }
     let mut depth = 0usize;
@@ -167,9 +228,81 @@ fn symlink_target_escapes(entry_path: &Path, target: &Path) -> bool {
 }
 
 /// Hard-link targets are joined onto the archive root, matching `tar`'s
-/// `unpack_in`, not onto the link's directory.
+/// `unpack_in`, not onto the link's directory. Any `..` is refused, as the
+/// reference CLI's node-tar does: the target names an existing member, and a
+/// member's own name never holds `..`.
 fn hardlink_target_escapes(target: &Path) -> bool {
-    relative_target_escapes(0, target)
+    entry_path_escapes(target) || relative_target_escapes(0, target)
+}
+
+/// The first prefix of `relative` that is a symlink already in the tree under
+/// `dest`, without following any link. With `include_last` false the final
+/// component itself is not examined.
+///
+/// A member created beneath an in-tree directory link lands at a different
+/// physical depth than its name says, which is how `a/b/link -> ../..` followed
+/// by `a/b/link/x -> ../../etc` would put a link at the root whose `../..`
+/// climbs out of the destination. Refusing to extract through a symlink is what
+/// the reference CLI's node-tar does (`TAR_SYMLINK_ERROR`).
+fn symlink_in_tree(dest: &Path, relative: &Path, include_last: bool) -> Option<PathBuf> {
+    let names: Vec<_> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let examined = if include_last {
+        names.len()
+    } else {
+        names.len().saturating_sub(1)
+    };
+    let mut prefix = PathBuf::new();
+    for name in &names[..examined] {
+        prefix.push(name);
+        match std::fs::symlink_metadata(dest.join(&prefix)) {
+            Ok(meta) if meta.file_type().is_symlink() => return Some(prefix),
+            Ok(_) => {}
+            // Nothing beneath a missing component can exist yet.
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Refuse a member whose parent path, or (for a hard link) whose target,
+/// passes through a symlink the archive already created.
+fn refuse_links_in_path(
+    dest: &Path,
+    path: &Path,
+    kind: tar::EntryType,
+    link_target: Option<&Path>,
+) -> Result<()> {
+    if let Some(link) = symlink_in_tree(dest, path, false) {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "Refusing to extract OCI layer entry `{}`: its parent `{}` is a symbolic link in the archive",
+                path.display(),
+                link.display()
+            ),
+        }
+        .into());
+    }
+    if kind.is_hard_link()
+        && let Some(target) = link_target
+        && let Some(link) = symlink_in_tree(dest, target, true)
+    {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "Refusing to extract OCI layer hard link `{}` -> `{}`: `{}` is a symbolic link in the archive",
+                path.display(),
+                target.display(),
+                link.display()
+            ),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Unpack one already-checked archive member into `dest`.
@@ -201,14 +334,26 @@ fn unpack_member(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path) ->
 ///
 /// Covers feature and template layers (both go through [`FeatureFetcher::extract_layer`]).
 /// Symlink targets that are absolute, root-relative, or climb out of the archive
-/// with `..` are refused. A relative target that stays inside (`./bin/tool`,
-/// or `../bin/tool` from a nested directory) is kept.
+/// with `..` are refused, as is any member created beneath a symlink and any
+/// hard link to or through one. A relative target that stays inside
+/// (`./bin/tool`, or `../bin/tool` from a nested directory) is kept.
 ///
 /// Directory entries are buffered and unpacked after every other member,
 /// children before parents — the same order as `tar::Archive::unpack`. Applying
 /// a directory mode such as `0555` at the moment the directory header is seen
 /// makes a later file create inside it fail for a non-root extractor.
 fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
+    unpack_tar_filtered(layer_data, dest, |_| false)
+}
+
+/// [`unpack_oci_layer`] with a filter: a member whose RAW archive path (as
+/// written in the header, `./` prefix and all) makes `skip` return `true` is
+/// left out. Every member that is kept gets the same escape checks.
+pub(crate) fn unpack_tar_filtered(
+    layer_data: &[u8],
+    dest: &Path,
+    skip: impl Fn(&[u8]) -> bool,
+) -> Result<()> {
     std::fs::create_dir_all(dest).map_err(|e| FeatureError::Extraction {
         message: format!("Failed to create extraction directory: {}", e),
     })?;
@@ -245,6 +390,9 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
                 .into());
             }
         };
+        if skip(&entry.path_bytes()) {
+            continue;
+        }
         let kind = entry.header().entry_type();
         if entry_path_escapes(&path) {
             return Err(FeatureError::Extraction {
@@ -275,16 +423,18 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
             }
         }
         if kind.is_dir() {
-            directories.push(entry);
+            directories.push((entry, path));
             continue;
         }
+        refuse_links_in_path(dest, &path, kind, link_target.as_deref())?;
         unpack_member(&mut entry, dest)?;
     }
 
     // Descending path order puts children before parents, matching tar-rs:
     // a parent mode of `0555` applied first would block creating the child.
-    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
-    for mut entry in directories {
+    directories.sort_by(|(a, _), (b, _)| b.path_bytes().cmp(&a.path_bytes()));
+    for (mut entry, path) in directories {
+        refuse_links_in_path(dest, &path, entry.header().entry_type(), None)?;
         unpack_member(&mut entry, dest)?;
     }
     Ok(())
@@ -301,13 +451,48 @@ pub fn fallback_features_cache_dir() -> PathBuf {
     crate::state::user_scoped_temp_dir("deacon-features-cache")
 }
 
+/// The note deacon prints (default mode) or the error it fails with
+/// (`--strict`) for a deprecated GitHub Releases Feature (#1012).
+pub fn github_release_deprecation(user_feature_id: &str) -> String {
+    format!(
+        "Feature '{user_feature_id}' is resolved from GitHub Releases, a Feature source the \
+         specification deprecates and no longer supports (devcontainer-features.md:53, \
+         devcontainer-lockfile.md:32). Its tarball has no digest, so its content cannot be \
+         verified or pinned, and it is not recorded in the lockfile. Publish the Feature to an \
+         OCI registry and reference it there instead."
+    )
+}
+
+/// Parse a canonical OCI reference into a [`FeatureRef`].
+fn oci_feature_ref(canonical: &str) -> Result<FeatureRef> {
+    let (registry, namespace, name, tag) =
+        crate::registry_parser::parse_registry_reference(canonical).map_err(|e| {
+            FeatureError::Oci {
+                message: format!("Invalid feature reference '{canonical}': {e}"),
+            }
+        })?;
+    Ok(FeatureRef::new(registry, namespace, name, tag))
+}
+
 /// Feature fetcher for OCI registries
 pub struct FeatureFetcher<C: HttpClient> {
     client: C,
     pub cache_dir: PathBuf,
     retry_config: RetryConfig,
     progress_tracker: Arc<Mutex<Option<ProgressTracker>>>,
+    /// GitHub Releases transport (#1012); `None` builds the HTTPS client on demand.
+    release_http: Option<Arc<dyn ReleaseHttp>>,
+    /// `GITHUB_TOKEN`, read when the fetcher is built, as the reference reads it.
+    github_token: Option<String>,
+    /// Whether a deprecated GitHub Releases Feature is refused (`--strict`).
+    strictness: crate::strict::Strictness,
 }
+
+/// `GITHUB_TOKEN` from the environment — an env-only knob the reference reads too.
+fn github_token_from_env() -> Option<String> {
+    std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty())
+}
+
 impl<C: HttpClient> FeatureFetcher<C> {
     /// Create a new FeatureFetcher with custom HTTP client
     /// What OCI auth hardening would have blocked, as observed by this fetcher's
@@ -342,6 +527,9 @@ impl<C: HttpClient> FeatureFetcher<C> {
             cache_dir,
             retry_config: RetryConfig::network(),
             progress_tracker: Arc::new(Mutex::new(None)),
+            release_http: None,
+            github_token: github_token_from_env(),
+            strictness: crate::strict::Strictness::invocation(),
         })
     }
 
@@ -352,6 +540,9 @@ impl<C: HttpClient> FeatureFetcher<C> {
             cache_dir,
             retry_config: RetryConfig::network(),
             progress_tracker: Arc::new(Mutex::new(None)),
+            release_http: None,
+            github_token: github_token_from_env(),
+            strictness: crate::strict::Strictness::invocation(),
         }
     }
 
@@ -362,7 +553,115 @@ impl<C: HttpClient> FeatureFetcher<C> {
             cache_dir,
             retry_config,
             progress_tracker: Arc::new(Mutex::new(None)),
+            release_http: None,
+            github_token: github_token_from_env(),
+            strictness: crate::strict::Strictness::invocation(),
         }
+    }
+
+    /// Use `http` and `github_token` for GitHub Releases Features instead of the
+    /// HTTPS client and the environment's `GITHUB_TOKEN` (tests).
+    pub fn with_github_releases(
+        mut self,
+        http: Arc<dyn ReleaseHttp>,
+        github_token: Option<String>,
+    ) -> Self {
+        self.release_http = Some(http);
+        self.github_token = github_token;
+        self
+    }
+
+    /// Override the strict mode read from the invocation.
+    pub fn with_strictness(mut self, strictness: crate::strict::Strictness) -> Self {
+        self.strictness = strictness;
+        self
+    }
+
+    /// Fetch a non-local `features` key from wherever it lives: an OCI registry
+    /// (optionally pinned to a lockfile digest), or — for the deprecated
+    /// `owner/repo/feature[@tag]` form — GitHub Releases (#1012).
+    ///
+    /// Every Feature-resolving command goes through here, so they agree on the
+    /// source, the warning and the `--strict` refusal.
+    pub async fn fetch_remote_feature(
+        &self,
+        source: &RemoteFeatureSource,
+        pin: Option<&str>,
+    ) -> Result<DownloadedFeature> {
+        match source {
+            RemoteFeatureSource::Oci(canonical) => {
+                let feature_ref = oci_feature_ref(canonical)?;
+                self.fetch_feature_pinned(&feature_ref, pin).await
+            }
+            RemoteFeatureSource::GithubRelease(feature) => self.fetch_github_release(feature).await,
+            RemoteFeatureSource::DirectTarball(feature) => {
+                self.fetch_direct_tarball(feature, pin).await
+            }
+        }
+    }
+
+    /// Fetch a Feature from a direct `https://` tarball URL (#992), refusing a
+    /// download whose `sha256` is not `integrity`, the lockfile's pin for the URL.
+    pub async fn fetch_direct_tarball(
+        &self,
+        feature: &DirectTarballFeatureRef,
+        integrity: Option<&str>,
+    ) -> Result<DownloadedFeature> {
+        let http: Arc<dyn ReleaseHttp> = match &self.release_http {
+            Some(http) => http.clone(),
+            None => Arc::new(ReqwestReleaseHttp::new()?),
+        };
+        super::direct_tarball::fetch_direct_tarball_feature(
+            http.as_ref(),
+            feature,
+            integrity,
+            self.github_token.as_deref(),
+            &self.cache_dir,
+        )
+        .await
+    }
+
+    /// Fetch a deprecated GitHub Releases Feature, after the reference's warning
+    /// and deacon's deprecation note — or refuse it under `--strict`.
+    pub async fn fetch_github_release(
+        &self,
+        feature: &GithubReleaseFeatureRef,
+    ) -> Result<DownloadedFeature> {
+        self.acknowledge_github_release(feature)?;
+        let http: Arc<dyn ReleaseHttp> = match &self.release_http {
+            Some(http) => http.clone(),
+            None => Arc::new(ReqwestReleaseHttp::new()?),
+        };
+        fetch_github_release_feature(
+            http.as_ref(),
+            feature,
+            self.github_token.as_deref(),
+            &self.cache_dir,
+        )
+        .await
+    }
+
+    /// The reference's warning and deacon's deprecation note for a GitHub
+    /// Releases Feature, or the `--strict` refusal — without downloading it.
+    ///
+    /// For the paths where the reference classifies such a Feature but never
+    /// fetches it (`features resolve-dependencies`, whose `Legacy` arm reads no
+    /// metadata).
+    pub fn acknowledge_github_release(&self, feature: &GithubReleaseFeatureRef) -> Result<()> {
+        if !self.strictness.is_strict() {
+            // The reference's own warning (`getFeatureIdType`), verbatim.
+            warn!(
+                "Could not resolve Feature manifest for '{}'.  If necessary, provide registry credentials with 'docker login <registry>'.",
+                feature.user_feature_id
+            );
+        }
+        self.strictness
+            .tolerate(github_release_deprecation(&feature.user_feature_id))
+            .map_err(|violation| FeatureError::Validation {
+                message: violation.to_string(),
+            })?;
+        debug!("Falling back to legacy GitHub Releases mode to acquire Feature.");
+        Ok(())
     }
 
     /// Set progress tracker for emitting events
@@ -437,15 +736,15 @@ impl<C: HttpClient> FeatureFetcher<C> {
             // `Manifest` and its `sha256:`-prefixed digest from it (the
             // digest the reference CLI records in lockfile `resolved`/
             // `integrity` fields — see #264).
+            // The reference's `fetchOCIManifestIfExists` answers "no manifest" for
+            // ANY failure (a 404, an anonymous token refused for a repository that
+            // does not exist, a network error), warns, and then fails the Feature
+            // with "Could not resolve Feature" (#991). deacon appends the
+            // registry's answer to that error.
             let manifest_data = self
                 .fetch_manifest_bytes(feature_ref, pin)
                 .await
-                .map_err(|e| match e {
-                    crate::errors::DeaconError::Feature(f) => f,
-                    _ => FeatureError::Oci {
-                        message: format!("Get manifest error: {}", e),
-                    },
-                })?;
+                .map_err(|e| unresolvable_feature(feature_ref, &e))?;
             let manifest_digest =
                 Self::manifest_digest(feature_ref, &manifest_data, pin).map_err(|e| match e {
                     crate::errors::DeaconError::Feature(f) => f,
@@ -743,11 +1042,14 @@ impl<C: HttpClient> FeatureFetcher<C> {
         let layer = &manifest.layers[0];
         debug!("Using layer: digest={}, size={}", layer.digest, layer.size);
 
-        // Check cache first
-        let cache_key = self.get_cache_key(&layer.digest);
+        // Check cache first. A template entry is laid out as `<key>/template/` (the
+        // extracted tree) beside `<key>/ownership.json` (the owners its archive records,
+        // #969), under a key of its own so an entry an older deacon wrote — a bare tree
+        // with no owners — is never mistaken for one.
+        let cache_key = self.get_cache_key(&format!("{}{TEMPLATE_CACHE_KEY_SUFFIX}", layer.digest));
         let cached_dir = self.cache_dir.join(&cache_key);
 
-        if is_complete_cache_entry(&cached_dir, TEMPLATE_METADATA_FILE) {
+        if is_complete_cache_entry(&cached_dir, TEMPLATE_CACHE_MARKER) {
             info!("Found cached template at: {}", cached_dir.display());
             return self
                 .load_cached_template(cached_dir, layer.digest.clone())
@@ -759,19 +1061,19 @@ impl<C: HttpClient> FeatureFetcher<C> {
             .download_layer_template(template_ref, &layer.digest)
             .await?;
         let extracted_dir = self
-            .extract_layer(layer_data, &cache_key, TEMPLATE_METADATA_FILE)
+            .extract_layer_with(
+                layer_data,
+                &cache_key,
+                TEMPLATE_CACHE_MARKER,
+                unpack_template_layer,
+            )
             .await?;
 
-        // Parse metadata
-        let metadata_path = extracted_dir.join(TEMPLATE_METADATA_FILE);
-        let metadata = crate::templates::parse_template_metadata(&metadata_path)?;
-
-        info!("Successfully fetched template: {}", metadata.id);
-        Ok(DownloadedTemplate {
-            path: extracted_dir,
-            metadata,
-            digest: layer.digest.clone(),
-        })
+        let downloaded = self
+            .load_cached_template(extracted_dir, layer.digest.clone())
+            .await?;
+        info!("Successfully fetched template: {}", downloaded.metadata.id);
+        Ok(downloaded)
     }
 
     /// Get the OCI manifest for a template
@@ -862,20 +1164,34 @@ impl<C: HttpClient> FeatureFetcher<C> {
         Ok(layer_data)
     }
 
-    /// Load cached template from directory
+    /// Load a cached template entry: `<entry>/template/` and `<entry>/ownership.json`.
     async fn load_cached_template(
         &self,
         cached_dir: PathBuf,
         digest: String,
     ) -> Result<DownloadedTemplate> {
-        let metadata_path = cached_dir.join(TEMPLATE_METADATA_FILE);
-        let metadata = crate::templates::parse_template_metadata(&metadata_path)?;
-
-        Ok(DownloadedTemplate {
-            path: cached_dir,
-            metadata,
-            digest,
+        let template_dir = cached_dir.join(TEMPLATE_TREE_DIR);
+        let metadata_path = template_dir.join(TEMPLATE_METADATA_FILE);
+        let ownership_path = cached_dir.join(TEMPLATE_OWNERSHIP_FILE);
+        tokio::task::spawn_blocking(move || -> Result<DownloadedTemplate> {
+            let metadata = crate::templates::parse_template_metadata(&metadata_path)?;
+            let raw = std::fs::read(&ownership_path).map_err(|e| FeatureError::Extraction {
+                message: format!("Failed to read {}: {e}", ownership_path.display()),
+            })?;
+            let ownership = serde_json::from_slice(&raw).map_err(|e| FeatureError::Extraction {
+                message: format!("Failed to parse {}: {e}", ownership_path.display()),
+            })?;
+            Ok(DownloadedTemplate {
+                path: template_dir,
+                metadata,
+                digest,
+                ownership,
+            })
         })
+        .await
+        .map_err(|e| FeatureError::Extraction {
+            message: format!("load_cached_template join error: {e}"),
+        })?
     }
 
     /// Download a layer blob
@@ -952,6 +1268,19 @@ impl<C: HttpClient> FeatureFetcher<C> {
         cache_key: &str,
         marker: &str,
     ) -> Result<PathBuf> {
+        self.extract_layer_with(layer_data, cache_key, marker, unpack_oci_layer)
+            .await
+    }
+
+    /// [`Self::extract_layer`] with the step that fills the staging directory supplied:
+    /// `populate(layer, staging)` must leave `marker` in place on success.
+    async fn extract_layer_with(
+        &self,
+        layer_data: Bytes,
+        cache_key: &str,
+        marker: &str,
+        populate: fn(&[u8], &Path) -> Result<()>,
+    ) -> Result<PathBuf> {
         let extraction_dir = self.cache_dir.join(cache_key);
         let cache_dir = self.cache_dir.clone();
         let dest = extraction_dir.clone();
@@ -977,7 +1306,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
                     .as_nanos(),
             ));
 
-            let unpack = unpack_oci_layer(&layer_data, &staging);
+            let unpack = populate(&layer_data, &staging);
 
             if let Err(e) = unpack {
                 // Publish nothing on a failed extraction: the destination must
@@ -1352,6 +1681,20 @@ pub fn default_fetcher() -> Result<FeatureFetcher<ReqwestClient>> {
         })?
         .with_auth_diagnostics(OciAuthDiagnostics::invocation());
     FeatureFetcher::new(client)
+}
+
+/// A default fetcher that downloads and extracts into `cache_dir` instead of the
+/// persistent Features cache — `templates apply --tmp-dir` (#899).
+///
+/// Entries are still keyed by layer digest under `cache_dir` and published atomically, so a
+/// directory reused across runs can only ever serve the content its key names.
+pub fn default_fetcher_with_cache_dir(cache_dir: PathBuf) -> Result<FeatureFetcher<ReqwestClient>> {
+    let client = ReqwestClient::new()
+        .map_err(|e| FeatureError::Authentication {
+            message: format!("Failed to create HTTP client: {}", e),
+        })?
+        .with_auth_diagnostics(OciAuthDiagnostics::invocation());
+    Ok(FeatureFetcher::with_cache_dir(client, cache_dir))
 }
 
 /// Create a feature fetcher with custom timeout and retry configuration
@@ -1836,6 +2179,271 @@ mod cache_publish_tests {
         out.extend(std::iter::repeat_n(0, 1024));
         out
     }
+
+    /// Archives that use an in-tree symlink to move a later member to a
+    /// different physical depth than its name says.
+    ///
+    /// Every case is judged the same way: extraction either refuses the layer,
+    /// or leaves a tree in which every symlink that resolves lands inside the
+    /// destination, and nothing outside the destination was created or changed.
+    #[cfg(unix)]
+    mod symlink_containment {
+        use super::*;
+
+        enum Member<'a> {
+            Dir(&'a str),
+            File(&'a str, &'a [u8]),
+            Symlink(&'a str, &'a str),
+            Hardlink(&'a str, &'a str),
+        }
+
+        fn archive(members: &[Member<'_>]) -> Vec<u8> {
+            let mut builder = tar::Builder::new(Vec::new());
+            for member in members {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(0);
+                match member {
+                    Member::Dir(path) => {
+                        header.set_entry_type(tar::EntryType::Directory);
+                        header.set_mode(0o755);
+                        header.set_cksum();
+                        builder
+                            .append_data(&mut header, path, std::io::empty())
+                            .unwrap();
+                    }
+                    Member::File(path, contents) => {
+                        header.set_mode(0o644);
+                        header.set_size(contents.len() as u64);
+                        header.set_cksum();
+                        builder.append_data(&mut header, path, *contents).unwrap();
+                    }
+                    Member::Symlink(path, target) => {
+                        header.set_entry_type(tar::EntryType::Symlink);
+                        header.set_mode(0o777);
+                        builder.append_link(&mut header, path, target).unwrap();
+                    }
+                    Member::Hardlink(path, target) => {
+                        header.set_entry_type(tar::EntryType::Link);
+                        header.set_mode(0o644);
+                        builder.append_link(&mut header, path, target).unwrap();
+                    }
+                }
+            }
+            builder.into_inner().unwrap()
+        }
+
+        /// `<tmp>/outside/secret.txt` is the host file an escape would reach;
+        /// the destination is `<tmp>/x/stage`, so `../..` from it is `<tmp>`.
+        struct Sandbox {
+            tmp: TempDir,
+            dest: PathBuf,
+        }
+
+        impl Sandbox {
+            fn new() -> Self {
+                let tmp = TempDir::new().unwrap();
+                std::fs::create_dir_all(tmp.path().join("outside")).unwrap();
+                std::fs::write(tmp.path().join("outside/secret.txt"), b"host secret").unwrap();
+                std::fs::create_dir_all(tmp.path().join("x")).unwrap();
+                let dest = tmp.path().join("x/stage");
+                Self { tmp, dest }
+            }
+
+            fn outside_listing(&self) -> Vec<PathBuf> {
+                let mut found = Vec::new();
+                let mut stack = vec![self.tmp.path().to_path_buf()];
+                while let Some(dir) = stack.pop() {
+                    for entry in std::fs::read_dir(&dir).unwrap() {
+                        let path = entry.unwrap().path();
+                        if path == self.dest {
+                            continue;
+                        }
+                        let meta = std::fs::symlink_metadata(&path).unwrap();
+                        if meta.is_dir() {
+                            stack.push(path.clone());
+                        }
+                        found.push(path);
+                    }
+                }
+                found.sort();
+                found
+            }
+
+            /// Extract, then return every symlink under `dest` whose resolved
+            /// target is outside it, with that resolved target.
+            fn extract(&self, members: &[Member<'_>]) -> (Result<()>, Vec<(PathBuf, PathBuf)>) {
+                let before = self.outside_listing();
+                let result = unpack_oci_layer(&archive(members), &self.dest);
+                assert_eq!(
+                    before,
+                    self.outside_listing(),
+                    "extraction created something outside the destination"
+                );
+                assert_eq!(
+                    std::fs::read(self.tmp.path().join("outside/secret.txt")).unwrap(),
+                    b"host secret"
+                );
+                let mut escapes = Vec::new();
+                if self.dest.exists() {
+                    let root = self.dest.canonicalize().unwrap();
+                    let mut stack = vec![self.dest.clone()];
+                    while let Some(dir) = stack.pop() {
+                        for entry in std::fs::read_dir(&dir).unwrap() {
+                            let path = entry.unwrap().path();
+                            let meta = std::fs::symlink_metadata(&path).unwrap();
+                            if meta.file_type().is_symlink() {
+                                if let Ok(resolved) = path.canonicalize()
+                                    && !resolved.starts_with(&root)
+                                {
+                                    escapes.push((path, resolved));
+                                }
+                            } else if meta.is_dir() {
+                                stack.push(path);
+                            }
+                        }
+                    }
+                }
+                (result, escapes)
+            }
+        }
+
+        fn assert_contained(members: &[Member<'_>]) -> Result<()> {
+            let sandbox = Sandbox::new();
+            let (result, escapes) = sandbox.extract(members);
+            assert!(
+                escapes.is_empty(),
+                "symlinks resolve outside the destination: {escapes:?} (extract result: {result:?})"
+            );
+            result
+        }
+
+        fn assert_refused(members: &[Member<'_>], member: &str) {
+            let err = assert_contained(members).expect_err("the layer must be refused");
+            let msg = err.to_string();
+            assert!(msg.contains(member), "error must name `{member}`: {msg}");
+        }
+
+        /// `a/b/link -> ../..` is the archive root, so `a/b/link/x` is created
+        /// at the root and its `../../outside` reaches the host, although the
+        /// name says it is three directories deep.
+        #[test]
+        fn a_link_created_beneath_an_in_tree_directory_link_is_refused() {
+            assert_refused(
+                &[
+                    Member::Dir("a/b"),
+                    Member::Symlink("a/b/link", "../.."),
+                    Member::Symlink("a/b/link/x", "../../outside/secret.txt"),
+                ],
+                "a/b/link/x",
+            );
+        }
+
+        /// A regular file named through a directory link: tar keeps it inside,
+        /// and deacon refuses it as the reference CLI's node-tar does.
+        #[test]
+        fn a_file_written_through_an_in_tree_directory_link_is_refused() {
+            assert_refused(
+                &[
+                    Member::Dir("sub/sub"),
+                    Member::Symlink("d", "sub/sub"),
+                    Member::File("d/f", b"through"),
+                ],
+                "d/f",
+            );
+        }
+
+        /// The target names a link and then climbs with `..`: the kernel
+        /// climbs from where the link points, not from where its name sits.
+        #[test]
+        fn a_target_that_climbs_after_passing_through_a_link_is_refused() {
+            assert_refused(
+                &[
+                    Member::Dir("a/b"),
+                    Member::Dir("c"),
+                    Member::Symlink("a/b/l", "../.."),
+                    Member::Symlink("c/m", "../a/b/l/../../outside/secret.txt"),
+                ],
+                "c/m",
+            );
+        }
+
+        /// Same chain with the link it climbs through listed AFTER it, so a
+        /// check that only inspects the tree as it stands at creation time is
+        /// not enough.
+        #[test]
+        fn a_climbing_target_is_refused_before_the_link_it_names_exists() {
+            assert_refused(
+                &[
+                    Member::Dir("a/b"),
+                    Member::Dir("c"),
+                    Member::Symlink("c/m", "../a/b/l/../../outside/secret.txt"),
+                    Member::Symlink("a/b/l", "../.."),
+                ],
+                "c/m",
+            );
+        }
+
+        /// A chain of links that each stay inside extracts and resolves inside.
+        #[test]
+        fn an_in_tree_symlink_chain_extracts() {
+            assert_contained(&[
+                Member::File("bin/tool", b"tool"),
+                Member::Dir("lib/x"),
+                Member::Symlink("lib/x/one", "../../bin/tool"),
+                Member::Symlink("lib/two", "x/one"),
+                Member::Symlink("three", "lib/two"),
+                Member::Symlink("lib/x/up", "../.."),
+            ])
+            .unwrap();
+        }
+
+        #[test]
+        fn an_absolute_target_is_refused() {
+            assert_refused(&[Member::Symlink("etc", "/etc")], "etc");
+        }
+
+        /// A hard link to a symlink is a second name for the LINK, whose
+        /// relative target then resolves from the hard link's own directory.
+        #[test]
+        fn a_hard_link_to_a_symlink_is_refused() {
+            assert_refused(
+                &[
+                    Member::File("a/outside/secret.txt", b"decoy"),
+                    Member::Dir("a/b/c"),
+                    Member::Symlink("a/b/c/s", "../../outside/secret.txt"),
+                    Member::Hardlink("h", "a/b/c/s"),
+                ],
+                "`h`",
+            );
+        }
+
+        /// A hard link whose target is named through a directory link.
+        #[test]
+        fn a_hard_link_through_a_symlinked_parent_is_refused() {
+            assert_refused(
+                &[
+                    Member::File("f", b"data"),
+                    Member::Dir("a/b"),
+                    Member::Symlink("a/b/link", "../.."),
+                    Member::Hardlink("h", "a/b/link/f"),
+                ],
+                "`h`",
+            );
+        }
+
+        /// The ordinary shapes still extract.
+        #[test]
+        fn ordinary_links_still_extract() {
+            assert_contained(&[
+                Member::File("bin/tool", b"tool"),
+                Member::Symlink("lib/tool", "../bin/tool"),
+                Member::Symlink("tool", "./bin/tool"),
+                Member::Hardlink("tool-copy", "bin/tool"),
+                Member::Symlink("dangling", "missing/file"),
+            ])
+            .unwrap();
+        }
+    }
 }
 
 /// A registry on `localhost` is reached over plain HTTP, as the reference CLI does
@@ -2007,6 +2615,23 @@ mod localhost_scheme_tests {
             )),
             "the manifest must have been requested over https: {message}"
         );
+    }
+}
+
+/// The error a registry Feature fails with when its manifest cannot be fetched
+/// (#991): the reference's warning, then its error, which deacon follows with
+/// the registry's answer.
+fn unresolvable_feature(
+    feature_ref: &FeatureRef,
+    cause: &crate::errors::DeaconError,
+) -> FeatureError {
+    let feature = feature_ref.reference();
+    warn!(
+        "Could not resolve Feature manifest for '{feature}'.  If necessary, provide registry credentials with 'docker login <registry>'."
+    );
+    FeatureError::Unresolvable {
+        feature,
+        cause: cause.to_string(),
     }
 }
 
@@ -2289,6 +2914,44 @@ mod tests {
         assert!(
             !unpinned.contains("No mock response"),
             "an unpinned fetch should have found the tag manifest; got: {unpinned}"
+        );
+    }
+
+    /// A manifest the registry will not serve — a 404, or an anonymous token
+    /// refused for a repository that does not exist, which is what ghcr.io answers
+    /// for `ghcr.io/devcontainers/features/myfakefeature:1` — fails the Feature
+    /// with the reference's "Could not resolve Feature" (#991), keeping the
+    /// registry's answer after it.
+    #[tokio::test]
+    async fn an_unfetchable_manifest_fails_with_could_not_resolve_feature() {
+        let temp = TempDir::new().unwrap();
+        let fetcher = FeatureFetcher::with_retry_config(
+            crate::oci::client::MockHttpClient::new(),
+            temp.path().to_path_buf(),
+            RetryConfig {
+                max_attempts: 1,
+                ..RetryConfig::network()
+            },
+        );
+        let err = fetcher.fetch_feature(&git_ref()).await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                crate::errors::DeaconError::Feature(FeatureError::Unresolvable { .. })
+            ),
+            "unexpected error kind: {err:?}"
+        );
+        let text = err.to_string();
+        assert!(
+            text.contains(&format!(
+                "Could not resolve Feature '{}'.  Ensure the Feature is published and accessible from your current environment.",
+                git_ref().reference()
+            )),
+            "unexpected error: {text}"
+        );
+        assert!(
+            text.contains("No mock response"),
+            "the registry's answer should follow: {text}"
         );
     }
 }

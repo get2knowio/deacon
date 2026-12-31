@@ -175,6 +175,74 @@
       "notes": "Closes the Compose half of #440. The Compose build shape produces its feature-extended image through `resolve_compose_feature_image` rather than the Dockerfile path, and for that reason was outside #436's fix: it stamped no `devcontainer.metadata` at all, so an image a Compose `build` produced told a later `up` (or VS Code / Zed / envbuilder) nothing about the Features installed in it. The label is pinned WHOLE and by value rather than by presence: the entries are ordered (each installed Feature, then the config pick, lowest precedence first), and a presence check would pass on a label that recorded the wrong thing or dropped the Feature. `source: image` is pinned because a `build` leaves no container, so evidence captured from one would be answering a different question. Image pinned to alpine:3.19."
     },
     {
+      "id": "case-build-compose-feature-dollar-metadata-label",
+      "behaviors": [
+        "bhv-build-image-metadata-label",
+        "bhv-build-features-extended-image"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-build-compose-feature-dollar-metadata"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success",
+              "imageName": [
+                "<IMAGE_TAG>"
+              ]
+            }
+          }
+        },
+        {
+          "channel": "chan-image",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "source": "image",
+              "labels": {
+                "devcontainer.metadata": "[{\"id\":\"./features/dollar\",\"mounts\":[{\"source\":\"parity-dollar-${devcontainerId}\",\"target\":\"/var/lib/parity-dollar\",\"type\":\"volume\"}]},{\"remoteUser\":\"root\",\"remoteEnv\":{\"PARITY_TEST\":\"$TEST\",\"PARITY_ESCAPED\":\"fo$o\"}}]"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The reference suite's `compose-image-with-features` regression, reduced to a hermetic Feature. `deacon build` on an `image:` Compose service whose Feature's metadata carries `${devcontainerId}` (as `docker-in-docker`'s volume mount does) and whose configuration carries a bare `$`. Once the Feature build of an `image:` service went through Compose (#1082), the `devcontainer.metadata` label rode the build override's `build.labels`, and Compose hands the build to `docker buildx bake` as JSON, which interpolates those values a second time: the `$$`-doubled `$${devcontainerId}` survived Compose's pass and failed bake's (`Unknown variable; There is no variable named \"devcontainerId\"`), with `outcome: error`. The reference writes the label as a `LABEL` in the Dockerfile it builds (`getDevcontainerMetadataLabel`), and so does deacon now. MEASURED at oracle 0.93.0 on this fixture: the reference exits 0 and its image carries `[ {\"id\":\"./features/dollar\",\"mounts\":[{\"source\":\"parity-dollar-${devcontainerId}\",…}]}, {\"remoteUser\":\"root\",\"remoteEnv\":{\"PARITY_TEST\":\"$TEST\",\"PARITY_ESCAPED\":\"fo$o\"}} ]`; deacon's carries the same document without the reference's cosmetic padding, which is what this case pins WHOLE and by value, templates intact. Spec-expectation rather than differential for the reason its sibling `case-build-compose-feature-metadata-label` gives: the label spelling differs by those spaces. Watched to fail: on the pre-fix binary `build` exits 1 with the bake diagnostic."
+    },
+    {
       "id": "case-build-compose-service-shape",
       "behaviors": [
         "bhv-build-image-parity"
@@ -439,7 +507,7 @@
           "channel": "chan-stdout",
           "operation": "op-build",
           "assertion": {
-            "matches": "Tags:[^\\n]*<IMAGE_TAG>"
+            "matches": "\"imageName\"\\s*:\\s*\\[[^\\]]*\"<IMAGE_TAG>\""
           }
         },
         {
@@ -462,7 +530,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Covers the high-risk triple `hrt-build-dockerfile-cli-overlay-single-feature`. A Dockerfile build, a Feature layered on top of it, and a user-supplied `--image-name` — the exact combination in which this project once shipped a tag pointing at the PRE-Feature base.\n\nREWRITTEN with the fix for [#595](https://github.com/get2knowio/deacon/issues/595), because the old assertion pinned the MECHANISM rather than the invariant. It matched `Image ID: deacon-devcontainer-features:…` — the name of the intermediate image deacon built to layer Features onto the base and then re-tagged. That intermediate no longer exists: base and Features are built in ONE BuildKit invocation, so `Image ID:` now reports the digest the build produced, exactly as it does for a Feature-less build. An assertion that a specific internal tag appears is satisfied only by the chained design and would have to be deleted to adopt any other, which is the wrong shape for a case about what the user gets.\n\nWhat it asserts now is the invariant itself, in two halves that fail independently: the user's tag is among the tags applied (`chan-stdout`), and the image that tag names carries the Feature's `devcontainer.metadata` entry (`chan-image`). A tag left pointing at the pre-Feature base carries no such entry, which is the regression this case exists to catch. MEASURED against the fix: `docker run <tag> cat /usr/local/share/conformance/install-order` prints `marker` and `cat /etc/conformance-base` prints `conformance-build-base`, so the tag names an image holding both the base's own layer and the Feature's — the `docker run` the declarative runner still does not model, done by hand once."
+      "notes": "Covers the high-risk triple `hrt-build-dockerfile-cli-overlay-single-feature`. A Dockerfile build, a Feature layered on top of it, and a user-supplied `--image-name` — the exact combination in which this project once shipped a tag pointing at the PRE-Feature base.\n\nREWRITTEN with the fix for [#595](https://github.com/get2knowio/deacon/issues/595), because the old assertion pinned the MECHANISM rather than the invariant. It matched `Image ID: deacon-devcontainer-features:…` — the name of the intermediate image deacon built to layer Features onto the base and then re-tagged. That intermediate no longer exists: base and Features are built in ONE BuildKit invocation, so `Image ID:` now reports the digest the build produced, exactly as it does for a Feature-less build. An assertion that a specific internal tag appears is satisfied only by the chained design and would have to be deleted to adopt any other, which is the wrong shape for a case about what the user gets.\n\nWhat it asserts now is the invariant itself, in two halves that fail independently: the user's tag is among the tags applied (`chan-stdout`), and the image that tag names carries the Feature's `devcontainer.metadata` entry (`chan-image`). A tag left pointing at the pre-Feature base carries no such entry, which is the regression this case exists to catch. MEASURED against the fix: `docker run <tag> cat /usr/local/share/conformance/install-order` prints `marker` and `cat /etc/conformance-base` prints `conformance-build-base`, so the tag names an image holding both the base's own layer and the Feature's — the `docker run` the declarative runner still does not model, done by hand once.\n\nRE-PINNED by [#893](https://github.com/get2knowio/deacon/issues/893): `build` now prints its result document by default, as the reference does, so the stdout assertion moved from the text rendering's `Tags:` line to the JSON document's `imageName` array, which must still name the requested tag. What the case is about, that `--image-name` names the Feature-extended image, is asserted on `chan-image` and did not change."
     },
     {
       "id": "case-build-dockerfile-feature-multi-order-label",
@@ -1037,7 +1105,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "A `features` value written as a bare string rather than an object, on `build`. This case carried a tolerance excusing an exit-code difference on the premise that \"the reference accepts it and builds\"; that premise is FALSE at oracle 0.87.0 and the tolerance was reported STALE the moment stale tolerances began failing. Re-measured: both CLIs exit 1. They reject for different reasons — deacon fails at config parse (`expected an object (map), found a string`), while the reference indexes the string as a legacy character-keyed feature map and fails with `Legacy feature '0' not supported` — but the observable exit code agrees, so there is nothing left to excuse and the class is `malformed`, not `reference-lenient`. The reference's LENIENCY toward this input is real on `read-configuration`, where it echoes the config instead of rejecting it; that is where `bhv-readconfig-wrong-type-features-rejected` and `wvr-wrong-type-features` still apply, and `case-errors-decl-wrong-type-features` pins the direction. Image pinned to alpine:3.18 (V18)."
+      "notes": "A `features` value written as a bare string rather than an object, on `build`. This case carried a tolerance excusing an exit-code difference on the premise that \"the reference accepts it and builds\"; that premise is FALSE at oracle 0.87.0 and the tolerance was reported STALE the moment stale tolerances began failing. Re-measured: both CLIs exit 1. They reject for different reasons — deacon fails at config parse (`expected an object (map), found a string`), while the reference indexes the string as a legacy character-keyed feature map and fails with `Legacy feature '0' not supported` — but the observable exit code agrees, so there is nothing left to excuse and the class is `malformed`, not `reference-lenient`. The reference's LENIENCY toward this input is real on `read-configuration`, where it echoes the config instead of rejecting it; that is where `bhv-readconfig-wrong-type-features-rejected` and `wvr-wrong-type-features` still apply, and `case-errors-decl-wrong-type-features` pins the direction. Image pinned to alpine:3.18 (V18). Since #916 the reasons are the same too: deacon accepts the string at read time (one warning) and resolves it as the reference iterates it (`Object.keys`), so it fails on the same Feature id `\"0\"` with the same \"Legacy feature '0' not supported\" message."
     },
     {
       "id": "case-build-unsupported-image-reference",
@@ -1317,6 +1385,58 @@
       "notes": "GREEN since [#556](https://github.com/get2knowio/deacon/issues/556) closed; RED on purpose before it, and the assertions below are BYTE-IDENTICAL to the day it landed — the case turned green on the fix, not on an edit. `build --frozen-lockfile` on a workspace with NO lockfile must refuse: the flag's whole contract is \"resolution may not change the lockfile\", and there is no lockfile for resolution to agree with.\n\nMEASURED at oracle 0.87.0 on this fixture, BEFORE the fix. The reference exits 1 before building anything, prints `{\"outcome\":\"error\",\"message\":\"Lockfile does not exist.\"}` and leaves the workspace clean. deacon exited 0, built the Feature-extended image, and WROTE `.devcontainer-lock.json` (327 bytes) — the precise inverse of what the flag asks for. The cause was not subtle and was admitted in the source: `commands/build/mod.rs`'s `BuildArgs` documented `no_lockfile` / `frozen_lockfile` as \"not yet consumed by `build`'s lockfile-writing path\", so both flags were parsed, threaded, and then dropped. A modelled flag accepted and then ignored is the silent-fallback shape constitution IV rules out — the same class as #492 (`build.options`), one surface over.\n\nAFTER: deacon exits 1 with `Lockfile does not exist.` and writes nothing. The fix routes `build` through the SAME decision `up` already made rather than giving it a second one — the skip / semantic-compare / write policy now lives in `commands/shared/lockfile` and both subcommands reach it, so a lockfile's bytes and its fate never depend on which subcommand resolved the Features. The refusal happens BEFORE the build, matching where the reference throws (its `writeLockfile` is reached from `generateFeaturesConfig`, which runs before the image build), and it is gated on the configuration DECLARING Features for the same reason — that early return is why `build --frozen-lockfile` on a featureless config with no lockfile exits 0 on both CLIs.\n\nTWO channels, and both are load-bearing. The exit code alone would pass the day someone made `build` fail for an unrelated reason; the filesystem claim is the one that says the refusal happened BEFORE anything was written.\n\nMined from the reference CLI's own e2e fixtures (#480, batch 2 — the lockfile family). Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md for the source path and every adaptation."
     },
     {
+      "id": "case-build-experimental-frozen-lockfile-requires-lockfile",
+      "behaviors": [
+        "bhv-build-frozen-lockfile-requires-lockfile"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--experimental-frozen-lockfile"
+          ],
+          "fixtures": [
+            "fx-upstream-lockfile-no-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": ".devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`build --experimental-frozen-lockfile` on a workspace with NO lockfile refuses exactly as `--frozen-lockfile` does: the reference folds the deprecated flag into `--frozen-lockfile` (`let frozen = frozenLockfile || experimentalFrozenLockfile`) after warning that it is deprecated. Measured against the reference's compiled `devContainersSpecCLI.js` at oracle 0.92.0: its `up` and `build` option checks reject `--no-lockfile` beside `--experimental-frozen-lockfile` and beside `--experimental-lockfile`, each with its own sentence, and a deprecation helper warns about each flag on stderr. deacon rejected both flags outright with `unexpected argument` until [#894](https://github.com/get2knowio/deacon/issues/894).\n\nA copy of `case-build-upstream-lockfile-frozen-missing` with only the flag changed, so the two cases can only diverge on the alias. Both channels are load-bearing for the reason that case gives: the exit code alone would pass on an unrelated failure, and the filesystem claim says nothing was written. A `live-differential` because both CLIs accept the flag; it runs in the nightly lane."
+    },
+    {
       "id": "case-build-upstream-lockfile-no-lockfile-flag",
       "behaviors": [
         "bhv-build-no-lockfile-suppresses-lockfile"
@@ -1414,6 +1534,114 @@
         "tempdir": true
       },
       "notes": "GREEN. `--no-lockfile` and `--frozen-lockfile` ask for contradictory things — ignore the lockfile entirely, and require it to be present and unchanged — so naming both is a user error rather than a precedence question, and the reference rejects it rather than picking a winner. Upstream drives this from three parameterised tests (the second flag is `--frozen-lockfile`, `--experimental-frozen-lockfile` or `--experimental-lockfile`); the graduated pair is the one both CLIs share, so it is the one measured here.\n\nMEASURED at oracle 0.87.0: both exit 1, and both leave the workspace byte-identical — the rejection happens at argument validation, before either CLI touches Docker, a registry or the filesystem. So the case needs no daemon — and it is `resourceGroup: fs-heavy` anyway, which is the group that isolates a workspace WITHOUT touching Docker. `none` was the obvious choice and is the wrong one, and the reason was found by perturbing this very case: a `none` case runs against the COMMITTED fixture directory, so when the watched-to-fail run dropped `--no-lockfile` from the argv, the surviving `--frozen-lockfile` stopped being rejected, deacon built for real, and a stray `.devcontainer-lock.json` appeared in `parity/fixtures/fx-upstream-lockfile-no-lockfile/` — an untracked file that would have silently changed what the OTHER cases on that fixture measure, which is exactly the failure #423 documented for `fx-upgrade-overlay-lockfile`. A `build` or `up` operation must never run un-isolated, however certain one is that today's argv writes nothing: the argv is one edit away from writing. The `absent` filesystem claim is kept as the second line of defence.\n\n`chan-stderr` is deliberately NOT declared. Both CLIs say the same sentence (`--no-lockfile and --frozen-lockfile are mutually exclusive.`), but the reference prepends its entire `yargs` usage block, so comparing the stream would report a divergence about help-text formatting and say nothing about the behaviour. The exit code plus the assertion is the whole claim.\n\nMined from the reference CLI's own e2e fixtures (#480, batch 2 — the lockfile family). Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md for the source path and every adaptation."
+    },
+    {
+      "id": "case-build-no-lockfile-experimental-frozen-lockfile-exclusive",
+      "behaviors": [
+        "bhv-lockfile-flags-mutually-exclusive"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--no-lockfile",
+            "--experimental-frozen-lockfile"
+          ],
+          "fixtures": [
+            "fx-upstream-lockfile-no-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "--no-lockfile and --experimental-frozen-lockfile are mutually exclusive."
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": ".devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build --no-lockfile --experimental-frozen-lockfile` is refused, as the reference refuses it. Measured against the reference's compiled `devContainersSpecCLI.js` at oracle 0.92.0: its `up` and `build` option checks reject `--no-lockfile` beside `--experimental-frozen-lockfile` and beside `--experimental-lockfile`, each with its own sentence, and a deprecation helper warns about each flag on stderr. deacon rejected both flags outright with `unexpected argument` until [#894](https://github.com/get2knowio/deacon/issues/894).\n\nThe two parameterised upstream variants that `case-build-upstream-lockfile-flags-mutually-exclusive` left out because deacon had no such flag. A `spec-expectation` so it runs in the hermetic lane on every pull request: the rejection happens at argument validation, before Docker or a registry. `chan-stderr` is safe here, unlike in the live case, because only deacon's stream is read and the sentence is the reference's own. `fs-heavy` for the reason the sibling case gives: a `build` must never run against the committed fixture."
+    },
+    {
+      "id": "case-build-no-lockfile-experimental-lockfile-exclusive",
+      "behaviors": [
+        "bhv-lockfile-flags-mutually-exclusive"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--no-lockfile",
+            "--experimental-lockfile"
+          ],
+          "fixtures": [
+            "fx-upstream-lockfile-no-lockfile"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "--no-lockfile and --experimental-lockfile are mutually exclusive."
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": ".devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build --no-lockfile --experimental-lockfile` is refused, as the reference refuses it. Measured against the reference's compiled `devContainersSpecCLI.js` at oracle 0.92.0: its `up` and `build` option checks reject `--no-lockfile` beside `--experimental-frozen-lockfile` and beside `--experimental-lockfile`, each with its own sentence, and a deprecation helper warns about each flag on stderr. deacon rejected both flags outright with `unexpected argument` until [#894](https://github.com/get2knowio/deacon/issues/894).\n\nThe two parameterised upstream variants that `case-build-upstream-lockfile-flags-mutually-exclusive` left out because deacon had no such flag. A `spec-expectation` so it runs in the hermetic lane on every pull request: the rejection happens at argument validation, before Docker or a registry. `chan-stderr` is safe here, unlike in the live case, because only deacon's stream is read and the sentence is the reference's own. `fs-heavy` for the reason the sibling case gives: a `build` must never run against the committed fixture."
     },
     {
       "id": "case-build-upstream-lockfile-oci-integrity",
@@ -1671,7 +1899,7 @@
           "assertion": {
             "jsonSubset": {
               "outcome": "error",
-              "message": "Cannot use --platform with Docker Compose configurations"
+              "message": "--platform or --push not supported."
             }
           }
         }
@@ -1683,7 +1911,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "A Compose configuration cannot honour `--platform`: the platform belongs to a single image build and a Compose project builds whatever its services declare. Both CLIs refuse rather than accept-and-ignore, which is the failure mode that matters — a flag taken and dropped is the silent-fallback shape constitution IV rules out, and it is invisible to an exit code alone.\n\nMEASURED at oracle 0.87.0 on `fx-build-compose`: both CLIs exit 1 and both print an error document. The WORDING differs (`--platform or --push not supported.` against deacon's `Cannot use --platform with Docker Compose configurations`), and that is exactly why this is `spec-expectation` rather than `live-differential`: a differential on the result document would report a message-text disagreement forever and would need a tolerance to say nothing more than 'they phrase it differently'. Pinning deacon's own document says more and costs less. deacon's wording names the flag AND the configuration shape that cannot take it; the reference's names two flags, only one of which was passed.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with docker-compose and --platform not supported'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nLANE CORRECTED BEFORE MERGE, and the correction is the interesting part. This case was authored HERMETIC on the reasoning that a refusal about the configuration's SHAPE cannot need a daemon, and it was verified locally by running it with `DOCKER_HOST` pointed at a socket that does not exist, and again with the `docker` binary off `PATH` — both still produced the Compose refusal. Both probes were wrong for the same reason: this machine has a working daemon, and neither the bogus socket nor the missing binary stopped deacon's BuildKit-availability probe from answering. On the macOS and Windows `dev-fast` runners, which have NO daemon at all, deacon answers `{\"outcome\":\"error\",\"message\":\"BuildKit is required for --platform\"}` instead — it probes BuildKit before it looks at the configuration shape, so the Compose refusal is never reached. `docker-shared` is therefore the honest group; it still gates every pull request through `parity_docker` and the release gate. The measured fact is kept rather than the tidy claim: **a check that runs before another check is a prerequisite, whatever it is about**, and a hermetic verification performed on a machine that has the resource proves nothing.",
+      "notes": "A Compose configuration cannot honour `--platform`: the platform belongs to a single image build and a Compose project builds whatever its services declare. Both CLIs refuse rather than accept-and-ignore, which is the failure mode that matters — a flag taken and dropped is the silent-fallback shape constitution IV rules out, and it is invisible to an exit code alone.\n\nMEASURED at oracle 0.87.0 on `fx-build-compose`: both CLIs exit 1 and both print an error document. The WORDING differs (`--platform or --push not supported.` against deacon's `Cannot use --platform with Docker Compose configurations`), and that is exactly why this is `spec-expectation` rather than `live-differential`: a differential on the result document would report a message-text disagreement forever and would need a tolerance to say nothing more than 'they phrase it differently'. Pinning deacon's own document says more and costs less. deacon's wording names the flag AND the configuration shape that cannot take it; the reference's names two flags, only one of which was passed.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with docker-compose and --platform not supported'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nLANE CORRECTED BEFORE MERGE, and the correction is the interesting part. This case was authored HERMETIC on the reasoning that a refusal about the configuration's SHAPE cannot need a daemon, and it was verified locally by running it with `DOCKER_HOST` pointed at a socket that does not exist, and again with the `docker` binary off `PATH` — both still produced the Compose refusal. Both probes were wrong for the same reason: this machine has a working daemon, and neither the bogus socket nor the missing binary stopped deacon's BuildKit-availability probe from answering. On the macOS and Windows `dev-fast` runners, which have NO daemon at all, deacon answers `{\"outcome\":\"error\",\"message\":\"BuildKit is required for --platform\"}` instead — it probes BuildKit before it looks at the configuration shape, so the Compose refusal is never reached. `docker-shared` is therefore the honest group; it still gates every pull request through `parity_docker` and the release gate. The measured fact is kept rather than the tidy claim: **a check that runs before another check is a prerequisite, whatever it is about**, and a hermetic verification performed on a machine that has the resource proves nothing.\n\nUPDATED for [#989](https://github.com/get2knowio/deacon/issues/989): the `message` is the reference's own sentence, verbatim, and the refusal follows the configuration load, in the reference's order (`--push`/`--output`, then the Compose refusals, then the BuildKit gate). Any earlier wording above is history.",
       "resourceGroup": "docker-shared"
     },
     {
@@ -1724,7 +1952,7 @@
           "assertion": {
             "jsonSubset": {
               "outcome": "error",
-              "message": "Cannot use --cache-to with Docker Compose configurations"
+              "message": "--cache-to not supported."
             }
           }
         },
@@ -1746,7 +1974,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The second half of the same rule as `case-build-upstream-compose-platform-refused`, kept as its own case because the two flags are refused by different code and a fix that wired only one would leave the other silently accepted. Upstream keeps them apart for the same reason.\n\nThe `chan-filesystem` assertion is what makes this more than an exit code: `--cache-to type=local,dest=…` names a directory the run would CREATE, so a CLI that refused only after handing the flag to the builder would leave it behind. Refusing and writing nothing are two claims and only one of them is an exit code.\n\nMEASURED at oracle 0.87.0 on `fx-build-compose`: both CLIs exit 1, both print an error document, neither writes the destination. Wording differs (`--cache-to not supported.`), which is why this pins deacon's document rather than comparing the two — see the sibling case for the argument.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with docker-compose and --cache-to not supported'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nLANE CORRECTED BEFORE MERGE, and the correction is the interesting part. This case was authored HERMETIC on the reasoning that a refusal about the configuration's SHAPE cannot need a daemon, and it was verified locally by running it with `DOCKER_HOST` pointed at a socket that does not exist, and again with the `docker` binary off `PATH` — both still produced the Compose refusal. Both probes were wrong for the same reason: this machine has a working daemon, and neither the bogus socket nor the missing binary stopped deacon's BuildKit-availability probe from answering. On the macOS and Windows `dev-fast` runners, which have NO daemon at all, deacon answers `{\"outcome\":\"error\",\"message\":\"BuildKit is required for --cache-to\"}` instead — it probes BuildKit before it looks at the configuration shape, so the Compose refusal is never reached. `docker-shared` is therefore the honest group; it still gates every pull request through `parity_docker` and the release gate. The measured fact is kept rather than the tidy claim: **a check that runs before another check is a prerequisite, whatever it is about**, and a hermetic verification performed on a machine that has the resource proves nothing.",
+      "notes": "The second half of the same rule as `case-build-upstream-compose-platform-refused`, kept as its own case because the two flags are refused by different code and a fix that wired only one would leave the other silently accepted. Upstream keeps them apart for the same reason.\n\nThe `chan-filesystem` assertion is what makes this more than an exit code: `--cache-to type=local,dest=…` names a directory the run would CREATE, so a CLI that refused only after handing the flag to the builder would leave it behind. Refusing and writing nothing are two claims and only one of them is an exit code.\n\nMEASURED at oracle 0.87.0 on `fx-build-compose`: both CLIs exit 1, both print an error document, neither writes the destination. Wording differs (`--cache-to not supported.`), which is why this pins deacon's document rather than comparing the two — see the sibling case for the argument.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with docker-compose and --cache-to not supported'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nLANE CORRECTED BEFORE MERGE, and the correction is the interesting part. This case was authored HERMETIC on the reasoning that a refusal about the configuration's SHAPE cannot need a daemon, and it was verified locally by running it with `DOCKER_HOST` pointed at a socket that does not exist, and again with the `docker` binary off `PATH` — both still produced the Compose refusal. Both probes were wrong for the same reason: this machine has a working daemon, and neither the bogus socket nor the missing binary stopped deacon's BuildKit-availability probe from answering. On the macOS and Windows `dev-fast` runners, which have NO daemon at all, deacon answers `{\"outcome\":\"error\",\"message\":\"BuildKit is required for --cache-to\"}` instead — it probes BuildKit before it looks at the configuration shape, so the Compose refusal is never reached. `docker-shared` is therefore the honest group; it still gates every pull request through `parity_docker` and the release gate. The measured fact is kept rather than the tidy claim: **a check that runs before another check is a prerequisite, whatever it is about**, and a hermetic verification performed on a machine that has the resource proves nothing.\n\nUPDATED for [#989](https://github.com/get2knowio/deacon/issues/989): the `message` is the reference's own sentence, verbatim, and the refusal follows the configuration load, in the reference's order (`--push`/`--output`, then the Compose refusals, then the BuildKit gate). Any earlier wording above is history.",
       "resourceGroup": "docker-shared"
     },
     {
@@ -1788,7 +2016,7 @@
           "assertion": {
             "jsonSubset": {
               "outcome": "error",
-              "message": "Cannot use both --push and --output"
+              "message": "--push true cannot be used with --output."
             }
           }
         },
@@ -1806,7 +2034,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "`--push` and `--output` are both destinations for the built image and they are mutually exclusive: one hands the result to a registry, the other writes it to a path. Taking both would mean silently picking one.\n\nMEASURED at oracle 0.87.0 on `fx-build-flags`: both CLIs exit 1 before building anything and neither writes the export. deacon says `Cannot use both --push and --output`, the reference `--push true cannot be used with --output.` — the same refusal in different words, so `spec-expectation` for the reason given in `case-build-upstream-compose-platform-refused`.\n\n`chan-filesystem` carries the half the exit code cannot: refusing is one claim, writing nothing on the way out is another, and a CLI that validated the combination only after starting the export would satisfy the first while failing the second. HERMETIC — the check is pure argument validation, verified with `DOCKER_HOST` pointed at a nonexistent socket.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with --push true and --output'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5."
+      "notes": "`--push` and `--output` are both destinations for the built image and they are mutually exclusive: one hands the result to a registry, the other writes it to a path. Taking both would mean silently picking one.\n\nMEASURED at oracle 0.87.0 on `fx-build-flags`: both CLIs exit 1 before building anything and neither writes the export. deacon says `Cannot use both --push and --output`, the reference `--push true cannot be used with --output.` — the same refusal in different words, so `spec-expectation` for the reason given in `case-build-upstream-compose-platform-refused`.\n\n`chan-filesystem` carries the half the exit code cannot: refusing is one claim, writing nothing on the way out is another, and a CLI that validated the combination only after starting the export would satisfy the first while failing the second. HERMETIC — the check is pure argument validation, verified with `DOCKER_HOST` pointed at a nonexistent socket.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with --push true and --output'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nUPDATED for [#989](https://github.com/get2knowio/deacon/issues/989): the `message` is the reference's own sentence, verbatim, and the refusal follows the configuration load, in the reference's order (`--push`/`--output`, then the Compose refusals, then the BuildKit gate). Any earlier wording above is history."
     },
     {
       "id": "case-build-upstream-missing-config-rejected",
@@ -1842,14 +2070,102 @@
           "channel": "chan-stderr",
           "operation": "op-build",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "`build` on a workspace with no `devcontainer.json` fails with exit 1 and names the file it could not find. Nothing covered this for `build`: the existing no-config cases belong to `read-configuration` (two), `doctor` and `down`, and `build` reaches config resolution by its own path.\n\nMEASURED at oracle 0.87.0 on `fx-errors-missing-config`: both CLIs exit 1 and both name the absolute path of the document they looked for. The reference puts that on STDOUT as `{\"outcome\":\"error\",\"message\":\"Dev container config (…) not found.\"}`; deacon puts the diagnostic on stderr and prints nothing on stdout even under `--output-format json`. That difference is [#594](https://github.com/get2knowio/deacon/issues/594), tracked by its own row — this case deliberately asserts only the half that is correct today, so it is green from the day it lands and stays green after the JSON gap closes.\n\nHERMETIC: config resolution fails before any daemon contact, verified with `DOCKER_HOST` pointed at a nonexistent socket. The lane is a claim, not a convenience — a regression that contacted the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found' and 'should fail gracefully when no workspace-folder and no config in current directory'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5."
+      "notes": "`build` on a workspace with no `devcontainer.json` fails with exit 1 and names the file it could not find. Nothing covered this for `build`: the existing no-config cases belong to `read-configuration` (two), `doctor` and `down`, and `build` reaches config resolution by its own path.\n\nMEASURED at oracle 0.87.0 on `fx-errors-missing-config`: both CLIs exit 1 and both name the absolute path of the document they looked for. The reference puts that on STDOUT as `{\"outcome\":\"error\",\"message\":\"Dev container config (…) not found.\"}`; deacon puts the diagnostic on stderr and prints nothing on stdout even under `--output-format json`. That difference is [#594](https://github.com/get2knowio/deacon/issues/594), tracked by its own row — this case deliberately asserts only the half that is correct today, so it is green from the day it lands and stays green after the JSON gap closes.\n\nHERMETIC: config resolution fails before any daemon contact, verified with `DOCKER_HOST` pointed at a nonexistent socket. The lane is a claim, not a convenience — a regression that contacted the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found' and 'should fail gracefully when no workspace-folder and no config in current directory'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
+    },
+    {
+      "id": "case-build-variable-name-missing-reported-bare",
+      "behaviors": [
+        "bhv-build-variable-name-missing-bare"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-variable-name-missing"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonEquals": {
+              "outcome": "error",
+              "message": "'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given.",
+              "description": "'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given."
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build` over a configuration whose `build.args` holds `${localEnv}` with NO variable name fails with the reference's sentence as both `message` and `description` of its result document, with no `Configuration error: ` prefix ([#956](https://github.com/get2knowio/deacon/issues/956)). MEASURED at oracle 0.93.0 on this configuration: `{\"outcome\":\"error\",\"message\":\"<sentence>\",\"description\":\"<sentence>\"}`, exit 1; deacon prefixed `message` with `Configuration error: `. HERMETIC: the configuration fails to load before any daemon contact. A `spec-expectation` because the case runs in the hermetic lane; the document is the reference's byte for byte. Perturbed: with `build`'s `variable_name_missing` arm removed from `error_document`, the `message` regains the prefix and the case fails."
+    },
+    {
+      "id": "case-build-default-output-is-a-result-document",
+      "behaviors": [
+        "bhv-build-default-output-json"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-missing-config"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`build` with NO `--output-format` prints its result document on stdout, as the reference CLI always does: it has no such flag and writes `JSON.stringify(result)` plus a newline for every `build` ([#893](https://github.com/get2knowio/deacon/issues/893); read from the compiled `devContainersSpecCLI.js` at oracle 0.92.0). deacon used to print a text summary unless given `--output-format json`, which is why every other `build` case in this file passes that flag.\n\nThe argv is the point: it omits the flag. A missing configuration is used because it fails before any daemon contact, so the case runs hermetically and still reaches the result-document writer. `chan-structured-output` is the subject, `chan-exit-code` keeps the error honest.\n\nIt stays a `spec-expectation` rather than a `live-differential` only because the two error messages differ in wording (`case-build-upstream-missing-config-rejected` records both): the structured `outcome` is the claim, and that agrees."
     },
     {
       "id": "case-build-upstream-multi-image-name",
@@ -2187,7 +2503,7 @@
           "assertion": {
             "jsonSubset": {
               "outcome": "error",
-              "message": "BuildKit is required for --platform",
+              "message": "--platform or --push require BuildKit enabled.",
               "description": "--buildkit never disables BuildKit; remove it or remove --platform"
             }
           }
@@ -2196,7 +2512,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The WORDING half of [#592](https://github.com/get2knowio/deacon/issues/592), which its `live-differential` sibling `case-build-upstream-buildkit-never-platform-refused` deliberately cannot assert: the two CLIs word the refusal differently (`--platform or --push require BuildKit enabled.` against deacon's), so a differential on the document would report that disagreement forever. The sibling pins that the two AGREE on refusing; this pins WHAT deacon says.\n\nThe `description` is asserted rather than left free because it is the part that tells the user which of two very different situations they are in. deacon has two refusals behind one message: BuildKit is absent from the host, or BuildKit is present and something switched it off. Naming the switch (`--buildkit never`, or `DOCKER_BUILDKIT=0`) is the difference between an actionable message and `Enable BuildKit`, which is advice the user has already followed.\n\nHERMETIC, and this one is safe to claim — unlike the two Compose refusals in this file, whose hermetic claim was wrong and had to be corrected. The difference is structural, not a matter of degree: `buildkit_disabled` reads the flag and one environment variable and performs NO I/O, and it is consulted before `is_buildkit_available` (which does shell out) and before the configuration is loaded. There is no probe to answer differently on a machine that happens to have a daemon. Verified all the same: with `DOCKER_BUILDKIT=0` and no flag, the same refusal names `DOCKER_BUILDKIT=0` instead, which only the short-circuit can produce.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with BuildKit never and --platform'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5; landed with the fix."
+      "notes": "The WORDING half of [#592](https://github.com/get2knowio/deacon/issues/592), which its `live-differential` sibling `case-build-upstream-buildkit-never-platform-refused` deliberately cannot assert: the two CLIs word the `description` differently (deacon names the switch), so a differential on the document would report that disagreement forever; the `message` is the reference's own sentence since [#989](https://github.com/get2knowio/deacon/issues/989). The sibling pins that the two AGREE on refusing; this pins WHAT deacon says.\n\nThe `description` is asserted rather than left free because it is the part that tells the user which of two very different situations they are in. deacon has two refusals behind one message: BuildKit is absent from the host, or BuildKit is present and something switched it off. Naming the switch (`--buildkit never`, or `DOCKER_BUILDKIT=0`) is the difference between an actionable message and `Enable BuildKit`, which is advice the user has already followed.\n\nHERMETIC, and this one is safe to claim — unlike the two Compose refusals in this file, whose hermetic claim was wrong and had to be corrected. The difference is structural, not a matter of degree: `buildkit_disabled` reads the flag and one environment variable and performs NO I/O, and nothing between the configuration load and the refusal probes the host. There is no probe to answer differently on a machine that happens to have a daemon. Verified all the same: with `DOCKER_BUILDKIT=0` and no flag, the same refusal names `DOCKER_BUILDKIT=0` instead, which only the short-circuit can produce.\n\nMined from the reference's own e2e suite (`src/test/cli.build.test.ts` at v0.87.0, 'should fail with BuildKit never and --platform'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 5; landed with the fix.\n\nUPDATED for [#989](https://github.com/get2knowio/deacon/issues/989): the `message` is the reference's own sentence, verbatim, and the refusal follows the configuration load, in the reference's order (`--push`/`--output`, then the Compose refusals, then the BuildKit gate). Any earlier wording above is history."
     },
     {
       "id": "case-build-platform-image-config-metadata",
@@ -2478,14 +2794,14 @@
           "channel": "chan-stderr",
           "operation": "op-build",
           "assertion": {
-            "contains": "Configuration file not found"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "The NEGATIVE arm of `build`'s cwd default, and upstream's own ('should fail gracefully when no workspace-folder and no config in current directory', `src/test/cli.build.test.ts` at v0.87.0), batch 10 of [#480](https://github.com/get2knowio/deacon/issues/480). An existing current directory with no devcontainer document and no `--workspace-folder` exits 1 with an error document rather than building something arbitrary.\n\n`build`'s positive cwd default has had a case since batch 8 (`case-build-upstream-cwd-default-workspace`) and the negative had none, which is the same asymmetry batch 6 closed for `exec` and batch 9 for `run-user-commands`. This is the third and last consumer subcommand with a cwd default, so the family is now closed on both arms everywhere.\n\nDistinct from `case-build-upstream-missing-config-rejected`, which names a `--workspace-folder` explicitly: this one never passes the flag at all, so it also asserts that the default resolves to the cwd rather than to something else before failing.\n\nIt pins DEACON's answer rather than comparing, and only the SHAPE of the document. The two CLIs word it differently — deacon `Configuration file not found: <abs>`, the reference `Dev container config (<abs>) not found.` — and both name the same absolute path and both exit 1, so the wording gap is not a divergence to fix and freezing deacon's sentence would make improving it a suite edit.\n\nHERMETIC, and verified rather than assumed: re-run with `docker` removed from `PATH` entirely AND `DOCKER_HOST` pointed at a nonexistent socket, deacon produces the identical document on all three channels — config resolution fails before any daemon contact. So it gates every pull request and runs on all three operating systems."
+      "notes": "The NEGATIVE arm of `build`'s cwd default, and upstream's own ('should fail gracefully when no workspace-folder and no config in current directory', `src/test/cli.build.test.ts` at v0.87.0), batch 10 of [#480](https://github.com/get2knowio/deacon/issues/480). An existing current directory with no devcontainer document and no `--workspace-folder` exits 1 with an error document rather than building something arbitrary.\n\n`build`'s positive cwd default has had a case since batch 8 (`case-build-upstream-cwd-default-workspace`) and the negative had none, which is the same asymmetry batch 6 closed for `exec` and batch 9 for `run-user-commands`. This is the third and last consumer subcommand with a cwd default, so the family is now closed on both arms everywhere.\n\nDistinct from `case-build-upstream-missing-config-rejected`, which names a `--workspace-folder` explicitly: this one never passes the flag at all, so it also asserts that the default resolves to the cwd rather than to something else before failing.\n\nIt pins DEACON's answer rather than comparing, and only the SHAPE of the document. The two CLIs word it differently — deacon `Configuration file not found: <abs>`, the reference `Dev container config (<abs>) not found.` — and both name the same absolute path and both exit 1, so the wording gap is not a divergence to fix and freezing deacon's sentence would make improving it a suite edit.\n\nHERMETIC, and verified rather than assumed: re-run with `docker` removed from `PATH` entirely AND `DOCKER_HOST` pointed at a nonexistent socket, deacon produces the identical document on all three channels — config resolution fails before any daemon contact. So it gates every pull request and runs on all three operating systems.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-build-cli-label-dockerfile-shape-spec",
@@ -2671,14 +2987,14 @@
           "channel": "chan-stderr",
           "operation": "op-build",
           "assertion": {
-            "contains": "Failed to resolve workspace path"
+            "contains": "Dev container config ("
           }
         }
       ],
       "cleanup": {
         "tempdir": true
       },
-      "notes": "`build` against a `--workspace-folder` that does not exist, and the LAST straggler of a family the arc has been closing one subcommand at a time. `exec` got this arm in batch 4, `run-user-commands` in batch 9 and `up` in batch 7; `build` had the other two negatives — an explicit workspace that exists with no document (`case-build-upstream-missing-config-rejected`) and the cwd default with no document (`case-build-upstream-no-config-in-cwd-rejected`, batch 10) — and not this one. The three are different code: this fails during workspace RESOLUTION, before a document is looked for at all.\n\nIt lands with [#644](https://github.com/get2knowio/deacon/issues/644) and could not have passed before it. `ConfigLoader::discover_config`'s does-the-workspace-exist guard reused `ConfigError::NotFound`, the variant that means a missing FILE everywhere else, so `build` announced `Configuration file not found: <the directory>` — a directory described as a file, and a path nothing had searched for. Four of deacon's six subcommands did; `up` and `exec` did not, because they validate the workspace first. The guard now has its own `WorkspaceNotFound` carrying the sentence those two already printed, so one condition has one wording everywhere.\n\nIt pins DEACON's answer rather than comparing, on the precedent its three siblings set and for their reason. MEASURED at oracle 0.87.0: both CLIs exit 1 and both print an `outcome: error` document; the reference resolves the path and names a document it never looked for (`Dev container config (<abs>/.devcontainer/devcontainer.json) not found.`), deacon names the directory it could not resolve. `case-up-upstream-missing-workspace-rejected` adjudicated that difference — deacon's is the more accurate of the two, so it is not a divergence to fix — and this case follows it.\n\n`--output-format json` is what makes `chan-structured-output` observable: deacon prints the document only with the flag, the reference always prints one and rejects the flag outright, which is the standing reason no `build` differential declares this channel.\n\nThe `chan-stderr` assertion is `contains` on the sentence and not a regex over the path, because the path inside the quotes uses backslashes on Windows.\n\nHERMETIC — no `resourceGroup`, so it gates every pull request and runs on all three operating systems. Verified rather than assumed: re-run with `docker` off `PATH` and `DOCKER_HOST` pointed at a nonexistent socket, deacon produces the identical document on all three channels. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\n[#480](https://github.com/get2knowio/deacon/issues/480) batch 11."
+      "notes": "`build` against a `--workspace-folder` that does not exist, and the LAST straggler of a family the arc has been closing one subcommand at a time. `exec` got this arm in batch 4, `run-user-commands` in batch 9 and `up` in batch 7; `build` had the other two negatives — an explicit workspace that exists with no document (`case-build-upstream-missing-config-rejected`) and the cwd default with no document (`case-build-upstream-no-config-in-cwd-rejected`, batch 10) — and not this one. The three are different code: this fails during workspace RESOLUTION, before a document is looked for at all.\n\nIt lands with [#644](https://github.com/get2knowio/deacon/issues/644) and could not have passed before it. `ConfigLoader::discover_config`'s does-the-workspace-exist guard reused `ConfigError::NotFound`, the variant that means a missing FILE everywhere else, so `build` announced `Configuration file not found: <the directory>` — a directory described as a file, and a path nothing had searched for. Four of deacon's six subcommands did; `up` and `exec` did not, because they validate the workspace first. The guard now has its own `WorkspaceNotFound` carrying the sentence those two already printed, so one condition has one wording everywhere.\n\nIt pins DEACON's answer rather than comparing, on the precedent its three siblings set and for their reason. MEASURED at oracle 0.87.0: both CLIs exit 1 and both print an `outcome: error` document; the reference resolves the path and names a document it never looked for (`Dev container config (<abs>/.devcontainer/devcontainer.json) not found.`), deacon names the directory it could not resolve. `case-up-upstream-missing-workspace-rejected` adjudicated that difference — deacon's is the more accurate of the two, so it is not a divergence to fix — and this case follows it.\n\n`--output-format json` is what makes `chan-structured-output` observable: deacon prints the document only with the flag, the reference always prints one and rejects the flag outright, which is the standing reason no `build` differential declares this channel.\n\nThe `chan-stderr` assertion is `contains` on the sentence and not a regex over the path, because the path inside the quotes uses backslashes on Windows.\n\nHERMETIC — no `resourceGroup`, so it gates every pull request and runs on all three operating systems. Verified rather than assumed: re-run with `docker` off `PATH` and `DOCKER_HOST` pointed at a nonexistent socket, deacon produces the identical document on all three channels. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\n[#480](https://github.com/get2knowio/deacon/issues/480) batch 11.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-build-disallowed-env-gate",
@@ -3026,9 +3342,9 @@
       "notes": "`--buildkit never` on a Compose configuration is HONOURED: deacon runs Compose with `DOCKER_BUILDKIT=0`, the switch Compose reads, and stages the Feature content as an image because the classic builder has no named build contexts. It used to be parsed and then ignored on this path. `com.docker.compose.image.builder: classic` is the label Compose itself writes for a classic build, so it is the one observable only the honoured flag produces. PERTURBED at the input: with `--buildkit never` dropped, Compose builds on BuildKit and the label assertion fails.\n\n`spec-expectation` because the reference's answer depends on the host's buildx: it runs Compose on BuildKit regardless, with the content as an image and no named context, and on buildx >= 0.37 that build fails on the `fs.read` entitlement (the reference's own #743-class defect). A differential would measure the runner's buildx, not deacon. See `bhv-compose-buildkit-never-classic-builder`."
     },
     {
-      "id": "case-build-no-buildx-cache-to-refused-spec",
+      "id": "case-build-no-buildx-cache-to-strict-refused-spec",
       "behaviors": [
-        "bhv-build-classic-builder-export-flags-refused"
+        "bhv-build-classic-builder-export-flags-dropped"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -3049,7 +3365,10 @@
           ],
           "fixtures": [
             "fx-no-buildx-dockerfile-feature"
-          ]
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -3066,7 +3385,7 @@
           "assertion": {
             "jsonSubset": {
               "outcome": "error",
-              "message": "BuildKit is required for --cache-to"
+              "message": "--cache-to requires BuildKit enabled."
             }
           }
         },
@@ -3085,12 +3404,12 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Pins deacon's side of a documented choice. On a docker without buildx the build runs on the classic builder, which cannot export a cache, and deacon refuses `--cache-to` before building, naming the failed `buildx version` probe. The reference drops the flag on that path and exits 0 (see the differential twin). The stderr assertion names the probe sentence only this refusal produces. PERTURBED at the input: with `--cache-to` dropped, deacon builds and exits 0, and all three assertions fail."
+      "notes": "The strict half of `bhv-build-classic-builder-export-flags-dropped` (#916). On a docker without buildx the build runs on the classic builder, which cannot export a cache; under `DEACON_STRICT=1` deacon refuses `--cache-to` before building, naming the failed `buildx version` probe, as it did unconditionally before #916. `spec-expectation` necessarily: a `DEACON_` variable is refused on a live differential. PERTURBED at the input: with `DEACON_STRICT` removed, deacon drops the flag, builds and exits 0, and all three assertions fail.\n\nUPDATED for [#989](https://github.com/get2knowio/deacon/issues/989): the `message` is the reference's own sentence, verbatim, and the refusal follows the configuration load, in the reference's order (`--push`/`--output`, then the Compose refusals, then the BuildKit gate). Any earlier wording above is history."
     },
     {
-      "id": "case-build-no-buildx-cache-to-refused-differential",
+      "id": "case-build-no-buildx-export-flags-dropped-differential",
       "behaviors": [
-        "bhv-build-classic-builder-export-flags-refused"
+        "bhv-build-classic-builder-export-flags-dropped"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -3105,7 +3424,9 @@
             "--docker-path",
             "${WORKSPACE}/no-buildx-docker",
             "--cache-to",
-            "type=inline"
+            "type=local,dest=${WORKSPACE}/cache-export",
+            "--output",
+            "type=local,dest=${WORKSPACE}/image-export"
           ],
           "fixtures": [
             "fx-no-buildx-dockerfile-feature"
@@ -3117,17 +3438,22 @@
           "channel": "chan-exit-code",
           "operation": "op-build",
           "assertion": {
-            "equals": 1
+            "equals": 0
           }
-        }
-      ],
-      "allowedDifferences": [
+        },
         {
-          "behavior": "bhv-build-classic-builder-export-flags-refused",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "Without buildx the reference 0.89.0 builds with plain `docker build` and appends `--cache-to` only on its `buildx build` branch, so the flag is dropped and `build` exits 0. deacon refuses it and exits 1 rather than report success for a cache export that never happened.",
-          "divergenceId": "bhv-build-classic-builder-export-flags-refused"
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": "image-export"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": "cache-export"
+          }
         }
       ],
       "cleanup": {
@@ -3137,7 +3463,82 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Consumes `bhv-build-classic-builder-export-flags-refused` on the exit code, the one path where the difference is both real and addressable. Goes stale if either side changes: the reference starting to refuse, or deacon starting to drop the flag."
+      "notes": "Default mode, no tolerance (#916). Without buildx the reference builds with plain `docker build` and appends `--output` and `--cache-to` only on its `buildx build` branch, so both are dropped and `build` exits 0. MEASURED at oracle 0.93.0 on this fixture with a recording shim: exit 0, the image built, neither `--output` nor `--cache-to` on any recorded argv, and neither destination created. deacon now does the same and warns once per dropped flag on stderr. `chan-filesystem` shows neither side wrote either destination, which is the drop itself. PERTURBED: with the default refusing again, deacon exits 1 and the exit-code channel diverges.",
+      "fsAllowlist": [
+        "image-export",
+        "cache-export"
+      ]
+    },
+    {
+      "id": "case-build-no-buildx-export-flags-dropped-warns-spec",
+      "behaviors": [
+        "bhv-build-classic-builder-export-flags-dropped"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-path",
+            "${WORKSPACE}/no-buildx-docker",
+            "--cache-to",
+            "type=local,dest=${WORKSPACE}/cache-export",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-no-buildx-dockerfile-feature"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "dropping --cache-to"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-build",
+          "assertion": {
+            "absent": "cache-export"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "cache-export"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Default mode, gating every pull request from `parity_docker` (#916). On a docker without buildx, deacon drops `--cache-to` as the reference does, builds, and exits 0, and says so once on stderr. The stderr sentence is asserted because only the drop produces it. PERTURBED: with the default refusing again, deacon exits 1 and every assertion fails."
     },
     {
       "id": "case-build-dockerfile-targetarch-stage-differential",
@@ -3369,6 +3770,465 @@
         "tempdir": true
       },
       "notes": "The deacon half of the 2026-12-15 `build.context` ruling, which the differential sibling `case-build-context-defaults-to-dockerfile-dir` cannot carry: deacon matches the reference's default (the Dockerfile's directory) AND says so, in one `warn` line on stderr, whenever that directory is not the configuration's own — the one case where the result differs from the spec text's `\".\"`. The line names both directories and suggests setting `build.context` explicitly. It is never emitted when an explicit context is given or when the Dockerfile sits beside `devcontainer.json` (unit tests in `commands/shared/build_resolution.rs` hold those arms). A `spec-expectation` so it gates pull requests in `parity_docker`; the reference prints no such line, so there is nothing to compare. `contains` on the sentence's opening, never on the paths, which differ per run and per operating system. Image pinned to alpine:3.19 (V18)."
+    },
+    {
+      "id": "case-build-from-scratch-fails",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "The base image 'scratch' cannot be inspected"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `build` whose Dockerfile's target stage derives from `scratch` FAILS, as the reference's does ([#916](https://github.com/get2knowio/deacon/issues/916)). The reference resolves the base image with `findBaseImage`, which answers `scratch`, and then inspects it for its `devcontainer.metadata` and `USER`; `scratch` is no image a daemon or a registry holds, so the inspect falls back to `docker pull scratch`, which always fails. MEASURED at oracle 0.93.0: exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull scratch\",\"description\":\"An error occurred building the container.\"}`. deacon used to drop `scratch` in `resolve_base_image` and build the image successfully. It now reports `scratch`, as the reference does, and `ensure_inspectable_base_image` fails at the point the reference does, naming the cause rather than a pull, without asking the engine. Docker-backed only because the build resolves BuildKit's platform arguments from the engine before it reads the `FROM`."
+    },
+    {
+      "id": "case-build-from-scratch-differential",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-build-from-scratch-fails`. Exit code only: the two result documents agree on `outcome: error` and differ on the message by design (the reference reports the failed `docker pull scratch`; deacon names `scratch` as uninspectable), which the twin's spec-expectation pins instead. Before #916 deacon exited 0 here."
+    },
+    {
+      "id": "case-build-from-empty-arg-differential",
+      "behaviors": [
+        "bhv-build-from-empty-arg-not-inspected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-empty-arg"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `FROM ${BASE_IMAGE}` whose `ARG` resolves to nothing: the reference's `findBaseImage` answers the EMPTY string and its caller skips the inspect (`baseImage && await inspectDockerImage(baseImage)`), so the run reaches the build, which BuildKit refuses. deacon's `resolve_base_image` applies the same truthiness step and reports `None`. MEASURED at oracle 0.93.0: both exit 1, from the builder. Pins that the empty answer is NOT treated as an uninspectable image the way `scratch` is ([#916](https://github.com/get2knowio/deacon/issues/916))."
+    },
+    {
+      "id": "case-build-unpullable-base-fails",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-unpullable-base-context"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-build",
+          "assertion": {
+            "contains": "The base image 'deacon-parity-no-such-base' the build derives from could not be inspected or pulled"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The Dockerfile's `FROM deacon-parity-no-such-base` names no image a registry holds, but the build can still succeed: a named build context supplies it from `alpine:3.19`. The reference inspects the base image for its `devcontainer.metadata` and `USER` BEFORE it builds (`inspectDockerImage(…, pullImageOnError = true)`); the inspect, the registry lookup and five `docker pull` attempts all fail, so the run fails. `--build-context` rides `build.options`. MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. deacon used to log the failed pull and build an image with none of the base's metadata entries, exit 0. It now fails at the same point, naming the image as the build's base. A plain unreachable `FROM` cannot show the difference: there BuildKit fails both sides."
+    },
+    {
+      "id": "case-build-unpullable-base-differential",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-unpullable-base-context"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-build-unpullable-base-fails`. Exit code only: both sides report `outcome: error`, and the messages differ by design (the reference names the failed `docker pull`; deacon names the image as the build's base and carries the runtime's diagnostic). Before #929 deacon exited 0 here."
+    },
+    {
+      "id": "case-build-compose-unpullable-base-differential",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-compose-unpullable-base-context"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The Compose shape of `case-build-unpullable-base-differential`: the service's `build.additional_contexts` supplies the base. The reference reads the service's Dockerfile, resolves its base and inspects it the same way (`getImageBuildInfo`), so it fails; MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. Before #929 deacon built the service and exited 0. Exit code only."
+    },
+    {
+      "id": "case-build-skip-persisting-feature-customizations",
+      "behaviors": [
+        "bhv-build-image-metadata-label"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--image-name",
+            "${IMAGE_TAG}",
+            "--skip-persisting-customizations-from-features",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-build-feature-customizations"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-image",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "source": "image",
+              "labels": {
+                "devcontainer.metadata": "[{\"id\":\"./features/custom\",\"init\":true}]"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#984](https://github.com/get2knowio/deacon/issues/984). The reference's hidden `build --skip-persisting-customizations-from-features` (`devContainersSpecCLI.ts:594`) sets `omitPropertyOverride = ['customizations']` (`containerFeatures.ts:251`), which `getDevcontainerMetadata` (`imageMetadata.ts:291`) applies to every Feature entry of the `devcontainer.metadata` label. The fixture's one local Feature declares both `init` and `customizations`, so the label is pinned WHOLE: the Feature entry keeps `id` and `init` and loses `customizations`, and `alpine:3.19` contributes no entry of its own. Without the flag the same build records `customizations.vscode.extensions` in that entry (asserted by `merged_config::tests::feature_metadata_entry_omits_customizations_when_asked`). Spec-expectation because the reference rejects deacon's `--output-format`, and the runner sends one argv to both sides. Mirrors `imageMetadata.test.ts` 'should omit appending Feature customizations with --skip-persisting-customizations-from-features'. Image pinned to alpine:3.19."
+    },
+    {
+      "id": "case-build-failure-command-failed-document",
+      "behaviors": [
+        "bhv-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--output-format",
+            "json"
+          ],
+          "fixtures": [
+            "fx-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "description": "An error occurred building the image."
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-build",
+          "assertion": {
+            "matches": "\"message\"\\s*:\\s*\"Command failed: \\S*docker buildx build "
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A builder that exits non-zero is reported as the reference reports it: `message` is `Command failed: <cmd> <args>`, the rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), and `description` is `An error occurred building the image.`, the `ContainerError` `buildAndExtendImage` wraps it in (`singleContainer.ts:261`). MEASURED at oracle 0.93.0 with `--platform fake/platform` on a Dockerfile configuration, with and without a local Feature. deacon reported `message: \"Docker CLI error: Docker build failed: <builder stderr>\"` and no `description`, which failed `cli.build.test.ts` 'should fail with unsupported --platform' (it matches `/Command failed/`). The argv after `docker buildx build` is deacon's own and is not compared; the program is matched as any path ending in `docker` so a `--docker-path` does not break it. The text-mode diagnostic on stderr still carries the builder's output (`Docker build failed: …`). Same fixture as the exit-code differential `case-build-failure-reported`, which this complements: that one compares exit codes with the reference, this one pins the document. Spec-expectation for the `--output-format` reason the other `build` document cases give."
+    },
+    {
+      "id": "case-build-relative-docker-path-cwd-spec",
+      "behaviors": [
+        "bhv-docker-path-relative-resolves-against-cwd"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}/ws",
+            "--docker-path",
+            "./bin/docker"
+          ],
+          "fixtures": [
+            "fx-build-relative-docker-path-cwd"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-build",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A relative `--docker-path` is resolved against the directory deacon was RUN from, once, and every engine call runs that binary ([#951](https://github.com/get2knowio/deacon/issues/951)). Operations run with the case workspace as their working directory, so `./bin/docker` names the fixture root's forwarding shim, while `ws/bin/docker` — the one the reference resolves to, because it spawns every engine call in the workspace folder — exits 97. A `spec-expectation`, not a differential: this is a documented choice (maintainer ruling 2026-12-30, on security grounds: a repository must not be able to supply the program that runs on the host), so the reference's side is not an expectation. MEASURED at oracle 0.93.0 on this fixture (`--log-level trace`): every engine call the reference makes runs `ws/bin/docker` (from `-v` on; each prints the fixture's refusal), its `compose version --short` probe therefore fails, the fallback `docker-compose` is not on PATH, and it exits 1 with `{\"outcome\":\"error\",\"message\":\"spawn docker-compose ENOENT\",\"description\":\"An error occurred retrieving the Docker Compose configuration.\"}`. PERTURBED by removing the cwd resolution in `Cli::absolutize_config_paths`: deacon's own probes still run `./bin/docker`, but the `docker compose` calls, spawned in the workspace folder, run `ws/bin/docker` and the build exits 1."
+    },
+    {
+      "id": "case-build-compose-plugin-absent-fallback-differential",
+      "behaviors": [
+        "bhv-compose-cli-selection-falls-back"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-build",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--docker-path",
+            "${WORKSPACE}/no-compose-docker",
+            "--docker-compose-path",
+            "${WORKSPACE}/docker-compose-v1"
+          ],
+          "fixtures": [
+            "fx-build-compose-plugin-absent"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-build"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A Compose `build:` configuration on a docker without the Compose plugin (`no-compose-docker` fails every `compose` call) with `--docker-compose-path` naming a standalone Compose. The reference tries `<docker> compose version --short`, and when it fails runs every Compose call through `--docker-compose-path` with no `compose` subcommand (`dockerComposeCLIConfig`, `src/spec-node/dockerCompose.ts`); MEASURED at oracle 0.93.0: exit 0. deacon used to never read `--docker-compose-path` and exited 1 with `Docker compose command failed: docker: unknown command: docker compose` ([#951](https://github.com/get2knowio/deacon/issues/951)); it now selects Compose with the reference's rule. Absolute paths on purpose, so the case is about the selection and not about where a relative path resolves. Exit code only. PERTURBED by always selecting the plugin: deacon exits 1 and the case diverges."
     }
   ]
 }

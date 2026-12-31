@@ -1,0 +1,85 @@
+# Runs the reference Dev Containers CLI's own mocha test suite against deacon.
+#
+# On demand only, and it GATES NOTHING: its job is to produce a work queue (every class-A test the
+# reference passes and deacon fails), not a verdict on a pull request. The harness is
+# scripts/parity/reference-suite/run.sh; the class of every reference test (A in scope, B
+# out-of-scope authoring commands, C TypeScript internals) is in
+# scripts/parity/reference-suite/classification.tsv. See docs/PARITY.md, "Running the reference
+# CLI's own test suite".
+name: reference-suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: 'Only run test files whose path contains this (empty: every class-A file)'
+        required: false
+        default: ''
+      grep:
+        description: 'Only run class-A tests whose full title matches this regular expression'
+        required: false
+        default: ''
+      jobs:
+        description: 'Test files to run in parallel'
+        required: false
+        default: '2'
+
+permissions:
+  contents: read
+
+jobs:
+  reference-suite:
+    name: reference-suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL 2>/dev/null || true
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install QEMU binfmt, as the reference CI does
+        # The suite builds linux/arm64 images (cli.build --platform, updateUID).
+        run: docker run --privileged --rm tonistiigi/binfmt --install all
+
+      - name: Build deacon
+        run: cargo build --release -p deacon
+
+      - name: Run the reference suite against both CLIs
+        env:
+          FILE: ${{ inputs.file }}
+          GREP: ${{ inputs.grep }}
+          JOBS: ${{ inputs.jobs }}
+        run: |
+          set -euo pipefail
+          npm install -g yarn
+          args=(--deacon target/release/deacon --jobs "$JOBS")
+          if [ -n "$FILE" ]; then args+=(--file "$FILE"); fi
+          if [ -n "$GREP" ]; then args+=(--grep "$GREP"); fi
+          scripts/parity/reference-suite/run.sh "${args[@]}"
+          # Also print the report to the job log: the step summary is not readable
+          # through the REST API, and the log is what a remote reader can fetch.
+          tee -a "$GITHUB_STEP_SUMMARY" < target/reference-suite/results/report.md
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-suite-results
+          path: |
+            target/reference-suite/results/**/*.json
+            target/reference-suite/results/**/*.log
+            target/reference-suite/results/report.md
+          if-no-files-found: warn

@@ -1103,3 +1103,431 @@ fn compose_up_reuses_a_stopped_container_because_the_image_is_deterministic() {
         std::panic::resume_unwind(p);
     }
 }
+
+/// #265: the Feature-extended image of a Compose `image:` service carries the
+/// reference CLI's name for the workspace, `vsc-<basename>-<sha256(path)>`, and
+/// no other.
+///
+/// The reference's generated override writes `image: vsc-<folder>-<hash>` for
+/// exactly this shape, and when it finds a STOPPED container for the workspace
+/// (two tools sharing a compose project name) it re-derives that name and
+/// `docker inspect`s it. deacon used to name this image
+/// `deacon-devcontainer-features:<hash>-compose-app`, so the reference saw an
+/// image missing and failed with `docker pull vsc-…`.
+///
+/// The expected name is derived here by hand rather than through deacon's own
+/// function: the workspace basename `Compose Img_WS` sanitizes to
+/// `composeimg_ws` (lowercased, the space dropped), and the hash is the SHA-256
+/// of the workspace path exactly as passed to `--workspace-folder`, which is
+/// already absolute and normalized. The assertions are artifact-level — the image
+/// exists under that name, holds the Feature's marker, is the image the container
+/// runs, and carries no second tag.
+#[test]
+fn compose_image_service_features_image_takes_the_reference_name() {
+    use sha2::{Digest, Sha256};
+
+    if !is_docker_available() {
+        eprintln!("skipping: docker unavailable");
+        return;
+    }
+
+    let temp = TempDir::new().expect("tempdir");
+    let workspace = temp.path().join("Compose Img_WS");
+    let dc = workspace.join(".devcontainer");
+    let feature = dc.join("marker");
+    fs::create_dir_all(&feature).expect("create feature dir");
+    fs::write(
+        dc.join("docker-compose.yml"),
+        "services:\n  app:\n    image: debian:bookworm-slim\n    command: [\"sleep\", \"infinity\"]\n",
+    )
+    .expect("write compose");
+    fs::write(
+        feature.join("devcontainer-feature.json"),
+        r#"{ "id": "marker", "version": "1.0.0", "name": "marker" }"#,
+    )
+    .expect("write feature json");
+    fs::write(
+        feature.join("install.sh"),
+        "#!/usr/bin/env bash\nset -e\necho installed > /compose-image-feature-marker.txt\n",
+    )
+    .expect("write install.sh");
+    fs::write(
+        dc.join("devcontainer.json"),
+        r#"{
+    "name": "compose-image-reference-name",
+    "dockerComposeFile": "docker-compose.yml",
+    "service": "app",
+    "workspaceFolder": "/",
+    "features": { "./marker": {} }
+}
+"#,
+    )
+    .expect("write devcontainer.json");
+
+    let workspace_str = workspace.to_str().expect("utf-8 temp path");
+    let hash: String = Sha256::digest(workspace_str.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected = format!("vsc-composeimg_ws-{hash}");
+
+    let up = support::deacon_command()
+        .args([
+            "up",
+            "--workspace-folder",
+            workspace_str,
+            "--mount-workspace-git-root",
+            "false",
+            "--skip-post-create",
+        ])
+        .env("DEACON_LOG", "warn")
+        .output()
+        .expect("spawn deacon up");
+    let project = up_project_name(&up);
+    let cleanup = |project: &Option<String>| {
+        if let Some(p) = project {
+            compose_down_by_project(p);
+        }
+        let _ = StdCommand::new(runtime_bin())
+            .args(["rmi", "-f", &expected])
+            .output();
+    };
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert!(
+            up.status.success(),
+            "deacon up failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
+            String::from_utf8_lossy(&up.stdout),
+            String::from_utf8_lossy(&up.stderr)
+        );
+        let doc: serde_json::Value =
+            serde_json::from_slice(&up.stdout).expect("up result document");
+        let container_id = doc["containerId"].as_str().expect("containerId");
+
+        // The image exists under the reference's name and holds the Feature.
+        let run = StdCommand::new(runtime_bin())
+            .args([
+                "run",
+                "--rm",
+                &expected,
+                "cat",
+                "/compose-image-feature-marker.txt",
+            ])
+            .output()
+            .expect("docker run");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            "installed",
+            "`{expected}` should name the Feature-extended image; stderr={}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+
+        // It is the image the container runs...
+        let config_image = StdCommand::new(runtime_bin())
+            .args(["inspect", container_id, "--format", "{{.Config.Image}}"])
+            .output()
+            .expect("docker inspect container");
+        let config_image = String::from_utf8_lossy(&config_image.stdout)
+            .trim()
+            .to_string();
+        // Podman reports the fully qualified reference
+        // (`localhost/<name>:latest`); Docker reports the name as given.
+        let bare_image = config_image
+            .strip_suffix(":latest")
+            .unwrap_or(&config_image);
+        assert!(
+            bare_image == expected || bare_image.ends_with(&format!("/{expected}")),
+            "the container should run `{expected}`, runs `{config_image}`"
+        );
+
+        // ...and the name REPLACES deacon's old one rather than joining it.
+        let tags = StdCommand::new(runtime_bin())
+            .args([
+                "image",
+                "inspect",
+                &expected,
+                "--format",
+                "{{json .RepoTags}}",
+            ])
+            .output()
+            .expect("docker image inspect");
+        let tags: Vec<String> =
+            serde_json::from_slice(&tags.stdout).expect("RepoTags is a JSON array");
+        assert_eq!(
+            tags.len(),
+            1,
+            "the Feature image must carry exactly one name, got {tags:?}"
+        );
+        assert!(
+            tags[0].ends_with(&format!("{expected}:latest")),
+            "unexpected tag {tags:?}"
+        );
+    }));
+
+    cleanup(&project);
+    if let Err(p) = result {
+        std::panic::resume_unwind(p);
+    }
+}
+
+/// Inspect one label of an image, or the empty string.
+fn image_label(tag: &str, key: &str) -> String {
+    let out = StdCommand::new(runtime_bin())
+        .args([
+            "image",
+            "inspect",
+            "--format",
+            &format!("{{{{index .Config.Labels \"{key}\"}}}}"),
+            tag,
+        ])
+        .output()
+        .expect("docker image inspect");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Remove an image and every tag naming the same id, best-effort.
+fn remove_image_and_aliases(tag: &str) {
+    let repo_tags = StdCommand::new(runtime_bin())
+        .args(["image", "inspect", "--format", "{{json .RepoTags}}", tag])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<Vec<String>>(&o.stdout).ok())
+        .unwrap_or_else(|| vec![tag.to_string()]);
+    let mut rmi = vec!["rmi".to_string(), "-f".to_string()];
+    rmi.extend(repo_tags);
+    let _ = StdCommand::new(runtime_bin()).args(&rmi).output();
+}
+
+/// The reference suite's `compose-image-with-features` regression: `deacon build`
+/// on an `image:` Compose service whose Feature's metadata carries
+/// `${devcontainerId}` — as `docker-in-docker`'s volume mount does — and whose
+/// configuration carries a bare `$`.
+///
+/// Compose hands the build to `docker buildx bake` as a JSON document and bake
+/// interpolates every value in it a second time, so a `devcontainer.metadata`
+/// riding the override's `build.labels` failed the build with `Unknown variable;
+/// There is no variable named "devcontainerId"`. The label is now a `LABEL` in
+/// the generated Dockerfile, as in the reference, and must reach the image with
+/// its templates intact — they are resolved by whoever creates a container from
+/// it, never at build time.
+#[test]
+fn build_compose_image_service_keeps_dollar_templates_in_the_metadata_label() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping build_compose_image_service_keeps_dollar_templates_in_the_metadata_label: \
+             Docker not available"
+        );
+        return;
+    }
+
+    let temp_dir = TempDir::new().expect("tempdir");
+    let workspace = temp_dir.path();
+    fs::write(
+        workspace.join("docker-compose.yml"),
+        "services:\n  app:\n    image: alpine:3.20\n    command: [\"sleep\", \"infinity\"]\n",
+    )
+    .expect("write compose");
+    let dc_dir = workspace.join(".devcontainer");
+    let feature_dir = dc_dir.join("dollar");
+    fs::create_dir_all(&feature_dir).expect("create feature dir");
+    fs::write(
+        feature_dir.join("devcontainer-feature.json"),
+        r#"{
+  "id": "dollar",
+  "version": "1.0.0",
+  "name": "dollar",
+  "mounts": [{ "source": "dollar-${devcontainerId}", "target": "/var/lib/dollar", "type": "volume" }]
+}"#,
+    )
+    .expect("write feature json");
+    fs::write(
+        feature_dir.join("install.sh"),
+        "#!/bin/sh\nset -e\necho installed > /dollar-marker.txt\n",
+    )
+    .expect("write install.sh");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            feature_dir.join("install.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .expect("chmod install.sh");
+    }
+    fs::write(
+        dc_dir.join("devcontainer.json"),
+        r#"{
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "app",
+  "remoteUser": "root",
+  "features": { "./dollar": {} },
+  "remoteEnv": { "TEST": "$TEST", "ESCAPED": "fo$o" }
+}"#,
+    )
+    .expect("write devcontainer.json");
+
+    let tag = "deacon-test/compose-image-dollar-label:v1";
+    let _ = StdCommand::new(runtime_bin())
+        .args(["rmi", "-f", tag])
+        .output();
+
+    let out = support::deacon_command()
+        .current_dir(workspace)
+        .args([
+            "build",
+            "--workspace-folder",
+            workspace.to_str().unwrap(),
+            "--image-name",
+            tag,
+            "--output-format",
+            "json",
+        ])
+        .env("DEACON_LOG", "warn")
+        .output()
+        .expect("spawn deacon build");
+    let built = out.status.success();
+    let label = if built {
+        image_label(tag, "devcontainer.metadata")
+    } else {
+        String::new()
+    };
+    let marker = if built {
+        let run = StdCommand::new(runtime_bin())
+            .args(["run", "--rm", tag, "cat", "/dollar-marker.txt"])
+            .output()
+            .expect("docker run");
+        String::from_utf8_lossy(&run.stdout).trim().to_string()
+    } else {
+        String::new()
+    };
+    remove_image_and_aliases(tag);
+
+    assert!(
+        built,
+        "deacon build (compose image: service, Feature metadata with ${{devcontainerId}}) \
+         failed:\nSTDOUT:\n{}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(marker, "installed", "the Feature is installed in the image");
+    let entries: serde_json::Value = serde_json::from_str(&label)
+        .unwrap_or_else(|e| panic!("devcontainer.metadata is JSON: {e}: {label:?}"));
+    assert_eq!(
+        entries,
+        serde_json::json!([
+            {
+                "id": "./dollar",
+                "mounts": [{ "source": "dollar-${devcontainerId}", "target": "/var/lib/dollar", "type": "volume" }]
+            },
+            { "remoteEnv": { "TEST": "$TEST", "ESCAPED": "fo$o" }, "remoteUser": "root" }
+        ]),
+        "the label records the Feature's and the configuration's `$` templates verbatim"
+    );
+}
+
+/// The same hazard on the Features-free `build:` service, whose label rode the same
+/// `build.labels` key: a configuration carrying `${localWorkspaceFolder}` (#437) or a
+/// bare `$` failed `buildx bake` too. The label is now a `LABEL` in the reference's
+/// label stage on top of the service's own Dockerfile, which must still honour the
+/// service's `target` and `build.args`.
+#[test]
+fn build_compose_build_service_without_features_keeps_dollar_templates_in_the_label() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping build_compose_build_service_without_features_keeps_dollar_templates_in_the_label: \
+             Docker not available"
+        );
+        return;
+    }
+
+    let temp_dir = TempDir::new().expect("tempdir");
+    let workspace = temp_dir.path();
+    fs::write(
+        workspace.join("Dockerfile"),
+        "FROM alpine:3.20 AS wanted\nARG MARKER=arg-was-dropped\n\
+         RUN echo \"$MARKER\" > /arg-marker.txt\nFROM alpine:3.20 AS after\n\
+         RUN echo wrong-stage > /arg-marker.txt\n",
+    )
+    .expect("write Dockerfile");
+    fs::write(
+        workspace.join("docker-compose.yml"),
+        concat!(
+            "services:\n",
+            "  app:\n",
+            "    build:\n",
+            "      context: .\n",
+            "      target: wanted\n",
+            "      args:\n",
+            "        MARKER: arg-reached-the-build\n",
+            "    command: [\"sleep\", \"infinity\"]\n",
+        ),
+    )
+    .expect("write compose");
+    let dc_dir = workspace.join(".devcontainer");
+    fs::create_dir_all(&dc_dir).expect("create .devcontainer");
+    fs::write(
+        dc_dir.join("devcontainer.json"),
+        r#"{
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "app",
+  "remoteUser": "root",
+  "mounts": ["source=${localWorkspaceFolder}/sib,target=/sib,type=bind"],
+  "remoteEnv": { "TEST": "$TEST" }
+}"#,
+    )
+    .expect("write devcontainer.json");
+
+    let tag = "deacon-test/compose-build-dollar-label:v1";
+    let _ = StdCommand::new(runtime_bin())
+        .args(["rmi", "-f", tag])
+        .output();
+
+    let out = support::deacon_command()
+        .current_dir(workspace)
+        .args([
+            "build",
+            "--workspace-folder",
+            workspace.to_str().unwrap(),
+            "--image-name",
+            tag,
+            "--output-format",
+            "json",
+        ])
+        .env("DEACON_LOG", "warn")
+        .output()
+        .expect("spawn deacon build");
+    let built = out.status.success();
+    let label = if built {
+        image_label(tag, "devcontainer.metadata")
+    } else {
+        String::new()
+    };
+    let marker = if built {
+        let run = StdCommand::new(runtime_bin())
+            .args(["run", "--rm", tag, "cat", "/arg-marker.txt"])
+            .output()
+            .expect("docker run");
+        String::from_utf8_lossy(&run.stdout).trim().to_string()
+    } else {
+        String::new()
+    };
+    remove_image_and_aliases(tag);
+
+    assert!(
+        built,
+        "deacon build (compose build: service, `$` in the configuration) failed:\n\
+         STDOUT:\n{}\nSTDERR:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        marker, "arg-reached-the-build",
+        "the service's own build.args and target still apply"
+    );
+    assert_eq!(
+        label,
+        r#"[{"mounts":["source=${localWorkspaceFolder}/sib,target=/sib,type=bind"],"remoteUser":"root","remoteEnv":{"TEST":"$TEST"}}]"#,
+        "the label records the configuration as authored, byte for byte"
+    );
+}

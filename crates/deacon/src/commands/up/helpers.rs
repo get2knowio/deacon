@@ -2,7 +2,7 @@
 //!
 //! This module contains:
 //! - `discover_id_labels_from_config` - Discover id-labels from configuration
-//! - `apply_user_mapping` - Apply user mapping configuration
+//! - `update_remote_user_uid` - Build the `updateRemoteUserUID` image
 //! - `handle_lockfile_post_build` - Write/compare lockfile after a feature build
 //!
 //! The reported-document `containerSubstitute` pass (#608) used to live here; it moved
@@ -13,7 +13,7 @@ use anyhow::Result;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::lockfile::Lockfile;
 use std::path::Path;
-use tracing::{debug, instrument, warn};
+use tracing::{debug, info, instrument, warn};
 
 use crate::commands::shared::lockfile::{LockfilePolicy, apply_lockfile_policy};
 
@@ -48,34 +48,19 @@ pub(crate) fn default_remote_workspace_folder(
 /// `--user`/remote user, else the configuration's `remoteUser`, else its
 /// `containerUser` (which is also the container's `Config.User` whenever it is
 /// set, since that is what the container is started as). Only when none of those
-/// exists is the running container asked, so a configuration and its image that
-/// both stay silent report the user the container really runs as rather than a
-/// guessed `root`.
+/// exists does the container's own `Config.User` decide, so a configuration and its
+/// image that both stay silent report the user the container really runs as rather
+/// than a guessed `root`. `Config.User` is fixed at create time, so it is read from the
+/// inspect of the container the caller already holds, never from a new one.
 ///
 /// Shared by the single-container and Compose paths so the two cannot drift: the
 /// Compose path once took the configuration's own values and fell back to `root`
 /// while its lifecycle hooks ran as the user the service image's metadata named.
-pub(crate) async fn reported_remote_user<R: deacon_core::docker::Docker + Send + Sync + ?Sized>(
-    runtime: &R,
-    container_id: &str,
+pub(crate) fn reported_remote_user(
     configured: Option<&str>,
+    inspected: &deacon_core::docker::ContainerInfo,
 ) -> String {
-    let container_user = match configured.filter(|u| !u.is_empty()) {
-        Some(_) => None,
-        None => match runtime.inspect_container(container_id).await {
-            Ok(Some(info)) => info.user,
-            Ok(None) => None,
-            Err(e) => {
-                warn!(
-                    "Could not inspect container {} for its user; reporting the configured \
-                     user or root: {}",
-                    container_id, e
-                );
-                None
-            }
-        },
-    };
-    reported_user_from(configured, container_user.as_deref())
+    reported_user_from(configured, inspected.user.as_deref())
 }
 
 /// Pure half of [`reported_remote_user`]: the reference's
@@ -100,12 +85,18 @@ pub(crate) fn reported_user_from(configured: Option<&str>, container_user: Optio
 /// result document names the container by its full id — the single-container
 /// path always did, and so does the reference on both paths — so the Compose
 /// path canonicalizes through an inspect, which works the same under Podman.
-pub(crate) async fn full_container_id<R: deacon_core::docker::Docker + Send + Sync + ?Sized>(
+///
+/// The whole inspect is returned, its `id` the full id, so a caller that goes on to
+/// read anything else about the container (its labels, `Config.Env`, `Config.User`,
+/// mounts, `State.StartedAt`) reads it from here instead of inspecting again.
+pub(crate) async fn inspect_full_container<
+    R: deacon_core::docker::Docker + Send + Sync + ?Sized,
+>(
     runtime: &R,
     container_id: &str,
-) -> Result<String> {
+) -> Result<deacon_core::docker::ContainerInfo> {
     match runtime.inspect_container(container_id).await? {
-        Some(info) if !info.id.is_empty() && info.id != "unknown" => Ok(info.id),
+        Some(info) if !info.id.is_empty() && info.id != "unknown" => Ok(info),
         Some(_) => Err(anyhow::anyhow!(
             "Inspecting container {} returned no id",
             container_id
@@ -168,149 +159,202 @@ pub(crate) fn discover_id_labels_from_config(
     labels
 }
 
-/// Apply user mapping configuration to the container.
+/// `updateRemoteUserUID`: build the derived `-uid` image the container is created from,
+/// and return its name, or `None` when no remap applies (#1044).
 ///
-/// When `updateRemoteUserUID` is enabled and a `remoteUser` is configured, this function
-/// executes the full user mapping workflow inside the running container:
-/// 1. Creates the remote user if it doesn't exist
-/// 2. Updates UID/GID to match the host user
-/// 3. Sets up the home directory
-/// 4. Adjusts workspace ownership
-#[instrument(skip(runtime, config))]
-pub(crate) async fn apply_user_mapping<R: deacon_core::docker::Docker + Send + Sync>(
-    runtime: &R,
-    container_id: &str,
+/// The reference's `updateRemoteUserUID` (`containerFeatures.ts:456`), called at the same
+/// point: the image the container would be created from is final (base, Dockerfile and
+/// Features built, its `devcontainer.metadata` merged into `config`), and nothing has been
+/// created yet. Every edit the remap makes is a layer of that image, so it never sees a
+/// mount: the developer's bind-mounted home folders (`~/.ssh`, `~/.aws`) and workspace are
+/// never re-owned, and every process the container starts runs with the remapped ids.
+///
+/// - `config` is the MERGED configuration; its `updateRemoteUserUID` and `remoteUser`
+///   include what the image's metadata contributes, as the reference's `mergedConfig`.
+/// - `image_info` is the inspect of `image_name` when the caller already has one.
+/// - `run_args_user` is the reference's `runArgsUser`: the last `runArgs` `--user` else
+///   `containerUser` for a single container, the service's `user:` for Compose.
+///
+/// Off Linux, under `--update-remote-user-uid-default never`, or with the configuration's
+/// `updateRemoteUserUID: false`, nothing is inspected or built (#1046, #1047). A remote user
+/// that is root or numeric is skipped (#1042); a root host user is NOT, and builds the
+/// image with `NEW_UID=0` as the reference does (see
+/// [`deacon_core::user_mapping::plan_uid_image`]). A user the image does not have is
+/// NOT created: the script reports "Remote user not found in /etc/passwd" and changes
+/// nothing (#1040). Any failure — the host lookup, the inspect, the build — fails `up`
+/// before a container exists (#1041).
+///
+/// Under `--strict` two spec checks are added, and nothing else changes: with neither
+/// `containerUser` nor `remoteUser` in the merged configuration nothing is remapped and a
+/// note says so (#1049, [`deacon_core::user_mapping::select_remap_target`]); and a remap
+/// the image cannot honour, because another entry already owns the host uid or gid, fails
+/// `up` before anything is built (#1048,
+/// [`deacon_core::user_mapping::refuse_id_collision`]).
+#[instrument(skip_all, fields(image = %image_name))]
+pub(crate) async fn update_remote_user_uid(
+    cli: &deacon_core::docker::CliRuntime,
     config: &DevContainerConfig,
+    args: &UpArgs,
+    image_name: &str,
+    image_info: Option<&deacon_core::docker::ImageInfo>,
+    run_args_user: Option<&str>,
     workspace_folder: &Path,
-) -> Result<()> {
+) -> Result<Option<String>> {
+    use anyhow::Context;
+    use deacon_core::docker::Docker;
     use deacon_core::user_mapping::{
-        DockerUserMapper, UserMappingConfig, UserMappingService, get_host_user_info,
+        UidRemapInputs, UidRemapPlan, get_host_user_info, plan_uid_image, remap_requested,
     };
 
-    debug!("Applying user mapping configuration");
-
-    // Spec parity (#71): the `updateRemoteUserUID` property defaults to
-    // `true` on Linux per the containers.dev spec, so that files written
-    // into bind-mounted workspaces from inside the container land at the
-    // correct host ownership. Deacon previously defaulted to `false`, so
-    // a Linux user with no explicit config or CLI flag never got the UID
-    // re-stamp and bind-mounted files ended up root- (or image-) owned.
-    //
-    // Precedence (highest first):
-    //   1. `updateRemoteUserUID` in devcontainer.json (config)
-    //   2. `--update-remote-user-uid-default` CLI flag (applied earlier
-    //      in execute_up_with_runtime, which writes to `config` when the
-    //      config field is absent)
-    //   3. OS default: `true` on Linux, `false` elsewhere
-    let os_default_update_uid = cfg!(target_os = "linux");
-    let effective_update_uid = config
-        .update_remote_user_uid
-        .unwrap_or(os_default_update_uid);
-
-    // Spec parity (#90): when the resolved remote user is `root` (or any
-    // user that will land at UID 0 inside the container), `updateRemoteUserUID`
-    // MUST be a no-op. Re-stamping root to the host's UID strips its
-    // privileges and breaks bind/volume mounts created by the daemon as
-    // UID 0. Upstream @devcontainers/cli skips this case unconditionally;
-    // we mirror that here. The check runs *before* host_uid lookup so we
-    // also short-circuit the host_user_info probe.
-    let remote_user_is_root = config
-        .remote_user
-        .as_deref()
-        .map(|u| u == "root")
-        .unwrap_or(false);
-    let effective_update_uid = if effective_update_uid && remote_user_is_root {
+    if !remap_requested(
+        args.update_remote_user_uid_default,
+        config.update_remote_user_uid,
+        cfg!(target_os = "linux"),
+    ) {
         debug!(
-            "Resolved remoteUser is 'root'; skipping updateRemoteUserUID to preserve UID-0 privileges (#90)"
+            default = ?args.update_remote_user_uid_default,
+            configured = ?config.update_remote_user_uid,
+            linux = cfg!(target_os = "linux"),
+            "updateRemoteUserUID does not apply"
         );
-        false
-    } else {
-        effective_update_uid
-    };
+        return Ok(None);
+    }
 
-    let mut user_config = UserMappingConfig::new(
-        config.remote_user.clone(),
-        config.container_user.clone(),
-        effective_update_uid,
+    // Errors are flattened into the message rather than `.context()`-ed: the error
+    // document is built from the innermost `DeaconError` when there is one, and would then
+    // drop the part that says the remap failed.
+    let inspected;
+    let image = match image_info {
+        Some(info) => info,
+        None => {
+            inspected = cli
+                .inspect_image(image_name)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "updateRemoteUserUID: failed to inspect image '{image_name}': {e:#}"
+                    )
+                })?
+                .with_context(|| {
+                    format!(
+                        "updateRemoteUserUID: image '{image_name}' is not in the local image store"
+                    )
+                })?;
+            &inspected
+        }
+    };
+    // The target first, as the reference does: a root or numeric target builds nothing,
+    // so the host's ids are not even asked for. Under `--strict` the spec's gate comes
+    // with it: no remap unless `containerUser` or `remoteUser` is configured (#1049).
+    let target = deacon_core::user_mapping::select_remap_target(
+        args.strictness,
+        &deacon_core::user_mapping::RemapUsers {
+            remote_user: config.remote_user.as_deref(),
+            container_user: config.container_user.as_deref(),
+            run_args_user,
+            image_user: image.user.as_deref(),
+        },
     );
+    if let Some(note) = target.unconfigured_note() {
+        warn!("{note}");
+        return Ok(None);
+    }
+    if target.user().is_none() {
+        debug!("updateRemoteUserUID skipped: the remap target is root or a numeric user");
+        return Ok(None);
+    }
+    let (host_uid, host_gid) = get_host_user_info().await.map_err(|e| {
+        anyhow::anyhow!("updateRemoteUserUID: failed to read the host user's uid and gid: {e:#}")
+    })?;
+    let folder_image_name =
+        deacon_core::reference_image_name::workspace_image_name(workspace_folder);
 
-    // Add host user information if updateRemoteUserUID is enabled
-    if user_config.update_remote_user_uid {
-        match get_host_user_info().await {
-            Ok((uid, gid)) => {
-                if uid == 0 {
-                    debug!("Host user is root (UID 0), skipping UID mapping");
-                    user_config.update_remote_user_uid = false;
-                } else {
-                    user_config = user_config.with_host_user(uid, gid);
-                    debug!("Host user: UID={}, GID={}", uid, gid);
-                }
-            }
-            Err(e) => {
-                warn!("Failed to get host user info, skipping UID mapping: {}", e);
-            }
+    let build = match plan_uid_image(&UidRemapInputs {
+        image_name,
+        folder_image_name: &folder_image_name,
+        remote_user: config.remote_user.as_deref(),
+        run_args_user,
+        image_user: image.user.as_deref(),
+        image_platform: image.platform.as_deref(),
+        host_uid,
+        host_gid,
+    }) {
+        UidRemapPlan::Skip(why) => {
+            debug!("updateRemoteUserUID skipped: {why}");
+            return Ok(None);
         }
-    }
+        UidRemapPlan::Build(build) => build,
+    };
 
-    // Set workspace path for ownership adjustments
-    if let Some(container_workspace_folder) = &config.workspace_folder {
-        user_config = user_config.with_workspace_path(container_workspace_folder.clone());
-    } else {
-        // Default container workspace folder
-        let workspace_name = workspace_folder
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("workspace");
-        user_config = user_config.with_workspace_path(format!("/workspaces/{}", workspace_name));
-    }
-
-    // Execute user mapping via UserMappingService
-    if user_config.needs_user_mapping() {
-        debug!(
-            "User mapping required: remote_user={:?}, update_uid={}, workspace={}",
-            user_config.remote_user,
-            user_config.update_remote_user_uid,
-            user_config
-                .workspace_path
-                .as_ref()
-                .unwrap_or(&"<none>".to_string())
+    // Under `--strict`, refuse before anything is built a remap the image cannot honour:
+    // the script only echoes "User with UID exists" / "Group with GID exists" and carries
+    // on, so the image's own `/etc/passwd` and `/etc/group` are read first (#1048). The
+    // default mode makes no such call.
+    if args.strictness.is_strict() {
+        let (passwd, group) = cli
+            .read_image_passwd_and_group(image_name, build.platform.as_deref())
+            .await
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "updateRemoteUserUID: failed to read the users of image '{image_name}': {e:#}"
+                )
+            })?;
+        let collision = deacon_core::user_mapping::find_id_collision(
+            &passwd,
+            &group,
+            &build.remote_user,
+            build.new_uid,
+            build.new_gid,
         );
+        deacon_core::user_mapping::refuse_id_collision(
+            args.strictness,
+            collision.as_ref(),
+            &build.remote_user,
+            image_name,
+        )
+        .map_err(|violation| anyhow::anyhow!("{violation}"))?;
+    }
 
-        let mapper = DockerUserMapper::new(runtime);
-        let service = UserMappingService::new(mapper);
-        let result = service.apply_user_mapping(container_id, &user_config).await;
-
-        match result {
-            Ok(mapping_result) => {
-                debug!(
-                    "User mapping applied: user={}, uid={}, gid={}, created={}, uid_updated={}, home_created={}, workspace_adjusted={}",
-                    mapping_result.user_info.username,
-                    mapping_result.user_info.uid,
-                    mapping_result.user_info.gid,
-                    mapping_result.user_created,
-                    mapping_result.uid_updated,
-                    mapping_result.home_created,
-                    mapping_result.workspace_ownership_adjusted,
-                );
-            }
-            Err(e) => {
-                warn!("User mapping failed (non-fatal): {}", e);
-            }
+    info!(
+        image = %build.image_name,
+        user = %build.remote_user,
+        uid = build.new_uid,
+        gid = build.new_gid,
+        "Building the updateRemoteUserUID image"
+    );
+    let messages = {
+        let _pause = crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
+        let output_mode = super::args::build_options_from_args(args).output_mode;
+        let renderer =
+            crate::ui::build_render::BuildRenderer::for_mode(output_mode, Vec::<&str>::new());
+        let result = cli
+            .build_update_uid_image(&build, crate::ui::build_render::io_for(&renderer))
+            .await;
+        if let Some(r) = &renderer {
+            r.finish(result.is_ok());
+        }
+        result.map_err(|e| {
+            anyhow::anyhow!(
+                "updateRemoteUserUID failed for '{}': building '{}' from '{}' failed: {e:#}",
+                build.remote_user,
+                build.image_name,
+                image_name
+            )
+        })?
+    };
+    // The script's refusals leave the remote user at ids that differ from the host's,
+    // which is what the configuration asked to avoid, so they are warnings; a remap that
+    // happened, or was not needed, is not.
+    for message in messages {
+        if message.starts_with("Updating UID:GID")
+            || message.starts_with("UIDs and GIDs are the same")
+        {
+            info!("{message}");
+        } else {
+            warn!("{message}");
         }
     }
-
-    // Log security options (applied during container creation, not here)
-    if config.privileged.unwrap_or(false) {
-        debug!("Container will run in privileged mode");
-    }
-    if !config.cap_add().is_empty() {
-        debug!("Container capabilities to add: {:?}", config.cap_add);
-    }
-    if !config.security_opt().is_empty() {
-        debug!("Container security options: {:?}", config.security_opt);
-    }
-
-    Ok(())
+    Ok(Some(build.image_name))
 }
 
 /// Apply the lockfile policy after a Feature build completes.
@@ -617,66 +661,6 @@ mod lockfile_post_build_tests {
             format!("{:#}", err).contains("Lockfile does not match."),
             "expected upstream-aligned summary, got: {:#}",
             err
-        );
-    }
-}
-
-#[cfg(test)]
-mod update_remote_user_uid_default_tests {
-    //! Spec parity (#71): `updateRemoteUserUID` defaults to `true` on Linux
-    //! per the containers.dev spec. The construction site lives in
-    //! `apply_user_mapping`; we mirror the literal here to keep the test
-    //! self-contained without requiring a Docker mock.
-
-    #[test]
-    fn os_default_is_true_on_linux_and_false_elsewhere() {
-        let os_default_update_uid = cfg!(target_os = "linux");
-        if cfg!(target_os = "linux") {
-            assert!(
-                os_default_update_uid,
-                "Per containers.dev spec, updateRemoteUserUID defaults to true on Linux (#71)"
-            );
-        } else {
-            assert!(
-                !os_default_update_uid,
-                "Outside Linux the spec leaves updateRemoteUserUID off by default"
-            );
-        }
-    }
-
-    /// Pure helper that mirrors the precedence chain in
-    /// `apply_user_mapping::UserMappingConfig::new(...,
-    /// config.update_remote_user_uid.unwrap_or(os_default))`. Extracted so
-    /// the test can exercise the chain without an `Option` literal —
-    /// clippy's `unnecessary_literal_unwrap` lint rejects
-    /// `Some(true).unwrap_or(...)` even when the literal is structural.
-    fn effective_update_uid(config_value: Option<bool>, os_default: bool) -> bool {
-        config_value.unwrap_or(os_default)
-    }
-
-    #[test]
-    fn config_value_wins_over_os_default() {
-        let os_default_update_uid = cfg!(target_os = "linux");
-
-        // Explicit `updateRemoteUserUID: false` must override the OS default.
-        assert!(
-            !effective_update_uid(Some(false), os_default_update_uid),
-            "explicit `updateRemoteUserUID: false` must override the OS default (#71)"
-        );
-
-        // Explicit `updateRemoteUserUID: true` must override the OS default
-        // (matters on non-Linux platforms where the default is false).
-        assert!(
-            effective_update_uid(Some(true), os_default_update_uid),
-            "explicit `updateRemoteUserUID: true` must override the OS default (#71)"
-        );
-
-        // None falls through to the OS default — this is the bug #71 fixes:
-        // deacon previously used `unwrap_or(false)` here.
-        assert_eq!(
-            effective_update_uid(None, os_default_update_uid),
-            os_default_update_uid,
-            "absent updateRemoteUserUID must use the OS default, not hard-coded false (#71)"
         );
     }
 }

@@ -304,6 +304,7 @@ mod tests {
         cap_add: Vec<String>,
     ) -> ResolvedFeature {
         ResolvedFeature {
+            options_form: Default::default(),
             id: id.to_string(),
             source: format!("test://features/{}", id),
             options: HashMap::new(),
@@ -315,7 +316,7 @@ mod tests {
                 documentation_url: None,
                 license_url: None,
                 options: HashMap::new(),
-                container_env: HashMap::new(),
+                container_env: Default::default(),
                 customizations: None,
                 mounts: Vec::new(),
                 init: None,
@@ -460,6 +461,7 @@ mod tests {
         };
 
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "conflicting-feature".to_string(),
             source: "test://features/conflicting-feature".to_string(),
             options: HashMap::new(),
@@ -471,7 +473,7 @@ mod tests {
                 documentation_url: None,
                 license_url: None,
                 options: HashMap::new(),
-                container_env: HashMap::new(),
+                container_env: Default::default(),
                 customizations: None,
                 mounts: Vec::new(),
                 init: None,
@@ -513,6 +515,7 @@ mod tests {
         };
 
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature-with-seccomp".to_string(),
             source: "test://features/feature-with-seccomp".to_string(),
             options: HashMap::new(),
@@ -524,7 +527,7 @@ mod tests {
                 documentation_url: None,
                 license_url: None,
                 options: HashMap::new(),
-                container_env: HashMap::new(),
+                container_env: Default::default(),
                 customizations: None,
                 mounts: Vec::new(),
                 init: None,

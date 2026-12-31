@@ -1,0 +1,8 @@
+{
+  "name": "ConformanceMergedWrongTypeArrays",
+  "image": "alpine:3.19",
+  "forwardPorts": "localhost:3000",
+  "capAdd": "SYS_PTRACE",
+  "securityOpt": "",
+  "mounts": "type=volume,source=conformance-merged,target=/merged"
+}

@@ -1,1816 +1,1144 @@
-//! User mapping and remote user handling for DevContainers
+//! `updateRemoteUserUID`: give the container's remote user the host user's UID/GID.
 //!
-//! This module provides functionality for creating and mapping users inside containers,
-//! managing UID/GID synchronization with the host, and ensuring proper permissions
-//! for workspace files and directories.
+//! The spec puts this BEFORE the container exists: "an image update should be made
+//! prior to creating the container to set the specified user's UID and GID to match
+//! the current local user's UID/GID" (`parity/spec/c95ffeed/devcontainer-reference.md:225`).
+//! The reference CLI does exactly that (`updateRemoteUserUID`,
+//! `src/spec-node/containerFeatures.ts` at 0.93.0): it builds `<image>-uid` from its
+//! own `scripts/updateUID.Dockerfile` and creates the container from that image. Every
+//! edit — the `/etc/passwd` and `/etc/group` rewrites and the `chown -R` of the home
+//! folder — is an image layer, made before any mount exists (#1044).
 //!
-//! ## Key Features
+//! deacon used to edit the RUNNING container instead, after it had been created with
+//! its mounts in place. `chown -R` does not stop at a mount point, so a host directory
+//! bind-mounted under the remote user's home (`~/.ssh`, `~/.aws`) was re-owned on the
+//! host. This module now carries only what the build needs:
 //!
-//! - Create remote users inside containers
-//! - Map UID/GID between host and container users when `updateRemoteUserUID` is enabled
-//! - Ensure proper home directory setup and workspace ownership
-//! - Execute commands as the correct user context
+//! - [`UPDATE_UID_DOCKERFILE`]: the reference's Dockerfile, embedded byte for byte. It
+//!   decides everything about the remap (missing user, same ids, uid taken, gid taken)
+//!   and prints the reference's own messages, so none of that is re-implemented here.
+//! - [`remap_requested`]: whether the remap applies at all (flag × configuration ×
+//!   platform).
+//! - [`remap_target_user`]: which user the remap targets, and the root/numeric skip.
+//! - [`plan_uid_image`] / [`UidImageBuild`]: the image name and the build's arguments.
 //!
-//! ## User Mapping Workflow
-//!
-//! 1. Parse `remoteUser`, `containerUser`, and `updateRemoteUserUID` configuration
-//! 2. Detect current container user state
-//! 3. Create or modify user/group inside container as needed
-//! 4. Set up home directory with correct ownership
-//! 5. Adjust workspace mount permissions
-//! 6. Configure execution context for lifecycle commands
+//! The build itself is [`crate::docker::CliRuntime::build_update_uid_image`].
 
-use crate::docker::{Docker, ExecConfig, ExecResult};
-use crate::errors::{DeaconError, Result};
-use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use tracing::{debug, instrument, warn};
+use std::path::Path;
+use std::str::FromStr;
 
-/// User information structure for container operations
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserInfo {
-    /// User name
-    pub username: String,
-    /// User ID (UID)
-    pub uid: u32,
-    /// Primary group ID (GID)
-    pub gid: u32,
-    /// Home directory path
-    pub home_dir: String,
-    /// Login shell
-    pub shell: String,
-}
+use crate::errors::Result;
+use tracing::debug;
 
-impl UserInfo {
-    /// Create a new UserInfo instance
-    pub fn new(username: String, uid: u32, gid: u32, home_dir: String, shell: String) -> Self {
-        Self {
-            username,
-            uid,
-            gid,
-            home_dir,
-            shell,
-        }
-    }
-
-    /// Get the default shell for a user (typically /bin/bash)
-    pub fn default_shell() -> String {
-        "/bin/bash".to_string()
-    }
-
-    /// Generate a home directory path for a username
-    pub fn default_home_dir(username: &str) -> String {
-        if username == "root" {
-            "/root".to_string()
-        } else {
-            format!("/home/{}", username)
-        }
-    }
-}
-
-/// Configuration for user mapping operations
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UserMappingConfig {
-    /// Name of the remote user to create/use
-    pub remote_user: Option<String>,
-    /// Name of the container user
-    pub container_user: Option<String>,
-    /// Whether to update the remote user's UID to match host
-    pub update_remote_user_uid: bool,
-    /// Host user UID (detected from environment)
-    pub host_uid: Option<u32>,
-    /// Host user GID (detected from environment)
-    pub host_gid: Option<u32>,
-    /// Workspace path for ownership adjustments
-    pub workspace_path: Option<String>,
-}
-
-impl UserMappingConfig {
-    /// Create a new UserMappingConfig
-    pub fn new(
-        remote_user: Option<String>,
-        container_user: Option<String>,
-        update_remote_user_uid: bool,
-    ) -> Self {
-        Self {
-            remote_user,
-            container_user,
-            update_remote_user_uid,
-            host_uid: None,
-            host_gid: None,
-            workspace_path: None,
-        }
-    }
-
-    /// Set host user information
-    pub fn with_host_user(mut self, uid: u32, gid: u32) -> Self {
-        self.host_uid = Some(uid);
-        self.host_gid = Some(gid);
-        self
-    }
-
-    /// Set workspace path for ownership adjustments
-    pub fn with_workspace_path(mut self, path: String) -> Self {
-        self.workspace_path = Some(path);
-        self
-    }
-
-    /// Check if user mapping is required
-    pub fn needs_user_mapping(&self) -> bool {
-        self.remote_user.is_some()
-    }
-
-    /// Check if UID mapping is required
-    pub fn needs_uid_mapping(&self) -> bool {
-        self.update_remote_user_uid && self.host_uid.is_some()
-    }
-
-    /// Get the effective user to use for command execution
-    pub fn effective_user(&self) -> Option<&str> {
-        self.remote_user
-            .as_deref()
-            .or(self.container_user.as_deref())
-    }
-}
-
-/// Result of user mapping operations
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UserMappingResult {
-    /// Information about the created or mapped user
-    pub user_info: UserInfo,
-    /// Whether a new user was created
-    pub user_created: bool,
-    /// Whether UID/GID was updated
-    pub uid_updated: bool,
-    /// Whether the UID remap was WANTED but refused because the target UID is
-    /// already owned by another user in the container (see [`decide_uid_remap`]).
-    pub uid_update_skipped_uid_taken: bool,
-    /// Whether home directory was created
-    pub home_created: bool,
-    /// Whether workspace ownership was adjusted
-    pub workspace_ownership_adjusted: bool,
-}
-
-/// What `updateRemoteUserUID` should do for one remote user.
+/// The reference CLI's `scripts/updateUID.Dockerfile` (0.93.0), embedded unchanged.
 ///
-/// This is the decision half of the remap, extracted so it can be exercised
-/// without a container. It mirrors the reference CLI's
-/// `scripts/updateUID.Dockerfile` branch-for-branch — see [`decide_uid_remap`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UidRemapDecision {
-    /// Nothing to do — the user already carries the target ids (or the only
-    /// change the guards would have allowed is a no-op).
-    NoChange,
-    /// Another user already owns the target UID; the remote user is left alone
-    /// so it keeps being the identity the configuration named.
-    SkippedUidTaken {
-        /// Name of the user that already owns the target UID.
-        existing_user: String,
-    },
-    /// Perform the remap with these ids.
-    Remap {
-        /// UID to move the remote user to.
-        uid: u32,
-        /// GID to move the remote user to. Equal to the remote user's CURRENT
-        /// gid when another group already owns the target gid.
-        gid: u32,
-    },
+/// Its bytes are pinned by a test against the sha256 of the reference's own file, and
+/// `.gitattributes` keeps git from translating its line endings (a CRLF would end every
+/// `\` continuation of its `RUN` instruction with a stray `\r`).
+pub const UPDATE_UID_DOCKERFILE: &str = include_str!("../assets/updateUID.Dockerfile");
+
+/// File name the Dockerfile is written under for the build.
+pub const UPDATE_UID_DOCKERFILE_NAME: &str = "updateUID.Dockerfile";
+
+/// `--update-remote-user-uid-default`: the reference's `never | on | off`, default `on`
+/// (`src/spec-node/devContainersSpecCLI.ts:154`).
+///
+/// `on` and `off` are DEFAULTS: an authored `updateRemoteUserUID` overrides either.
+/// `never` is not a default: it disables the remap whatever the configuration says
+/// (#1046).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpdateRemoteUserUidDefault {
+    /// Never remap, even when the configuration sets `updateRemoteUserUID: true`.
+    Never,
+    /// Remap unless the configuration sets `updateRemoteUserUID: false`.
+    #[default]
+    On,
+    /// Do not remap unless the configuration sets `updateRemoteUserUID: true`.
+    Off,
 }
 
-/// Decide whether `updateRemoteUserUID` may remap a user, mirroring the
-/// reference CLI's `scripts/updateUID.Dockerfile`:
+impl UpdateRemoteUserUidDefault {
+    /// The flag's accepted values, in the reference's order.
+    pub const VALUES: [&'static str; 3] = ["never", "on", "off"];
+}
+
+impl FromStr for UpdateRemoteUserUidDefault {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "never" => Ok(Self::Never),
+            "on" => Ok(Self::On),
+            "off" => Ok(Self::Off),
+            other => Err(format!(
+                "invalid --update-remote-user-uid-default '{other}' (expected never, on or off)"
+            )),
+        }
+    }
+}
+
+/// Whether `updateRemoteUserUID` applies, before anything is inspected.
 ///
-/// ```sh
-/// if [ -z "$OLD_UID" ]; then …
-/// elif [ "$OLD_UID" = "$NEW_UID" -a "$OLD_GID" = "$NEW_GID" ]; then …
-/// elif [ "$OLD_UID" != "$NEW_UID" -a -n "$EXISTING_USER" ]; then
-///     echo "User with UID exists ($EXISTING_USER=$NEW_UID)."
-/// else
-///     if [ "$OLD_GID" != "$NEW_GID" -a -n "$EXISTING_GROUP" ]; then
-///         echo "Group with GID exists ($EXISTING_GROUP=$NEW_GID)."
-///         NEW_GID="$OLD_GID"
-///     fi
-///     …
-/// fi
+/// The reference's guard, `containerFeatures.ts:436`:
+///
+/// ```text
+/// updateRemoteUserUIDDefault === 'never'
+///   || !(typeof updateRemoteUserUID === 'boolean' ? updateRemoteUserUID : updateRemoteUserUIDDefault === 'on')
+///   || !(platform === 'linux' || updateRemoteUserUIDOnMacOS && platform === 'darwin')
 /// ```
 ///
-/// `existing_user` is the name of whatever `/etc/passwd` entry already holds
-/// `target_uid` (`EXISTING_USER`), and `existing_group` the `/etc/group` entry
-/// holding `target_gid` (`EXISTING_GROUP`); both are `None` when the id is free.
-/// Neither can name the remote user itself in the branch that consults it: the
-/// UID guard only fires when `current_uid != target_uid`, and the GID fallback
-/// only when `current_gid != target_gid`.
+/// `updateRemoteUserUIDOnMacOS` is hard-coded `false` for the CLI
+/// (`devContainers.ts:253`), so off Linux the answer is always no (#1047), matching the
+/// spec's "UID/GID sync'ing is an optional task for Linux (only)".
 ///
-/// Without the UID guard the container ends up with two `/etc/passwd` entries
-/// sharing one uid, and every name lookup for it resolves to the OTHER user —
-/// see [issue #618](https://github.com/get2knowio/deacon/issues/618).
-pub fn decide_uid_remap(
-    current_uid: u32,
-    current_gid: u32,
-    target_uid: u32,
-    target_gid: u32,
-    existing_user: Option<&str>,
-    existing_group: Option<&str>,
-) -> UidRemapDecision {
-    // `OLD_UID = NEW_UID -a OLD_GID = NEW_GID` — "UIDs and GIDs are the same".
-    if current_uid == target_uid && current_gid == target_gid {
-        return UidRemapDecision::NoChange;
+/// `config_value` is the MERGED configuration's value — devcontainer.json over the
+/// image's `devcontainer.metadata` — exactly as the reference reads `mergedConfig`.
+pub fn remap_requested(
+    default: UpdateRemoteUserUidDefault,
+    config_value: Option<bool>,
+    host_is_linux: bool,
+) -> bool {
+    if default == UpdateRemoteUserUidDefault::Never {
+        return false;
     }
+    let wanted = config_value.unwrap_or(default == UpdateRemoteUserUidDefault::On);
+    wanted && host_is_linux
+}
 
-    // `OLD_UID != NEW_UID -a -n "$EXISTING_USER"` — "User with UID exists".
-    if current_uid != target_uid {
-        if let Some(existing_user) = existing_user {
-            return UidRemapDecision::SkippedUidTaken {
-                existing_user: existing_user.to_string(),
-            };
+/// The reference's skip for a user that is never remapped: `root`, or any name made of
+/// digits only (`/^\d+$/`, so `"0"` and `"1000"`, but not `""` or `"1000:1000"`) (#1042).
+pub fn is_root_or_numeric(user: &str) -> bool {
+    user == "root" || (!user.is_empty() && user.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The user the remap targets, or `None` when it is skipped.
+///
+/// The reference's `mergedConfig.remoteUser || runArgsUser || imageUser`, where
+/// `imageUser` is `Config.User || 'root'` (`containerFeatures.ts:439-444`), followed by
+/// the [`is_root_or_numeric`] skip. `run_args_user` is, for a single container, the last
+/// `-u`/`--user` in `runArgs` else `containerUser`; for Compose, the service's `user:`.
+/// An empty string counts as unset, as it does under JavaScript's `||`.
+pub fn remap_target_user(
+    remote_user: Option<&str>,
+    run_args_user: Option<&str>,
+    image_user: Option<&str>,
+) -> Option<String> {
+    let user = [remote_user, run_args_user, image_user]
+        .into_iter()
+        .flatten()
+        .find(|u| !u.is_empty())
+        .unwrap_or("root");
+    if is_root_or_numeric(user) {
+        None
+    } else {
+        Some(user.to_string())
+    }
+}
+
+/// Where the user a remap targets came from (see [`remap_target_user`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemapTargetSource {
+    /// The merged configuration's `remoteUser`.
+    RemoteUser,
+    /// The run user: the last `runArgs` `-u`/`--user` else `containerUser` (single
+    /// container), or the Compose service's `user:`.
+    RunUser,
+    /// The image's `USER`.
+    ImageUser,
+}
+
+impl RemapTargetSource {
+    /// How the stderr note names the user.
+    fn describe(self) -> &'static str {
+        match self {
+            RemapTargetSource::RemoteUser => "the remote user",
+            RemapTargetSource::RunUser => "the run user",
+            RemapTargetSource::ImageUser => "the image user",
+        }
+    }
+}
+
+/// Which user, if any, `updateRemoteUserUID` remaps (#1049).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemapTarget {
+    /// Remap this user.
+    User(String),
+    /// No remap: the target is `root` or a numeric user, in both modes.
+    RootOrNumeric,
+    /// Strict mode only: neither `containerUser` nor `remoteUser` is configured, so the
+    /// spec's condition for the remap does not hold, and `user` (which the reference
+    /// would remap) is left alone.
+    Unconfigured {
+        /// The user the reference would have remapped.
+        user: String,
+        /// Where that user came from.
+        source: RemapTargetSource,
+    },
+}
+
+impl RemapTarget {
+    /// The user to remap, or `None` when nothing is remapped.
+    pub fn user(&self) -> Option<&str> {
+        match self {
+            RemapTarget::User(u) => Some(u),
+            _ => None,
         }
     }
 
-    // `OLD_GID != NEW_GID -a -n "$EXISTING_GROUP"` — "Group with GID exists",
-    // which keeps OLD_GID and remaps the uid only.
-    let gid = if current_gid != target_gid && existing_group.is_some() {
-        current_gid
-    } else {
-        target_gid
+    /// The stderr note for [`RemapTarget::Unconfigured`], `None` otherwise.
+    pub fn unconfigured_note(&self) -> Option<String> {
+        match self {
+            RemapTarget::Unconfigured { user, source } => Some(format!(
+                "updateRemoteUserUID: no containerUser or remoteUser is configured; not \
+                 remapping {} '{user}' (--strict)",
+                source.describe()
+            )),
+            _ => None,
+        }
+    }
+}
+
+/// The users [`select_remap_target`] decides from.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RemapUsers<'a> {
+    /// The merged configuration's `remoteUser` (devcontainer.json over image and Feature
+    /// `devcontainer.metadata`).
+    pub remote_user: Option<&'a str>,
+    /// The merged configuration's `containerUser`, likewise.
+    pub container_user: Option<&'a str>,
+    /// The reference's `runArgsUser`: the last `runArgs` `--user` else `containerUser`
+    /// (single container), the service's `user:` (Compose).
+    pub run_args_user: Option<&'a str>,
+    /// The image's `Config.User`.
+    pub image_user: Option<&'a str>,
+}
+
+/// The user `updateRemoteUserUID` remaps, in either mode (#1049).
+///
+/// **Default** ([`Strictness::Reference`](crate::strict::Strictness)): the reference's
+/// `mergedConfig.remoteUser || runArgsUser || imageUser` ([`remap_target_user`]),
+/// whether or not either user property is configured.
+///
+/// **Strict**: the spec's gate is applied first. Both texts make the remap conditional on
+/// one of the two properties being specified:
+///
+/// > On Linux, if `containerUser` or `remoteUser` is specified, the user's UID/GID will be
+/// > updated to match the local user's UID/GID to avoid permission problems with bind
+/// > mounts. (`parity/spec/c95ffeed/devcontainerjson-reference.md:19`)
+///
+/// > UID/GID sync'ing is an optional task for Linux (only) and that executes if the
+/// > `updateRemoteUserUID` property is set to true and a `containerUser` or `remoteUser`
+/// > is specified. (`parity/spec/c95ffeed/devcontainer-reference.md:225`)
+///
+/// So with neither configured, the image's `USER` is not remapped. "Configured" is the
+/// MERGED configuration: a `remoteUser` or `containerUser` contributed by the image's or a
+/// Feature's `devcontainer.metadata` counts, as it does for every other property the spec
+/// reads from the merged configuration. A `runArgs` `-u`/`--user` or a Compose service
+/// `user:` with neither property set does NOT count: the spec names the two properties,
+/// and neither of those is one. When the gate passes, the target is the reference's
+/// (strict adds the gate, it does not re-pick the user).
+pub fn select_remap_target(
+    strictness: crate::strict::Strictness,
+    users: &RemapUsers<'_>,
+) -> RemapTarget {
+    let candidates = [
+        (users.remote_user, RemapTargetSource::RemoteUser),
+        (users.run_args_user, RemapTargetSource::RunUser),
+        (users.image_user, RemapTargetSource::ImageUser),
+    ];
+    let Some(user) = remap_target_user(users.remote_user, users.run_args_user, users.image_user)
+    else {
+        return RemapTarget::RootOrNumeric;
     };
-
-    if current_uid == target_uid && current_gid == gid {
-        // The GID fallback ate the only change there was to make.
-        return UidRemapDecision::NoChange;
+    let configured = |v: Option<&str>| v.is_some_and(|u| !u.is_empty());
+    if strictness.is_strict() && !configured(users.remote_user) && !configured(users.container_user)
+    {
+        let source = candidates
+            .iter()
+            .find(|(u, _)| configured(*u))
+            .map(|(_, s)| *s)
+            .unwrap_or(RemapTargetSource::ImageUser);
+        return RemapTarget::Unconfigured { user, source };
     }
-
-    UidRemapDecision::Remap {
-        uid: target_uid,
-        gid,
-    }
+    RemapTarget::User(user)
 }
 
-/// Error types specific to user mapping operations
-#[derive(thiserror::Error, Debug)]
-pub enum UserMappingError {
-    #[error("Insufficient permissions to create user '{username}' - container must run as root")]
-    InsufficientPermissions { username: String },
-
-    #[error(
-        "User '{username}' already exists with different UID {existing_uid}, cannot update to {target_uid}"
-    )]
-    UserExistsWithDifferentUid {
-        username: String,
-        existing_uid: u32,
-        target_uid: u32,
-    },
-
-    #[error("Failed to create home directory '{home_dir}': {reason}")]
-    HomeDirectoryCreationFailed { home_dir: String, reason: String },
-
-    #[error("Failed to adjust workspace ownership: {reason}")]
-    WorkspaceOwnershipFailed { reason: String },
-
-    #[error("Command execution failed: {command} - {error}")]
-    CommandExecutionFailed { command: String, error: String },
-
-    #[error("Failed to parse user information: {reason}")]
-    UserInfoParsingFailed { reason: String },
-}
-
-/// Trait for user mapping operations in containers
-#[allow(async_fn_in_trait)]
-pub trait UserMapper {
-    /// Get information about the current user inside the container
-    async fn get_current_user(&self, container_id: &str) -> Result<UserInfo>;
-
-    /// Get information about a specific user by name
-    async fn get_user_info(&self, container_id: &str, username: &str) -> Result<Option<UserInfo>>;
-
-    /// Check if a user exists in the container
-    async fn user_exists(&self, container_id: &str, username: &str) -> Result<bool>;
-
-    /// Name of the `/etc/passwd` entry that currently owns `uid`, if any.
-    ///
-    /// This is the reference CLI's `EXISTING_USER` lookup; it is what stops
-    /// `updateRemoteUserUID` from stamping a second user onto an occupied uid.
-    async fn find_user_by_uid(&self, container_id: &str, uid: u32) -> Result<Option<String>>;
-
-    /// Name of the `/etc/group` entry that currently owns `gid`, if any.
-    ///
-    /// The reference CLI's `EXISTING_GROUP` lookup.
-    async fn find_group_by_gid(&self, container_id: &str, gid: u32) -> Result<Option<String>>;
-
-    /// Create a new user in the container
-    async fn create_user(
-        &self,
-        container_id: &str,
-        username: &str,
-        uid: Option<u32>,
-        gid: Option<u32>,
-        home_dir: Option<String>,
-        shell: Option<String>,
-    ) -> Result<UserInfo>;
-
-    /// Update an existing user's UID/GID
-    async fn update_user_uid(
-        &self,
-        container_id: &str,
-        username: &str,
-        new_uid: u32,
-        new_gid: u32,
-    ) -> Result<()>;
-
-    /// Create a home directory for a user
-    async fn create_home_directory(&self, container_id: &str, user_info: &UserInfo) -> Result<()>;
-
-    /// Set ownership of workspace directory
-    async fn set_workspace_ownership(
-        &self,
-        container_id: &str,
-        workspace_path: &str,
+/// Which of the host's ids the image already gives to someone else (#1048).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdCollision {
+    /// Another `/etc/passwd` entry owns the host uid: the reference's
+    /// "User with UID exists", which leaves the user's uid AND gid unchanged.
+    Uid {
+        /// The entry's user name.
+        owner: String,
+        /// The host uid it owns.
         uid: u32,
+        /// The remote user's uid in the image, which it keeps.
+        current: u32,
+    },
+    /// Another `/etc/group` entry owns the host gid: the reference's
+    /// "Group with GID exists", which remaps the uid only and keeps the old gid.
+    Gid {
+        /// The group's name.
+        owner: String,
+        /// The host gid it owns.
         gid: u32,
-    ) -> Result<()>;
-
-    /// Execute a command as a specific user
-    async fn execute_as_user(
-        &self,
-        container_id: &str,
-        username: &str,
-        command: &[String],
-        env: Option<HashMap<String, String>>,
-        working_dir: Option<String>,
-    ) -> Result<String>;
+        /// The remote user's gid in the image, which it keeps.
+        current: u32,
+    },
 }
 
-/// User mapping service that implements the DevContainer user mapping workflow
-pub struct UserMappingService<T: UserMapper> {
-    user_mapper: T,
+/// One `/etc/passwd` or `/etc/group` entry's name and its third and fourth fields.
+fn id_entries(file: &str) -> impl Iterator<Item = (&str, Option<u32>, Option<u32>)> {
+    file.lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut fields = l.split(':');
+            let name = fields.next().unwrap_or("");
+            let _password = fields.next();
+            let third = fields.next().and_then(|f| f.trim().parse().ok());
+            let fourth = fields.next().and_then(|f| f.trim().parse().ok());
+            (name, third, fourth)
+        })
 }
 
-impl<T: UserMapper> UserMappingService<T> {
-    /// Create a new UserMappingService
-    pub fn new(user_mapper: T) -> Self {
-        Self { user_mapper }
+/// The collision the remap script would refuse, read from the image's own `/etc/passwd`
+/// and `/etc/group`, or `None` when the script would give `remote_user` exactly
+/// `new_uid:new_gid` (or has nothing to do, or does not find the user).
+///
+/// The script's branches, in its order (`scripts/updateUID.Dockerfile`, reference
+/// 0.93.0, embedded as [`UPDATE_UID_DOCKERFILE`]): the user missing, then both ids equal,
+/// then `OLD_UID != NEW_UID` with another entry at `NEW_UID` (no change at all), then,
+/// in the branch that remaps, `OLD_GID != NEW_GID` with a group at `NEW_GID` (the uid
+/// moves, the gid stays). Names are matched exactly, not with the script's unanchored
+/// `sed`, so a strict refusal is never about a different user than the one named.
+pub fn find_id_collision(
+    passwd: &str,
+    group: &str,
+    remote_user: &str,
+    new_uid: u32,
+    new_gid: u32,
+) -> Option<IdCollision> {
+    let (old_uid, old_gid) = id_entries(passwd)
+        .find(|(name, _, _)| *name == remote_user)
+        .and_then(|(_, uid, gid)| Some((uid?, gid?)))?;
+    if old_uid == new_uid && old_gid == new_gid {
+        return None;
     }
-
-    /// Apply user mapping configuration to a container
-    ///
-    /// This is the main entry point for user mapping operations. It:
-    /// 1. Analyzes the configuration to determine what actions are needed
-    /// 2. Creates or updates users as required
-    /// 3. Sets up home directories and workspace ownership
-    /// 4. Returns a summary of actions taken
-    #[instrument(skip(self, config), fields(container_id = %container_id))]
-    pub async fn apply_user_mapping(
-        &self,
-        container_id: &str,
-        config: &UserMappingConfig,
-    ) -> Result<UserMappingResult> {
-        debug!(
-            "Applying user mapping configuration to container {}",
-            container_id
-        );
-
-        // Check if user mapping is needed
-        if !config.needs_user_mapping() {
-            debug!("No user mapping required");
-            // Return current user info
-            let current_user = self.user_mapper.get_current_user(container_id).await?;
-            return Ok(UserMappingResult {
-                user_info: current_user,
-                user_created: false,
-                uid_updated: false,
-                uid_update_skipped_uid_taken: false,
-                home_created: false,
-                workspace_ownership_adjusted: false,
+    if old_uid != new_uid {
+        if let Some((owner, _, _)) =
+            id_entries(passwd).find(|(name, uid, _)| *name != remote_user && *uid == Some(new_uid))
+        {
+            return Some(IdCollision::Uid {
+                owner: owner.to_string(),
+                uid: new_uid,
+                current: old_uid,
             });
         }
+    }
+    if old_gid != new_gid {
+        if let Some((owner, _, _)) = id_entries(group).find(|(_, gid, _)| *gid == Some(new_gid)) {
+            return Some(IdCollision::Gid {
+                owner: owner.to_string(),
+                gid: new_gid,
+                current: old_gid,
+            });
+        }
+    }
+    None
+}
 
-        let remote_user = config.remote_user.as_ref().unwrap();
-        debug!("Remote user specified: {}", remote_user);
-
-        // Check if user already exists
-        let existing_user = self
-            .user_mapper
-            .get_user_info(container_id, remote_user)
-            .await?;
-
-        let mut result = UserMappingResult {
-            user_info: UserInfo::new(
-                remote_user.clone(),
-                0,
-                0,
-                UserInfo::default_home_dir(remote_user),
-                UserInfo::default_shell(),
+impl IdCollision {
+    /// The strict refusal's text: the user, the host id, the entry that owns it, what the
+    /// reference would leave, and the two remedies.
+    pub fn message(&self, remote_user: &str, image: &str) -> String {
+        let (what, file, owner, id, current, outcome) = match self {
+            IdCollision::Uid {
+                owner,
+                uid,
+                current,
+            } => (
+                "uid",
+                "/etc/passwd",
+                owner,
+                uid,
+                current,
+                "the reference CLI leaves its uid and gid unchanged",
             ),
-            user_created: false,
-            uid_updated: false,
-            uid_update_skipped_uid_taken: false,
-            home_created: false,
-            workspace_ownership_adjusted: false,
+            IdCollision::Gid {
+                owner,
+                gid,
+                current,
+            } => (
+                "gid",
+                "/etc/group",
+                owner,
+                gid,
+                current,
+                "the reference CLI moves its uid only and leaves its gid unchanged",
+            ),
         };
-
-        match existing_user {
-            Some(user_info) => {
-                debug!(
-                    "User {} already exists with UID {}",
-                    remote_user, user_info.uid
-                );
-                result.user_info = user_info.clone();
-
-                // Check if UID update is needed
-                if config.needs_uid_mapping() {
-                    let target_uid = config.host_uid.unwrap();
-                    let target_gid = config.host_gid.unwrap_or(target_uid);
-
-                    if user_info.uid != target_uid || user_info.gid != target_gid {
-                        // The reference CLI refuses to move a user onto ids
-                        // another entry already owns; ask the container who
-                        // holds them before deciding (#618). Each lookup is
-                        // only consulted by the branch that can be reached
-                        // when the corresponding id actually differs, so we
-                        // only pay for it then.
-                        let existing_user = if user_info.uid != target_uid {
-                            self.user_mapper
-                                .find_user_by_uid(container_id, target_uid)
-                                .await?
-                        } else {
-                            None
-                        };
-                        let existing_group = if user_info.gid != target_gid {
-                            self.user_mapper
-                                .find_group_by_gid(container_id, target_gid)
-                                .await?
-                        } else {
-                            None
-                        };
-
-                        match decide_uid_remap(
-                            user_info.uid,
-                            user_info.gid,
-                            target_uid,
-                            target_gid,
-                            existing_user.as_deref(),
-                            existing_group.as_deref(),
-                        ) {
-                            UidRemapDecision::NoChange => {}
-                            UidRemapDecision::SkippedUidTaken { existing_user } => {
-                                // Mirrors the reference's
-                                // `echo "User with UID exists ($EXISTING_USER=$NEW_UID)."`.
-                                // Remapping anyway would give two /etc/passwd
-                                // entries one uid, and every name lookup for
-                                // it would resolve to `existing_user`.
-                                warn!(
-                                    "Skipping updateRemoteUserUID for '{}': UID {} is already owned by '{}'; keeping {}:{}",
-                                    remote_user,
-                                    target_uid,
-                                    existing_user,
-                                    user_info.uid,
-                                    user_info.gid
-                                );
-                                result.uid_update_skipped_uid_taken = true;
-                            }
-                            UidRemapDecision::Remap { uid, gid } => {
-                                if gid != target_gid {
-                                    debug!(
-                                        "GID {} is already owned by another group; keeping GID {} for user {}",
-                                        target_gid, gid, remote_user
-                                    );
-                                }
-                                debug!(
-                                    "Updating user {} UID from {} to {} and GID from {} to {}",
-                                    remote_user, user_info.uid, uid, user_info.gid, gid
-                                );
-
-                                self.user_mapper
-                                    .update_user_uid(container_id, remote_user, uid, gid)
-                                    .await?;
-
-                                result.user_info.uid = uid;
-                                result.user_info.gid = gid;
-                                result.uid_updated = true;
-                            }
-                        }
-                    }
-                }
-            }
-            None => {
-                debug!("Creating new user: {}", remote_user);
-
-                // Determine UID/GID for new user
-                let (uid, gid) = if config.needs_uid_mapping() {
-                    let host_uid = config.host_uid.unwrap();
-                    let host_gid = config.host_gid.unwrap_or(host_uid);
-                    (Some(host_uid), Some(host_gid))
-                } else {
-                    (None, None) // Let system assign
-                };
-
-                let user_info = self
-                    .user_mapper
-                    .create_user(
-                        container_id,
-                        remote_user,
-                        uid,
-                        gid,
-                        Some(UserInfo::default_home_dir(remote_user)),
-                        Some(UserInfo::default_shell()),
-                    )
-                    .await?;
-
-                result.user_info = user_info;
-                result.user_created = true;
-            }
-        }
-
-        // Ensure home directory exists and has correct ownership
-        if !self
-            .home_directory_exists(container_id, &result.user_info)
-            .await?
-        {
-            debug!("Creating home directory: {}", result.user_info.home_dir);
-            self.user_mapper
-                .create_home_directory(container_id, &result.user_info)
-                .await?;
-            result.home_created = true;
-        }
-
-        // Set workspace ownership if specified.
-        //
-        // Skip when the target user is root (uid 0): chowning the workspace to
-        // root is a no-op for access (root can already read/write everything)
-        // and, because the workspace is a bind mount of a host directory,
-        // `chown 0:0` inside the container rewrites the HOST directory's owner
-        // to root — corrupting the developer's workspace (e.g. `remoteUser:
-        // root` fixtures flipping the repo to root:root). Only adjust ownership
-        // for a real, non-root target user.
-        //
-        // Skip for the same reason when the UID remap was REFUSED because the
-        // host uid is taken (#618): the remote user then keeps an image-assigned
-        // uid that has nothing to do with the host's, so chowning the bind mount
-        // to it would take the developer's own workspace away from them. The
-        // reference CLI does not chown the workspace at all — its `updateUID`
-        // script only chowns `$HOME`, and only inside the branch that actually
-        // remaps — so skipping here is also the closer behaviour.
-        if let Some(ref workspace_path) = config.workspace_path {
-            if result.user_info.uid == 0 {
-                debug!(
-                    "Skipping workspace ownership adjustment for {}: target user is root (uid 0)",
-                    workspace_path
-                );
-            } else if result.uid_update_skipped_uid_taken {
-                debug!(
-                    "Skipping workspace ownership adjustment for {}: the UID remap was refused, \
-                     so {} keeps its image-assigned uid {} and chowning a host bind mount to it \
-                     would strip the host user's access",
-                    workspace_path, result.user_info.username, result.user_info.uid
-                );
-            } else {
-                debug!(
-                    "Setting workspace ownership: {} -> {}:{}",
-                    workspace_path, result.user_info.uid, result.user_info.gid
-                );
-                self.user_mapper
-                    .set_workspace_ownership(
-                        container_id,
-                        workspace_path,
-                        result.user_info.uid,
-                        result.user_info.gid,
-                    )
-                    .await?;
-                result.workspace_ownership_adjusted = true;
-            }
-        }
-
-        debug!(
-            "User mapping complete: user_created={}, uid_updated={}, home_created={}, workspace_adjusted={}",
-            result.user_created,
-            result.uid_updated,
-            result.home_created,
-            result.workspace_ownership_adjusted
-        );
-
-        Ok(result)
+        format!(
+            "updateRemoteUserUID cannot give '{remote_user}' the host's {what} {id}: in \
+             image '{image}', {file} already gives {what} {id} to '{owner}', so {outcome} \
+             ('{remote_user}' keeps {what} {current}), and the spec requires the user's \
+             UID/GID to be updated to match the local user's. Use a base image in which \
+             {what} {id} is free, or set \"updateRemoteUserUID\": false"
+        )
     }
+}
 
-    /// Check if a home directory exists for the user
-    async fn home_directory_exists(
-        &self,
-        container_id: &str,
-        user_info: &UserInfo,
-    ) -> Result<bool> {
-        // Use a simple test command to check if home directory exists
-        let check_cmd = vec![
-            "test".to_string(),
-            "-d".to_string(),
-            user_info.home_dir.clone(),
-        ];
+/// Strict mode's refusal of a remap the image cannot honour (#1048); `Ok` in default
+/// mode, which leaves the decision to the reference's script and its own messages.
+///
+/// The spec states an outcome, not a best effort:
+///
+/// > On Linux, if `containerUser` or `remoteUser` is specified, the user's UID/GID will be
+/// > updated to match the local user's UID/GID to avoid permission problems with bind
+/// > mounts. (`parity/spec/c95ffeed/devcontainerjson-reference.md:19`)
+///
+/// > …an image update should be made prior to creating the container to set the
+/// > specified user's UID and GID to match the current local user's UID/GID…
+/// > (`parity/spec/c95ffeed/devcontainer-reference.md:225`)
+///
+/// Both ids are named, so the GID half is refused too: a user left at the image's gid
+/// has not had its GID updated to match. This is the noisier half (a host primary group
+/// such as `users` (100) or `staff` is often present in an image), and it is still only
+/// a strict-mode refusal, with a remedy in the message.
+///
+/// A ROOT host user is refused the same way: uid 0 is always `root`'s, so the remap can
+/// never give a non-root remote user the local user's uid, and strict mode says so
+/// rather than leave the user at its own ids (Debian) or, through the script's
+/// unanchored `sed`, rewrite it to uid 0 (Alpine; see [`plan_uid_image`]).
+pub fn refuse_id_collision(
+    strictness: crate::strict::Strictness,
+    collision: Option<&IdCollision>,
+    remote_user: &str,
+    image: &str,
+) -> std::result::Result<(), crate::strict::StrictViolation> {
+    match collision {
+        Some(c) if strictness.is_strict() => strictness.tolerate(c.message(remote_user, image)),
+        _ => Ok(()),
+    }
+}
 
-        match self
-            .user_mapper
-            .execute_as_user(container_id, "root", &check_cmd, None, None)
-            .await
+/// The user named by the LAST `-u`/`--user` in `runArgs`, in either the split
+/// (`--user`, `<value>`) or the joined (`--user=<value>`) form.
+///
+/// A port of the reference's `findUserArg` (`singleContainer.ts:273`), which scans from
+/// the end because a later `--user` overrides an earlier one in `docker run`.
+pub fn find_user_arg(run_args: &[String]) -> Option<String> {
+    for i in (0..run_args.len()).rev() {
+        let arg = run_args[i].as_str();
+        if (arg == "-u" || arg == "--user") && i + 1 < run_args.len() {
+            return Some(run_args[i + 1].clone());
+        }
+        if let Some(value) = arg
+            .strip_prefix("-u=")
+            .or_else(|| arg.strip_prefix("--user="))
         {
-            Ok(_) => Ok(true),
-            Err(_) => Ok(false), // Directory doesn't exist or other error
+            return Some(value.to_string());
         }
     }
+    None
+}
 
-    /// Execute a command as the configured user
+/// The name of the image the remap builds.
+///
+/// The reference's `${imageName.startsWith(folderImageName) ? imageName : folderImageName}-uid`
+/// (`containerFeatures.ts:445-446`), where `folderImageName` is the workspace's
+/// `vsc-<folder>-<sha256>` ([`crate::reference_image_name::workspace_image_name`]). So an
+/// image the reference named after the workspace keeps its name with `-uid` appended,
+/// and any other image (a pulled `alpine:3.20`, a deacon-built tag) becomes
+/// `vsc-<folder>-<sha256>-uid`.
+pub fn uid_image_name(image_name: &str, folder_image_name: &str) -> String {
+    let base = if image_name.starts_with(folder_image_name) {
+        image_name
+    } else {
+        folder_image_name
+    };
+    format!("{base}-uid")
+}
+
+/// The `--platform` the remap builds for: the image's `Os/Architecture/Variant`, the
+/// parts that are present joined with `/` (`containerFeatures.ts:452`). `None` when the
+/// inspect reported none of them, in which case no `--platform` is passed.
+pub fn image_platform(
+    os: Option<&str>,
+    architecture: Option<&str>,
+    variant: Option<&str>,
+) -> Option<String> {
+    let parts: Vec<&str> = [os, architecture, variant]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
+}
+
+/// One build of the `-uid` image: everything its arguments are made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UidImageBuild {
+    /// The tag the build produces (see [`uid_image_name`]); the container is created
+    /// from it.
+    pub image_name: String,
+    /// `BASE_IMAGE`: the image the remap is applied to.
+    pub base_image: String,
+    /// `REMOTE_USER`: the user whose ids move (see [`remap_target_user`]).
+    pub remote_user: String,
+    /// `IMAGE_USER`: the base image's `Config.User`, else `root`. The Dockerfile
+    /// switches to root for the edit and back to this user at the end.
+    pub image_user: String,
+    /// `NEW_UID`: the host user's uid.
+    pub new_uid: u32,
+    /// `NEW_GID`: the host user's gid.
+    pub new_gid: u32,
+    /// `--platform`, from the base image (see [`image_platform`]).
+    pub platform: Option<String>,
+}
+
+impl UidImageBuild {
+    /// The `<runtime>` argv of the build, in the reference's order: `build -f <file>
+    /// -t <name> [--platform <p>] --build-arg BASE_IMAGE=… REMOTE_USER=… NEW_UID=…
+    /// NEW_GID=… IMAGE_USER=… <empty context>` (`containerFeatures.ts:476-490`).
     ///
-    /// This method determines the correct user context for command execution
-    /// based on the user mapping configuration.
-    #[instrument(skip(self, config, command))]
-    pub async fn execute_command_as_user(
-        &self,
-        container_id: &str,
-        config: &UserMappingConfig,
-        command: &[String],
-        env: Option<HashMap<String, String>>,
-        working_dir: Option<String>,
-    ) -> Result<String> {
-        let effective_user = config.effective_user().unwrap_or("root");
-
-        debug!(
-            "Executing command as user '{}': {:?}",
-            effective_user, command
-        );
-
-        self.user_mapper
-            .execute_as_user(container_id, effective_user, command, env, working_dir)
-            .await
+    /// `docker build`, not `docker buildx build`, as the reference runs it: the base is a
+    /// daemon-local image (a Feature or Dockerfile build deacon has just loaded), which a
+    /// builder isolated from the daemon's image store could not resolve (#595).
+    pub fn build_args(&self, dockerfile: &Path, context: &Path) -> Vec<String> {
+        let mut args = vec![
+            "build".to_string(),
+            "-f".to_string(),
+            dockerfile.display().to_string(),
+            "-t".to_string(),
+            self.image_name.clone(),
+        ];
+        if let Some(platform) = &self.platform {
+            args.push("--platform".to_string());
+            args.push(platform.clone());
+        }
+        for (key, value) in [
+            ("BASE_IMAGE", self.base_image.clone()),
+            ("REMOTE_USER", self.remote_user.clone()),
+            ("NEW_UID", self.new_uid.to_string()),
+            ("NEW_GID", self.new_gid.to_string()),
+            ("IMAGE_USER", self.image_user.clone()),
+        ] {
+            args.push("--build-arg".to_string());
+            args.push(format!("{key}={value}"));
+        }
+        args.push(context.display().to_string());
+        args
     }
 }
 
-/// Get the current host user UID and GID
-///
-/// This function detects the current user's UID and GID on the host system.
-/// It's used to determine the target UID/GID when `updateRemoteUserUID` is enabled.
-#[cfg(unix)]
-pub async fn get_host_user_info() -> Result<(u32, u32)> {
-    // Try environment variables first (fast path, no process spawn)
-    if let Ok(uid_str) = std::env::var("UID") {
-        if let Ok(uid) = uid_str.parse::<u32>() {
-            let gid = std::env::var("GID")
-                .ok()
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(uid);
+/// The messages the Dockerfile's `RUN` prints, in the reference's words.
+const SCRIPT_MESSAGES: [&str; 5] = [
+    "Remote user not found in /etc/passwd (",
+    "UIDs and GIDs are the same (",
+    "User with UID exists (",
+    "Group with GID exists (",
+    "Updating UID:GID from ",
+];
 
-            debug!("Host user info from environment: UID={}, GID={}", uid, gid);
-            return Ok((uid, gid));
+/// The lines of a build log that are the remap script's own messages, with whatever
+/// the builder prefixed them with (BuildKit's `#5 0.147 `) cut off.
+///
+/// The build's echoed command line contains the same words as `echo "…"` literals; a
+/// line is taken only when the message is not inside such a literal, so the command
+/// line is not mistaken for its output.
+pub fn script_messages(build_log: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in build_log.lines() {
+        if line.contains("echo \"") {
+            continue;
+        }
+        if let Some(start) = SCRIPT_MESSAGES.iter().filter_map(|m| line.find(m)).min() {
+            found.push(line[start..].trim_end().to_string());
         }
     }
-
-    // Fallback: use async tokio::process::Command to get UID/GID
-    use tokio::process::Command;
-
-    let output =
-        Command::new("id")
-            .arg("-u")
-            .output()
-            .await
-            .map_err(|e| DeaconError::NotImplemented {
-                feature: format!("Failed to get host UID: {}", e),
-            })?;
-
-    let uid_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let uid = uid_str
-        .parse::<u32>()
-        .map_err(|e| DeaconError::NotImplemented {
-            feature: format!("Failed to parse UID '{}': {}", uid_str, e),
-        })?;
-
-    let output =
-        Command::new("id")
-            .arg("-g")
-            .output()
-            .await
-            .map_err(|e| DeaconError::NotImplemented {
-                feature: format!("Failed to get host GID: {}", e),
-            })?;
-
-    let gid_str = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let gid = gid_str
-        .parse::<u32>()
-        .map_err(|e| DeaconError::NotImplemented {
-            feature: format!("Failed to parse GID '{}': {}", gid_str, e),
-        })?;
-
-    debug!("Host user info from id command: UID={}, GID={}", uid, gid);
-    Ok((uid, gid))
+    found
 }
 
-/// Get the current host user UID and GID (Windows stub)
+/// The inputs [`plan_uid_image`] decides from, once [`remap_requested`] has said yes.
+#[derive(Debug, Clone, Copy)]
+pub struct UidRemapInputs<'a> {
+    /// The image the container would otherwise be created from.
+    pub image_name: &'a str,
+    /// The workspace's `vsc-<folder>-<sha256>` name.
+    pub folder_image_name: &'a str,
+    /// The merged configuration's `remoteUser`.
+    pub remote_user: Option<&'a str>,
+    /// The run user: last `runArgs` `--user` else `containerUser` (single container),
+    /// or the service's `user:` (Compose).
+    pub run_args_user: Option<&'a str>,
+    /// The image's `Config.User` (`None` or empty when it declares none).
+    pub image_user: Option<&'a str>,
+    /// The image's platform, see [`image_platform`].
+    pub image_platform: Option<&'a str>,
+    /// The host user's uid.
+    pub host_uid: u32,
+    /// The host user's gid.
+    pub host_gid: u32,
+}
+
+/// What `updateRemoteUserUID` does for one container, once it is requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UidRemapPlan {
+    /// No build: the target is `root` or a numeric user, as in the reference.
+    Skip(&'static str),
+    /// Build this image and create the container from it.
+    Build(UidImageBuild),
+}
+
+/// Decide the remap build for one container.
 ///
-/// On Windows, this always returns an error since UID/GID mapping
-/// is not applicable.
-#[cfg(not(unix))]
-pub async fn get_host_user_info() -> Result<(u32, u32)> {
-    Err(DeaconError::NotImplemented {
-        feature: "Host user UID/GID detection on non-Unix systems".to_string(),
+/// The reference's rule, for any host uid: a root or numeric target builds nothing,
+/// anything else builds the `-uid` image with the process's own uid and gid
+/// (`containerFeatures.ts`, which passes `process.getuid()` unconditionally). That
+/// includes a root host user, whose build gets `NEW_UID=0`. On a Debian-style
+/// `/etc/passwd` the script's "User with UID exists (root=0)" guard then changes
+/// nothing; on an Alpine-style one (`sync`/`shutdown`/`halt` carry gid 0) the
+/// `EXISTING_USER` lookup's unanchored `sed` match breaks its `eval`, the guard does
+/// not fire, and the remote user is rewritten to uid 0 (measured with the 0.93.0
+/// script on `alpine:3.20`: `target:x:0:2345`). deacon does the same, on purpose.
+pub fn plan_uid_image(inputs: &UidRemapInputs<'_>) -> UidRemapPlan {
+    let Some(remote_user) =
+        remap_target_user(inputs.remote_user, inputs.run_args_user, inputs.image_user)
+    else {
+        return UidRemapPlan::Skip("the remap target is root or a numeric user");
+    };
+    UidRemapPlan::Build(UidImageBuild {
+        image_name: uid_image_name(inputs.image_name, inputs.folder_image_name),
+        base_image: inputs.image_name.to_string(),
+        remote_user,
+        image_user: inputs
+            .image_user
+            .filter(|u| !u.is_empty())
+            .unwrap_or("root")
+            .to_string(),
+        new_uid: inputs.host_uid,
+        new_gid: inputs.host_gid,
+        platform: inputs.image_platform.map(str::to_string),
     })
 }
 
-/// Docker-based implementation of [`UserMapper`] that executes commands via `docker exec`.
+/// Get the current host user UID and GID: the real uid and gid of this process.
 ///
-/// This bridges the `UserMapper` trait to the `Docker` trait, using container exec
-/// calls to query and modify users inside running containers.
-pub struct DockerUserMapper<T: Docker> {
-    docker: T,
+/// This is the reference's `process.getuid()` / `process.getgid()`
+/// (`cliHost.ts:85`, `containerFeatures.ts:486-487`). No environment variable is
+/// consulted (#1043): `UID` is a shell parameter that profiles, CI and `sudo -E`
+/// often export, and honouring it let a stray value re-own the remote user's home,
+/// and what the container writes to the bind-mounted workspace, to a uid the caller
+/// is not. There is deliberately no replacement knob of any kind; a test that needs a
+/// different host identity runs deacon as that identity.
+///
+/// Infallible on Unix; the `Result` is the non-Unix stub's.
+#[cfg(unix)]
+pub async fn get_host_user_info() -> Result<(u32, u32)> {
+    let uid = nix::unistd::getuid().as_raw();
+    let gid = nix::unistd::getgid().as_raw();
+    debug!("Host user info from the process: UID={}, GID={}", uid, gid);
+    Ok((uid, gid))
 }
 
-impl<T: Docker> DockerUserMapper<T> {
-    /// Create a new `DockerUserMapper` wrapping the given Docker runtime.
-    pub fn new(docker: T) -> Self {
-        Self { docker }
-    }
-
-    /// Execute a command as root (silent, non-interactive) and return the `ExecResult`.
-    async fn exec_silent(
-        &self,
-        container_id: &str,
-        command: &[String],
-        user: Option<&str>,
-    ) -> Result<ExecResult> {
-        let config = ExecConfig {
-            user: user.map(|u| u.to_string()),
-            working_dir: None,
-            env: HashMap::new(),
-            tty: false,
-            interactive: false,
-            detach: false,
-            silent: true,
-            stdout_to_stderr: false,
-            terminal_size: None,
-        };
-        self.docker.exec(container_id, command, config).await
-    }
-
-    /// Name of the first `database` record (a `/etc/passwd` or `/etc/group`
-    /// path) whose third colon-separated field is `id`, or `None`.
-    ///
-    /// Reads the file directly rather than going through `getent`, because that
-    /// is what the reference CLI's `updateUID.Dockerfile` does — its
-    /// `EXISTING_USER` / `EXISTING_GROUP` are `sed` matches over `/etc/passwd`
-    /// and `/etc/group`. NSS sources beyond the files are deliberately not
-    /// consulted: the remap rewrites those two files, so they are the only
-    /// place a collision can be created or observed.
-    ///
-    /// `awk` over `sed` for the same reason `update_user_uid` uses it: these are
-    /// fixed-position colon-separated records, `awk` is in BusyBox, and there
-    /// is no regex escaping to get wrong.
-    async fn find_id_owner(
-        &self,
-        container_id: &str,
-        database: &str,
-        id: u32,
-    ) -> Result<Option<String>> {
-        let script = format!(
-            "awk -F: -v id={} '$3==id {{ print $1; exit }}' {}",
-            id, database
-        );
-        let cmd = vec!["sh".to_string(), "-c".to_string(), script];
-        let result = self.exec_silent(container_id, &cmd, Some("root")).await?;
-        if !result.success {
-            return Err(UserMappingError::CommandExecutionFailed {
-                command: format!("lookup of id {} in {}", id, database),
-                error: result.stderr.trim().to_string(),
-            }
-            .into());
-        }
-        let name = result.stdout.trim();
-        if name.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(name.to_string()))
-        }
-    }
-
-    /// Parse `id -u -n` / `id` output into a `UserInfo`.
-    fn parse_user_info_from_passwd(line: &str, username: &str) -> Result<UserInfo> {
-        // Expected format from getent passwd: username:x:uid:gid:gecos:home:shell
-        let parts: Vec<&str> = line.trim().split(':').collect();
-        if parts.len() < 7 {
-            return Err(UserMappingError::UserInfoParsingFailed {
-                reason: format!(
-                    "Expected passwd format (7+ colon-separated fields), got: {}",
-                    line.trim()
-                ),
-            }
-            .into());
-        }
-        let uid = parts[2]
-            .parse::<u32>()
-            .map_err(|e| UserMappingError::UserInfoParsingFailed {
-                reason: format!("Cannot parse UID '{}': {}", parts[2], e),
-            })?;
-        let gid = parts[3]
-            .parse::<u32>()
-            .map_err(|e| UserMappingError::UserInfoParsingFailed {
-                reason: format!("Cannot parse GID '{}': {}", parts[3], e),
-            })?;
-        let home_dir = parts[5].to_string();
-        let shell = parts[6].to_string();
-
-        Ok(UserInfo {
-            username: username.to_string(),
-            uid,
-            gid,
-            home_dir,
-            shell,
-        })
-    }
-}
-
-// Convert UserMappingError into DeaconError for the Result type
-impl From<UserMappingError> for DeaconError {
-    fn from(err: UserMappingError) -> Self {
-        DeaconError::Runtime(err.to_string())
-    }
-}
-
-impl<T: Docker + Send + Sync> UserMapper for DockerUserMapper<T> {
-    async fn get_current_user(&self, container_id: &str) -> Result<UserInfo> {
-        // Get current user via `id -u -n` then fetch full info from passwd
-        let cmd = vec!["id".to_string(), "-u".to_string(), "-n".to_string()];
-        let result = self.exec_silent(container_id, &cmd, None).await?;
-        if !result.success {
-            return Err(UserMappingError::CommandExecutionFailed {
-                command: "id -u -n".to_string(),
-                error: result.stderr.trim().to_string(),
-            }
-            .into());
-        }
-        let username = result.stdout.trim().to_string();
-        // Now get full info
-        match self.get_user_info(container_id, &username).await? {
-            Some(info) => Ok(info),
-            None => {
-                // Fallback: construct minimal info from `id`
-                let uid_cmd = vec!["id".to_string(), "-u".to_string()];
-                let gid_cmd = vec!["id".to_string(), "-g".to_string()];
-                let uid_res = self.exec_silent(container_id, &uid_cmd, None).await?;
-                let gid_res = self.exec_silent(container_id, &gid_cmd, None).await?;
-                let uid = uid_res.stdout.trim().parse::<u32>().unwrap_or(0);
-                let gid = gid_res.stdout.trim().parse::<u32>().unwrap_or(0);
-                Ok(UserInfo::new(
-                    username.clone(),
-                    uid,
-                    gid,
-                    UserInfo::default_home_dir(&username),
-                    UserInfo::default_shell(),
-                ))
-            }
-        }
-    }
-
-    async fn get_user_info(&self, container_id: &str, username: &str) -> Result<Option<UserInfo>> {
-        let cmd = vec![
-            "getent".to_string(),
-            "passwd".to_string(),
-            username.to_string(),
-        ];
-        let result = self.exec_silent(container_id, &cmd, Some("root")).await?;
-        if !result.success {
-            // User does not exist (getent returns non-zero)
-            return Ok(None);
-        }
-        let line = result.stdout.trim();
-        if line.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(Self::parse_user_info_from_passwd(line, username)?))
-    }
-
-    async fn user_exists(&self, container_id: &str, username: &str) -> Result<bool> {
-        let cmd = vec!["id".to_string(), "-u".to_string(), username.to_string()];
-        let result = self.exec_silent(container_id, &cmd, Some("root")).await?;
-        Ok(result.success)
-    }
-
-    async fn find_user_by_uid(&self, container_id: &str, uid: u32) -> Result<Option<String>> {
-        self.find_id_owner(container_id, "/etc/passwd", uid).await
-    }
-
-    async fn find_group_by_gid(&self, container_id: &str, gid: u32) -> Result<Option<String>> {
-        self.find_id_owner(container_id, "/etc/group", gid).await
-    }
-
-    async fn create_user(
-        &self,
-        container_id: &str,
-        username: &str,
-        uid: Option<u32>,
-        gid: Option<u32>,
-        home_dir: Option<String>,
-        shell: Option<String>,
-    ) -> Result<UserInfo> {
-        let home = home_dir.unwrap_or_else(|| UserInfo::default_home_dir(username));
-        let shell_path = shell.unwrap_or_else(UserInfo::default_shell);
-
-        // Create group first if gid is specified
-        if let Some(gid_val) = gid {
-            // Check if group with this GID already exists
-            let check_cmd = vec![
-                "getent".to_string(),
-                "group".to_string(),
-                gid_val.to_string(),
-            ];
-            let check_result = self
-                .exec_silent(container_id, &check_cmd, Some("root"))
-                .await?;
-            if !check_result.success {
-                // Group doesn't exist, create it
-                let groupadd_cmd = vec![
-                    "groupadd".to_string(),
-                    "-g".to_string(),
-                    gid_val.to_string(),
-                    username.to_string(),
-                ];
-                let group_result = self
-                    .exec_silent(container_id, &groupadd_cmd, Some("root"))
-                    .await?;
-                if !group_result.success {
-                    warn!(
-                        "groupadd failed (may be expected in minimal images): {}",
-                        group_result.stderr.trim()
-                    );
-                    // Try addgroup (Alpine/BusyBox)
-                    let addgroup_cmd = vec![
-                        "addgroup".to_string(),
-                        "-g".to_string(),
-                        gid_val.to_string(),
-                        username.to_string(),
-                    ];
-                    let alt_result = self
-                        .exec_silent(container_id, &addgroup_cmd, Some("root"))
-                        .await?;
-                    if !alt_result.success {
-                        debug!("addgroup also failed: {}", alt_result.stderr.trim());
-                    }
-                }
-            }
-        }
-
-        // Create user with useradd (GNU) first, fall back to adduser (BusyBox/Alpine)
-        let mut useradd_cmd = vec!["useradd".to_string()];
-        if let Some(uid_val) = uid {
-            useradd_cmd.extend(["--uid".to_string(), uid_val.to_string()]);
-        }
-        if let Some(gid_val) = gid {
-            useradd_cmd.extend(["--gid".to_string(), gid_val.to_string()]);
-        }
-        useradd_cmd.extend([
-            "--home-dir".to_string(),
-            home.clone(),
-            "--shell".to_string(),
-            shell_path.clone(),
-            "--create-home".to_string(),
-            username.to_string(),
-        ]);
-
-        let result = self
-            .exec_silent(container_id, &useradd_cmd, Some("root"))
-            .await?;
-
-        if !result.success {
-            debug!(
-                "useradd failed, trying adduser (BusyBox): {}",
-                result.stderr.trim()
-            );
-            // BusyBox adduser fallback
-            let mut adduser_cmd = vec![
-                "adduser".to_string(),
-                "-D".to_string(), // don't set password
-                "-h".to_string(),
-                home.clone(),
-                "-s".to_string(),
-                shell_path.clone(),
-            ];
-            if let Some(uid_val) = uid {
-                adduser_cmd.extend(["-u".to_string(), uid_val.to_string()]);
-            }
-            if let Some(gid_val) = gid {
-                adduser_cmd.extend(["-G".to_string(), username.to_string()]);
-                // Ensure group exists for BusyBox too
-                let _ = gid_val; // already handled above
-            }
-            adduser_cmd.push(username.to_string());
-
-            let alt_result = self
-                .exec_silent(container_id, &adduser_cmd, Some("root"))
-                .await?;
-            if !alt_result.success {
-                return Err(UserMappingError::CommandExecutionFailed {
-                    command: format!("useradd/adduser {}", username),
-                    error: format!(
-                        "useradd: {}; adduser: {}",
-                        result.stderr.trim(),
-                        alt_result.stderr.trim()
-                    ),
-                }
-                .into());
-            }
-        }
-
-        let final_uid = uid.unwrap_or(1000);
-        let final_gid = gid.unwrap_or(final_uid);
-
-        // Re-read actual user info from the container to get accurate values
-        if let Some(info) = self.get_user_info(container_id, username).await? {
-            Ok(info)
-        } else {
-            Ok(UserInfo::new(
-                username.to_string(),
-                final_uid,
-                final_gid,
-                home,
-                shell_path,
-            ))
-        }
-    }
-
-    async fn update_user_uid(
-        &self,
-        container_id: &str,
-        username: &str,
-        new_uid: u32,
-        new_gid: u32,
-    ) -> Result<()> {
-        debug!(
-            "Updating UID/GID for user {} to {}:{}",
-            username, new_uid, new_gid
-        );
-
-        // Update GID first with groupmod
-        let groupmod_cmd = vec![
-            "groupmod".to_string(),
-            "-g".to_string(),
-            new_gid.to_string(),
-            username.to_string(),
-        ];
-        let gid_result = self
-            .exec_silent(container_id, &groupmod_cmd, Some("root"))
-            .await?;
-        if !gid_result.success {
-            // Non-fatal: group may not have same name as user, or groupmod unavailable
-            debug!("groupmod failed (non-fatal): {}", gid_result.stderr.trim());
-        }
-
-        // Update UID with usermod
-        let usermod_cmd = vec![
-            "usermod".to_string(),
-            "-u".to_string(),
-            new_uid.to_string(),
-            "-g".to_string(),
-            new_gid.to_string(),
-            username.to_string(),
-        ];
-        let uid_result = self
-            .exec_silent(container_id, &usermod_cmd, Some("root"))
-            .await?;
-        if !uid_result.success {
-            debug!(
-                "usermod unavailable (likely BusyBox/Alpine), falling back to /etc/passwd + /etc/group edits: {}",
-                uid_result.stderr.trim()
-            );
-
-            // BusyBox / Alpine fallback: shadow-utils' `usermod` isn't
-            // present, so patch /etc/passwd and /etc/group directly with
-            // `awk`. This mirrors what the upstream @devcontainers/cli
-            // does on the same images. Home-directory chown happens
-            // separately via `set_workspace_ownership` / lifecycle.
-            //
-            // Why awk and not sed: passwd/group lines are fixed-position
-            // colon-separated records; awk is in BusyBox and avoids the
-            // regex-escaping hazards of sed when the username contains
-            // dots/dashes.
-            let passwd_script = format!(
-                "awk -F: -v OFS=: -v u={} -v nuid={} -v ngid={} \
-                 '{{ if ($1==u) {{ $3=nuid; $4=ngid }} print }}' \
-                 /etc/passwd > /etc/passwd.deacon.tmp && \
-                 mv /etc/passwd.deacon.tmp /etc/passwd",
-                username, new_uid, new_gid
-            );
-            let passwd_cmd = vec!["sh".to_string(), "-c".to_string(), passwd_script];
-            let passwd_result = self
-                .exec_silent(container_id, &passwd_cmd, Some("root"))
-                .await?;
-            if !passwd_result.success {
-                return Err(UserMappingError::CommandExecutionFailed {
-                    command: format!("/etc/passwd UID rewrite for {}", username),
-                    error: passwd_result.stderr.trim().to_string(),
-                }
-                .into());
-            }
-
-            // Update the group entry by GID too (BusyBox groupmod likely
-            // already failed silently above). Match the group by name
-            // matching the user — common but not universal; if it doesn't
-            // match we skip silently and trust group_result above.
-            let group_script = format!(
-                "awk -F: -v OFS=: -v g={} -v ngid={} \
-                 '{{ if ($1==g) $3=ngid; print }}' \
-                 /etc/group > /etc/group.deacon.tmp && \
-                 mv /etc/group.deacon.tmp /etc/group",
-                username, new_gid
-            );
-            let group_cmd = vec!["sh".to_string(), "-c".to_string(), group_script];
-            let _ = self
-                .exec_silent(container_id, &group_cmd, Some("root"))
-                .await;
-
-            // Re-own the user's home directory so the rewritten UID/GID
-            // can read/write it. Best-effort — if the home dir doesn't
-            // exist (yet) we skip.
-            let chown_script = format!(
-                "if getent passwd {u} >/dev/null 2>&1; then \
-                   home=$(getent passwd {u} | cut -d: -f6); \
-                   [ -d \"$home\" ] && chown -R {uid}:{gid} \"$home\" || true; \
-                 fi",
-                u = username,
-                uid = new_uid,
-                gid = new_gid
-            );
-            let chown_cmd = vec!["sh".to_string(), "-c".to_string(), chown_script];
-            let _ = self
-                .exec_silent(container_id, &chown_cmd, Some("root"))
-                .await;
-        }
-
-        Ok(())
-    }
-
-    async fn create_home_directory(&self, container_id: &str, user_info: &UserInfo) -> Result<()> {
-        let mkdir_cmd = vec![
-            "mkdir".to_string(),
-            "-p".to_string(),
-            user_info.home_dir.clone(),
-        ];
-        let result = self
-            .exec_silent(container_id, &mkdir_cmd, Some("root"))
-            .await?;
-        if !result.success {
-            return Err(UserMappingError::HomeDirectoryCreationFailed {
-                home_dir: user_info.home_dir.clone(),
-                reason: result.stderr.trim().to_string(),
-            }
-            .into());
-        }
-
-        // Set ownership
-        let chown_cmd = vec![
-            "chown".to_string(),
-            format!("{}:{}", user_info.uid, user_info.gid),
-            user_info.home_dir.clone(),
-        ];
-        let chown_result = self
-            .exec_silent(container_id, &chown_cmd, Some("root"))
-            .await?;
-        if !chown_result.success {
-            warn!(
-                "Failed to chown home directory: {}",
-                chown_result.stderr.trim()
-            );
-        }
-
-        Ok(())
-    }
-
-    async fn set_workspace_ownership(
-        &self,
-        container_id: &str,
-        workspace_path: &str,
-        uid: u32,
-        gid: u32,
-    ) -> Result<()> {
-        // Use chown on the workspace directory (non-recursive to avoid long operations)
-        let chown_cmd = vec![
-            "chown".to_string(),
-            format!("{}:{}", uid, gid),
-            workspace_path.to_string(),
-        ];
-        let result = self
-            .exec_silent(container_id, &chown_cmd, Some("root"))
-            .await?;
-        if !result.success {
-            return Err(UserMappingError::WorkspaceOwnershipFailed {
-                reason: format!(
-                    "chown {}:{} {} failed: {}",
-                    uid,
-                    gid,
-                    workspace_path,
-                    result.stderr.trim()
-                ),
-            }
-            .into());
-        }
-
-        Ok(())
-    }
-
-    async fn execute_as_user(
-        &self,
-        container_id: &str,
-        username: &str,
-        command: &[String],
-        env: Option<HashMap<String, String>>,
-        working_dir: Option<String>,
-    ) -> Result<String> {
-        let config = ExecConfig {
-            user: Some(username.to_string()),
-            working_dir,
-            env: env.unwrap_or_default(),
-            tty: false,
-            interactive: false,
-            detach: false,
-            silent: true,
-            stdout_to_stderr: false,
-            terminal_size: None,
-        };
-        let result = self.docker.exec(container_id, command, config).await?;
-        if !result.success {
-            return Err(UserMappingError::CommandExecutionFailed {
-                command: command.join(" "),
-                error: result.stderr.trim().to_string(),
-            }
-            .into());
-        }
-        Ok(result.stdout)
-    }
+/// Get the current host user UID and GID (non-Unix stub).
+///
+/// Unreachable from `up`, which asks only on Linux ([`remap_requested`]).
+#[cfg(not(unix))]
+pub async fn get_host_user_info() -> Result<(u32, u32)> {
+    Err(crate::errors::DeaconError::NotImplemented {
+        feature: "Host user UID/GID detection on non-Unix systems".to_string(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    use sha2::{Digest, Sha256};
 
-    // Mock implementation for testing
-    struct MockUserMapper {
-        users: HashMap<String, UserInfo>,
-        /// Extra `/etc/group` entries not implied by `users`, keyed by gid.
-        groups: HashMap<u32, String>,
-        current_user: UserInfo,
+    use UpdateRemoteUserUidDefault::{Never, Off, On};
+
+    /// sha256 of `scripts/updateUID.Dockerfile` in the reference CLI at 0.93.0
+    /// (`2e62051d`), measured from its checkout.
+    const REFERENCE_DOCKERFILE_SHA256: &str =
+        "d77fd5cd5efdc70aadcf2e9006c2914526f4945b0c892fb62a7a8097e5f64b98";
+
+    #[test]
+    fn the_embedded_dockerfile_is_the_references_byte_for_byte() {
+        let digest = crate::hex::lower_hex(Sha256::digest(UPDATE_UID_DOCKERFILE.as_bytes()));
+        assert_eq!(digest, REFERENCE_DOCKERFILE_SHA256);
+        assert!(!UPDATE_UID_DOCKERFILE.contains('\r'));
+        for message in [
+            "Remote user not found in /etc/passwd ($REMOTE_USER).",
+            "UIDs and GIDs are the same ($NEW_UID:$NEW_GID).",
+            "User with UID exists ($EXISTING_USER=$NEW_UID).",
+            "Group with GID exists ($EXISTING_GROUP=$NEW_GID).",
+            "chown -R $NEW_UID:$NEW_GID $HOME_FOLDER;",
+        ] {
+            assert!(UPDATE_UID_DOCKERFILE.contains(message), "{message}");
+        }
     }
 
-    impl MockUserMapper {
-        fn new() -> Self {
-            Self {
-                users: HashMap::new(),
-                groups: HashMap::new(),
-                current_user: UserInfo::new(
-                    "root".to_string(),
-                    0,
-                    0,
-                    "/root".to_string(),
-                    "/bin/bash".to_string(),
-                ),
+    #[test]
+    fn the_scripts_messages_are_picked_out_of_a_build_log() {
+        let log = "#5 [2/2] RUN eval $(sed …); if [ -z \"$OLD_UID\" ]; then echo \"Remote user not found in /etc/passwd ($REMOTE_USER).\"; fi\n\
+                   #5 0.146 /bin/sh: eval: line 0: sync:EXISTING_USER=x: not found\n\
+                   #5 0.147 Group with GID exists (root=0).\n\
+                   #5 0.147 Updating UID:GID from 2345:2345 to 0:2345.\n\
+                   Remote user not found in /etc/passwd (vscode).\n\
+                   #6 DONE 0.1s\n";
+        assert_eq!(
+            script_messages(log),
+            [
+                "Group with GID exists (root=0).",
+                "Updating UID:GID from 2345:2345 to 0:2345.",
+                "Remote user not found in /etc/passwd (vscode).",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_flag_parses_the_references_three_values_only() {
+        assert_eq!("never".parse(), Ok(Never));
+        assert_eq!("on".parse(), Ok(On));
+        assert_eq!("off".parse(), Ok(Off));
+        assert!("ON".parse::<UpdateRemoteUserUidDefault>().is_err());
+        assert!("true".parse::<UpdateRemoteUserUidDefault>().is_err());
+        assert_eq!(UpdateRemoteUserUidDefault::default(), On);
+    }
+
+    /// The 3×3 table of flag × authored value (#1046), on Linux.
+    #[test]
+    fn the_flag_is_a_default_except_never() {
+        let table = [
+            (Never, Some(true), false),
+            (Never, Some(false), false),
+            (Never, None, false),
+            (On, Some(true), true),
+            (On, Some(false), false),
+            (On, None, true),
+            (Off, Some(true), true),
+            (Off, Some(false), false),
+            (Off, None, false),
+        ];
+        for (default, config, want) in table {
+            assert_eq!(
+                remap_requested(default, config, true),
+                want,
+                "{default:?} × {config:?}"
+            );
+        }
+    }
+
+    /// Off Linux nothing is remapped, whatever the flag or the configuration (#1047).
+    #[test]
+    fn off_linux_nothing_is_remapped() {
+        for default in [Never, On, Off] {
+            for config in [Some(true), Some(false), None] {
+                assert!(!remap_requested(default, config, false));
             }
         }
+    }
 
-        fn with_user(mut self, user: UserInfo) -> Self {
-            self.users.insert(user.username.clone(), user);
-            self
+    #[test]
+    fn root_and_numeric_users_are_skipped() {
+        for user in ["root", "0", "1000", "007"] {
+            assert!(is_root_or_numeric(user), "{user}");
         }
-
-        fn with_group(mut self, gid: u32, name: &str) -> Self {
-            self.groups.insert(gid, name.to_string());
-            self
+        for user in ["vscode", "user1", "1000:1000", "", "Root", "1a"] {
+            assert!(!is_root_or_numeric(user), "{user}");
         }
     }
 
-    impl UserMapper for MockUserMapper {
-        async fn get_current_user(&self, _container_id: &str) -> Result<UserInfo> {
-            Ok(self.current_user.clone())
-        }
-
-        async fn get_user_info(
-            &self,
-            _container_id: &str,
-            username: &str,
-        ) -> Result<Option<UserInfo>> {
-            Ok(self.users.get(username).cloned())
-        }
-
-        async fn user_exists(&self, _container_id: &str, username: &str) -> Result<bool> {
-            Ok(self.users.contains_key(username))
-        }
-
-        async fn find_user_by_uid(&self, _container_id: &str, uid: u32) -> Result<Option<String>> {
-            Ok(self
-                .users
-                .values()
-                .find(|u| u.uid == uid)
-                .map(|u| u.username.clone()))
-        }
-
-        async fn find_group_by_gid(&self, _container_id: &str, gid: u32) -> Result<Option<String>> {
-            // A user's primary group counts as a /etc/group entry too.
-            Ok(self.groups.get(&gid).cloned().or_else(|| {
-                self.users
-                    .values()
-                    .find(|u| u.gid == gid)
-                    .map(|u| u.username.clone())
-            }))
-        }
-
-        async fn create_user(
-            &self,
-            _container_id: &str,
-            username: &str,
-            uid: Option<u32>,
-            gid: Option<u32>,
-            home_dir: Option<String>,
-            shell: Option<String>,
-        ) -> Result<UserInfo> {
-            let uid = uid.unwrap_or(1000);
-            let gid = gid.unwrap_or(uid);
-            let home_dir = home_dir.unwrap_or_else(|| UserInfo::default_home_dir(username));
-            let shell = shell.unwrap_or_else(UserInfo::default_shell);
-
-            Ok(UserInfo::new(
-                username.to_string(),
-                uid,
-                gid,
-                home_dir,
-                shell,
-            ))
-        }
-
-        async fn update_user_uid(
-            &self,
-            _container_id: &str,
-            _username: &str,
-            _new_uid: u32,
-            _new_gid: u32,
-        ) -> Result<()> {
-            Ok(())
-        }
-
-        async fn create_home_directory(
-            &self,
-            _container_id: &str,
-            _user_info: &UserInfo,
-        ) -> Result<()> {
-            Ok(())
-        }
-
-        async fn set_workspace_ownership(
-            &self,
-            _container_id: &str,
-            _workspace_path: &str,
-            _uid: u32,
-            _gid: u32,
-        ) -> Result<()> {
-            Ok(())
-        }
-
-        async fn execute_as_user(
-            &self,
-            _container_id: &str,
-            _username: &str,
-            _command: &[String],
-            _env: Option<HashMap<String, String>>,
-            _working_dir: Option<String>,
-        ) -> Result<String> {
-            Ok("command output".to_string())
-        }
+    #[test]
+    fn the_target_falls_back_remote_user_then_run_user_then_image_user() {
+        assert_eq!(
+            remap_target_user(Some("node"), Some("other"), Some("img")).as_deref(),
+            Some("node")
+        );
+        assert_eq!(
+            remap_target_user(None, Some("other"), Some("img")).as_deref(),
+            Some("other")
+        );
+        assert_eq!(
+            remap_target_user(Some(""), None, Some("img")).as_deref(),
+            Some("img")
+        );
+        // Nothing anywhere: root, which is skipped.
+        assert_eq!(remap_target_user(None, None, None), None);
+        assert_eq!(remap_target_user(None, None, Some("")), None);
+        // The skip applies to whichever rung was picked.
+        assert_eq!(remap_target_user(Some("1000"), Some("vscode"), None), None);
+        assert_eq!(remap_target_user(None, Some("root"), Some("vscode")), None);
     }
 
-    #[tokio::test]
-    async fn test_user_info_creation() {
-        let user = UserInfo::new(
-            "testuser".to_string(),
-            1000,
-            1000,
-            "/home/testuser".to_string(),
-            "/bin/bash".to_string(),
+    use crate::strict::Strictness::{Reference, Strict};
+
+    /// #1049: the image's `USER` is remapped by default, as the reference does, and not
+    /// under `--strict`, where the spec's gate needs `containerUser` or `remoteUser`.
+    #[test]
+    fn strict_remaps_only_a_configured_user() {
+        let image_only = RemapUsers {
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        assert_eq!(
+            select_remap_target(Reference, &image_only),
+            RemapTarget::User("node".into())
+        );
+        let strict = select_remap_target(Strict, &image_only);
+        assert_eq!(
+            strict,
+            RemapTarget::Unconfigured {
+                user: "node".into(),
+                source: RemapTargetSource::ImageUser
+            }
+        );
+        assert_eq!(strict.user(), None);
+        assert_eq!(
+            strict.unconfigured_note().as_deref(),
+            Some(
+                "updateRemoteUserUID: no containerUser or remoteUser is configured; not \
+                 remapping the image user 'node' (--strict)"
+            )
         );
 
-        assert_eq!(user.username, "testuser");
-        assert_eq!(user.uid, 1000);
-        assert_eq!(user.gid, 1000);
-        assert_eq!(user.home_dir, "/home/testuser");
-        assert_eq!(user.shell, "/bin/bash");
+        // `containerUser` (which a single container's run user falls back to) passes the
+        // gate in both modes, and the target is the reference's.
+        let container_user = RemapUsers {
+            container_user: Some("vscode"),
+            run_args_user: Some("vscode"),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        // `remoteUser` alone, likewise.
+        let remote_user = RemapUsers {
+            remote_user: Some("vscode"),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        for mode in [Reference, Strict] {
+            for users in [container_user, remote_user] {
+                let target = select_remap_target(mode, &users);
+                assert_eq!(target, RemapTarget::User("vscode".into()), "{mode:?}");
+                assert_eq!(target.unconfigured_note(), None);
+            }
+        }
     }
 
-    #[tokio::test]
-    async fn test_user_mapping_config() {
-        let config = UserMappingConfig::new(Some("devuser".to_string()), None, true)
-            .with_host_user(1001, 1001)
-            .with_workspace_path("/workspace".to_string());
-
-        assert!(config.needs_user_mapping());
-        assert!(config.needs_uid_mapping());
-        assert_eq!(config.effective_user(), Some("devuser"));
-        assert_eq!(config.host_uid, Some(1001));
-        assert_eq!(config.host_gid, Some(1001));
-    }
-
-    #[tokio::test]
-    async fn test_no_user_mapping_needed() {
-        let mapper = MockUserMapper::new();
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(None, None, false);
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert!(!result.user_created);
-        assert!(!result.uid_updated);
-        assert!(!result.home_created);
-        assert!(!result.workspace_ownership_adjusted);
-        assert_eq!(result.user_info.username, "root");
-    }
-
-    #[tokio::test]
-    async fn test_workspace_ownership_skipped_for_root() {
-        // remoteUser: root resolves to uid 0. The workspace must NOT be chowned:
-        // on a bind mount, `chown 0:0 <workspace>` rewrites the host directory
-        // to root:root (e.g. flipping the repo workspace to root ownership).
-        let root_user = UserInfo::new(
-            "root".to_string(),
-            0,
-            0,
-            "/root".to_string(),
-            "/bin/bash".to_string(),
+    /// The open point of #1049: a `runArgs` `-u` (or a Compose `user:`) is neither
+    /// property, so strict mode does not remap it; the default mode does.
+    #[test]
+    fn strict_does_not_count_a_run_args_or_compose_user_as_configured() {
+        let run_user = RemapUsers {
+            run_args_user: Some("dev"),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        assert_eq!(
+            select_remap_target(Reference, &run_user),
+            RemapTarget::User("dev".into())
         );
-        let mapper = MockUserMapper::new().with_user(root_user);
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("root".to_string()), None, false)
-            .with_workspace_path("/workspace".to_string());
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert_eq!(result.user_info.uid, 0);
+        let strict = select_remap_target(Strict, &run_user);
+        assert_eq!(
+            strict,
+            RemapTarget::Unconfigured {
+                user: "dev".into(),
+                source: RemapTargetSource::RunUser
+            }
+        );
         assert!(
-            !result.workspace_ownership_adjusted,
-            "workspace ownership must not be adjusted for a root target user"
+            strict
+                .unconfigured_note()
+                .unwrap()
+                .contains("the run user 'dev'")
         );
+        // An empty property is unset, as under JavaScript's `||`.
+        let empty = RemapUsers {
+            remote_user: Some(""),
+            container_user: Some(""),
+            image_user: Some("node"),
+            ..Default::default()
+        };
+        assert!(matches!(
+            select_remap_target(Strict, &empty),
+            RemapTarget::Unconfigured { .. }
+        ));
     }
 
-    #[tokio::test]
-    async fn test_workspace_ownership_adjusted_for_nonroot() {
-        // A real, non-root remote user still gets the workspace ownership
-        // adjustment (the legitimate use case the guard preserves).
-        let dev_user = UserInfo::new(
-            "devuser".to_string(),
-            1000,
-            1000,
-            "/home/devuser".to_string(),
-            "/bin/bash".to_string(),
-        );
-        let mapper = MockUserMapper::new().with_user(dev_user);
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("devuser".to_string()), None, false)
-            .with_workspace_path("/workspace".to_string());
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert_eq!(result.user_info.uid, 1000);
-        assert!(
-            result.workspace_ownership_adjusted,
-            "workspace ownership should be adjusted for a non-root target user"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_create_new_user() {
-        let mapper = MockUserMapper::new();
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("newuser".to_string()), None, true)
-            .with_host_user(1002, 1002);
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert!(result.user_created);
-        assert!(!result.uid_updated); // New user created with correct UID
-        assert_eq!(result.user_info.username, "newuser");
-        assert_eq!(result.user_info.uid, 1002);
-        assert_eq!(result.user_info.gid, 1002);
-    }
-
-    #[tokio::test]
-    async fn test_update_existing_user_uid() {
-        let existing_user = UserInfo::new(
-            "existinguser".to_string(),
-            1000,
-            1000,
-            "/home/existinguser".to_string(),
-            "/bin/bash".to_string(),
-        );
-
-        let mapper = MockUserMapper::new().with_user(existing_user);
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("existinguser".to_string()), None, true)
-            .with_host_user(1003, 1003);
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert!(!result.user_created);
-        assert!(result.uid_updated);
-        assert_eq!(result.user_info.username, "existinguser");
-        assert_eq!(result.user_info.uid, 1003);
-        assert_eq!(result.user_info.gid, 1003);
-    }
-
-    #[tokio::test]
-    async fn test_existing_user_no_update_needed() {
-        let existing_user = UserInfo::new(
-            "correctuser".to_string(),
-            1004,
-            1004,
-            "/home/correctuser".to_string(),
-            "/bin/bash".to_string(),
-        );
-
-        let mapper = MockUserMapper::new().with_user(existing_user);
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("correctuser".to_string()), None, true)
-            .with_host_user(1004, 1004); // Same UID/GID
-
-        let result = service
-            .apply_user_mapping("container123", &config)
-            .await
-            .unwrap();
-
-        assert!(!result.user_created);
-        assert!(!result.uid_updated); // No update needed
-        assert_eq!(result.user_info.username, "correctuser");
-        assert_eq!(result.user_info.uid, 1004);
-        assert_eq!(result.user_info.gid, 1004);
-    }
-
-    #[tokio::test]
-    async fn test_execute_command_as_user() {
-        let mapper = MockUserMapper::new();
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("testuser".to_string()), None, false);
-
-        let command = vec!["echo".to_string(), "hello".to_string()];
-        let result = service
-            .execute_command_as_user("container123", &config, &command, None, None)
-            .await
-            .unwrap();
-
-        assert_eq!(result, "command output");
-    }
-
+    /// A root or numeric target is skipped in both modes, with no note: there is nothing
+    /// the reference would have remapped either.
     #[test]
-    fn test_user_info_defaults() {
-        assert_eq!(UserInfo::default_shell(), "/bin/bash");
-        assert_eq!(UserInfo::default_home_dir("testuser"), "/home/testuser");
-        assert_eq!(UserInfo::default_home_dir("root"), "/root");
-    }
-
-    /// SC-003: Root user (UID 0) is never modified when host UID matches
-    #[tokio::test]
-    async fn test_uid_update_skipped_for_root() {
-        let root_user = UserInfo::new(
-            "root".to_string(),
-            0,
-            0,
-            "/root".to_string(),
-            "/bin/sh".to_string(),
-        );
-        let mapper = MockUserMapper::new().with_user(root_user);
-        let service = UserMappingService::new(mapper);
-        let config =
-            UserMappingConfig::new(Some("root".to_string()), None, true).with_host_user(0, 0);
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
-        assert!(!result.uid_updated);
-        assert_eq!(result.user_info.username, "root");
-        assert_eq!(result.user_info.uid, 0);
-    }
-
-    /// SC-005: UID already matching skips the update
-    #[tokio::test]
-    async fn test_uid_update_skipped_when_matching() {
-        let vscode_user = UserInfo::new(
-            "vscode".to_string(),
-            1000,
-            1000,
-            "/home/vscode".to_string(),
-            "/bin/bash".to_string(),
-        );
-        let mapper = MockUserMapper::new().with_user(vscode_user);
-        let service = UserMappingService::new(mapper);
-        let config = UserMappingConfig::new(Some("vscode".to_string()), None, true)
-            .with_host_user(1000, 1000);
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
-        assert!(!result.uid_updated);
-        assert_eq!(result.user_info.uid, 1000);
-    }
-
-    /// SC-002: updateRemoteUserUID=false skips the update entirely
-    #[tokio::test]
-    async fn test_uid_update_skipped_when_disabled() {
-        let mapper = MockUserMapper::new();
-        let service = UserMappingService::new(mapper);
-        let config = UserMappingConfig::new(Some("vscode".to_string()), None, false);
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
-        assert!(!result.uid_updated);
-        assert!(result.user_created); // user is created but UID not updated
-    }
-
-    /// SC-002: needs_uid_mapping returns false when update_remote_user_uid is false
-    #[test]
-    fn test_needs_uid_mapping_false_when_disabled() {
-        let config = UserMappingConfig::new(Some("user".to_string()), None, false)
-            .with_host_user(1000, 1000);
-        assert!(!config.needs_uid_mapping());
-    }
-
-    /// SC-004: needs_uid_mapping returns false when no host UID is available
-    #[test]
-    fn test_needs_uid_mapping_false_without_host_uid() {
-        let config = UserMappingConfig::new(Some("user".to_string()), None, true);
-        assert!(!config.needs_uid_mapping());
-    }
-
-    // ---- #618: the reference's updateUID.Dockerfile guards -----------------
-
-    /// Both ids already match: the reference's "UIDs and GIDs are the same"
-    /// branch.
-    #[test]
-    fn decide_uid_remap_is_a_no_op_when_both_ids_match() {
-        assert_eq!(
-            decide_uid_remap(1000, 1000, 1000, 1000, Some("foo"), Some("foo")),
-            UidRemapDecision::NoChange
-        );
-    }
-
-    /// The UID half of #618: another `/etc/passwd` entry already owns the
-    /// target uid, so the remap is refused OUTRIGHT — the gid is not touched
-    /// either, which is what keeps the remote user a coherent identity.
-    #[test]
-    fn decide_uid_remap_refuses_when_another_user_owns_the_uid() {
-        assert_eq!(
-            decide_uid_remap(1002, 1002, 1000, 1000, Some("foo"), Some("foo")),
-            UidRemapDecision::SkippedUidTaken {
-                existing_user: "foo".to_string()
+    fn a_root_or_numeric_target_is_skipped_in_both_modes_without_a_note() {
+        for users in [
+            RemapUsers::default(),
+            RemapUsers {
+                image_user: Some("1000"),
+                ..Default::default()
+            },
+            RemapUsers {
+                remote_user: Some("root"),
+                ..Default::default()
+            },
+        ] {
+            for mode in [Reference, Strict] {
+                let target = select_remap_target(mode, &users);
+                assert_eq!(target, RemapTarget::RootOrNumeric, "{mode:?} {users:?}");
+                assert_eq!(target.unconfigured_note(), None);
             }
-        );
+        }
     }
 
-    /// The GID half, which no parity case reaches: the uid is free but another
-    /// group owns the target gid, so the reference keeps `OLD_GID` and remaps
-    /// the uid only.
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\n\
+                          decoy:x:1000:1000::/home/decoy:/bin/sh\n\
+                          target:x:2345:2345::/home/target:/bin/sh\n";
+    const GROUP: &str = "root:x:0:\nusers:x:100:\ndecoy:x:1000:\ntarget:x:2345:\n";
+
     #[test]
-    fn decide_uid_remap_keeps_the_old_gid_when_another_group_owns_it() {
+    fn a_taken_uid_is_found_before_the_gid() {
         assert_eq!(
-            decide_uid_remap(1002, 1002, 1000, 1000, None, Some("staff")),
-            UidRemapDecision::Remap {
+            find_id_collision(PASSWD, GROUP, "target", 1000, 1000),
+            Some(IdCollision::Uid {
+                owner: "decoy".into(),
                 uid: 1000,
-                gid: 1002
-            }
+                current: 2345
+            })
         );
     }
 
-    /// The GID fallback can eat the only change there was to make: the uid
-    /// already matches and the gid cannot move, so nothing is left to do.
     #[test]
-    fn decide_uid_remap_is_a_no_op_when_the_gid_fallback_undoes_the_only_change() {
+    fn a_taken_gid_alone_is_found() {
         assert_eq!(
-            decide_uid_remap(1000, 1002, 1000, 1000, None, Some("staff")),
-            UidRemapDecision::NoChange
+            find_id_collision(PASSWD, GROUP, "target", 4321, 100),
+            Some(IdCollision::Gid {
+                owner: "users".into(),
+                gid: 100,
+                current: 2345
+            })
         );
     }
 
-    /// Both ids free: the ordinary remap the guards must not get in the way of.
     #[test]
-    fn decide_uid_remap_remaps_when_both_ids_are_free() {
-        assert_eq!(
-            decide_uid_remap(1002, 1002, 1000, 1000, None, None),
-            UidRemapDecision::Remap {
-                uid: 1000,
-                gid: 1000
-            }
-        );
+    fn free_ids_same_ids_and_a_missing_user_are_not_collisions() {
+        // Both free: the remap happens.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "target", 4321, 4321), None);
+        // Already the host's ids.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "target", 2345, 2345), None);
+        // The user's own uid with a free gid: the uid is not "taken" by itself.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "target", 2345, 4321), None);
+        // A missing user is the script's "Remote user not found", not this check's.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "nobody", 1000, 1000), None);
+        // Names match exactly: `get` is not `target`, though the script's unanchored
+        // `sed` would find it in `target:`.
+        assert_eq!(find_id_collision(PASSWD, GROUP, "get", 1000, 1000), None);
     }
 
-    /// The `EXISTING_USER` lookup is only consulted when the uid actually
-    /// moves — a user whose uid already matches but whose gid does not must
-    /// still be able to have its gid remapped, even though it is itself the
-    /// entry that owns the target uid.
     #[test]
-    fn decide_uid_remap_moves_the_gid_when_only_the_gid_differs() {
+    fn a_root_host_collides_with_root() {
         assert_eq!(
-            decide_uid_remap(1000, 1002, 1000, 1000, Some("bar"), None),
-            UidRemapDecision::Remap {
-                uid: 1000,
-                gid: 1000
-            }
+            find_id_collision(PASSWD, GROUP, "target", 0, 0),
+            Some(IdCollision::Uid {
+                owner: "root".into(),
+                uid: 0,
+                current: 2345
+            })
         );
     }
 
-    /// End-to-end through the service: #618's shape — `bar` at 1002 with the
-    /// host at 1000, which `foo` already owns. `bar` keeps 1002:1002.
-    #[tokio::test]
-    async fn test_uid_update_skipped_when_target_uid_is_taken() {
-        let mapper = MockUserMapper::new()
-            .with_user(UserInfo::new(
-                "foo".to_string(),
-                1000,
-                1000,
-                "/home/foo".to_string(),
-                "/bin/sh".to_string(),
-            ))
-            .with_user(UserInfo::new(
-                "bar".to_string(),
-                1002,
-                1002,
-                "/home/bar".to_string(),
-                "/bin/sh".to_string(),
-            ));
-        let service = UserMappingService::new(mapper);
-
-        let config =
-            UserMappingConfig::new(Some("bar".to_string()), None, true).with_host_user(1000, 1000);
-
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
-
-        assert!(!result.uid_updated);
-        assert!(result.uid_update_skipped_uid_taken);
-        assert_eq!(result.user_info.username, "bar");
-        assert_eq!(result.user_info.uid, 1002);
-        assert_eq!(result.user_info.gid, 1002);
+    /// #1048: strict refuses a collision with a message naming the user, the id, the
+    /// owning entry and both remedies; the default mode leaves it to the script.
+    #[test]
+    fn strict_refuses_a_collision_and_the_default_mode_does_not() {
+        let uid = find_id_collision(PASSWD, GROUP, "target", 1000, 1000);
+        let gid = find_id_collision(PASSWD, GROUP, "target", 4321, 100);
+        for c in [&uid, &gid] {
+            assert!(refuse_id_collision(Reference, c.as_ref(), "target", "img").is_ok());
+        }
+        let err = refuse_id_collision(Strict, uid.as_ref(), "target", "img").unwrap_err();
+        let text = err.to_string();
+        for part in [
+            "'target'",
+            "uid 1000",
+            "/etc/passwd",
+            "'decoy'",
+            "image 'img'",
+            "a base image in which uid 1000 is free",
+            "\"updateRemoteUserUID\": false",
+            "--strict",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        let err = refuse_id_collision(Strict, gid.as_ref(), "target", "img").unwrap_err();
+        let text = err.to_string();
+        for part in ["gid 100", "/etc/group", "'users'", "moves its uid only"] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        // No collision: nothing to refuse in either mode.
+        assert!(refuse_id_collision(Strict, None, "target", "img").is_ok());
     }
 
-    /// A refused remap must NOT take the developer's workspace with it: `bar`
-    /// keeps an image-assigned uid, so chowning the host bind mount to it would
-    /// strip the host user's access. The reference chowns only `$HOME`, and
-    /// only when it actually remaps.
-    #[tokio::test]
-    async fn test_workspace_ownership_skipped_when_uid_remap_is_refused() {
-        let mapper = MockUserMapper::new()
-            .with_user(UserInfo::new(
-                "foo".to_string(),
-                1000,
-                1000,
-                "/home/foo".to_string(),
-                "/bin/sh".to_string(),
-            ))
-            .with_user(UserInfo::new(
-                "bar".to_string(),
-                1002,
-                1002,
-                "/home/bar".to_string(),
-                "/bin/sh".to_string(),
-            ));
-        let service = UserMappingService::new(mapper);
-
-        let config = UserMappingConfig::new(Some("bar".to_string()), None, true)
-            .with_host_user(1000, 1000)
-            .with_workspace_path("/workspaces/project".to_string());
-
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
-
-        assert!(result.uid_update_skipped_uid_taken);
-        assert!(!result.workspace_ownership_adjusted);
+    #[test]
+    fn the_last_user_run_arg_wins() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(find_user_arg(&args(&["--cap-add", "X"])), None);
+        assert_eq!(
+            find_user_arg(&args(&["-u", "a", "--user=b"])).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            find_user_arg(&args(&["--user=b", "--user", "c"])).as_deref(),
+            Some("c")
+        );
+        assert_eq!(find_user_arg(&args(&["-u=d"])).as_deref(), Some("d"));
+        // A trailing flag with no value names nothing; an earlier one still counts.
+        assert_eq!(
+            find_user_arg(&args(&["-u", "e", "-u"])).as_deref(),
+            Some("e")
+        );
     }
 
-    /// End-to-end through the service: the uid is free, the gid is not, so the
-    /// uid moves and the gid stays.
-    #[tokio::test]
-    async fn test_uid_update_keeps_old_gid_when_target_gid_is_taken() {
-        let mapper = MockUserMapper::new()
-            .with_user(UserInfo::new(
-                "bar".to_string(),
-                1002,
-                1002,
-                "/home/bar".to_string(),
-                "/bin/sh".to_string(),
-            ))
-            .with_group(1000, "staff");
-        let service = UserMappingService::new(mapper);
+    #[test]
+    fn an_image_named_after_the_workspace_keeps_its_name() {
+        let folder = "vsc-ws-abc";
+        assert_eq!(uid_image_name("vsc-ws-abc", folder), "vsc-ws-abc-uid");
+        assert_eq!(
+            uid_image_name("vsc-ws-abc-features", folder),
+            "vsc-ws-abc-features-uid"
+        );
+        assert_eq!(uid_image_name("alpine:3.20", folder), "vsc-ws-abc-uid");
+        assert_eq!(
+            uid_image_name("deacon-devcontainer-features:1234", folder),
+            "vsc-ws-abc-uid"
+        );
+    }
 
-        let config =
-            UserMappingConfig::new(Some("bar".to_string()), None, true).with_host_user(1000, 1000);
+    #[test]
+    fn the_platform_joins_what_the_image_reports() {
+        assert_eq!(
+            image_platform(Some("linux"), Some("arm64"), Some("v8")).as_deref(),
+            Some("linux/arm64/v8")
+        );
+        assert_eq!(
+            image_platform(Some("linux"), Some("amd64"), None).as_deref(),
+            Some("linux/amd64")
+        );
+        assert_eq!(
+            image_platform(Some("linux"), Some("amd64"), Some("")).as_deref(),
+            Some("linux/amd64")
+        );
+        assert_eq!(image_platform(None, None, None), None);
+    }
 
-        let result = service.apply_user_mapping("c1", &config).await.unwrap();
+    fn inputs<'a>() -> UidRemapInputs<'a> {
+        UidRemapInputs {
+            image_name: "alpine:3.20",
+            folder_image_name: "vsc-ws-abc",
+            remote_user: Some("vscode"),
+            run_args_user: None,
+            image_user: None,
+            image_platform: Some("linux/amd64"),
+            host_uid: 1000,
+            host_gid: 1001,
+        }
+    }
 
-        assert!(result.uid_updated);
-        assert!(!result.uid_update_skipped_uid_taken);
-        assert_eq!(result.user_info.uid, 1000);
-        assert_eq!(result.user_info.gid, 1002);
+    #[test]
+    fn the_build_carries_the_references_arguments_in_its_order() {
+        let UidRemapPlan::Build(build) = plan_uid_image(&inputs()) else {
+            panic!("expected a build");
+        };
+        let dockerfile = Path::new("x").join(UPDATE_UID_DOCKERFILE_NAME);
+        let context = Path::new("x").join("empty-folder");
+        let args = build.build_args(&dockerfile, &context);
+        let want: Vec<String> = [
+            "build",
+            "-f",
+            &dockerfile.display().to_string(),
+            "-t",
+            "vsc-ws-abc-uid",
+            "--platform",
+            "linux/amd64",
+            "--build-arg",
+            "BASE_IMAGE=alpine:3.20",
+            "--build-arg",
+            "REMOTE_USER=vscode",
+            "--build-arg",
+            "NEW_UID=1000",
+            "--build-arg",
+            "NEW_GID=1001",
+            "--build-arg",
+            "IMAGE_USER=root",
+            &context.display().to_string(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(args, want);
+    }
+
+    #[test]
+    fn the_image_user_is_restored_and_no_platform_means_no_flag() {
+        let UidRemapPlan::Build(build) = plan_uid_image(&UidRemapInputs {
+            image_user: Some("node"),
+            image_platform: None,
+            remote_user: None,
+            ..inputs()
+        }) else {
+            panic!("expected a build");
+        };
+        assert_eq!(build.remote_user, "node");
+        assert_eq!(build.image_user, "node");
+        let args = build.build_args(Path::new("f"), Path::new("c"));
+        assert!(!args.iter().any(|a| a == "--platform"));
+        assert!(args.iter().any(|a| a == "IMAGE_USER=node"));
+    }
+
+    #[test]
+    fn root_and_numeric_targets_build_nothing() {
+        for skipped in [
+            UidRemapInputs {
+                remote_user: Some("root"),
+                ..inputs()
+            },
+            UidRemapInputs {
+                remote_user: Some("1000"),
+                ..inputs()
+            },
+            UidRemapInputs {
+                remote_user: None,
+                run_args_user: Some("0"),
+                ..inputs()
+            },
+        ] {
+            assert!(
+                matches!(plan_uid_image(&skipped), UidRemapPlan::Skip(_)),
+                "{skipped:?}"
+            );
+        }
+    }
+
+    /// The reference passes the process's real uid whatever it is, so a root host user
+    /// builds the `-uid` image with `NEW_UID=0` (#1044).
+    #[test]
+    fn a_root_host_builds_the_uid_image_with_new_uid_0() {
+        let UidRemapPlan::Build(build) = plan_uid_image(&UidRemapInputs {
+            host_uid: 0,
+            host_gid: 0,
+            ..inputs()
+        }) else {
+            panic!("a root host must build the -uid image, as the reference does");
+        };
+        assert_eq!(build.new_uid, 0);
+        assert_eq!(build.new_gid, 0);
+        assert_eq!(build.remote_user, "vscode");
+        assert_eq!(build.image_name, "vsc-ws-abc-uid");
+        let args = build.build_args(Path::new("f"), Path::new("c"));
+        assert!(args.iter().any(|a| a == "NEW_UID=0"), "{args:?}");
+        assert!(args.iter().any(|a| a == "NEW_GID=0"), "{args:?}");
     }
 }

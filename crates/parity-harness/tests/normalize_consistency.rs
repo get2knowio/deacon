@@ -238,18 +238,14 @@ fn config_verdict_is_identical_across_caller_contexts() {
 
 #[test]
 fn merged_config_agrees_with_config_on_the_shared_block() {
-    // For a configuration body carrying no enumerated ABSENT optional, the block
-    // extracted by `merged_config` from a `{mergedConfiguration: body}` document must
-    // normalize IDENTICALLY to the body unwrapped by `config` from a
+    // The block extracted by `merged_config` from a `{mergedConfiguration: body}`
+    // document must normalize IDENTICALLY to the body unwrapped by `config` from a
     // `{configuration: body}` document — the same named rule chain, the same dynamic-id
-    // tokenization.
-    //
-    // Bodies that DO carry one are excluded and covered by
-    // `the_absent_optional_drop_no_longer_touches_the_configuration_block` instead: since
-    // #398 `drop_absent_optional` runs on `mergedConfiguration` alone, so demanding
-    // identical output there would be demanding the narrowing be undone.
+    // tokenization. Since #916 deleted `drop_absent_optional` that holds for EVERY body,
+    // including ones carrying empty values, which the merged block used to elide.
     let bodies = [
         json!({ "name": "demo", "unlisted": {} }),
+        json!({ "name": "demo", "containerEnv": {}, "forwardPorts": [], "image": null }),
         json!({ "name": "demo", "remoteUser": "vscode" }),
         json!({ "mounts": ["vol_0123456789ab_data"], "name": "${devcontainerId}" }),
         json!({ "forwardPorts": [3000, 8080], "runArgs": ["--rm"] }),
@@ -386,12 +382,10 @@ fn every_config_entry_point_routes_through_one_rule_chain() {
     )["mergedConfiguration"]
         .clone();
 
-    // Each legacy entry point must agree with the declarative channel ON ITS OWN BLOCK.
-    // The two blocks legitimately differ — `drop_absent_optional` runs on
-    // `mergedConfiguration` and, since #398, never on `configuration` — so asserting the
-    // two entry points equal EACH OTHER would be asserting the narrowing away. What must
-    // hold is that there is one rule chain, not two implementations (Constitution VIII,
-    // FR-030).
+    // Each legacy entry point must agree with the declarative channel ON ITS OWN BLOCK,
+    // and — since #916 deleted `drop_absent_optional`, the one rule that treated the two
+    // blocks differently — the two blocks agree with EACH OTHER too. What must hold is
+    // that there is one rule chain, not two implementations (Constitution VIII, FR-030).
     assert_eq!(
         via_config, via_rules,
         "the legacy `configuration` entry point and the declarative channel must share \
@@ -402,20 +396,20 @@ fn every_config_entry_point_routes_through_one_rule_chain() {
         "the legacy `mergedConfiguration` entry point and the declarative channel must \
          share ONE rule chain"
     );
-    assert_ne!(
+    assert_eq!(
         via_config, via_merged,
-        "the blocks are expected to differ: an authored empty is authorship information \
-         on `configuration` and a computed default on `mergedConfiguration`"
+        "the blocks share one rule chain and nothing is elided on either (#916)"
     );
 }
 
-/// #398: `drop_absent_optional` no longer touches the `configuration` block on EITHER
-/// side. It existed because deacon serialized every modeled optional unconditionally;
-/// deacon now omits what the author did not write, so an empty value on that block is the
-/// author's on both sides — and dropping it from deacon's copy alone would turn an
-/// agreement into a reported divergence.
+/// #398 retired `drop_absent_optional` on the `configuration` block and #916 deleted it:
+/// nothing is elided on EITHER block, on EITHER side. It existed because deacon serialized
+/// every modeled optional unconditionally; deacon now emits exactly what the reference
+/// emits on both blocks — the authored keys on `configuration`, and the computed empties
+/// the reference synthesizes on `mergedConfiguration` — so an elision could only turn an
+/// agreement into a reported divergence, or hide the next real one.
 #[test]
-fn the_absent_optional_drop_no_longer_touches_the_configuration_block() {
+fn no_empty_value_is_elided_on_either_block() {
     let raw = json!({ "configuration": { "name": "demo", "forwardPorts": [], "image": null } })
         .to_string();
 
@@ -430,18 +424,15 @@ fn the_absent_optional_drop_no_longer_touches_the_configuration_block() {
         );
     }
 
-    // `mergedConfiguration` is SYNTHESIZED rather than echoed, and the rule still applies
-    // to both sides there: the pinned reference emits computed `containerEnv: {}` /
-    // `remoteEnv: {}` / `portsAttributes: {}` that deacon omits
-    // (`bhv-readconfig-merged-computed-empties-omitted`), and neither carries an
-    // authorship signal.
+    // `mergedConfiguration`: the reference's computed `containerEnv: {}` is COMPARED, not
+    // elided, now that deacon emits it too (`bhv-readconfig-merged-computed-empties-emitted`).
     let merged =
         json!({ "mergedConfiguration": { "name": "demo", "containerEnv": {} } }).to_string();
     for side in [Side::Deacon, Side::Oracle] {
         assert_eq!(
             normalize::merged_config("side", &merged, side).expect("normalize"),
-            json!({ "name": "demo" }),
-            "the merged block is a computed default on {side:?}'s side"
+            json!({ "name": "demo", "containerEnv": {} }),
+            "a computed empty survives on {side:?}'s merged block"
         );
     }
 }
@@ -543,10 +534,10 @@ fn no_second_normalization_or_comparison_implementation_exists() {
 /// block, the normalizer preserves all three states on either side — so what a verdict shows
 /// is now exactly what the two CLIs actually emitted, with no compensation in between.
 ///
-/// The residual deacon defect is narrower than it was and is asserted against deacon's REAL
-/// output, not simulated by feeding the reference's document to deacon's side: deacon now
-/// preserves an authored empty collection (it agrees with the reference), and collapses only
-/// an authored `null` into an omission — `bhv-readconfig-authored-null-omitted-collapsed`.
+/// Asserted against deacon's REAL output, not simulated by feeding the reference's document
+/// to deacon's side: deacon preserves an authored empty collection (#398) and echoes an
+/// authored `null` (#916, `bhv-readconfig-authored-null-echoed`), so all three states agree
+/// with the reference.
 #[test]
 fn null_empty_and_omitted_are_three_distinguishable_observations() {
     let doc = |body: &str| format!(r#"{{ "configuration": {{ "name": "demo"{body} }} }}"#);
@@ -583,9 +574,8 @@ fn null_empty_and_omitted_are_three_distinguishable_observations() {
     );
 
     // Now against the documents deacon ACTUALLY emits (measured against the pinned oracle
-    // at #398). An authored empty collection is preserved and agrees; an authored `null`
-    // is still collapsed into an omission, which is the one remaining half of #398 and is
-    // characterized as `bhv-readconfig-authored-null-omitted-collapsed`.
+    // at #398 and #916). An authored empty collection is preserved and agrees, and so does
+    // an authored `null`, which deacon used to collapse into an omission.
     let deacon_doc = |body: &str| format!(r#"{{ "configuration": {{ "name": "demo"{body} }} }}"#);
     let verdict = |deacon_raw: &str, reference_raw: &str| {
         let d = observe(deacon_raw, Side::Deacon);
@@ -601,11 +591,15 @@ fn null_empty_and_omitted_are_three_distinguishable_observations() {
         "an authored empty collection now agrees — deacon emits it, the reference emits \
          it, and nothing in between hides either"
     );
+    assert!(
+        verdict(&deacon_doc(r#", "forwardPorts": null"#), &authored_null).is_empty(),
+        "an authored null now agrees — deacon echoes it as the reference does (#916)"
+    );
     assert_eq!(
         verdict(&deacon_doc(""), &authored_null),
         vec!["forwardPorts".to_string()],
-        "an authored null is the residual divergence: deacon omits the key, the reference \
-         reports `null`"
+        "and the comparison still SEES the difference: an omission against an authored \
+         null diverges, so the agreement above is not the normalizer's doing"
     );
     // The reference's own answer is what tells the two authored states apart, and it is
     // retained in the normalized evidence rather than normalized away.

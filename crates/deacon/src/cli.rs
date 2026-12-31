@@ -270,7 +270,7 @@ pub enum Commands {
         - Security options (privileged, init, capAdd, securityOpt) from features are automatically merged into the container configuration\n  \
         - Feature lifecycle commands (onCreateCommand, postCreateCommand, etc.) execute before the corresponding config-level commands\n  \
         - Feature mounts are merged with config mounts; config mounts take precedence on target path conflicts\n  \
-        - When multiple features define entrypoints, they are chained via a wrapper script to ensure all run in sequence")]
+        - Feature entrypoints run in sequence, one per line of the container's keep-alive script, before the container's own command")]
     Up {
         // Container identity and discovery
         /// Container ID label(s) for identification (format: name=value, can be repeated)
@@ -361,6 +361,15 @@ pub enum Commands {
         /// Mutually exclusive with --no-lockfile.
         #[arg(long)]
         frozen_lockfile: bool,
+        /// Deprecated reference-CLI flag, accepted for compatibility: lockfiles are
+        /// written by default. Prints a deprecation warning and has no effect
+        /// (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_lockfile: bool,
+        /// Deprecated reference-CLI alias for `--frozen-lockfile`; prints a
+        /// deprecation warning (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_frozen_lockfile: bool,
         /// Omit the `# syntax=` directive from the generated Feature Dockerfile,
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
@@ -387,17 +396,22 @@ pub enum Commands {
         include_merged_configuration: bool,
 
         // GPU and advanced options
-        /// GPU availability handling for container operations
+        /// Availability of GPUs in case the configuration requires any
         ///
-        /// Controls how GPU resources are requested when creating containers.
+        /// GPU resources are requested only when the configuration's
+        /// hostRequirements.gpu asks for one (true, "optional" or an object), and
+        /// only for a container being created; an existing one keeps what it was
+        /// created with. This flag answers whether a GPU is available:
         ///
         /// Values:
-        ///   all    - Always request GPU resources (--gpus all)
-        ///   detect - Auto-detect GPU availability; warn once if absent
-        ///   none   - No GPU requests, no GPU-related output
+        ///   all    - A GPU is available: request it (--gpus all) without probing
+        ///   detect - Probe the host for a GPU and request it if found
+        ///   none   - No GPU is available: never probe and never request one
         ///
-        /// In detect mode, the system will probe for GPU capabilities and emit
-        /// a single warning if no GPU runtime is found, then continue without GPU support.
+        /// A configuration without hostRequirements.gpu gets no GPU under any value,
+        /// matching the reference CLI. When hostRequirements.gpu asks for a GPU
+        /// (other than "optional") and none is available, `up` warns once and
+        /// continues without one.
         #[arg(
             long = "gpu-availability",
             visible_alias = "gpu-mode",
@@ -405,9 +419,17 @@ pub enum Commands {
             value_enum
         )]
         gpu_mode: deacon_core::gpu::GpuMode,
-        /// Update remote user UID default behavior (never, on, off)
-        #[arg(long)]
-        update_remote_user_uid_default: Option<String>,
+        /// Default for updating the remote user's UID and GID to the local user's one.
+        /// `on`/`off` apply when the configuration sets no `updateRemoteUserUID`; `never`
+        /// disables the update whatever the configuration says. Linux hosts only.
+        #[arg(
+            long,
+            default_value = "on",
+            value_parser = clap::builder::TypedValueParser::try_map(clap::builder::PossibleValuesParser::new(
+                deacon_core::user_mapping::UpdateRemoteUserUidDefault::VALUES
+            ), |v| v.parse::<deacon_core::user_mapping::UpdateRemoteUserUidDefault>())
+        )]
+        update_remote_user_uid_default: deacon_core::user_mapping::UpdateRemoteUserUidDefault,
 
         // Port handling
         /// Emit machine-readable port events to stdout with PORT_EVENT prefix
@@ -471,8 +493,10 @@ pub enum Commands {
         /// Force rebuild even if cache is valid
         #[arg(long)]
         force: bool,
-        /// Output format (text or json)
-        #[arg(long, value_enum, default_value = "text")]
+        /// Output format. `json` (the default) prints one result document,
+        /// `{"outcome":"success","imageName":[…]}`, as the reference CLI always
+        /// does; `text` prints a human-readable summary instead.
+        #[arg(long, value_enum, default_value = "json")]
         output_format: OutputFormat,
         /// Cache source images (external cache sources like registry://<ref>)
         #[arg(long)]
@@ -528,8 +552,16 @@ pub enum Commands {
         /// Metadata label to apply to the image in key=value format (can be repeated)
         #[arg(long)]
         label: Vec<String>,
-        /// Push image to registry after build (requires BuildKit)
-        #[arg(long)]
+        /// Push image to registry after build (requires BuildKit). Takes an
+        /// optional value: `--push true` or `--push false`
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_value_t = false,
+            default_missing_value = "true",
+            action = clap::ArgAction::Set,
+            value_name = "BOOL"
+        )]
         push: bool,
         /// Export image to file or directory (BuildKit format: type=...,dest=...)
         #[arg(long)]
@@ -547,10 +579,23 @@ pub enum Commands {
         /// Mutually exclusive with --no-lockfile.
         #[arg(long)]
         frozen_lockfile: bool,
+        /// Deprecated reference-CLI flag, accepted for compatibility: lockfiles are
+        /// written by default. Prints a deprecation warning and has no effect
+        /// (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_lockfile: bool,
+        /// Deprecated reference-CLI alias for `--frozen-lockfile`; prints a
+        /// deprecation warning (hidden, as in the reference).
+        #[arg(long, hide = true)]
+        experimental_frozen_lockfile: bool,
         /// Omit the `# syntax=` directive from the generated Feature Dockerfile,
         /// including one the base Dockerfile declares (hidden, as in the reference)
         #[arg(long, hide = true)]
         omit_syntax_directive: bool,
+        /// Do not save customizations from referenced Features as image metadata
+        /// (hidden, as in the reference)
+        #[arg(long, hide = true)]
+        skip_persisting_customizations_from_features: bool,
         #[command(flatten)]
         docker_arg_opts: DockerArgOpts,
     },
@@ -594,10 +639,14 @@ pub enum Commands {
         /// `--workspace-folder` regardless of this flag.
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         mount_workspace_git_root: bool,
-        /// No-op for `exec`, for the same reason as `--mount-workspace-git-root`: `exec`
-        /// attaches to a container whose mounts are already fixed.
+        /// Mount the Git worktree common dir for Git operations to work in the container.
+        /// `exec` attaches to a container whose mounts are already fixed, so this only
+        /// moves the derived working directory with the re-based mount, as `up` mounts it.
         #[arg(long, default_value_t = false, action = clap::ArgAction::SetTrue)]
         mount_git_worktree_common_dir: bool,
+        /// Accepted for reference-CLI compatibility; has no effect (hidden testing option)
+        #[arg(long, hide = true)]
+        skip_feature_auto_mapping: bool,
         /// Target specific service in Docker Compose projects (defaults to the primary service).
         #[arg(long)]
         service: Option<String>,
@@ -674,6 +723,17 @@ pub enum Commands {
         command: ConfigCommands,
     },
 
+    /// Features commands (consumer-side inspection only)
+    ///
+    /// Holds `resolve-dependencies`, which reads a configuration and prints its Feature
+    /// dependency graph and install order. Feature authoring (`features test`, `info`,
+    /// `package`, `publish`, `generate-docs`) is out of scope and not shipped.
+    Features {
+        /// Features subcommand
+        #[command(subcommand)]
+        command: FeaturesCommands,
+    },
+
     /// Template management commands
     Templates {
         /// Template subcommand
@@ -704,10 +764,22 @@ pub enum Commands {
         feature: Option<String>,
         /// HIDDEN: target version for `--feature`. Must match
         /// `^\d+(\.\d+(\.\d+)?)?$`.
-        // No `-v` short: `-v` is the global `--verbose` flag. Dependabot uses
-        // the long `--target-version` form.
-        #[arg(long, hide = true)]
+        // `-v` is this flag's short HERE, as in the reference
+        // (`upgradeCommand.ts`: `'target-version': { alias: 'v' }`; #986), so
+        // `deacon upgrade --feature X -v 2` pins X to 2. Everywhere else `-v` is the
+        // global verbosity counter. See `verbose` below for how the two coexist.
+        #[arg(long, short = 'v', hide = true)]
         target_version: Option<String>,
+        /// Increase log verbosity, repeatable: `--verbose`=info, twice=debug, three
+        /// times=trace. On `upgrade` only the long form raises verbosity, because `-v`
+        /// is `--target-version` here, as in the reference CLI.
+        // This arg shares the global `--verbose`'s id, which stops clap propagating the
+        // global (and its `-v` short) into `upgrade`, so `-v` is free for
+        // `--target-version`. Because the id is the global's, clap still carries the
+        // count up to `Cli::verbose`, and the dispatcher needs no special case. A `-v`
+        // given BEFORE `upgrade` is still the global counter (#986).
+        #[arg(long = "verbose", id = "verbose", action = clap::ArgAction::Count)]
+        verbose: u8,
         #[command(flatten)]
         docker_arg_opts: DockerArgOpts,
     },
@@ -788,6 +860,37 @@ pub enum Commands {
         /// Identify container by labels (KEY=VALUE format, can be specified multiple times)
         #[arg(long, action = clap::ArgAction::Append)]
         id_label: Vec<String>,
+        /// Remote environment variable for the user commands (format: NAME=value,
+        /// repeatable). A `remoteEnv` entry in the configuration for the same name
+        /// takes precedence, as in the reference CLI.
+        #[arg(long = "remote-env", action = clap::ArgAction::Append)]
+        remote_env: Vec<String>,
+        /// Mount the workspace using its Git root. Decides the container workspace
+        /// folder (the hooks' working directory and `${containerWorkspaceFolder}`)
+        /// when it is not read off the container's own workspace mount.
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        mount_workspace_git_root: bool,
+        /// Mount the Git worktree common dir for Git operations to work in the container.
+        /// This requires the worktree to be created with relative paths
+        /// (`git worktree add --relative-paths`). Moves the derived container workspace
+        /// folder with the re-based mount, as `up` mounts it.
+        #[arg(long, default_value_t = false, action = clap::ArgAction::SetTrue)]
+        mount_git_worktree_common_dir: bool,
+        /// Accepted for reference-CLI compatibility; has no effect (hidden testing option)
+        #[arg(long, hide = true)]
+        skip_feature_auto_mapping: bool,
+        /// Dotfiles git repository URL or `owner/repo` shorthand, installed after
+        /// postCreateCommand and before postStartCommand.
+        #[arg(long)]
+        dotfiles_repository: Option<String>,
+        /// Dotfiles install command (a file in the repository). When omitted, the
+        /// first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`,
+        /// `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs.
+        #[arg(long)]
+        dotfiles_install_command: Option<String>,
+        /// Path to clone the dotfiles repository to (default: `~/dotfiles`).
+        #[arg(long)]
+        dotfiles_target_path: Option<String>,
         #[command(flatten)]
         docker_arg_opts: DockerArgOpts,
     },
@@ -842,8 +945,8 @@ pub enum Commands {
     /// Read and write machine-owner settings (`{user_data_folder}/settings.json`).
     ///
     /// Never writes into the workspace. Valid keys: `hostCa`, `browser`,
-    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred;
-    /// `list` still shows profiles.
+    /// `mergeConfig`, `defaultProfile`, `workspaceTrust`, `strict`. Nested
+    /// `profiles.*` editing is deferred; `list` still shows profiles.
     Settings {
         #[command(subcommand)]
         command: SettingsCommands,
@@ -1034,7 +1137,8 @@ pub enum SettingsCommands {
     },
     /// Print one settings key. Exit 1 when it is unset or unknown.
     Get {
-        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        /// Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`,
+        /// `workspaceTrust` or `strict`.
         key: String,
         /// Output format (text or json).
         #[arg(
@@ -1047,9 +1151,11 @@ pub enum SettingsCommands {
     },
     /// Validate and store one settings key.
     Set {
-        /// Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`.
+        /// Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`,
+        /// `workspaceTrust` or `strict`.
         key: String,
-        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them.
+        /// Value. `mergeConfig` accepts an absolute path or a JSON array of them;
+        /// `strict` accepts `true` or `false`.
         value: String,
     },
     /// Remove one key, or replace the file with `--all --yes`.
@@ -1065,19 +1171,72 @@ pub enum SettingsCommands {
     },
 }
 
+/// Features subcommands
+#[derive(Debug, Clone, Subcommand)]
+pub enum FeaturesCommands {
+    /// Read and resolve dependency graph from a configuration
+    ///
+    /// Prints a Mermaid flowchart of the Feature dependency graph, then a JSON document
+    /// `{"installOrder": [{"id", "options"}, ...]}` on stdout. Reads the lockfile to pin
+    /// OCI Features, as installation does, and never writes one. Exits 1 when the
+    /// configuration is missing, declares no Features, or has no viable install order.
+    ResolveDependencies {},
+}
+
 /// Template management subcommands
 #[derive(Debug, Clone, Subcommand)]
 pub enum TemplateCommands {
     /// Apply template to current project
+    ///
+    /// Accepts the reference CLI's invocation as well as deacon's own: `--template-id`/`-t`
+    /// for the positional TEMPLATE, `--workspace-folder`/`-w` for `--output`, and
+    /// `--template-args`/`-a` beside `--option`. Giving both forms of one input is refused.
+    ///
+    /// File ownership matches the reference CLI: run as root, the applied files, the
+    /// template's directories and the target folder get the uid/gid recorded in the
+    /// template archive (for the published `devcontainers` templates, 1001:1001), and a
+    /// warning on stderr names that owner — a host account with that uid can then edit
+    /// `devcontainer.json`, whose `initializeCommand` runs on the host. `--strict` keeps
+    /// every file owned by the invoking user. Run as any other user, nothing is chowned.
+    #[command(group(
+        clap::ArgGroup::new("template_source")
+            .required(true)
+            .args(["template", "template_id"])
+    ))]
     Apply {
         /// Template path (local directory) or registry reference
-        template: String,
+        template: Option<String>,
+        /// Reference to the template: the reference CLI's spelling of the positional
+        /// TEMPLATE (a registry reference, or a local template directory)
+        #[arg(short = 't', long, value_name = "REF")]
+        template_id: Option<String>,
         /// Template option in key=value format
         #[arg(long)]
         option: Vec<String>,
+        /// Template options as a JSON object of string values, e.g. '{"imageVariant": "3.20"}'
+        ///
+        /// The reference CLI's form of `--option`. Both may be given; naming the same option
+        /// in both is refused.
+        #[arg(short = 'a', long, value_name = "JSON")]
+        template_args: Option<String>,
+        /// Features to add to the applied `devcontainer.json`, as a JSON array, e.g.
+        /// '[{"id": "ghcr.io/devcontainers/features/git:1", "options": {"version": "latest"}}]'
+        #[arg(short = 'f', long, value_name = "JSON")]
+        features: Option<String>,
         /// Output directory for applied template (default: current directory)
+        ///
+        /// Same input as the global `--workspace-folder` (`-w`), which is the reference CLI's
+        /// spelling; give one of them.
         #[arg(long)]
         output: Option<String>,
+        /// Short form of `--workspace-folder`: the target folder to apply the template to
+        /// (the reference CLI's `-w`). `DEACON_WORKSPACE_FOLDER` does not set it.
+        #[arg(short = 'w', value_name = "PATH", conflicts_with = "output")]
+        workspace_folder_short: Option<PathBuf>,
+        /// Directory to download and extract a registry template into, instead of the
+        /// shared cache. Has no effect on a local template directory.
+        #[arg(long, value_name = "PATH")]
+        tmp_dir: Option<PathBuf>,
         /// Force overwrite existing files
         #[arg(long)]
         force: bool,
@@ -1155,6 +1314,13 @@ pub const DEACON_ONLY_COMMANDS: &[&str] = &[
 pub const DEACON_ONLY_LEGEND: &str =
     "[deacon] marks commands the reference Dev Containers CLI (@devcontainers/cli) does not have.";
 
+mod reference_spellings;
+use reference_spellings::ReferenceSpellings;
+
+/// The exit code of a command-line usage error: the reference's (a yargs failure exits 1),
+/// not clap's 2 (#983).
+pub const USAGE_ERROR_EXIT_CODE: i32 = 1;
+
 /// Builder extension applied from `Cli`'s `#[command(...)]` attribute, so the markers are
 /// present on every `Cli::command()` — the one parsing uses, the one `--help` renders, and
 /// the one `docs/CLI_REFERENCE.md` is generated from.
@@ -1204,7 +1370,8 @@ fn mark_command_path(mut cmd: clap::Command, path: &[&str]) -> clap::Command {
     about = "Development container CLI",
     long_about = "Development container CLI\n\nImplements the Development Containers specification for creating and managing development environments.",
     color = clap::ColorChoice::Auto,
-    mark_deacon_only()
+    mark_deacon_only(),
+    reference_spellings()
 )]
 pub struct Cli {
     /// Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
@@ -1225,7 +1392,11 @@ pub struct Cli {
     /// Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
     ///
     /// Convenience shortcut that raises `--log-level` one step per `-v`. An
-    /// explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+    /// explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On
+    /// `upgrade`, `-v` is `--target-version` (as in the reference CLI); use
+    /// `--verbose` there, or put `-v` before the subcommand.
+    // `upgrade` re-declares `--verbose` under this id so that this global's `-v`
+    // is not propagated into it (#986); see `Commands::Upgrade::verbose`.
     #[arg(short = 'v', long, global = true, action = clap::ArgAction::Count)]
     pub verbose: u8,
 
@@ -1331,7 +1502,8 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, env = "DEACON_CONTAINER_RUNTIME")]
     pub runtime: Option<RuntimeOption>,
 
-    /// Path to docker executable.
+    /// Path to docker executable. A relative path is resolved against the
+    /// current directory, not the workspace folder; a bare name is looked up on PATH.
     /// Also settable via the `DEACON_DOCKER_PATH` environment variable.
     #[arg(
         long,
@@ -1341,7 +1513,9 @@ pub struct Cli {
     )]
     pub docker_path: String,
 
-    /// Path to docker-compose executable.
+    /// Path to docker-compose executable, used when `<docker> compose` is unavailable.
+    /// A relative path is resolved against the current directory, not the workspace
+    /// folder; a bare name is looked up on PATH.
     /// Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable.
     #[arg(
         long,
@@ -1479,6 +1653,48 @@ pub struct Cli {
     )]
     pub control_manifest: Option<String>,
 
+    /// Reject mistakes the reference CLI tolerates (#916).
+    ///
+    /// **Off by default**: deacon then matches the reference CLI — where the
+    /// reference accepts or drops a mistake in `devcontainer.json` or its
+    /// inputs, deacon does the same and prints one warning on stderr. With
+    /// `--strict` each such warning is an error and the run exits non-zero.
+    /// `--strict` also stops `templates apply`, run as root, from giving the applied
+    /// files the uid/gid recorded in the template archive (#969): they stay the
+    /// invoking user's.
+    /// `--strict` also masks declared secrets in the result document on stdout
+    /// (`up`, `build`, `read-configuration`), which by default carries them
+    /// unmasked as the reference's does; logs on stderr are masked in both modes
+    /// (#1009).
+    /// `--strict` also refuses a deprecated GitHub Releases Feature id
+    /// (`owner/repo/feature[@tag]`), which by default is downloaded from the
+    /// repository's releases as the reference does, with a warning: its tarball
+    /// has no digest and cannot be pinned (#1012).
+    /// Below this flag and its env var comes the `strict` setting
+    /// (`deacon settings set strict true`). Machine-owner controlled: nothing
+    /// in the workspace can turn it on or off. Accepts `true`/`false`,
+    /// `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+    #[arg(
+        long,
+        global = true,
+        env = "DEACON_STRICT",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    pub strict: bool,
+
+    /// Restrict OCI bearer authentication realms, registry credential forwarding,
+    /// and token redirects: a registry's credentials go only to its own origin, a
+    /// token service on another host is refused unless its mapping is trusted, and
+    /// token requests do not follow redirects. Matches the reference CLI's flag.
+    #[arg(long, global = true)]
+    pub oci_auth_hardening: bool,
+
+    /// Allow an OCI registry to use a cross-origin HTTPS authentication host.
+    /// Format: <registry-host>=<auth-host>. May be repeated. Requires
+    /// --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default).
+    #[arg(long, global = true, value_name = "REGISTRY_HOST=AUTH_HOST")]
+    pub allow_cross_origin_auth_host: Vec<String>,
+
     /// Terminal columns for output formatting (requires --terminal-rows)
     #[arg(long, global = true, requires = "terminal_rows")]
     pub terminal_columns: Option<u32>,
@@ -1490,6 +1706,19 @@ pub struct Cli {
     /// Subcommand to execute
     #[command(subcommand)]
     pub command: Option<Commands>,
+
+    /// Whether `--workspace-folder` was typed on the command line, as opposed to read from
+    /// `DEACON_WORKSPACE_FOLDER`. Set by [`Cli::parse_with_sources`]; `templates apply`
+    /// reads only a typed value, because the variable never redirected it (#899).
+    #[arg(skip)]
+    pub workspace_folder_from_command_line: bool,
+
+    /// `Some(value)` when `--strict` was typed or `DEACON_STRICT` was set (so an
+    /// explicit `DEACON_STRICT=false` can override a `"strict": true` setting);
+    /// `None` when neither was given. Set by [`Cli::parse_with_sources`]; read
+    /// it through [`Cli::strictness`].
+    #[arg(skip)]
+    pub strict_explicit: Option<bool>,
 }
 
 /// Warn that `--skip-feature-auto-mapping` did nothing, whenever it was passed.
@@ -1514,6 +1743,42 @@ fn warn_if_skip_feature_auto_mapping(enabled: bool) {
              declared in devcontainer.json, use --ignore-additional-features."
         );
     }
+}
+
+/// Fold the reference CLI's deprecated lockfile flags into deacon's pair and
+/// check every combination the reference rejects (#894).
+///
+/// The reference accepts `--experimental-lockfile` (a no-op: lockfiles are on by
+/// default) and `--experimental-frozen-lockfile` (an alias for
+/// `--frozen-lockfile`) on `up` and `build`, warns about each on stderr with the
+/// wording below, and refuses either beside `--no-lockfile`. Returns the
+/// effective `frozen_lockfile`.
+fn resolve_lockfile_flags(
+    no_lockfile: bool,
+    frozen_lockfile: bool,
+    experimental_lockfile: bool,
+    experimental_frozen_lockfile: bool,
+) -> Result<bool> {
+    if no_lockfile && frozen_lockfile {
+        anyhow::bail!("--no-lockfile and --frozen-lockfile are mutually exclusive.");
+    }
+    if no_lockfile && experimental_frozen_lockfile {
+        anyhow::bail!("--no-lockfile and --experimental-frozen-lockfile are mutually exclusive.");
+    }
+    if no_lockfile && experimental_lockfile {
+        anyhow::bail!("--no-lockfile and --experimental-lockfile are mutually exclusive.");
+    }
+    if experimental_lockfile {
+        deacon_core::io::write_stderr_line(
+            "Warning: --experimental-lockfile is deprecated. Lockfiles are now enabled by default.",
+        );
+    }
+    if experimental_frozen_lockfile {
+        deacon_core::io::write_stderr_line(
+            "Warning: --experimental-frozen-lockfile is deprecated. Use --frozen-lockfile instead.",
+        );
+    }
+    Ok(frozen_lockfile || experimental_frozen_lockfile)
 }
 
 /// Resolve the host-CA activation decision at the CLI tier (016, T013/T045).
@@ -1576,6 +1841,118 @@ fn fail_if_json(json: bool, err: anyhow::Error) -> Result<()> {
 }
 
 impl Cli {
+    /// Resolve [`deacon_core::strict::Strictness`] for this invocation (#916).
+    ///
+    /// Precedence: `--strict` > `DEACON_STRICT` > the `strict` key in
+    /// `{user_data_folder}/settings.json` > [`Strictness::Reference`]. Every
+    /// source is machine-owner controlled; the workspace is never read. A
+    /// settings file that cannot be parsed is an error, so a typo cannot
+    /// silently leave strict mode off.
+    ///
+    /// [`Strictness::Reference`]: deacon_core::strict::Strictness::Reference
+    pub fn strictness(&self) -> Result<deacon_core::strict::Strictness> {
+        // A `Cli` built by plain `Cli::parse` has no recorded source; a set
+        // flag still counts as explicit there.
+        let explicit = self.strict_explicit.or(self.strict.then_some(true));
+        Ok(deacon_core::strict::resolve_strictness(
+            explicit,
+            self.user_data_folder.as_deref(),
+        )?)
+    }
+
+    /// Parse the process arguments, recording where `--workspace-folder` came from.
+    ///
+    /// Same parse and the same usage errors as `Cli::parse()`; the derive alone cannot say
+    /// whether a value was typed or taken from its environment variable.
+    pub fn parse_with_sources() -> Self {
+        match Self::try_parse_with_sources(std::env::args_os()) {
+            Ok(cli) => cli,
+            // A usage error exits 1, as a yargs one does in the reference (#983); `--help`
+            // and `--version` keep clap's exit 0.
+            Err(err) if err.use_stderr() => {
+                // Nowhere is left to report a failed write of the usage error itself.
+                let _ = err.print();
+                std::process::exit(USAGE_ERROR_EXIT_CODE);
+            }
+            Err(err) => err.exit(),
+        }
+    }
+
+    /// [`Cli::parse_with_sources`] over an explicit argument list.
+    pub fn try_parse_with_sources<I, T>(args: I) -> std::result::Result<Self, clap::Error>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<std::ffi::OsString> + Clone,
+    {
+        use clap::{CommandFactory, FromArgMatches};
+        let mut command = Self::command();
+        // The reference's yargs spellings of a boolean (`--push true`, `--push=false`)
+        // become the one clap parses (#983); the camelCase names are aliases
+        // on the command itself.
+        command.build();
+        let args = reference_spellings::normalize_args(
+            &command,
+            args.into_iter().map(Into::into).collect(),
+        );
+        let matches = command.try_get_matches_from_mut(args)?;
+        let mut cli = Self::from_arg_matches(&matches).map_err(|e| e.format(&mut command))?;
+        cli.workspace_folder_from_command_line = matches.value_source("workspace_folder")
+            == Some(clap::parser::ValueSource::CommandLine);
+        cli.strict_explicit = matches!(
+            matches.value_source("strict"),
+            Some(clap::parser::ValueSource::CommandLine | clap::parser::ValueSource::EnvVariable)
+        )
+        .then_some(cli.strict);
+        // `templates apply` reads a typed `--workspace-folder` as its target folder, the
+        // input `--output` and `-w` also name. clap's own `conflicts_with` cannot see a
+        // GLOBAL argument from inside the subcommand, so the conflict is raised here — as a
+        // usage error, exactly like the `--output`/`-w` one clap raises itself.
+        if cli.workspace_folder_from_command_line {
+            if let Some(Commands::Templates {
+                command:
+                    TemplateCommands::Apply {
+                        output,
+                        workspace_folder_short,
+                        ..
+                    },
+            }) = &cli.command
+            {
+                let other = if output.is_some() {
+                    Some("--output <OUTPUT>")
+                } else if workspace_folder_short.is_some() {
+                    Some("-w <PATH>")
+                } else {
+                    None
+                };
+                if let Some(other) = other {
+                    return Err(command.error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        format!(
+                            "the argument '--workspace-folder <PATH>' cannot be used with \
+                             '{other}' on `templates apply`: both name the target folder"
+                        ),
+                    ));
+                }
+            }
+        }
+        // `set-up` takes no `--secrets-file` (#1010). The reference declares it on `up`
+        // and `run-user-commands` only (`devContainersSpecCLI.ts`), and its strict
+        // parser refuses it on `set-up` with `Unknown arguments: secrets-file`, exit 1;
+        // deacon's flag is global, so clap accepts it there and `set-up` used to drop
+        // it. Refused only when TYPED: `DEACON_SECRETS_FILE` is deacon's own variable,
+        // exported for the commands that do read it, and has no reference counterpart.
+        if matches!(cli.command, Some(Commands::SetUp { .. }))
+            && matches.value_source("secrets_file") == Some(clap::parser::ValueSource::CommandLine)
+        {
+            return Err(command.error(
+                clap::error::ErrorKind::UnknownArgument,
+                "unexpected argument '--secrets-file' found: `set-up` takes no secrets file \
+                 (use it with up, run-user-commands, build, exec or read-configuration)",
+            ));
+        }
+        Ok(cli)
+    }
+
     fn normalized_terminal_dimensions(&self) -> Result<Option<TerminalDimensions>> {
         TerminalDimensions::new(self.terminal_columns, self.terminal_rows)
     }
@@ -1596,8 +1973,14 @@ impl Cli {
     /// let cli = deacon::cli::Cli::parse_from(&["deacon"]);
     /// assert!(cli.validate().is_ok());
     /// ```
-    /// Absolutize every configuration-FILE path the invocation named, against the
-    /// current directory, before any subcommand sees it (#847).
+    /// Absolutize every configuration-FILE path the invocation named, every
+    /// `--env-file` (#934), and a `--docker-path` / `--docker-compose-path` that is a
+    /// path rather than a bare name (#951), against the current directory, before
+    /// any subcommand sees it (#847).
+    ///
+    /// The two program paths are a deliberate difference from the reference, which
+    /// resolves them against the workspace folder: see
+    /// [`deacon_core::workspace::absolutize_program`].
     ///
     /// A relative `--config` is written relative to where the user ran deacon, and
     /// the reference CLI resolves it there (`path.resolve(process.cwd(), …)`). Kept
@@ -1620,19 +2003,48 @@ impl Cli {
     /// assert!(cli.config.unwrap().is_absolute());
     /// ```
     pub fn absolutize_config_paths(&mut self) {
-        use deacon_core::workspace::absolutize;
+        use deacon_core::workspace::{absolutize, absolutize_program};
         let absolutize_opt = |p: &mut Option<PathBuf>| {
             if let Some(path) = p.as_mut() {
                 *path = absolutize(path);
             }
         };
+        // A relative program path used to run a different binary per call: the
+        // calls deacon spawns itself resolved it against the cwd, `buildx build`
+        // and every `docker compose` call (spawned with `current_dir(workspace)`)
+        // against the workspace folder (#951).
+        self.docker_path = absolutize_program(&self.docker_path);
+        self.docker_compose_path = absolutize_program(&self.docker_compose_path);
         absolutize_opt(&mut self.config);
         absolutize_opt(&mut self.override_config);
         for path in &mut self.merge_config {
             *path = absolutize(path);
         }
-        if let Some(Commands::SetUp { config, .. }) = self.command.as_mut() {
-            absolutize_opt(config);
+        match self.command.as_mut() {
+            Some(Commands::SetUp { config, .. }) => absolutize_opt(config),
+            Some(Commands::Upgrade {
+                docker_path,
+                docker_compose_path,
+                ..
+            }) => {
+                *docker_path = absolutize_program(docker_path);
+                *docker_compose_path = absolutize_program(docker_compose_path);
+            }
+            // `--env-file` is handed to `docker compose`, which runs from the
+            // workspace folder: a relative path left as typed named a file there
+            // instead of the one beside the user (#934). The flag is deacon's own
+            // (the reference has none), and every other relative path on the
+            // command line is resolved against the current directory.
+            Some(
+                Commands::Up { env_file, .. }
+                | Commands::Build { env_file, .. }
+                | Commands::Exec { env_file, .. },
+            ) => {
+                for path in env_file {
+                    *path = absolutize(path);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1727,6 +2139,7 @@ impl Cli {
         let subcommand = match &self.command {
             Some(Commands::Config { .. }) => "config",
             Some(Commands::Templates { .. }) => "templates",
+            Some(Commands::Features { .. }) => "features",
             Some(Commands::Trust { .. }) => "trust",
             Some(Commands::Settings { .. }) => "settings",
             Some(Commands::Clean { .. }) => "clean",
@@ -1758,9 +2171,8 @@ impl Cli {
     /// executes the selected subcommand. Returns `Ok(())` on success or an error
     /// propagated from the invoked command. If no subcommand is provided, a brief
     /// help-like message is printed and `Ok(())` is returned. For the `up`
-    /// subcommand, a missing configuration file is mapped to a user-facing error
-    /// message ("No devcontainer.json found in workspace") to preserve CLI
-    /// compatibility.
+    /// subcommand, a missing configuration file is reported with the reference's
+    /// sentence, `Dev container config (<path>) not found.` (#988).
     ///
     /// # Examples
     ///
@@ -1783,6 +2195,15 @@ impl Cli {
         if let Some(refusal) = self.docker_arg_refusal() {
             anyhow::bail!(refusal);
         }
+
+        // `--oci-auth-hardening` / `--allow-cross-origin-auth-host`, validated before
+        // any subcommand runs (the reference refuses them at argument parsing) and
+        // installed for every registry client this invocation builds (#894).
+        deacon_core::oci::OciAuthPolicy::from_flags(
+            self.oci_auth_hardening,
+            &self.allow_cross_origin_auth_host,
+        )?
+        .install_for_invocation()?;
 
         // Normalize terminal dimensions once for downstream consumers
         let terminal_dimensions = self.normalized_terminal_dimensions()?;
@@ -1917,6 +2338,18 @@ impl Cli {
         // Convert to Arc<Mutex<Option<_>>> for sharing between operations
         let progress_tracker = std::sync::Arc::new(std::sync::Mutex::new(progress_tracker));
 
+        // Strict mode (#916), resolved once from machine-owner sources only.
+        // Kept as a `Result` and NOT `?`-ed here: an unreadable settings file
+        // must fail only the subcommands that consult the mode (`deacon
+        // settings reset` is how one repairs that file). A subcommand that
+        // needs the mode takes it with `let strictness = strictness?;`.
+        let strictness = self.strictness();
+        // The Feature fetcher, which every Feature-resolving subcommand builds,
+        // reads the mode from here to refuse GitHub Releases Features (#1012).
+        if let Ok(mode) = &strictness {
+            mode.install_for_invocation();
+        }
+
         match self.command {
             Some(Commands::Up {
                 docker_arg_opts,
@@ -1944,6 +2377,8 @@ impl Cli {
                 skip_feature_auto_mapping,
                 no_lockfile,
                 frozen_lockfile,
+                experimental_lockfile,
+                experimental_frozen_lockfile,
                 omit_syntax_directive,
                 dotfiles_repository,
                 dotfiles_install_command,
@@ -1967,14 +2402,15 @@ impl Cli {
                 warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
-                if no_lockfile && frozen_lockfile {
-                    return fail_if_json(
-                        true,
-                        anyhow::anyhow!(
-                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
-                        ),
-                    );
-                }
+                let frozen_lockfile = match resolve_lockfile_flags(
+                    no_lockfile,
+                    frozen_lockfile,
+                    experimental_lockfile,
+                    experimental_frozen_lockfile,
+                ) {
+                    Ok(frozen) => frozen,
+                    Err(err) => return fail_if_json(true, err),
+                };
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
@@ -1994,6 +2430,11 @@ impl Cli {
                     inject_host_ca,
                     resolved_profile.host_ca.as_deref(),
                 );
+
+                let up_strictness = match strictness {
+                    Ok(strictness) => strictness,
+                    Err(err) => return fail_if_json(true, err),
+                };
 
                 let args = UpArgs {
                     id_label,
@@ -2064,7 +2505,13 @@ impl Cli {
                     workspace_trust: self.workspace_trust,
                     host_ca_activation,
                     control_manifest: control_manifest_source.clone(),
+                    strictness: up_strictness,
                 };
+
+                // The result document on stdout is masked only in strict mode;
+                // the reference masks its log stream alone (#1009). Logs on
+                // stderr keep `redaction_config`.
+                let document_redaction = redaction_config.for_stdout_document(up_strictness);
 
                 // Execute up and emit JSON output per contract (specs/001-up-gap-spec/contracts/up.md)
                 match execute_up(args).await {
@@ -2126,7 +2573,7 @@ impl Cli {
                         // serialization so a secret containing quotes,
                         // backslashes, or newlines is not hidden by JSON
                         // escaping and then recovered by a parser.
-                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&document_redaction)?;
                         // Everything `up` does — the container, lifecycle, the
                         // `--auto-forward` forwarder — has already happened; a
                         // reader that closed stdout early is reported as an
@@ -2145,7 +2592,7 @@ impl Cli {
                             );
 
                         // Same value-tree redaction as the success path.
-                        let json = result.to_redacted_pretty_json(&redaction_config)?;
+                        let json = result.to_redacted_json(&document_redaction)?;
                         // The `up` failure below is the error that matters; a
                         // closed stdout must not turn it into a panic (#825).
                         if let Err(write_err) = write_stdout_document(&json) {
@@ -2201,7 +2648,10 @@ impl Cli {
                 skip_feature_auto_mapping,
                 no_lockfile,
                 frozen_lockfile,
+                experimental_lockfile,
+                experimental_frozen_lockfile,
                 omit_syntax_directive,
+                skip_persisting_customizations_from_features,
                 inject_host_ca,
             }) => {
                 use crate::commands::build::{BuildArgs, execute_build};
@@ -2210,14 +2660,15 @@ impl Cli {
 
                 // Mutual exclusivity check (mirrors devcontainers/cli).
                 let json_output = matches!(output_format, OutputFormat::Json);
-                if no_lockfile && frozen_lockfile {
-                    return fail_if_json(
-                        json_output,
-                        anyhow::anyhow!(
-                            "--no-lockfile and --frozen-lockfile are mutually exclusive."
-                        ),
-                    );
-                }
+                let frozen_lockfile = match resolve_lockfile_flags(
+                    no_lockfile,
+                    frozen_lockfile,
+                    experimental_lockfile,
+                    experimental_frozen_lockfile,
+                ) {
+                    Ok(frozen) => frozen,
+                    Err(err) => return fail_if_json(json_output, err),
+                };
 
                 // Resolve the selected profile (017): ordered override fragments
                 // + effective scalars. Fails fast on an unknown/dangling profile.
@@ -2268,6 +2719,7 @@ impl Cli {
                     secret_registry: secret_registry.clone(),
                     env_file,
                     docker_path: self.docker_path.clone(),
+                    docker_compose_path: self.docker_compose_path.clone(),
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     terminal_dimensions,
                     image_names,
@@ -2278,8 +2730,13 @@ impl Cli {
                     no_lockfile,
                     frozen_lockfile,
                     omit_syntax_directive,
+                    skip_persisting_customizations_from_features,
                     host_ca_activation,
                     user_data_folder: self.user_data_folder.clone(),
+                    strictness: match strictness {
+                        Ok(strictness) => strictness,
+                        Err(err) => return fail_if_json(json_output, err),
+                    },
                 };
 
                 execute_build(args, self.runtime.map(|r| r.into())).await?;
@@ -2294,13 +2751,16 @@ impl Cli {
                 container_id,
                 id_label,
                 mount_workspace_git_root,
-                mount_git_worktree_common_dir: _,
+                mount_git_worktree_common_dir,
+                skip_feature_auto_mapping,
                 service,
                 env_file,
                 default_user_env_probe,
                 command,
             }) => {
                 use crate::commands::exec::{ExecArgs, execute_exec};
+
+                warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
 
                 // Exec attaches to an interactive shell. If a spinner-based progress tracker
                 // was initialized earlier (eligible session), drop it now to avoid the spinner
@@ -2312,6 +2772,7 @@ impl Cli {
                 }
 
                 let args = ExecArgs {
+                    strictness: strictness?,
                     user,
                     no_tty,
                     remote_env,
@@ -2319,6 +2780,7 @@ impl Cli {
                     container_id,
                     id_label,
                     mount_workspace_git_root,
+                    mount_git_worktree_common_dir,
                     service,
                     env_file,
                     command,
@@ -2379,6 +2841,7 @@ impl Cli {
                 )?;
 
                 let args = ReadConfigurationArgs {
+                    strictness: strictness?,
                     include_merged_configuration,
                     include_features_configuration,
                     container_id,
@@ -2409,6 +2872,7 @@ impl Cli {
                 use crate::commands::config::{ConfigArgs, execute_config};
 
                 let args = ConfigArgs {
+                    strictness: strictness?,
                     command,
                     workspace_folder: self.workspace_folder,
                     config_path: self.config,
@@ -2420,13 +2884,27 @@ impl Cli {
 
                 execute_config(args).await
             }
+            Some(Commands::Features { command }) => {
+                use crate::commands::features::{FeaturesArgs, execute_features};
+
+                execute_features(FeaturesArgs {
+                    command,
+                    workspace_folder: self.workspace_folder,
+                    config_path: self.config,
+                    strictness: strictness?,
+                })
+                .await
+            }
             Some(Commands::Templates { command }) => {
                 use crate::commands::templates::{TemplatesArgs, execute_templates};
 
                 let args = TemplatesArgs {
                     command,
-                    workspace_folder: self.workspace_folder,
+                    workspace_folder: self
+                        .workspace_folder
+                        .filter(|_| self.workspace_folder_from_command_line),
                     config_path: self.config,
+                    strictness: strictness?,
                 };
 
                 execute_templates(args).await
@@ -2440,6 +2918,8 @@ impl Cli {
                 docker_compose_path,
                 feature,
                 target_version,
+                // Already folded into `self.verbose` by clap (shared id), see the field.
+                verbose: _,
             }) => {
                 use crate::commands::upgrade::{UpgradeArgs, execute_upgrade};
 
@@ -2451,6 +2931,7 @@ impl Cli {
                 )?;
 
                 let args = UpgradeArgs {
+                    strictness: strictness?,
                     workspace_folder: self.workspace_folder,
                     config_path: self.config,
                     override_config: self.override_config,
@@ -2474,12 +2955,27 @@ impl Cli {
                 stop_for_personalization,
                 container_id,
                 id_label,
+                remote_env,
+                mount_workspace_git_root,
+                mount_git_worktree_common_dir,
+                skip_feature_auto_mapping,
+                dotfiles_repository,
+                dotfiles_install_command,
+                dotfiles_target_path,
             }) => {
                 use crate::commands::run_user_commands::{
-                    RunUserCommandsArgs, execute_run_user_commands,
+                    RunUserCommandsArgs, execute_run_user_commands, parse_cli_remote_env,
                 };
 
+                warn_if_skip_feature_auto_mapping(skip_feature_auto_mapping);
+
+                // Validated before anything runs and before the result document
+                // exists, as the reference's argument check does: exit 1, the
+                // reason on stderr, nothing on stdout.
+                let remote_env = parse_cli_remote_env(&remote_env)?;
+
                 let args = RunUserCommandsArgs {
+                    strictness: strictness?,
                     skip_post_create,
                     skip_post_attach,
                     skip_non_blocking_commands,
@@ -2487,16 +2983,26 @@ impl Cli {
                     stop_for_personalization,
                     container_id,
                     id_label,
+                    remote_env,
+                    mount_workspace_git_root,
+                    mount_git_worktree_common_dir,
+                    dotfiles_repository,
+                    dotfiles_install_command,
+                    dotfiles_target_path,
                     workspace_folder: self.workspace_folder,
                     config_path: self.config,
                     override_config_path: self.override_config,
                     cli_merge_paths: self.merge_config,
                     secrets_files: self.secrets_file,
+                    redaction_config: redaction_config.clone(),
+                    secret_registry: secret_registry.clone(),
                     progress_tracker: progress_tracker.clone(),
                     docker_path: self.docker_path.clone(),
+                    docker_compose_path: self.docker_compose_path.clone(),
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     container_data_folder: self.container_data_folder.clone(),
                     user_data_folder: self.user_data_folder.clone(),
+                    default_user_env_probe: self.default_user_env_probe.into(),
                 };
 
                 execute_run_user_commands(args, self.runtime.map(|r| r.into())).await
@@ -2519,6 +3025,7 @@ impl Cli {
                 use crate::commands::set_up::{SetUpArgs, execute_set_up};
 
                 let args = SetUpArgs {
+                    strictness: strictness?,
                     container_id,
                     // Per spec §2: --config is local to set-up and overrides
                     // the global --config when both are present.
@@ -2538,6 +3045,7 @@ impl Cli {
                     docker_args: [self.docker_arg.clone(), docker_arg_opts.docker_arg].concat(),
                     progress_tracker: progress_tracker.clone(),
                     user_data_folder: self.user_data_folder.clone(),
+                    default_user_env_probe: self.default_user_env_probe.into(),
                 };
 
                 execute_set_up(args, self.runtime.map(|r| r.into())).await
@@ -2554,6 +3062,7 @@ impl Cli {
                 use crate::commands::down::{DownArgs, execute_down};
 
                 let args = DownArgs {
+                    strictness: strictness?,
                     remove,
                     all,
                     volumes,
@@ -2640,6 +3149,10 @@ impl Cli {
                     cli_merge_paths: self.merge_config.clone(),
                     output: output.clone(),
                     fail_on_outdated,
+                    strictness: match strictness {
+                        Ok(strictness) => strictness,
+                        Err(err) => return fail_if_json(json, err),
+                    },
                 };
 
                 match run_outdated(args).await {
@@ -2695,6 +3208,10 @@ impl Cli {
                     // doctor probes — same threading as up/exec/down (#516).
                     runtime: self.runtime.map(|r| r.into()),
                     user_data_folder: self.user_data_folder.clone(),
+                    // Resolved here (flag > env > setting) so doctor reports the
+                    // mode this invocation would run in; a bad setting is
+                    // reported, not fatal, because doctor is the diagnosis.
+                    strictness: strictness.map_err(|e| format!("{e:#}")),
                 };
 
                 // Execute doctor command with redaction config
@@ -2774,6 +3291,58 @@ mod tests {
         );
     }
 
+    /// #893: `build` prints its result document by default, as the reference
+    /// CLI always does; `text` is the opt-in.
+    #[test]
+    fn build_output_format_defaults_to_json() {
+        let cli = Cli::parse_from(["deacon", "build"]);
+        let Some(Commands::Build { output_format, .. }) = cli.command else {
+            panic!("expected the build subcommand");
+        };
+        assert!(matches!(output_format, OutputFormat::Json));
+        let cli = Cli::parse_from(["deacon", "build", "--output-format", "text"]);
+        let Some(Commands::Build { output_format, .. }) = cli.command else {
+            panic!("expected the build subcommand");
+        };
+        assert!(matches!(output_format, OutputFormat::Text));
+    }
+
+    /// #894: the reference's deprecated lockfile flags fold into deacon's pair,
+    /// and each is refused beside `--no-lockfile` with the reference's sentence.
+    #[test]
+    fn experimental_lockfile_flags_fold_into_the_lockfile_pair() {
+        // (no, frozen, experimental, experimental_frozen) -> effective frozen
+        assert!(!resolve_lockfile_flags(false, false, false, false).unwrap());
+        assert!(!resolve_lockfile_flags(false, false, true, false).unwrap());
+        assert!(resolve_lockfile_flags(false, false, false, true).unwrap());
+        assert!(resolve_lockfile_flags(false, true, true, true).unwrap());
+        for (flags, flag) in [
+            ((true, true, false, false), "--frozen-lockfile"),
+            ((true, false, false, true), "--experimental-frozen-lockfile"),
+            ((true, false, true, false), "--experimental-lockfile"),
+        ] {
+            let err = resolve_lockfile_flags(flags.0, flags.1, flags.2, flags.3).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("--no-lockfile and {flag} are mutually exclusive.")
+            );
+        }
+    }
+
+    /// #894: both hidden flags parse on `up` and `build`.
+    #[test]
+    fn experimental_lockfile_flags_parse_on_up_and_build() {
+        for sub in ["up", "build"] {
+            let cli = Cli::try_parse_from([
+                "deacon",
+                sub,
+                "--experimental-lockfile",
+                "--experimental-frozen-lockfile",
+            ]);
+            assert!(cli.is_ok(), "{sub}: {:?}", cli.err());
+        }
+    }
+
     #[test]
     fn test_resolve_log_level_default_is_warn() {
         // Default baseline (no -v/-q) is now warn, not info.
@@ -2818,6 +3387,101 @@ mod tests {
         let cli = Cli::parse_from(["deacon", "doctor", "-v", "-q"]);
         assert_eq!(cli.verbose, 1);
         assert_eq!(cli.quiet, 1);
+    }
+
+    /// `upgrade -v` is `--target-version`, as in the reference (#986).
+    #[test]
+    fn upgrade_short_v_is_target_version() {
+        let cli = Cli::try_parse_from(["deacon", "upgrade", "--feature", "X", "-v", "2"])
+            .expect("`upgrade -f X -v 2` parses");
+        let Some(Commands::Upgrade {
+            feature,
+            target_version,
+            ..
+        }) = &cli.command
+        else {
+            panic!("expected upgrade, got {:?}", cli.command);
+        };
+        assert_eq!(feature.as_deref(), Some("X"));
+        assert_eq!(target_version.as_deref(), Some("2"));
+        assert_eq!(cli.verbose, 0, "-v on upgrade must not raise verbosity");
+
+        // The combined short form works too, as it does in yargs.
+        let cli = Cli::try_parse_from(["deacon", "upgrade", "-f", "X", "-v2"]).expect("-v2");
+        let Some(Commands::Upgrade { target_version, .. }) = &cli.command else {
+            panic!("expected upgrade");
+        };
+        assert_eq!(target_version.as_deref(), Some("2"));
+    }
+
+    /// `--verbose` (long) still raises verbosity on `upgrade`, and lands in the same
+    /// `Cli::verbose` the logger reads, whether given before or after the subcommand.
+    #[test]
+    fn upgrade_long_verbose_still_raises_verbosity() {
+        let cli = Cli::try_parse_from(["deacon", "upgrade", "--feature", "X", "--verbose"])
+            .expect("parses");
+        assert_eq!(cli.verbose, 1);
+
+        let cli =
+            Cli::try_parse_from(["deacon", "upgrade", "--verbose", "--verbose"]).expect("parses");
+        assert_eq!(cli.verbose, 2);
+
+        // A `-v` BEFORE the subcommand is still the global counter.
+        let cli = Cli::try_parse_from(["deacon", "-vv", "upgrade", "-f", "X", "-v", "3"])
+            .expect("parses");
+        assert_eq!(cli.verbose, 2);
+        let Some(Commands::Upgrade { target_version, .. }) = &cli.command else {
+            panic!("expected upgrade");
+        };
+        assert_eq!(target_version.as_deref(), Some("3"));
+    }
+
+    /// `upgrade -v` with no value is a usage error naming the flag.
+    #[test]
+    fn upgrade_short_v_without_value_is_a_usage_error() {
+        let err = Cli::try_parse_from(["deacon", "upgrade", "-v"]).expect_err("needs a value");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("--target-version"),
+            "error names the flag: {rendered}"
+        );
+    }
+
+    /// Every other subcommand keeps `-v`/`-vv` as the verbosity counter (#986 changes
+    /// `upgrade` only).
+    #[test]
+    fn short_v_is_verbosity_on_every_other_subcommand() {
+        let cmd = <Cli as clap::CommandFactory>::command();
+        let mut checked = 0;
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            if name == "upgrade" {
+                continue;
+            }
+            for argv in [vec!["deacon", name, "-v"], vec!["deacon", name, "-vv"]] {
+                let expected = argv[2].len() as u8 - 1;
+                match Cli::try_parse_from(&argv) {
+                    Ok(cli) => assert_eq!(cli.verbose, expected, "{argv:?}"),
+                    // A command that needs a required arg or a subcommand still must
+                    // not reject `-v` itself.
+                    Err(e) => assert!(
+                        !matches!(
+                            e.kind(),
+                            clap::error::ErrorKind::UnknownArgument
+                                | clap::error::ErrorKind::InvalidValue
+                        ),
+                        "{argv:?}: {e}"
+                    ),
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked > 10, "only {checked} subcommands checked");
+
+        // A nested subcommand inherits the global too.
+        let cli = Cli::try_parse_from(["deacon", "trust", "list", "-vv"]).expect("parses");
+        assert_eq!(cli.verbose, 2);
     }
 
     /// BEAD-11-T03: --log-format json must auto-force PTY allocation so the
@@ -2924,6 +3588,56 @@ mod tests {
         match cli.command {
             Some(Commands::Exec { remote_env, .. }) => remote_env,
             other => panic!("expected Exec, got {:?}", other.is_some()),
+        }
+    }
+
+    /// #894: `run-user-commands` accepts the reference's `--remote-env`,
+    /// `--mount-workspace-git-root` and `--dotfiles-*` flags.
+    #[test]
+    fn run_user_commands_accepts_the_reference_flags() {
+        let cli = Cli::parse_from([
+            "deacon",
+            "run-user-commands",
+            "--remote-env",
+            "A=1",
+            "--remote-env",
+            "B=",
+            "--mount-workspace-git-root",
+            "false",
+            "--dotfiles-repository",
+            "owner/dots",
+            "--dotfiles-install-command",
+            "setup.sh",
+            "--dotfiles-target-path",
+            "~/d",
+        ]);
+        match cli.command {
+            Some(Commands::RunUserCommands {
+                remote_env,
+                mount_workspace_git_root,
+                dotfiles_repository,
+                dotfiles_install_command,
+                dotfiles_target_path,
+                ..
+            }) => {
+                assert_eq!(remote_env, vec!["A=1".to_string(), "B=".to_string()]);
+                assert!(!mount_workspace_git_root);
+                assert_eq!(dotfiles_repository.as_deref(), Some("owner/dots"));
+                assert_eq!(dotfiles_install_command.as_deref(), Some("setup.sh"));
+                assert_eq!(dotfiles_target_path.as_deref(), Some("~/d"));
+            }
+            other => panic!("expected RunUserCommands, got {:?}", other.is_some()),
+        }
+
+        match Cli::parse_from(["deacon", "run-user-commands"]).command {
+            Some(Commands::RunUserCommands {
+                mount_workspace_git_root,
+                ..
+            }) => assert!(
+                mount_workspace_git_root,
+                "defaults to true, as in the reference"
+            ),
+            other => panic!("expected RunUserCommands, got {:?}", other.is_some()),
         }
     }
 
@@ -3185,6 +3899,85 @@ mod tests {
         assert_eq!(cli.terminal_rows, Some(24));
     }
 
+    /// #985: `run-user-commands` takes the reference's `--mount-git-worktree-common-dir`
+    /// and hidden `--skip-feature-auto-mapping`, and `exec` the hidden
+    /// `--skip-feature-auto-mapping` (`devContainersSpecCLI.ts`, `runUserCommandsOptions`
+    /// and `execOptions`). Both default off, and the hidden one stays out of `--help`.
+    #[test]
+    fn run_user_commands_and_exec_take_the_worktree_and_auto_mapping_flags() {
+        match Cli::parse_from([
+            "deacon",
+            "run-user-commands",
+            "--mount-git-worktree-common-dir",
+            "--skip-feature-auto-mapping",
+        ])
+        .command
+        {
+            Some(Commands::RunUserCommands {
+                mount_git_worktree_common_dir,
+                skip_feature_auto_mapping,
+                ..
+            }) => assert!(mount_git_worktree_common_dir && skip_feature_auto_mapping),
+            other => panic!("expected RunUserCommands, got {:?}", other.is_some()),
+        }
+        assert!(matches!(
+            Cli::parse_from(["deacon", "run-user-commands"]).command,
+            Some(Commands::RunUserCommands {
+                mount_git_worktree_common_dir: false,
+                skip_feature_auto_mapping: false,
+                ..
+            })
+        ));
+
+        // The flag is deacon's, not the command's: what follows it still reaches the
+        // command verbatim, `--version` included.
+        match Cli::parse_from([
+            "deacon",
+            "exec",
+            "--skip-feature-auto-mapping",
+            "node",
+            "--version",
+        ])
+        .command
+        {
+            Some(Commands::Exec {
+                skip_feature_auto_mapping,
+                command,
+                ..
+            }) => {
+                assert!(skip_feature_auto_mapping);
+                assert_eq!(command, vec!["node".to_string(), "--version".to_string()]);
+            }
+            other => panic!("expected Exec, got {:?}", other.is_some()),
+        }
+        assert!(matches!(
+            Cli::parse_from(["deacon", "exec", "node"]).command,
+            Some(Commands::Exec {
+                skip_feature_auto_mapping: false,
+                ..
+            })
+        ));
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        for sub in ["run-user-commands", "exec"] {
+            let help = cmd
+                .find_subcommand_mut(sub)
+                .expect("subcommand exists")
+                .render_long_help()
+                .to_string();
+            assert!(
+                !help.contains("skip-feature-auto-mapping"),
+                "`{sub} --help` must not advertise the hidden flag"
+            );
+        }
+        let help = cmd
+            .find_subcommand_mut("run-user-commands")
+            .expect("subcommand exists")
+            .render_long_help()
+            .to_string();
+        assert!(help.contains("--mount-git-worktree-common-dir"));
+    }
+
     /// The reference's hidden `--omit-syntax-directive` exists on `up` and
     /// `build`, defaults off, and stays out of `--help` as it does there (#732).
     #[test]
@@ -3226,6 +4019,50 @@ mod tests {
                 "`{sub} --help` must not advertise the hidden flag"
             );
         }
+    }
+
+    /// The reference's hidden `--skip-persisting-customizations-from-features` is a
+    /// `build` flag only (`devContainersSpecCLI.ts:594`; `up` hardcodes it off), it
+    /// defaults off, and it stays out of `--help`.
+    #[test]
+    fn skip_persisting_customizations_from_features_is_a_hidden_build_flag() {
+        let build = Cli::parse_from([
+            "deacon",
+            "build",
+            "--skip-persisting-customizations-from-features",
+        ]);
+        assert!(matches!(
+            build.command,
+            Some(Commands::Build {
+                skip_persisting_customizations_from_features: true,
+                ..
+            })
+        ));
+        let default = Cli::parse_from(["deacon", "build"]);
+        assert!(matches!(
+            default.command,
+            Some(Commands::Build {
+                skip_persisting_customizations_from_features: false,
+                ..
+            })
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "deacon",
+                "up",
+                "--skip-persisting-customizations-from-features"
+            ])
+            .is_err(),
+            "the reference has no such `up` flag"
+        );
+
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        let help = cmd
+            .find_subcommand_mut("build")
+            .expect("subcommand exists")
+            .render_long_help()
+            .to_string();
+        assert!(!help.contains("skip-persisting-customizations-from-features"));
     }
 
     #[test]
@@ -3687,5 +4524,536 @@ mod tests {
             let cli = Cli::parse_from(["deacon", "--merge-config", "/tmp/from-flag.json"]);
             assert_eq!(cli.merge_config, vec![PathBuf::from("/tmp/from-flag.json")]);
         });
+    }
+
+    // -- templates apply: the reference CLI's flags (#899) ---------------------------
+
+    fn templates_apply(cli: Cli) -> TemplateCommands {
+        match cli.command {
+            Some(Commands::Templates { command }) => command,
+            other => panic!("expected `templates`, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn templates_apply_accepts_the_reference_invocation() {
+        let cli = Cli::try_parse_with_sources([
+            "deacon",
+            "templates",
+            "apply",
+            "-w",
+            "out",
+            "-t",
+            "ghcr.io/devcontainers/templates/alpine:3",
+            "-a",
+            r#"{"imageVariant":"3.20"}"#,
+            "-f",
+            "[]",
+            "--tmp-dir",
+            "scratch",
+            "--omit-paths",
+            "[]",
+        ])
+        .expect("the reference's short flags parse");
+        let TemplateCommands::Apply {
+            template,
+            template_id,
+            template_args,
+            features,
+            workspace_folder_short,
+            tmp_dir,
+            output,
+            ..
+        } = templates_apply(cli)
+        else {
+            panic!("expected apply");
+        };
+        assert_eq!(template, None);
+        assert_eq!(
+            template_id.as_deref(),
+            Some("ghcr.io/devcontainers/templates/alpine:3")
+        );
+        assert_eq!(template_args.as_deref(), Some(r#"{"imageVariant":"3.20"}"#));
+        assert_eq!(features.as_deref(), Some("[]"));
+        assert_eq!(workspace_folder_short, Some(PathBuf::from("out")));
+        assert_eq!(tmp_dir, Some(PathBuf::from("scratch")));
+        assert_eq!(output, None);
+    }
+
+    #[test]
+    fn templates_apply_long_flags_and_a_typed_workspace_folder() {
+        for args in [
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "--workspace-folder",
+                "out",
+                "--template-id",
+                "./tmpl",
+                "--template-args",
+                "{}",
+                "--features",
+                "[]",
+            ],
+            // A global flag may also come before the subcommand.
+            vec![
+                "deacon",
+                "--workspace-folder",
+                "out",
+                "templates",
+                "apply",
+                "--template-id",
+                "./tmpl",
+            ],
+        ] {
+            let cli = Cli::try_parse_with_sources(args.clone()).expect("parses");
+            assert!(cli.workspace_folder_from_command_line, "{args:?}");
+            assert_eq!(cli.workspace_folder, Some(PathBuf::from("out")));
+        }
+    }
+
+    #[test]
+    fn templates_apply_keeps_the_positional_template() {
+        let cli = Cli::try_parse_with_sources([
+            "deacon",
+            "templates",
+            "apply",
+            "./tmpl",
+            "--output",
+            "out",
+            "--option",
+            "a=b",
+        ])
+        .expect("deacon's own form still parses");
+        let TemplateCommands::Apply {
+            template,
+            template_id,
+            output,
+            option,
+            ..
+        } = templates_apply(cli)
+        else {
+            panic!("expected apply");
+        };
+        assert_eq!(template.as_deref(), Some("./tmpl"));
+        assert_eq!(template_id, None);
+        assert_eq!(output.as_deref(), Some("out"));
+        assert_eq!(option, vec!["a=b".to_string()]);
+    }
+
+    #[test]
+    fn templates_apply_refuses_both_forms_of_one_input() {
+        let refused = [
+            // No template at all: one of the two forms is required.
+            vec!["deacon", "templates", "apply"],
+            // The template both ways.
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "./a",
+                "--template-id",
+                "./b",
+            ],
+            // The target folder both ways.
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "./a",
+                "--output",
+                "x",
+                "-w",
+                "y",
+            ],
+            vec![
+                "deacon",
+                "templates",
+                "apply",
+                "./a",
+                "--output",
+                "x",
+                "--workspace-folder",
+                "y",
+            ],
+            vec![
+                "deacon",
+                "--workspace-folder",
+                "y",
+                "templates",
+                "apply",
+                "./a",
+                "-w",
+                "x",
+            ],
+        ];
+        for args in refused {
+            let err = Cli::try_parse_with_sources(args.clone())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} must be refused"));
+            assert_eq!(err.exit_code(), 2, "a usage error: {args:?}");
+        }
+    }
+
+    #[test]
+    fn templates_apply_ignores_the_workspace_folder_variable() {
+        temp_env::with_var("DEACON_WORKSPACE_FOLDER", Some("/tmp/from-env"), || {
+            let cli = Cli::try_parse_with_sources([
+                "deacon",
+                "templates",
+                "apply",
+                "./tmpl",
+                "--output",
+                "out",
+            ])
+            .expect("the variable does not conflict with --output");
+            assert!(!cli.workspace_folder_from_command_line);
+            assert_eq!(cli.workspace_folder, Some(PathBuf::from("/tmp/from-env")));
+        });
+    }
+
+    fn parse_strictness(args: &[&str], env: Option<&str>, setting: Option<&str>) -> Strictness {
+        let dir = tempfile::TempDir::new().unwrap();
+        if let Some(json) = setting {
+            std::fs::write(dir.path().join("settings.json"), json).unwrap();
+        }
+        let folder = dir.path().to_str().unwrap().to_string();
+        temp_env::with_var("DEACON_STRICT", env, || {
+            let mut argv = vec!["deacon", "--user-data-folder", folder.as_str()];
+            argv.extend_from_slice(args);
+            argv.push("doctor");
+            Cli::try_parse_with_sources(argv)
+                .expect("parses")
+                .strictness()
+                .expect("resolves")
+        })
+    }
+
+    use deacon_core::strict::Strictness;
+
+    #[test]
+    fn strictness_defaults_to_reference() {
+        assert_eq!(parse_strictness(&[], None, None), Strictness::Reference);
+    }
+
+    #[test]
+    fn strict_flag_turns_strict_mode_on() {
+        assert_eq!(
+            parse_strictness(&["--strict"], None, None),
+            Strictness::Strict
+        );
+    }
+
+    #[test]
+    fn deacon_strict_env_accepts_boolish_values() {
+        for on in ["1", "true", "yes", "on"] {
+            assert_eq!(
+                parse_strictness(&[], Some(on), None),
+                Strictness::Strict,
+                "{on}"
+            );
+        }
+        for off in ["0", "false", "no", "off"] {
+            assert_eq!(
+                parse_strictness(&[], Some(off), None),
+                Strictness::Reference,
+                "{off}"
+            );
+        }
+    }
+
+    #[test]
+    fn deacon_strict_env_rejects_a_typo() {
+        temp_env::with_var("DEACON_STRICT", Some("ture"), || {
+            assert!(Cli::try_parse_with_sources(["deacon", "doctor"]).is_err());
+        });
+    }
+
+    #[test]
+    fn strict_setting_applies_below_flag_and_env() {
+        let on = Some(r#"{"strict": true}"#);
+        assert_eq!(parse_strictness(&[], None, on), Strictness::Strict);
+        // An explicit DEACON_STRICT=false overrides the setting for one run.
+        assert_eq!(
+            parse_strictness(&[], Some("false"), on),
+            Strictness::Reference
+        );
+        let off = Some(r#"{"strict": false}"#);
+        assert_eq!(
+            parse_strictness(&["--strict"], None, off),
+            Strictness::Strict
+        );
+        assert_eq!(parse_strictness(&[], Some("1"), off), Strictness::Strict);
+    }
+
+    /// #951: a `--docker-path` / `--docker-compose-path` that is a path is resolved
+    /// against the directory deacon was run from, once, so every call runs the same
+    /// binary; a bare name stays a `PATH` lookup.
+    #[test]
+    fn program_paths_are_absolutized_against_the_cwd_and_bare_names_are_kept() {
+        let cwd = std::env::current_dir().unwrap();
+        // Join component by component so the expectation uses the host's
+        // separator, as the absolutized path does (`bin\docker` on Windows).
+        let in_cwd = |rel: &str| {
+            rel.split('/')
+                .fold(cwd.clone(), |path, part| path.join(part))
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let mut cli = Cli::parse_from([
+            "deacon",
+            "--docker-path",
+            "./bin/docker",
+            "--docker-compose-path",
+            "bin/compose",
+            "build",
+        ]);
+        cli.absolutize_config_paths();
+        assert_eq!(cli.docker_path, in_cwd("bin/docker"));
+        assert_eq!(cli.docker_compose_path, in_cwd("bin/compose"));
+
+        let mut cli = Cli::parse_from([
+            "deacon",
+            "--docker-path",
+            "podman",
+            "--docker-compose-path",
+            "docker-compose",
+            "build",
+        ]);
+        cli.absolutize_config_paths();
+        assert_eq!(cli.docker_path, "podman");
+        assert_eq!(cli.docker_compose_path, "docker-compose");
+    }
+
+    /// #934: a relative `--env-file` is resolved against the directory deacon was
+    /// run from, on every subcommand that takes it, because `docker compose` runs
+    /// from the workspace folder and would otherwise resolve it there.
+    #[test]
+    fn env_file_is_absolutized_against_the_cwd_on_every_subcommand() {
+        let cwd = std::env::current_dir().unwrap();
+        for subcommand in ["up", "build", "exec"] {
+            let mut argv = vec!["deacon", subcommand, "--env-file", "rel/x.env"];
+            if subcommand == "exec" {
+                argv.push("true");
+            }
+            let mut cli = Cli::parse_from(argv);
+            cli.absolutize_config_paths();
+            let env_file = match cli.command {
+                Some(Commands::Up { env_file, .. })
+                | Some(Commands::Build { env_file, .. })
+                | Some(Commands::Exec { env_file, .. }) => env_file,
+                _ => unreachable!("parsed {subcommand}"),
+            };
+            assert_eq!(
+                env_file,
+                vec![cwd.join("rel").join("x.env")],
+                "{subcommand} --env-file"
+            );
+        }
+    }
+}
+
+/// The reference's yargs spellings (#983): camelCase names, booleans with a value, `--no-*`.
+#[cfg(test)]
+mod reference_spelling_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_with_sources(args.iter().copied())
+            .unwrap_or_else(|e| panic!("{args:?} should parse: {e}"))
+    }
+
+    fn up(cli: Cli) -> (bool, bool, bool) {
+        match cli.command {
+            Some(Commands::Up {
+                remove_existing_container,
+                mount_workspace_git_root,
+                skip_feature_auto_mapping,
+                ..
+            }) => (
+                remove_existing_container,
+                mount_workspace_git_root,
+                skip_feature_auto_mapping,
+            ),
+            other => panic!("expected `up`, got {other:?}"),
+        }
+    }
+
+    fn build_push(cli: Cli) -> bool {
+        match cli.command {
+            Some(Commands::Build { push, .. }) => push,
+            other => panic!("expected `build`, got {other:?}"),
+        }
+    }
+
+    /// Every kebab-case long option of every subcommand has its camelCase spelling, so a
+    /// flag added later cannot miss it.
+    #[test]
+    fn every_kebab_case_option_has_its_camel_case_alias() {
+        fn walk(cmd: &clap::Command, path: &str, checked: &mut usize) {
+            for arg in cmd.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                let Some(camel) = reference_spellings::camel_case(long) else {
+                    continue;
+                };
+                let aliases = arg.get_all_aliases().unwrap_or_default();
+                assert!(
+                    aliases.contains(&camel.as_str()),
+                    "`{path} --{long}` has no `--{camel}` alias"
+                );
+                *checked += 1;
+            }
+            for sub in cmd.get_subcommands() {
+                walk(sub, &format!("{path} {}", sub.get_name()), checked);
+            }
+        }
+        let mut checked = 0;
+        walk(
+            &<Cli as clap::CommandFactory>::command(),
+            "deacon",
+            &mut checked,
+        );
+        assert!(checked > 50, "only {checked} options checked");
+    }
+
+    #[test]
+    fn camel_case_options_parse_like_kebab_case_ones() {
+        let cli = parse(&[
+            "deacon",
+            "up",
+            "--workspaceFolder",
+            "/w",
+            "--skipFeatureAutoMapping",
+            "--removeExistingContainer",
+        ]);
+        assert_eq!(cli.workspace_folder, Some(PathBuf::from("/w")));
+        assert!(cli.workspace_folder_from_command_line);
+        assert_eq!(up(cli), (true, true, true));
+    }
+
+    #[test]
+    fn a_switch_takes_an_optional_true_or_false() {
+        for (args, expected) in [
+            (&["deacon", "build", "--push"][..], true),
+            (&["deacon", "build", "--push", "true"][..], true),
+            (&["deacon", "build", "--push=true"][..], true),
+            (&["deacon", "build", "--push", "false"][..], false),
+            (&["deacon", "build", "--push=false"][..], false),
+            (&["deacon", "build"][..], false),
+        ] {
+            assert_eq!(build_push(parse(args)), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_valued_boolean_takes_its_bare_and_valued_forms() {
+        for (args, expected) in [
+            (&["deacon", "up"][..], true),
+            (&["deacon", "up", "--mount-workspace-git-root"][..], true),
+            (
+                &["deacon", "up", "--mount-workspace-git-root", "false"][..],
+                false,
+            ),
+            (
+                &["deacon", "up", "--mount-workspace-git-root=false"][..],
+                false,
+            ),
+            (
+                &["deacon", "up", "--mountWorkspaceGitRoot", "false"][..],
+                false,
+            ),
+            (
+                &[
+                    "deacon",
+                    "up",
+                    "--mount-workspace-git-root",
+                    "--remove-existing-container",
+                ][..],
+                true,
+            ),
+        ] {
+            assert_eq!(up(parse(args)).1, expected, "{args:?}");
+        }
+    }
+
+    /// The reference turns yargs' boolean negation off (`'boolean-negation': false`), so
+    /// `--no-<flag>` is an unknown argument there and must be one here too, a usage error
+    /// rather than a silent `false`.
+    #[test]
+    fn a_no_prefixed_boolean_is_an_unknown_argument() {
+        for args in [
+            &["deacon", "build", "--no-push"][..],
+            &["deacon", "up", "--no-mount-workspace-git-root"][..],
+            &[
+                "deacon",
+                "read-configuration",
+                "--no-include-features-configuration",
+            ][..],
+        ] {
+            let err = Cli::try_parse_with_sources(args.iter().copied())
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} should be rejected"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
+    }
+
+    /// A boolean followed by something that is not `true`/`false` leaves it alone: the
+    /// next argument is the next option (or a value clap rejects as written).
+    #[test]
+    fn a_non_boolean_value_is_not_swallowed() {
+        let cli = parse(&[
+            "deacon",
+            "up",
+            "--remove-existing-container",
+            "--workspace-folder",
+            "/w",
+        ]);
+        assert_eq!(cli.workspace_folder, Some(PathBuf::from("/w")));
+        assert!(Cli::try_parse_with_sources(["deacon", "build", "--push=maybe"]).is_err());
+    }
+
+    /// Nothing after the container command of `exec` is rewritten: it belongs to the
+    /// command, not to deacon.
+    #[test]
+    fn the_exec_command_line_is_left_verbatim() {
+        let cli = parse(&[
+            "deacon",
+            "exec",
+            "--workspaceFolder",
+            "/w",
+            "--mount-workspace-git-root",
+            "false",
+            "env",
+            "--no-push",
+            "--push",
+            "true",
+            "--",
+            "x",
+        ]);
+        match cli.command {
+            Some(Commands::Exec {
+                command,
+                mount_workspace_git_root,
+                ..
+            }) => {
+                assert!(!mount_workspace_git_root);
+                assert_eq!(command, ["env", "--no-push", "--push", "true", "--", "x"]);
+            }
+            other => panic!("expected `exec`, got {other:?}"),
+        }
+    }
+
+    /// An option that takes a value keeps its value even when it reads `true`.
+    #[test]
+    fn an_option_value_is_never_rewritten() {
+        let cli = parse(&["deacon", "up", "--workspace-folder", "true", "--prebuild"]);
+        assert_eq!(cli.workspace_folder, Some(PathBuf::from("true")));
     }
 }

@@ -1,0 +1,8 @@
+{
+  "image": "alpine:3.18",
+  "features": {
+    "terraform": {},
+    "./local-feature": {},
+    "https://example.invalid/features/devcontainer-feature-hello.tgz": {}
+  }
+}

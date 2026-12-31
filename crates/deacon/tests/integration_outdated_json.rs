@@ -57,18 +57,15 @@ fn test_outdated_json_output_format() -> Result<(), Box<dyn Error>> {
     let node = features
         .get("ghcr.io/devcontainers/features/node:18")
         .unwrap();
-    assert_eq!(node["current"], "18");
-    assert_eq!(node["wanted"], "18");
-    // latest should be null since we forced OCI failure
-    assert!(node["latest"].is_null());
+    // The registry is unreachable (forced OCI failure) and nothing is locked, so
+    // nothing is known and the entry is `{}`, as the reference reports it (#994).
+    assert_eq!(node, &serde_json::json!({}));
 
     // Check python feature
     let python = features
         .get("ghcr.io/devcontainers/features/python:3.11")
         .unwrap();
-    assert_eq!(python["current"], "3.11");
-    assert_eq!(python["wanted"], "3.11");
-    assert!(python["latest"].is_null());
+    assert_eq!(python, &serde_json::json!({}));
 
     Ok(())
 }
@@ -152,7 +149,8 @@ fn test_outdated_json_preserves_declaration_order() -> Result<(), Box<dyn Error>
 
 #[test]
 fn test_outdated_json_schema_stability() -> Result<(), Box<dyn Error>> {
-    // Verify that all expected fields are present (even if null)
+    // Verify that every field that is known is present, and only those: the
+    // reference drops an unknown field rather than reporting `null` (#994).
     let td = tempdir()?;
     let devcontainer_dir = td.path().join(".devcontainer");
     fs::create_dir_all(&devcontainer_dir)?;
@@ -163,6 +161,12 @@ fn test_outdated_json_schema_stability() -> Result<(), Box<dyn Error>> {
       }
     }"#;
     fs::write(devcontainer_dir.join("devcontainer.json"), config)?;
+    // A locked version supplies `current`; with the registry unreachable nothing
+    // else is known.
+    fs::write(
+        devcontainer_dir.join("devcontainer-lock.json"),
+        r#"{"features":{"ghcr.io/devcontainers/features/node:18":{"version":"18.1.0","resolved":"ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","integrity":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#,
+    )?;
 
     let nonexist = td.path().join("nonexistent-ca.pem");
     let mut cmd = std::process::Command::cargo_bin("deacon")?;
@@ -183,13 +187,7 @@ fn test_outdated_json_schema_stability() -> Result<(), Box<dyn Error>> {
     let parsed: Value = serde_json::from_str(&json_str)?;
 
     let node = &parsed["features"]["ghcr.io/devcontainers/features/node:18"];
-
-    // Verify expected fields exist
-    assert!(node.get("current").is_some());
-    assert!(node.get("wanted").is_some());
-    assert!(node.get("latest").is_some());
-    assert!(node.get("wantedMajor").is_some());
-    assert!(node.get("latestMajor").is_some());
+    assert_eq!(node, &serde_json::json!({"current": "18.1.0"}));
 
     Ok(())
 }

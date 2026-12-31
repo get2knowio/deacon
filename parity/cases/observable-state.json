@@ -67,13 +67,6 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
           "behavior": "bhv-container-identity-labels",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
@@ -95,7 +88,7 @@
       "behaviors": [
         "bhv-compose-metadata-label-mount-source-template",
         "bhv-compose-project-file-set",
-        "bhv-compose-project-name-robust",
+        "bhv-compose-project-name",
         "bhv-compose-service-image-independently-built",
         "bhv-container-identity-labels",
         "bhv-container-keepalive-command",
@@ -176,39 +169,11 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.composeProjectResources.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. Scoped to the project NAME — the project-relative `networks` and `volumes` alongside it stay compared, which is the whole reason the prefix rewrite exists.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. The same difference the `composeProjectResources.project` tolerance names, reported by Compose's own label.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-compose-project-file-set",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "deacon delivers its generated Compose override on stdin (recorded as `-`); the reference writes it to a temporary file under its own cache directory and names that path.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
           "behavior": "bhv-compose-project-file-set",
           "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
         },
         {
           "behavior": "bhv-compose-service-image-independently-built",
@@ -232,13 +197,13 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Ports `parity_state_diff::compose-parity-with-feature-mount-gap` (res-cross-cli-state-snapshot). A Compose service plus a local Feature that contributes BOTH a `containerEnv` value and a bind mount — the combination behind #272, where deacon's compose path dropped Feature-contributed mounts that its single-container path applied. The legacy unit asserted the two facts by hand (`FEATURE_ENV_CONTROL` present as a positive control, `/feat-mnt` present on both sides) and then diffed the snapshots; this compares the whole normalized container state between the CLIs, so the mount graph, the env, the user and the network are all compared rather than two hand-picked keys. The legacy fixture's Feature mount was a NAMED VOLUME (`feat-probe-vol`) that the unit removed by hand; this fixture uses a workspace-relative bind instead — the claim is that a Feature-contributed mount reaches the service, not which type it is, and a fixed global volume name would collide between concurrent docker-shared cases and outlive whichever ran last. The CONTENT of `labels.devcontainer.metadata` is deliberately NOT tolerated, and this case is what caught #437: deacon recorded `source=/sib` where the reference records `source=${localWorkspaceFolder}/sib`, because Docker Compose interpolated the `${…}` in deacon's generated override away to the empty string — a compose-path-only regression of #373 that the six single-container fixtures could not see. Fixed by escaping `$` as `$$` in the override; this case is the guard, and it is the byte form alone that carries a tolerance now. Images pinned to debian:bookworm-slim (V18)."
+      "notes": "Ports `parity_state_diff::compose-parity-with-feature-mount-gap` (res-cross-cli-state-snapshot). A Compose service plus a local Feature that contributes BOTH a `containerEnv` value and a bind mount — the combination behind #272, where deacon's compose path dropped Feature-contributed mounts that its single-container path applied. The legacy unit asserted the two facts by hand (`FEATURE_ENV_CONTROL` present as a positive control, `/feat-mnt` present on both sides) and then diffed the snapshots; this compares the whole normalized container state between the CLIs, so the mount graph, the env, the user and the network are all compared rather than two hand-picked keys. The legacy fixture's Feature mount was a NAMED VOLUME (`feat-probe-vol`) that the unit removed by hand; this fixture uses a workspace-relative bind instead — the claim is that a Feature-contributed mount reaches the service, not which type it is, and a fixed global volume name would collide between concurrent docker-shared cases and outlive whichever ran last. The CONTENT of `labels.devcontainer.metadata` is deliberately NOT tolerated, and this case is what caught #437: deacon recorded `source=/sib` where the reference records `source=${localWorkspaceFolder}/sib`, because Docker Compose interpolated the `${…}` in deacon's generated override away to the empty string — a compose-path-only regression of #373 that the six single-container fixtures could not see. Fixed by escaping `$` as `$$` in the override; this case is the guard, and it is the byte form alone that carries a tolerance now. Images pinned to debian:bookworm-slim (V18). #1080: `config_files` is COMPARED here. On an `image:` service extended with Features the reference builds the image through Compose with a `docker-compose.devcontainer.build-…` override and names it in the label; deacon built that image itself and composed with the start override alone, and the case was left red on purpose with its tolerance removed rather than re-pointed. #1082 builds it through Compose the reference's way, and the label agrees with no tolerance."
     },
     {
       "id": "case-state-compose-sidecar-volume",
       "behaviors": [
         "bhv-compose-project-file-set",
-        "bhv-compose-project-name-robust",
+        "bhv-compose-project-name",
         "bhv-container-identity-labels",
         "bhv-container-keepalive-command",
         "bhv-state-diff-parity"
@@ -316,46 +281,11 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.composeProjectResources.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. Scoped to the project NAME — the project-relative `networks` and `volumes` alongside it stay compared, which is the whole reason the prefix rewrite exists.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. The same difference the `composeProjectResources.project` tolerance names, reported by Compose's own label.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-compose-project-file-set",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "deacon delivers its generated Compose override on stdin (recorded as `-`); the reference writes it to a temporary file under its own cache directory and names that path.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
           "behavior": "bhv-compose-project-file-set",
           "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.mountSources./data",
-          "rationale": "A Compose named volume's real name carries the project prefix, so the raw mount SOURCE inherits the project-name difference. Scoped to this one destination — every other mount source, and the project-relative volume name in `composeProjectResources.volumes`, stay compared.",
-          "divergenceId": "bhv-compose-project-name-robust"
         }
       ],
       "cleanup": {
@@ -365,7 +295,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Ports `parity_state_diff::compose-sidecar-and-named-volume` (res-cross-cli-state-snapshot). A two-service Compose project — the devcontainer service plus a sidecar neither CLI is told about — with a Compose-declared named volume on the primary service. Two claims the single-service compose cases cannot make: the sidecar's presence does not change which container is treated as the devcontainer (both sides inspect the `app` service and agree on its whole state), and a volume declared by COMPOSE rather than by devcontainer.json reaches the container identically. The legacy unit checked the volume with a hand-written type test on one mount destination; this compares the whole mount graph, so a sidecar-induced mis-selection shows up as wholesale disagreement rather than passing a single-key probe. `mountSources./data` is tolerated because a Compose volume's real name carries the project prefix, which is the already-characterized project-name difference; the project-relative name in `composeProjectResources.volumes` stays compared. Unlike the sibling feature-mount case, this service image is used UNMODIFIED, so `com.docker.compose.image` agrees here and is not tolerated — which is what keeps that tolerance honest over there. Images pinned to debian:bookworm-slim (V18)."
+      "notes": "Ports `parity_state_diff::compose-sidecar-and-named-volume` (res-cross-cli-state-snapshot). A two-service Compose project — the devcontainer service plus a sidecar neither CLI is told about — with a Compose-declared named volume on the primary service. Two claims the single-service compose cases cannot make: the sidecar's presence does not change which container is treated as the devcontainer (both sides inspect the `app` service and agree on its whole state), and a volume declared by COMPOSE rather than by devcontainer.json reaches the container identically. The legacy unit checked the volume with a hand-written type test on one mount destination; this compares the whole mount graph, so a sidecar-induced mis-selection shows up as wholesale disagreement rather than passing a single-key probe. `mountSources./data` — the Compose volume's real name, which carries the project prefix — is compared with no tolerance since the project names match ([#997](https://github.com/get2knowio/deacon/issues/997)); the project-relative name in `composeProjectResources.volumes` is compared too. Unlike the sibling feature-mount case, this service image is used UNMODIFIED, so `com.docker.compose.image` agrees here and is not tolerated — which is what keeps that tolerance honest over there. Images pinned to debian:bookworm-slim (V18)."
     },
     {
       "id": "case-state-default-workspace-mount",
@@ -445,13 +375,6 @@
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
           "rationale": "The five identity labels deacon stamps and the reference does not make the `devcontainer` namespace's key SET differ — the same one-sided difference the per-key tolerances name, reported a second way by the derived grouping. Scoped to that one namespace.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` in ~200 ms, exit 0, on both). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
         }
       ],
       "cleanup": {
@@ -529,13 +452,6 @@
           "observablePath": "chan-container-state.labels.devcontainer.workspaceHash",
           "rationale": "deacon sets `devcontainer.workspaceHash`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
         },
         {
           "behavior": "bhv-container-identity-labels",
@@ -628,13 +544,6 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
           "behavior": "bhv-container-identity-labels",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
@@ -718,13 +627,6 @@
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (`docker stop` 245 ms / exit 0 vs 215 ms / exit 0). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
           "behavior": "bhv-container-identity-labels",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
@@ -805,13 +707,6 @@
           "observablePath": "chan-container-state.labels.devcontainer.workspaceHash",
           "rationale": "deacon sets `devcontainer.workspaceHash`; the reference CLI sets no such label. Measured against the pinned oracle 0.87.0 on fx-up-basic. Tolerated as ONE named key: the retired `strip_intentional_labels` rule hid the whole `devcontainer.*` namespace, so a namespace-wide tolerance here would reinstate exactly the blanket behavior 024 removed and would silently absorb any future label either CLI adds.",
           "divergenceId": "ext-container-identity-labels"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The two keep-alive command strings differ; the observable behavior does not. Measured, not assumed: `docker stop` completes in 245 ms with exit 0 for deacon and 215 ms with exit 0 for the reference. Scoped to `cmd` alone — `entrypoint` and every other container-state field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
         },
         {
           "behavior": "bhv-container-identity-labels",

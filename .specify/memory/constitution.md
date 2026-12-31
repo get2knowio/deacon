@@ -1,5 +1,19 @@
 <!--
-Sync Impact Report (latest: 1.13.1 → 1.14.0)
+Sync Impact Report (latest: 1.14.0 → 2.0.0) — PENDING MAINTAINER SIGN-OFF (#916)
+- Version change: 1.14.0 → 2.0.0 (MAJOR — redefines clause 1 of Principle IV's "Strict on Mistakes" rule)
+- Modified principles:
+  - IV. No Silent Fallbacks — Fail Fast: added "Reference by Default, Strict on Request". The default observable
+    behaviour (stdout, exit code, files written) matches the reference CLI; where the reference tolerates an
+    authoring mistake deacon tolerates it too and prints ONE warning line on stderr; `--strict` / `DEACON_STRICT`
+    / the `strict` setting turns each such warning into an error. The floor is that everything the reference's own
+    test suite asserts passes against deacon in default mode (#480). Security checks are the only exceptions and
+    each is written down as one. "No silent fallbacks" stays true in spirit: a warning is not silent.
+  - "Strict on Mistakes, Faithful on the Unmodeled" clause 1 now describes strict mode; clause 2 is unchanged.
+- Templates requiring updates/alignment:
+  - ✅ CLAUDE.md (Critical Development Principles §4 and the config validation philosophy, in lockstep)
+- Follow-up TODOs: the behaviour sites themselves (#916 groups 1 and 2) land in separate PRs.
+
+Prior report (1.13.1 → 1.14.0)
 - Version change: 1.13.1 → 1.14.0 (MINOR — new normative guidance added to Principle IV; no redefinition)
 - Modified principles:
   - IV. No Silent Fallbacks — Fail Fast: Added the "Strict on Mistakes, Faithful on the Unmodeled" clause.
@@ -171,21 +185,46 @@ if !VALID_CONSISTENCY.contains(&value.as_str()) {
 }
 ```
 
+**Reference by Default, Strict on Request** *(amendment 2.0.0, #916 — PENDING MAINTAINER SIGN‑OFF)*:
+1. *The default matches the reference.* deacon's default observable behaviour — stdout, exit code and the files
+   it writes — MUST match the reference CLI (the pinned `@devcontainers/cli` oracle), as measured against it.
+2. *Tolerated mistakes are tolerated, and audible.* Where the reference silently accepts, recovers from or drops
+   an authoring mistake, deacon MUST do the same in default mode AND print exactly ONE warning line on stderr
+   naming the problem. A warning is not silent, so this does not contradict "No Silent Fallbacks"; tolerating a
+   mistake *without* the warning does.
+3. *Strict mode turns those warnings into errors.* `--strict` (or `DEACON_STRICT`, or the `strict` key in
+   `{user_data_folder}/settings.json`) MUST turn each such warning into an error with a non‑zero exit. Every
+   tolerance goes through one helper (`deacon_core::strict::Strictness::tolerate`), so the warning and the error
+   carry the same text. Strict mode is machine‑owner controlled and MUST NEVER be read from the workspace.
+4. *The floor.* Anything the reference CLI's own test suite asserts MUST pass against deacon in default mode
+   (#480 turns those fixtures and assertions into parity cases). Beyond the floor the default still follows what
+   the reference measurably does.
+5. *Security checks are the only exceptions.* A check that protects the machine (for example, a control‑manifest
+   source that cannot be fetched, read or parsed fails the run) stays strict in both modes, and each such
+   exception MUST be written down as a security exception where it is implemented and in `SECURITY.md`.
+6. *Capability fallbacks are unaffected.* This clause governs the developer's authoring mistakes the reference
+   tolerates. A missing capability (registry, runtime, feature backend) still fails fast as stated above.
+
 **Strict on Mistakes, Faithful on the Unmodeled**: Validation is two‑sided.
-1. *Fail fast on the developer's own mistakes.* Fields the tool **models** MUST enforce their spec shape and
+1. *Fail fast on the developer's own mistakes* — **in strict mode, or where the reference also rejects the
+   mistake** (see "Reference by Default, Strict on Request" above; in default mode a mistake the reference
+   tolerates is tolerated with one warning). Fields the tool **models** MUST enforce their spec shape and
    reject a clear authoring error with a precise, located message rather than recovering and surfacing a
    confusing late error downstream. This applies to typed fields AND object‑shaped maps stored as raw JSON
    (e.g. `features`, `customizations` MUST be objects). Strictness MUST be **consistent** across modeled fields —
    a typed `forwardPorts` and an object `features` are held to the same standard; "caught here but not there" is
    itself a defect.
 2. *Never drop what you don't model.* Fields the tool does **not** model (unknown / forward‑compatible /
-   editor‑specific keys) MUST be preserved verbatim and passed through — never silently dropped. The spec's
+   editor‑specific keys) MUST be preserved and passed through — never silently dropped. The spec's
    extensibility model assumes tools tolerate unknown fields, so dropping one is a forbidden silent fallback (a
-   fidelity loss versus the reference). Unmodeled fields are preserved exactly as authored (e.g. NOT
-   variable‑substituted), since their semantics are unknown.
+   fidelity loss versus the reference). They are treated as the reference treats them: their string values are
+   variable‑substituted like any other string in the document (#921; this replaced the earlier "NOT
+   variable‑substituted" rule, which the reference does not follow). A top-level key the pinned schema does not
+   allow is named in one warning — usually it is a typo — and, like any tolerated mistake, rejected in strict
+   mode.
 
-The guiding rule: **fail fast and precisely where the developer erred; preserve silently where deacon does not
-model the field.** (Implementation: unknown fields round‑trip via `#[serde(flatten)]` on `DevContainerConfig`;
+The guiding rule: **fail fast and precisely where the developer erred; preserve, and say so, where deacon does
+not model the field.** (Implementation: unknown fields round‑trip via `#[serde(flatten)]` on `DevContainerConfig`;
 object‑shaped fields use a shared object‑only deserializer. Differential coverage: the Tier 1c error corpus in
 `fixtures/parity-corpus/errors/`.)
 
@@ -473,4 +512,4 @@ This checklist prevents spec drift and reduces rework. Document deviations with 
 - Compliance Review: All PRs MUST include a quick constitution compliance check (in PR body or checklist). Reviewers
   SHALL block merges on violations of Principles I–IX or on missing updates to tests/examples.
 
-**Version**: 1.14.0 | **Ratified**: 2025-10-31 | **Last Amended**: 2026-06-13
+**Version**: 2.0.0 (pending maintainer sign-off, #916) | **Ratified**: 2025-10-31 | **Last Amended**: 2026-12-26

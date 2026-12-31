@@ -413,6 +413,9 @@ impl NormalizedUpInput {
 /// Up command arguments
 #[derive(Debug, Clone)]
 pub struct UpArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     // Container identity and discovery
     pub id_label: Vec<String>,
 
@@ -469,7 +472,7 @@ pub struct UpArgs {
 
     // GPU and advanced options
     pub gpu_mode: deacon_core::gpu::GpuMode,
-    pub update_remote_user_uid_default: Option<String>,
+    pub update_remote_user_uid_default: deacon_core::user_mapping::UpdateRemoteUserUidDefault,
 
     // Port handling
     pub ports_events: bool,
@@ -550,27 +553,10 @@ pub struct UpArgs {
     pub control_manifest: Option<deacon_core::control_manifest::ControlManifestSource>,
 }
 
-impl UpArgs {
-    /// How wide this `up`'s supersede sweep may reach (#584).
-    ///
-    /// `--override-config` REPLACES the workspace's document, so the container
-    /// it replaces is a generation and must be stopped whatever file it names.
-    /// Everything else — discovery and `--config` alike — names one document
-    /// among the workspace's possible several, and may only supersede its own
-    /// earlier generations. Lives here so the single-container and compose
-    /// paths cannot drift apart on it.
-    pub(crate) fn supersede_scope(&self) -> deacon_core::container::SupersedeScope {
-        if self.override_config_path.is_some() {
-            deacon_core::container::SupersedeScope::Workspace
-        } else {
-            deacon_core::container::SupersedeScope::Document
-        }
-    }
-}
-
 impl Default for UpArgs {
     fn default() -> Self {
         Self {
+            strictness: deacon_core::strict::Strictness::default(),
             control_manifest: None,
             id_label: Vec::new(),
             remove_existing_container: false,
@@ -604,7 +590,7 @@ impl Default for UpArgs {
             include_configuration: false,
             include_merged_configuration: false,
             gpu_mode: deacon_core::gpu::GpuMode::Detect,
-            update_remote_user_uid_default: None,
+            update_remote_user_uid_default: Default::default(),
             ports_events: false,
             forward_ports: Vec::new(),
             auto_forward: false,
@@ -664,6 +650,9 @@ pub(crate) fn parse_remote_env_vars(envs: &[String]) -> Result<Vec<NormalizedRem
 pub(crate) fn build_options_from_args(args: &UpArgs) -> BuildOptions {
     BuildOptions {
         no_cache: args.build_no_cache,
+        // Set per build: only a Dockerfile configuration's build pulls (#949,
+        // `image_build::BuildConfig::dockerfile_build_options`).
+        pull: false,
         cache_from: args.cache_from.clone(),
         cache_to: args.cache_to.clone(),
         // builder is not currently exposed in the up CLI; reserved for future addition

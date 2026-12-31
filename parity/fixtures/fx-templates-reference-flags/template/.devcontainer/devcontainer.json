@@ -1,0 +1,13 @@
+// A template-scaffolded configuration.
+{
+	"name": "reference-flags",
+	"image": "alpine:${templateOption:imageVariant}",
+	"features": {
+		"ghcr.io/devcontainers/features/common-utils:2": {
+			"installZsh": "${templateOption:installZsh}"
+		}
+	}
+
+	// Use 'forwardPorts' to make a list of ports inside the container available locally.
+	// "forwardPorts": [],
+}

@@ -125,27 +125,22 @@ fn test_apply_minimal_template_fixture() -> anyhow::Result<()> {
     let options = ApplyOptions::default();
     let result = apply_template(src_dir, &dest_dir, &options)?;
 
-    // Check results - should copy Dockerfile and README.md, but not devcontainer-template.json
-    assert_eq!(result.files_processed, 2);
+    // Only the Dockerfile is applied: the template's metadata and its root README.md
+    // stay with the template, as in the reference CLI (#908).
+    assert_eq!(result.files_processed, 1);
     assert_eq!(result.files_skipped, 0);
-    assert!(result.substitution_report.has_substitutions());
+    assert!(!result.substitution_report.has_substitutions());
 
-    // Verify files were created
     assert!(dest_dir.join("Dockerfile").exists());
-    assert!(dest_dir.join("README.md").exists());
+    assert!(!dest_dir.join("README.md").exists());
     assert!(!dest_dir.join("devcontainer-template.json").exists());
 
-    // Check variable substitution in Dockerfile. Match the workspace dir's leaf
-    // component (robust to Windows path canonicalization).
-    let dest_leaf = dest_dir.file_name().unwrap().to_string_lossy().to_string();
-    let dockerfile = fs::read_to_string(dest_dir.join("Dockerfile"))?;
-    assert!(dockerfile.contains(&dest_leaf));
-    assert!(!dockerfile.contains("${localWorkspaceFolder}"));
-
-    // Check variable substitution in README.md
-    let readme = fs::read_to_string(dest_dir.join("README.md"))?;
-    assert!(readme.contains(&dest_leaf));
-    assert!(!readme.contains("${localWorkspaceFolder}"));
+    // The Dockerfile holds no `${templateOption:…}`, so it is applied byte for byte:
+    // `${localWorkspaceFolder}` is left for whatever reads the configuration.
+    assert_eq!(
+        fs::read(dest_dir.join("Dockerfile"))?,
+        fs::read(src_dir.join("Dockerfile"))?
+    );
 
     Ok(())
 }
@@ -161,38 +156,29 @@ fn test_apply_template_with_options_fixture() -> anyhow::Result<()> {
     let options = ApplyOptions::default();
     let result = apply_template(src_dir, &dest_dir, &options)?;
 
-    // Check results - should copy all files except devcontainer-template.json
-    assert_eq!(result.files_processed, 4);
+    // Every file but the template's metadata and its root README.md (#908).
+    assert_eq!(result.files_processed, 3);
     assert_eq!(result.files_skipped, 0);
-    assert!(result.substitution_report.has_substitutions());
+    assert!(!result.substitution_report.has_substitutions());
 
     // Verify files and directories were created
     assert!(dest_dir.join("Dockerfile").exists());
-    assert!(dest_dir.join("README.md").exists());
+    assert!(!dest_dir.join("README.md").exists());
     assert!(dest_dir.join("src").is_dir());
     assert!(dest_dir.join("src/main.py").exists());
     assert!(dest_dir.join("config").is_dir());
     assert!(dest_dir.join("config/app.conf").exists());
     assert!(!dest_dir.join("devcontainer-template.json").exists());
 
-    // Check variable substitution in various files. Match the workspace dir's
-    // leaf component (robust to Windows path canonicalization).
-    let dest_leaf = dest_dir.file_name().unwrap().to_string_lossy().to_string();
-    let dockerfile = fs::read_to_string(dest_dir.join("Dockerfile"))?;
-    assert!(dockerfile.contains(&dest_leaf));
-    assert!(!dockerfile.contains("${localWorkspaceFolder}"));
-
-    let main_py = fs::read_to_string(dest_dir.join("src/main.py"))?;
-    assert!(main_py.contains(&dest_leaf));
-    assert!(!main_py.contains("${localWorkspaceFolder}"));
-
-    let app_conf = fs::read_to_string(dest_dir.join("config/app.conf"))?;
-    assert!(app_conf.contains(&dest_leaf));
-    assert!(!app_conf.contains("${localWorkspaceFolder}"));
-
-    let readme = fs::read_to_string(dest_dir.join("README.md"))?;
-    assert!(readme.contains(&dest_leaf));
-    assert!(!readme.contains("${localWorkspaceFolder}"));
+    // None of these files holds a `${templateOption:…}`, so each is applied byte for
+    // byte, `${localWorkspaceFolder}` included.
+    for file in ["Dockerfile", "src/main.py", "config/app.conf"] {
+        assert_eq!(
+            fs::read(dest_dir.join(file))?,
+            fs::read(src_dir.join(file))?,
+            "{file}"
+        );
+    }
 
     Ok(())
 }
@@ -212,10 +198,10 @@ fn test_apply_template_dry_run_fixture() -> anyhow::Result<()> {
 
     let result = apply_template(src_dir, &dest_dir, &options)?;
 
-    // Check results
-    assert_eq!(result.files_processed, 4);
+    // Check results: the root README.md is not planned (#908)
+    assert_eq!(result.files_processed, 3);
     assert_eq!(result.files_skipped, 0);
-    assert_eq!(result.actions.len(), 4);
+    assert_eq!(result.actions.len(), 3);
 
     // Verify no files were actually created
     assert!(!dest_dir.join("Dockerfile").exists());
@@ -236,12 +222,13 @@ fn test_apply_template_dry_run_fixture() -> anyhow::Result<()> {
             } => {
                 if src.file_name().unwrap() == "Dockerfile" {
                     dockerfile_action_found = true;
-                    assert!(*has_substitutions);
+                    // `${localWorkspaceFolder}` alone is not substituted
+                    assert!(!*has_substitutions);
                     assert_eq!(dest.file_name().unwrap(), "Dockerfile");
                 }
                 if src.file_name().unwrap() == "main.py" {
                     main_py_action_found = true;
-                    assert!(*has_substitutions);
+                    assert!(!*has_substitutions);
                     assert_eq!(dest.file_name().unwrap(), "main.py");
                 }
             }

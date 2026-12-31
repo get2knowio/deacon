@@ -9,7 +9,7 @@ use crate::redaction;
 
 /// Authentication credentials for registry access
 ///
-/// `Debug` is implemented by hand and prints `****` in place of every secret.
+/// `Debug` is implemented by hand and prints `********` in place of every secret.
 #[derive(Clone, PartialEq)]
 pub enum RegistryCredentials {
     /// No authentication
@@ -29,7 +29,7 @@ pub enum RegistryCredentials {
 
 impl std::fmt::Debug for RegistryCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        const REDACTED: &str = "****";
+        const REDACTED: &str = crate::redaction::REDACTION_PLACEHOLDER;
         match self {
             RegistryCredentials::None => f.write_str("None"),
             RegistryCredentials::Basic { username, .. } => f
@@ -173,7 +173,10 @@ mod tests {
                 let redacted = global_registry().redact_text(&format!("tok={token}"));
                 // Avoid interpolating the secret/redacted text into assert
                 // messages — CodeQL treats that as cleartext logging.
-                assert!(redacted.contains("****"), "redaction placeholder missing");
+                assert!(
+                    redacted.contains("********"),
+                    "redaction placeholder missing"
+                );
                 assert!(
                     !redacted.contains(token),
                     "token still visible after redaction"
@@ -195,7 +198,10 @@ mod tests {
                 let mut auth = RegistryAuth::new();
                 auth.load_from_env().expect("env auth should load");
                 let redacted = global_registry().redact_text(&format!("pw={password}"));
-                assert!(redacted.contains("****"), "redaction placeholder missing");
+                assert!(
+                    redacted.contains("********"),
+                    "redaction placeholder missing"
+                );
                 assert!(
                     !redacted.contains(password),
                     "password still visible after redaction"

@@ -158,7 +158,7 @@ fn create_feature(
         documentation_url: None,
         license_url: None,
         options: HashMap::new(),
-        container_env: HashMap::new(),
+        container_env: Default::default(),
         customizations: None,
         mounts: vec![],
         init: None,
@@ -176,6 +176,7 @@ fn create_feature(
     };
 
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("test://features/{}", id),
         options: HashMap::new(),

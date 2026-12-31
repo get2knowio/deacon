@@ -8,11 +8,10 @@
 
 use super::args::{MountType, NormalizedMount, UpArgs};
 use super::features_build::{
-    FEATURE_TARGET_STAGE, FeatureBuildOutput, FeatureBuilder, base_stage_for_features,
-    build_image_with_features, buildkit_disabled, classic_feature_build_option_args,
-    prepare_dockerfile_feature_build, resolve_feature_builder,
+    FEATURE_TARGET_STAGE, FeatureBuildOutput, base_stage_for_features, buildkit_disabled,
+    classic_feature_build_option_args, prepare_dockerfile_feature_build,
 };
-use super::helpers::{apply_user_mapping, handle_lockfile_post_build};
+use super::helpers::handle_lockfile_post_build;
 use super::lifecycle::{HostTrustArgs, execute_initialize_command};
 use super::merged_config::{
     build_merged_configuration_with_options, inspect_for_merged_configuration,
@@ -24,11 +23,11 @@ use anyhow::{Context, Result};
 use deacon_core::IndexMap;
 use deacon_core::compose::{
     ComposeBuildOverlay, ComposeCommand, ComposeManager, ComposeProject, FeatureBuildLayer,
-    ServiceBuildPlan, ServiceBuildSection, ServiceShape,
+    ServiceBuildPlan, ServiceBuildSection, ServiceShape, SynthesizedServiceBuild,
 };
+use deacon_core::compose_overrides::OverrideFolder;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
-use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::push_inline_cache_build_arg;
 use deacon_core::errors::{DeaconError, DockerError};
 use deacon_core::host_ca::{CA_ENV_VARS, CorporateCaSet, HOST_CA_BUNDLE_PATH, inject_runtime};
@@ -97,7 +96,15 @@ async fn resolve_primary_container_id_with_retry(
 /// Execute up for Docker Compose configurations
 #[allow(clippy::needless_borrows_for_generic_args)] // config borrowed twice for serialization
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, workspace_folder, args, state_manager, runtime))]
+#[instrument(skip(
+    config,
+    raw_config,
+    workspace_folder,
+    args,
+    state_manager,
+    effective_env,
+    runtime
+))]
 pub(crate) async fn execute_compose_up(
     config: &DevContainerConfig,
     raw_config: &DevContainerConfig,
@@ -141,8 +148,15 @@ pub(crate) async fn execute_compose_up(
     // and the Feature build below stages its content as an image, since the
     // classic builder has no named build contexts.
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager =
-        ComposeManager::for_runtime(&runtime_cli).with_classic_builder(buildkit_off.is_some());
+    // The override files `up` layers over the project's own (#1080) are persisted in
+    // `--user-data-folder`, else the reference's temp cache folder, as the reference
+    // persists them, so a later `up` can reuse them on reattach.
+    let compose_manager = ComposeManager::for_runtime(&runtime_cli)
+        .with_classic_builder(buildkit_off.is_some())
+        .with_strictness(args.strictness)
+        .with_override_folder(OverrideFolder::for_user_data_folder(
+            args.user_data_folder.as_deref(),
+        ));
     // Compose files resolve relative to the directory containing devcontainer.json
     // (the `.devcontainer` dir for the standard layout), not the workspace folder.
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
@@ -153,30 +167,33 @@ pub(crate) async fn execute_compose_up(
         .create_project(config, workspace_folder, config_dir, &args.env_file)
         .await?;
 
-    // #883: the project this workspace's dev container already belongs to, found by the
-    // id labels its primary service container carries — the reference's lookup, which
-    // involves no configuration hash. The derived name embeds `configHash`, so after an
-    // edit it names a project that does not exist; adopting the existing project's own
-    // name instead means an edit reattaches and nothing is renamed, and a project an
-    // older naming scheme created is still found. Adopted under
-    // `--remove-existing-container` too, so the fresh project keeps its named volumes.
+    // #883: does this workspace's dev container already exist in that project? Found by
+    // the id labels its primary service container carries, and counted only when it
+    // belongs to the project just resolved — the reference looks a project up by name
+    // (`findComposeContainer`), so a container left in a project under another name (an
+    // older deacon's, or one a different `COMPOSE_PROJECT_NAME` chose) is not this
+    // project's and is neither adopted nor reattached (#997). Such a container is a
+    // superseded generation, which `stop_superseded_containers` below deals with.
     let existing_project = deacon_core::container::find_compose_project_by_id_labels(
         runtime,
         identity,
+        &project.name,
         &project.service,
     )
     .await?;
     if let Some(existing) = &existing_project {
-        if existing.project != project.name {
+        if existing.config_hash.is_none() {
             debug!(
-                existing = %existing.project,
-                derived = %project.name,
-                "Adopting the workspace's existing Compose project"
+                project = %existing.project,
+                "The existing Compose project carries no configHash label (deacon did not \
+                 create it)"
             );
-            project.name = existing.project.clone();
         }
         if !args.remove_existing_container
-            && existing.config_hash.as_deref() != Some(identity.config_hash.as_str())
+            && deacon_core::container::config_hash_is_stale(
+                existing.config_hash.as_deref(),
+                &identity.config_hash,
+            )
         {
             warn!(
                 project = %existing.project,
@@ -185,35 +202,6 @@ pub(crate) async fn execute_compose_up(
                  with the changes"
             );
         }
-    }
-
-    // #564. Compose prefixes every named volume with the project name, so any change to
-    // the project name leaves the previous project's volumes intact but INVISIBLE to the
-    // new project. Two transitions produce that silently: an older deacon's
-    // `deacon_<wsHash>_<cfgHash>` (the format before the workspace stem was prepended),
-    // and a `<folder>_devcontainer` project someone arrived with from the reference CLI.
-    // The container side is already covered by `stop_superseded_containers`; volumes are
-    // deliberately never swept because they hold data, which is precisely why the
-    // situation has to be said out loud rather than left for an unexplained empty
-    // database to explain later.
-    //
-    // Emitted here — before `docker compose up` and before the reconnect branch below —
-    // so it is reported on every shape of this call exactly once, and reported even if
-    // the provisioning that follows fails. Detection is a daemon query with no
-    // suppression state: the condition clears itself the moment the old volumes are gone,
-    // and persisting a "already told you" marker would risk the single emission landing
-    // in a run whose output the user never read.
-    let superseded_projects = compose_manager
-        .detect_superseded_volume_projects(
-            &project.name,
-            &identity.workspace_hash,
-            workspace_folder,
-        )
-        .await;
-    if let Some(advice) =
-        deacon_core::compose::superseded_project_advice(&superseded_projects, &project.name)
-    {
-        warn!("{advice}");
     }
 
     // Spec parity (#100): stamp the same deacon identity labels the
@@ -305,9 +293,9 @@ pub(crate) async fn execute_compose_up(
         }
     }
 
-    // Per T006: Mount/env injection is now handled via ComposeManager::start_project()
-    // which uses ComposeProject::generate_injection_override() to pipe YAML via stdin.
-    // No temporary override files are created.
+    // Mount/env injection is handled by ComposeManager::start_project(), which writes
+    // ComposeProject::generate_injection_override()'s document to a persisted start
+    // override file and passes it with `-f` (#1080).
 
     // Populate profiles from compose config.
     // Per spec §7: detect profiles for services in runServices and pass them
@@ -351,148 +339,26 @@ pub(crate) async fn execute_compose_up(
         }
     }
 
-    // Check if project is already running
-    if !args.remove_existing_container {
-        match compose_manager.is_project_running(&project).await {
-            Ok(true) => {
-                debug!("Compose project {} is already running", project.name);
-                // Get the primary container ID for potential exec operations
-                let short_id = compose_manager
-                    .get_primary_container_id(&project)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "Failed to get primary container ID for running compose project"
-                        )
-                    })?;
-                // `compose ps` reports the short id; the document names the full one (#842).
-                let container_id = super::helpers::full_container_id(runtime, &short_id).await?;
-                *container_in_hand = Some(container_id.clone());
-                debug!("Primary service container ID: {}", container_id);
-
-                // #371: this project is the workspace's live generation, so any
-                // OTHER project this workspace still has running is superseded.
-                // Reached by editing the configuration and editing it back — the
-                // original project name is restored and reconnected to, leaving
-                // the intermediate generation running. Same sweep, same ruling as
-                // the created-project path below.
-                deacon_core::container::stop_superseded_containers(
-                    runtime,
-                    identity,
-                    deacon_core::container::CurrentContainer {
-                        container_id: Some(&container_id),
-                        compose_project: Some(&project.name),
-                    },
-                    args.supersede_scope(),
-                )
-                .await;
-
-                // Return container info for already-running project. The user
-                // comes from the configuration folded over the metadata the
-                // container carries, as the reference reads it on reattach (#842);
-                // the fold is used for the user alone, because a label deacon
-                // stamped already holds the configuration's own entry.
-                let with_metadata = super::merged_config::merge_container_metadata(
-                    runtime,
-                    &container_id,
-                    config.clone(),
-                )
-                .await?;
-                let remote_user = super::helpers::reported_remote_user(
-                    runtime,
-                    &container_id,
-                    with_metadata
-                        .remote_user
-                        .as_deref()
-                        .or(with_metadata.container_user.as_deref()),
-                )
-                .await;
-
-                // Spec default is `/workspaces/${localWorkspaceFolderBasename}`,
-                // not a bare `/workspaces`.
-                let remote_workspace_folder = super::helpers::default_remote_workspace_folder(
-                    workspace_folder,
-                    config.workspace_folder.as_deref(),
-                    args.mount_workspace_git_root,
-                );
-
-                // Reported document gets the container-aware substitution pass
-                // (#608) — same rule as the single-container path.
-                let reported_config = if args.include_configuration
-                    || args.include_merged_configuration
-                {
-                    crate::commands::shared::container_substitution::container_substituted_config(
-                            config,
-                            workspace_folder,
-                            &deacon_core::container::compute_dev_container_id(
-                                &identity.id_hash_labels(),
-                            ),
-                            crate::commands::shared::container_substitution::container_env_for_substitution(
-                                runtime,
-                                &container_id,
-                            )
-                            .await
-                            .as_ref(),
-                            &remote_workspace_folder,
-                        )
-                } else {
-                    config.clone()
-                };
-
-                // Serialize configuration if requested
-                let configuration = if args.include_configuration {
-                    Some(serde_json::to_value(&reported_config)?)
-                } else {
-                    None
-                };
-
-                // Existing container reconnect - no resolved features available
-                let merged_configuration = if args.include_merged_configuration {
-                    // Use shared helper with injected runtime (respects --docker-path)
-                    let options = inspect_for_merged_configuration(
-                        runtime,
-                        &container_id,
-                        reported_config.image.as_deref(),
-                        Some(project.service.clone()),
-                        None, // No resolved features for reconnect
-                    )
-                    .await;
-                    Some(build_merged_configuration_with_options(
-                        &reported_config,
-                        config_path,
-                        options,
-                    )?)
-                } else {
-                    None
-                };
-
-                return Ok(UpContainerInfo {
-                    container_id,
-                    remote_user,
-                    remote_workspace_folder,
-                    compose_project_name: Some(project.name.clone()),
-                    // For existing container reconnect, we don't have injection data
-                    effective_mounts: None,
-                    effective_env: None,
-                    profiles_applied: None,
-                    external_volumes_preserved: None,
-                    configuration,
-                    merged_configuration,
-                    injected_ca_subjects: host_ca_set
-                        .map(|s| s.subjects.clone())
-                        .unwrap_or_default(),
-                });
-            }
-            Ok(false) => {
-                // Not running, continue
-            }
+    // Is the project already running? Then there is nothing to start, but the rest of
+    // `up` still happens, as in the reference, which skips only `startContainer` for a
+    // running container and goes on to `setupInContainer` (`dockerCompose.ts`,
+    // `_openDockerComposeDevContainer`): `initializeCommand`, the user-env probe and the
+    // marker-gated lifecycle, where completed hooks are skipped and `postAttachCommand` and
+    // any hook an earlier `up` deferred run (#968). Returning early here also skipped the
+    // state save `down` relies on (#941).
+    let already_running = !args.remove_existing_container
+        && match compose_manager.is_project_running(&project).await {
+            Ok(running) => running,
             Err(e) => {
                 warn!(
                     "Failed to determine compose project state (continuing): {}",
                     e
                 );
+                false
             }
-        }
+        };
+    if already_running {
+        debug!("Compose project {} is already running", project.name);
     }
 
     // Execute initializeCommand on host before starting compose operations
@@ -523,8 +389,8 @@ pub(crate) async fn execute_compose_up(
     }
 
     // Remove the existing project's containers if requested, so the `up` below creates
-    // fresh ones. Named volumes are kept: they hold data, and the project name — adopted
-    // above — is unchanged, so the fresh project sees them. This used to STOP the
+    // fresh ones. Named volumes are kept: they hold data, and the project name is
+    // unchanged, so the fresh project sees them. This used to STOP the
     // project, which `compose up` then simply started again whenever the rendered
     // project had not changed (#883).
     if args.remove_existing_container {
@@ -532,22 +398,8 @@ pub(crate) async fn execute_compose_up(
         if let Err(e) = compose_manager.down_project(&project).await {
             warn!("Failed to remove existing project: {}", e);
         }
-        // Spec parity (#117): recreating containers means a fresh project that has
-        // never had any lifecycle phase run, so wipe the workspace's prior markers —
-        // matching the single-container path (container.rs). Best-effort; markers are
-        // deacon-internal state, so a failure here never blocks the up flow.
-        if let Err(e) = deacon_core::state::clear_markers(
-            workspace_folder,
-            args.prebuild,
-            args.user_data_folder.as_deref(),
-        )
-        .await
-        {
-            debug!(
-                "Failed to clear lifecycle markers for --remove-existing-container: {}",
-                e
-            );
-        }
+        // No host markers to clear (#944): the fresh containers carry no in-container
+        // lifecycle markers, so their create-time hooks run.
     }
 
     // #883: the workspace already has this project and it is not all running, so start
@@ -558,29 +410,44 @@ pub(crate) async fn execute_compose_up(
     // container's own `devcontainer.metadata` label, as the single-container reattach
     // does (#882) — through `resolve_config_against_container`, which knows that a label
     // deacon stamped already holds the configuration's own entry. Folding it with
-    // `merge_container_metadata` instead ran every configuration hook twice.
+    // `merge_inspected_container_metadata` instead ran every configuration hook twice.
     // `merged_metadata` is `true` so the post-start fold below is skipped.
-    let reattached = existing_project.is_some() && !args.remove_existing_container;
-    let (feature_build, merged_config, merged_metadata, primary_container_id) = if reattached {
-        info!(
-            project = %project.name,
-            "Found the workspace's existing Compose project; starting it without building"
-        );
-        compose_manager.start_existing_project(&project).await?;
-        let primary_container_id = super::helpers::full_container_id(
+    let reattached =
+        (existing_project.is_some() || already_running) && !args.remove_existing_container;
+    let (feature_build, merged_config, merged_metadata, primary_inspect) = if reattached {
+        if already_running {
+            info!(
+                project = %project.name,
+                "Found the workspace's existing Compose project running; reattaching to it"
+            );
+        } else {
+            info!(
+                project = %project.name,
+                "Found the workspace's existing Compose project; starting it without building"
+            );
+            // The override files the container was created with, read from its
+            // `config_files` label, when they are all still on disk (#1080): the
+            // reference's `checkForPersistedFile`. Reused, they recompose the project
+            // exactly as it was created; missing, nothing is rendered in their place.
+            let persisted = deacon_core::compose_overrides::persisted_overrides_for_reattach(
+                existing_project
+                    .as_ref()
+                    .and_then(|existing| existing.config_files.as_deref()),
+            )
+            .await;
+            compose_manager
+                .start_existing_project(&project, persisted.as_deref())
+                .await?;
+        }
+        // One inspect, after the start: it canonicalizes the id and is everything read
+        // about the container from here on.
+        let info = super::helpers::inspect_full_container(
             runtime,
             &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
         )
         .await?;
+        let primary_container_id = info.id.clone();
         *container_in_hand = Some(primary_container_id.clone());
-        let info = runtime
-            .inspect_container(&primary_container_id)
-            .await?
-            .ok_or_else(|| {
-                DeaconError::Docker(DockerError::ContainerNotFound {
-                    id: primary_container_id.clone(),
-                })
-            })?;
         let substitution_context =
             deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
         let resolved =
@@ -589,7 +456,7 @@ pub(crate) async fn execute_compose_up(
                 config.clone(),
                 &substitution_context,
             );
-        (None, resolved.config, true, primary_container_id)
+        (None, resolved.config, true, info)
     } else {
         // Bead 14a + 14b: when features are declared, install them by building a
         // feature-extended image and rewriting the target service's `image:` via
@@ -599,6 +466,121 @@ pub(crate) async fn execute_compose_up(
         // Pause the interactive spinner around the feature build so the build's
         // streaming renderer owns stderr (otherwise the steady-tick spinner clobbers
         // the build progress).
+        // A `build:` service with no Features is built by `compose up` itself, but the
+        // reference inspects its base image first, as for every build, and fails the
+        // run when that base cannot be inspected or pulled (#929) — before it creates
+        // anything. With Features, `prepare_dockerfile_feature_build` does the same. An
+        // `image:` service is obtained by `merge_image_metadata_and_inspect` below.
+        // The image a Features-free `build:` service is built as, and the base image its
+        // Dockerfile resolves to (#943). The base is where the configuration's metadata is
+        // read from: the built image carries the configuration's own entry too, so folding
+        // ITS label would count that entry twice.
+        let mut built_service: Option<(String, Option<String>)> = None;
+        // The build override the service was built with (#1080), which `compose up`
+        // is composed with too, as the reference composes it.
+        let mut build_override: Option<std::path::PathBuf> = None;
+        // The configuration before any image metadata is folded in, for the re-resolution
+        // against the created container below.
+        let unmerged_config = config;
+        if !config
+            .features()
+            .as_object()
+            .is_some_and(|features| !features.is_empty())
+        {
+            let plan = compose_manager
+                .get_command(&project)
+                .extract_service_build_plan(&project.service)
+                .await?;
+            if let Some(plan) = plan.filter(|plan| plan.build.is_some()) {
+                let base = crate::commands::build::resolve_compose_base_image(
+                    &runtime.cli_docker(),
+                    &plan,
+                    &project,
+                    config_path,
+                    None,
+                )
+                .await?;
+                super::merged_config::require_base_image(&runtime.cli_docker(), base.as_deref())
+                    .await?;
+                // Build the service BEFORE `compose up`, as the reference does for every
+                // service (`buildAndExtendDockerCompose` runs `docker compose build` unless it
+                // is reattaching). `compose up` would build a missing image itself, but the
+                // image has to exist beforehand: `updateRemoteUserUID` builds its `-uid` image
+                // FROM it (#1044), and its metadata is merged below like an `image:`
+                // service's. It also means `--build-no-cache` reaches the builder (#933) and
+                // an edited Dockerfile is rebuilt rather than an existing image reused.
+                //
+                // The image is built WITH its `devcontainer.metadata` label (#943): the base
+                // image's entries plus the configuration's, as the reference writes them in the
+                // `LABEL` of the stage it adds to the service's Dockerfile
+                // (`containerFeatures.ts`, `getImageBuildOptions`) — and so does deacon: the
+                // override names that document (`write_label_stage_dockerfile`), never a
+                // `build.labels` value, which `buildx bake` would interpolate a second time.
+                // It is left off when there is nothing to record, where the reference writes
+                // no `LABEL`.
+                // The container inherits it: the reference stamps no label of its own on a
+                // `build:` service's container.
+                let metadata_label = crate::commands::build::compose_metadata_label(
+                    &runtime.cli_docker(),
+                    base.as_deref(),
+                    raw_config,
+                    super::merged_config::config_entry_omissions(
+                        args.omit_config_remote_env_from_metadata,
+                    ),
+                )
+                .await;
+                let label_stage =
+                    match (&metadata_label, &plan.build) {
+                        (Some(label), Some(build)) => write_label_stage_dockerfile(
+                            &project,
+                            build,
+                            label,
+                            &crate::commands::shared::feature_resolver::feature_staging_dst_folder(
+                                &format!("{}-compose-{}", workspace_hash, project.service),
+                            ),
+                        )
+                        .await?,
+                        _ => None,
+                    };
+                let overlay = ComposeBuildOverlay {
+                    service: &project.service,
+                    synthesized_build: None,
+                    feature_layer: match (&label_stage, &plan.build) {
+                        (Some(dockerfile), Some(build)) => {
+                            Some(label_stage_layer(dockerfile, build))
+                        }
+                        _ => None,
+                    },
+                };
+                let override_yaml = overlay.to_yaml();
+                let no_cache = if args.build_no_cache {
+                    vec!["--no-cache".to_string()]
+                } else {
+                    Vec::new()
+                };
+                build_override = compose_manager
+                    .build_service_with_override(
+                        &project,
+                        &project.service,
+                        override_yaml.as_deref(),
+                        &no_cache,
+                        None,
+                    )
+                    .await
+                    .with_context(|| {
+                        format!("Failed to build Compose service '{}'", project.service)
+                    })
+                    .map_err(|e| {
+                        super::result::describe_build_failure(
+                            e,
+                            super::result::BuildStage::COMPOSE_IMAGES,
+                        )
+                    })?;
+                built_service =
+                    Some((plan.built_image_name(&project.name, &project.service), base));
+            }
+        }
+
         let feature_build = {
             let _pause =
                 crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
@@ -616,7 +598,10 @@ pub(crate) async fn execute_compose_up(
                 LockfilePolicy::from_flags(args.no_lockfile, args.frozen_lockfile),
                 args.control_manifest.as_ref(),
             )
-            .await?
+            .await
+            .map_err(|e| {
+                super::result::describe_build_failure(e, super::result::BuildStage::COMPOSE_IMAGES)
+            })?
         };
 
         // Fold feature-contributed `containerEnv` into the compose service environment,
@@ -660,8 +645,12 @@ pub(crate) async fn execute_compose_up(
         // `image:`. Two things below need it — the `devcontainer.metadata` label
         // deacon stamps (#322) and the image-metadata merge (#448) — so it is
         // resolved once here rather than probed twice.
-        let effective_image = match &project.service_image_override {
-            Some(img) => Some(img.clone()),
+        let effective_image = match project
+            .service_image_override
+            .clone()
+            .or_else(|| built_service.as_ref().map(|(built, _)| built.clone()))
+        {
+            Some(img) => Some(img),
             None => match compose_manager
                 .get_command(&project)
                 .extract_service_shape(&project.service)
@@ -676,7 +665,7 @@ pub(crate) async fn execute_compose_up(
         // into the configuration, at lower precedence than the user's
         // devcontainer.json — the SAME merge, at the same point in the flow (image
         // ready, before lifecycle and env resolution), that the single-container
-        // path performs at `up/container.rs`. `merge_image_metadata_after_image_ready`
+        // path performs at `up/container.rs`. `merge_image_metadata_and_inspect`
         // stays the one implementation; there is no compose-specific re-reader.
         //
         // Without this a `remoteUser`, `remoteEnv` or lifecycle hook contributed
@@ -693,16 +682,40 @@ pub(crate) async fn execute_compose_up(
         // `raw_config` — the pre-substitution config the stamped LABEL is built from
         // (#437) — is deliberately NOT merged into: the label records what the author
         // wrote, not what the image contributed.
-        let merged_config = match effective_image.as_deref() {
+        let (merged_config, effective_image_info) = match effective_image.as_deref() {
+            // A Features-free `build:` service: before the container exists, the metadata
+            // comes from the base image, as the reference's `imageBuildInfo.metadata` does,
+            // and the built image is only inspected (#943); its own label already holds the
+            // configuration's entry. After the start, the container's label is what counts
+            // (see the re-resolution below).
+            Some(img) if built_service.is_some() => {
+                let base = built_service.as_ref().and_then(|(_, base)| base.as_deref());
+                let merged = match base {
+                    Some(base) => {
+                        super::merged_config::merge_image_metadata_and_inspect(
+                            &runtime.cli_docker(),
+                            base,
+                            config.clone(),
+                        )
+                        .await?
+                        .0
+                    }
+                    None => config.clone(),
+                };
+                let info =
+                    super::merged_config::inspect_or_pull_image(&runtime.cli_docker(), img).await?;
+                (merged, Some(info))
+            }
             Some(img) => {
-                super::merged_config::merge_image_metadata_after_image_ready(
+                let (merged, info) = super::merged_config::merge_image_metadata_and_inspect(
                     &runtime.cli_docker(),
                     img,
                     config.clone(),
                 )
-                .await?
+                .await?;
+                (merged, Some(info))
             }
-            None => config.clone(),
+            None => (config.clone(), None),
         };
         let config = &merged_config;
 
@@ -711,15 +724,26 @@ pub(crate) async fn execute_compose_up(
         // config living only in devcontainer.json — esp. `remoteEnv` — survives and
         // is recoverable by exec/read-configuration/set-up `--container-id`, exactly
         // like the single-container path.
-        if let Some(img) = effective_image.as_deref() {
+        //
+        // Not for a Features-free `build:` service, whose container inherits the label its
+        // image was just built with (#943), as the reference's does.
+        if let Some(img) = effective_image
+            .as_deref()
+            .filter(|_| built_service.is_none())
+        {
             if let Some(json) = super::merged_config::build_container_metadata_label(
                 &runtime.cli_docker(),
                 img,
+                // The inspect the merge above just took of this same image.
+                effective_image_info.as_ref(),
                 raw_config,
                 feature_build
                     .as_ref()
                     .map(|fb| fb.resolved_features.as_slice())
                     .unwrap_or(&[]),
+                super::merged_config::config_entry_omissions(
+                    args.omit_config_remote_env_from_metadata,
+                ),
             )
             .await
             {
@@ -727,6 +751,37 @@ pub(crate) async fn execute_compose_up(
                     deacon_core::container::LABEL_DEVCONTAINER_METADATA.to_string(),
                     json,
                 );
+            }
+        }
+
+        // `updateRemoteUserUID` (#1044): build the `-uid` image and point the service at it
+        // through the injection override's `image:`, as the reference does
+        // (`dockerCompose.ts:413`). Only here, on the path that creates the project: a
+        // reattach (above) builds nothing, as the reference's `noBuild` skips it. The
+        // run user it falls back to is the service's own `user:`.
+        if let Some(img) = effective_image.as_deref() {
+            let service_user = compose_manager
+                .get_command(&project)
+                .extract_service_user(&project.service)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to read the `user` of Compose service '{}'",
+                        project.service
+                    )
+                })?;
+            if let Some(uid_image) = super::helpers::update_remote_user_uid(
+                &runtime.cli_docker(),
+                config,
+                args,
+                img,
+                effective_image_info.as_ref(),
+                service_user.as_deref(),
+                workspace_folder,
+            )
+            .await?
+            {
+                project.service_image_override = Some(uid_image);
             }
         }
 
@@ -782,15 +837,40 @@ pub(crate) async fn execute_compose_up(
         }
 
         // Start the compose project
-        // First, warn about security options that cannot be applied dynamically
-        ComposeCommand::warn_security_options_for_compose(config);
+        // First, warn about configuration Compose mode ignores (`runArgs`).
+        ComposeCommand::warn_ignored_options_for_compose(config);
 
-        // Log GPU mode application for compose
-        if args.gpu_mode == deacon_core::gpu::GpuMode::All {
-            info!("Applying GPU mode: all - requesting GPU access for compose services");
-        } else if args.gpu_mode != deacon_core::gpu::GpuMode::None {
-            debug!("GPU mode for compose: {:?}", args.gpu_mode);
-        }
+        // What the merged configuration asks of the primary service's container —
+        // `privileged`, `init`, `capAdd`, `securityOpt` from the configuration and every
+        // Feature, and the Features' entrypoints — rendered into the override exactly as
+        // the reference renders `mergedConfig`'s into its own (`dockerCompose.ts:534-573`).
+        // The same merge the single-container path applies (`up/container.rs`).
+        let service_options = compose_service_options(
+            config,
+            feature_build
+                .as_ref()
+                .map(|fb| fb.resolved_features.as_slice())
+                .unwrap_or(&[]),
+            workspace_folder,
+            identity,
+        )?;
+
+        // GPU access for the primary service about to be created: probed only when the
+        // configuration's `hostRequirements.gpu` asks, as the reference's `IU` does when it
+        // renders the creating override, and requested through that override's
+        // `deploy.resources.reservations.devices` (`compose up` has no `--gpus` flag).
+        let gpu_mode = deacon_core::gpu::resolve_gpu_request(
+            runtime,
+            args.gpu_mode,
+            deacon_core::gpu::GpuRequirement::classify(
+                config
+                    .host_requirements
+                    .as_ref()
+                    .and_then(|hr| hr.gpu.as_ref()),
+            ),
+            args.ignore_host_requirements,
+        )
+        .await;
 
         // Subscribe to the runtime's `start` events BEFORE `compose up`, and block on the
         // primary service's own start after it — the reference's shape at
@@ -803,7 +883,7 @@ pub(crate) async fn execute_compose_up(
         // own, and are the pair the reference matches on.
         //
         // Reaching this line means a container is actually going to start: an
-        // already-running project returned above through the reconnect branch. See
+        // already-running project took the reattach branch above. See
         // `start_event` for the bound on the wait and why expiring is a warning rather than a
         // failure.
         let start_watch = StartEventWatch::open_or_warn(
@@ -824,8 +904,13 @@ pub(crate) async fn execute_compose_up(
         )
         .await;
 
+        let build_override = build_override.as_deref().or_else(|| {
+            feature_build
+                .as_ref()
+                .and_then(|fb| fb.compose_build_override.as_deref())
+        });
         compose_manager
-            .start_project(&project, args.gpu_mode)
+            .start_project(&project, gpu_mode, &service_options, build_override)
             .await?;
 
         if let Some(watch) = start_watch {
@@ -834,63 +919,58 @@ pub(crate) async fn execute_compose_up(
 
         info!("Compose project {} started successfully", project.name);
 
-        // Two things must happen against the primary service container after the
-        // project is up and BEFORE the compose post-create lifecycle hook runs. Both
-        // need its id, so it is resolved once here rather than probed twice.
+        // The primary service container's id, resolved once here and reused by
+        // everything downstream that needs it — the host-CA injection (016, T027), the
+        // lifecycle run below, and the result assembly. The retry absorbs the window
+        // between `docker compose up` returning and the container appearing in
+        // `docker compose ps`.
         //
-        // 1. Host-CA runtime injection (016, T027): install the corporate CA.
+        // The `updateRemoteUserUID` remap (#462) no longer happens here: since #1044 it is
+        // the `-uid` image the service was created from, built above.
         //
-        // 2. Spec parity (#462): apply the `updateRemoteUserUID` user mapping —
-        //    create the remote user if absent, remap its uid/gid to the host user's,
-        //    and adjust workspace ownership. `up`'s single-container path
-        //    (`up/container.rs`) has always done this; the compose path never did, so
-        //    a non-root `remoteUser` kept the IMAGE's uid and any hook writing into
-        //    the bind-mounted workspace died with `Permission denied` unless the
-        //    host's uid happened to match. Measured against the pinned reference CLI
-        //    0.87.0 on a compose service whose image pins its user to uid 1234 and a
-        //    host at uid 1000: the reference's hook reported `uid=1000` and wrote;
-        //    deacon's wrote nothing.
-        //
-        //    The reference reaches the same observable a different way — it builds a
-        //    derived `<image>-uid` image whose final `RUN` layer rewrites
-        //    `/etc/passwd`/`/etc/group`, then points the service at it through its
-        //    generated `docker-compose.devcontainer.containerFeatures-*.yml`
-        //    override. deacon instead remaps in the running container, which is the
-        //    mechanism `apply_user_mapping` already implements and the
-        //    single-container path already ships; reusing it keeps ONE uid-remap
-        //    implementation, and the observable — the remote user's uid inside the
-        //    container, and its ability to write the bind mount — is identical.
-        //
-        //    The condition, the helper and therefore every spec rule it encodes
-        //    (`updateRemoteUserUID` defaults true on Linux, is a no-op for a root
-        //    `remoteUser` (#90) or a root host user, and honors an explicit
-        //    `false`) are the single-container path's, not a compose-specific copy.
-        //
-        //    Order matches `up/container.rs`: CA first, then the user mapping.
-        //
-        //    Resolved ONCE here and reused by everything downstream that needs the
-        //    primary service container — the CA injection, the user mapping, the
-        //    lifecycle run below, and the result assembly. The retry absorbs the
-        //    window between `docker compose up` returning and the container appearing
-        //    in `docker compose ps`, so paying for it once rather than per consumer
-        //    also removes a `docker compose ps` round-trip from every compose `up`.
-        //
-        //    `compose ps` reports the 12-character short id. It is canonicalized to the
-        //    full id here, once, so the result document names the container the way
-        //    the single-container path and the reference both do (#842).
-        let primary_container_id = super::helpers::full_container_id(
+        // `compose ps` reports the 12-character short id. It is canonicalized to the
+        // full id here, once, so the result document names the container the way
+        // the single-container path and the reference both do (#842).
+        // The inspect that canonicalizes it is kept too, for everything read about the
+        // container below (its labels, `Config.Env`, `Config.User`, mounts and the
+        // `postStartCommand` marker's `State.StartedAt`): nothing below starts the
+        // container again, so one inspect taken after `compose up` describes it.
+        let primary_inspect = super::helpers::inspect_full_container(
             runtime,
             &resolve_primary_container_id_with_retry(&compose_manager, &project).await?,
         )
         .await?;
-        *container_in_hand = Some(primary_container_id.clone());
+        *container_in_hand = Some(primary_inspect.id.clone());
+
+        // A Features-free `build:` service (#943): what the lifecycle and the result
+        // document go by is the label the CREATED container carries, as the reference
+        // reads it (`getImageMetadataFromContainer`, after `startContainer`). That is the
+        // label the service was just built with, or, when the configuration contributed
+        // nothing to record and no label was written, whatever the image inherited — the
+        // Dockerfile's own `LABEL` included. The pre-create merge from the base image above
+        // served the `-uid` remap only, as the reference's `imageMetadata` does. The
+        // container carries the workspace identity labels, so its label is read as the
+        // complete record it is, and the configuration's own hooks are not queued twice.
+        let merged_config = if built_service.is_some() {
+            let substitution_context =
+                deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
+            crate::commands::shared::container_metadata::resolve_config_against_container(
+                &primary_inspect,
+                unmerged_config.clone(),
+                &substitution_context,
+            )
+            .config
+        } else {
+            merged_config
+        };
         (
             feature_build,
             merged_config,
             effective_image.is_some(),
-            primary_container_id,
+            primary_inspect,
         )
     };
+    let primary_container_id = primary_inspect.id.clone();
     let config = &merged_config;
 
     // #842: a service whose image was not known before `compose up` — a `build:`
@@ -903,23 +983,23 @@ pub(crate) async fn execute_compose_up(
     // the same entries twice.
     let post_start_config;
     let config = if !merged_metadata {
-        post_start_config = super::merged_config::merge_container_metadata(
-            runtime,
-            &primary_container_id,
+        post_start_config = super::merged_config::merge_inspected_container_metadata(
+            &primary_inspect,
             config.clone(),
-        )
-        .await?;
+        );
         &post_start_config
     } else {
         config
     };
 
-    // #371, compose half. Since #883 an edited configuration reattaches to the project
-    // the workspace already has (its name is adopted above), so a second generation
-    // arises only from a project created before that, or one another document brought
-    // up. Reaching here means we started a project rather than reconnecting to one
-    // already running (that branch returned above), so anything else this workspace
-    // still has live belongs to a superseded generation.
+    // #371, compose half. The project name carries no configuration hash (#997), so an
+    // edited configuration reattaches to the project the workspace already has, and a
+    // second generation arises only from a project under another name (an older
+    // deacon's, a different `COMPOSE_PROJECT_NAME`) or one another document brought up.
+    // The project reached here — created, started again or found running — is the
+    // workspace's live generation, so anything else this workspace still has live belongs
+    // to a superseded generation (an edit, then an edit back, restores the original
+    // project name and leaves the intermediate generation running).
     // Sweeping by project — not by deacon's own labels — is what reaches compose's
     // dependency services, which carry no `devcontainer.*` labels of ours; see
     // `stop_superseded_containers`. Stopped, not removed, per the same ruling.
@@ -930,7 +1010,6 @@ pub(crate) async fn execute_compose_up(
             container_id: Some(&primary_container_id),
             compose_project: Some(&project.name),
         },
-        args.supersede_scope(),
     )
     .await;
 
@@ -939,10 +1018,6 @@ pub(crate) async fn execute_compose_up(
     if !reattached {
         if let Some(set) = host_ca_set {
             let _ = inject_runtime(runtime, &primary_container_id, set).await?;
-        }
-
-        if config.remote_user.is_some() || config.container_user.is_some() {
-            apply_user_mapping(runtime, &primary_container_id, config, workspace_folder).await?;
         }
     }
 
@@ -992,6 +1067,7 @@ pub(crate) async fn execute_compose_up(
             .map(|fb| fb.resolved_features.as_slice())
             .unwrap_or(&[]),
         reattached,
+        &primary_inspect,
     )
     .await?;
 
@@ -1043,14 +1119,12 @@ pub(crate) async fn execute_compose_up(
 
     // The same rule as the single-container path, from one helper (#842).
     let remote_user = super::helpers::reported_remote_user(
-        runtime,
-        &container_id,
         config
             .remote_user
             .as_deref()
             .or(config.container_user.as_deref()),
-    )
-    .await;
+        &primary_inspect,
+    );
 
     // Spec default is `/workspaces/${localWorkspaceFolderBasename}`, not a bare
     // `/workspaces`.
@@ -1067,12 +1141,7 @@ pub(crate) async fn execute_compose_up(
             config,
             workspace_folder,
             &deacon_core::container::compute_dev_container_id(&identity.id_hash_labels()),
-            crate::commands::shared::container_substitution::container_env_for_substitution(
-                runtime,
-                &container_id,
-            )
-            .await
-            .as_ref(),
+            Some(&primary_inspect.env),
             &remote_workspace_folder,
         )
     } else {
@@ -1090,7 +1159,7 @@ pub(crate) async fn execute_compose_up(
         // Use shared helper with injected runtime (respects --docker-path)
         let options = inspect_for_merged_configuration(
             runtime,
-            &container_id,
+            &primary_inspect,
             reported_config.image.as_deref(),
             Some(project.service.clone()),
             None, // Features not yet supported for compose flow
@@ -1190,7 +1259,14 @@ pub(crate) async fn execute_compose_up(
 /// contributed only by the image reaches these phases exactly as it does on the
 /// single-container path.
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, identity, args, cli_remote_env, resolved_features))]
+#[instrument(skip(
+    config,
+    identity,
+    args,
+    cli_remote_env,
+    resolved_features,
+    primary_inspect
+))]
 async fn execute_compose_lifecycle(
     container_id: &str,
     config: &DevContainerConfig,
@@ -1203,6 +1279,8 @@ async fn execute_compose_lifecycle(
     resolved_features: &[deacon_core::features::ResolvedFeature],
     // The project was started again rather than created (#883).
     reattached: bool,
+    // The primary container's inspect, taken after the project's last start.
+    primary_inspect: &deacon_core::docker::ContainerInfo,
 ) -> Result<()> {
     debug!(
         "Executing lifecycle phases in compose container: {}",
@@ -1234,16 +1312,19 @@ async fn execute_compose_lifecycle(
     // single-container `up`, `exec` and `run-user-commands` use (CLAUDE.md
     // principle 6): probe → config `remoteEnv` → CLI `--remote-env`, with
     // `remoteUser` (else `containerUser`) as the exec user (#448).
-    // The reference's one-time `/etc/profile` patch (#844), before the probe and the
-    // hooks, exactly as on the single-container path.
-    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+    // The reference's one-time `/etc/environment` (#965) and `/etc/profile` (#844)
+    // patches, before the probe and the hooks, exactly as on the single-container path.
+    // The inspect they need, which the probe, the mount lookup and the completion markers
+    // below share, is the one the caller took after the project's last start.
+    crate::commands::shared::etc_environment::apply_etc_patches(
         runtime,
         container_id,
         args.container_system_data_folder.as_deref(),
+        &primary_inspect.env_list,
     )
-    .await;
+    .await?;
 
-    let env_user = crate::commands::shared::resolve_env_and_user(
+    let env_user = crate::commands::shared::env_user::resolve_env_and_user_with_inspect(
         runtime,
         container_id,
         None,
@@ -1251,12 +1332,26 @@ async fn execute_compose_lifecycle(
             .remote_user
             .clone()
             .or_else(|| config.container_user.clone()),
-        config.user_env_probe.unwrap_or(args.default_user_env_probe),
+        config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
+        Some(primary_inspect),
     )
     .await;
+
+    // The reference's `containerSubstitute` runs here, over the whole configuration,
+    // and fails the run on a `${containerEnv}` that names no variable (#916).
+    if !env_user.container_env.is_empty() {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            config,
+            workspace_folder,
+            &env_user.container_env,
+            identity.config_file.as_deref(),
+        )?;
+    }
 
     // The lifecycle cwd, resolved against the RUNNING container rather than
     // derived host-side. deacon injects no workspace bind mount for compose (the
@@ -1266,14 +1361,7 @@ async fn execute_compose_lifecycle(
     // cwd. `resolve_container_cwd` reads the container's actual mounts and falls
     // back to `/` for a compose config with no explicit `workspaceFolder`, which
     // is the reference's effective compose workspace (#294/#295).
-    let mounts = match runtime.inspect_container(container_id).await {
-        Ok(Some(info)) => info.mounts,
-        Ok(None) => Vec::new(),
-        Err(e) => {
-            debug!("Could not inspect compose container for its mounts: {}", e);
-            Vec::new()
-        }
-    };
+    let mounts = primary_inspect.mounts.clone();
     // Always `Some` here: a compose config with no explicit `workspaceFolder` takes
     // the `/` branch. The fallback keeps that guarantee visible rather than implied.
     let container_workspace_folder = crate::commands::shared::resolve_container_cwd(
@@ -1281,32 +1369,14 @@ async fn execute_compose_lifecycle(
         workspace_folder,
         &mounts,
         args.mount_workspace_git_root,
+        args.mount_git_worktree_common_dir,
     )
     .unwrap_or_else(|| "/".to_string());
 
-    // Prior phase markers for the resume decision, filtered by the current
-    // config hash — the same read the single-container path performs (#93/#117).
-    // `--remove-existing-container` already cleared them further up, symmetrically
-    // with `up/container.rs`. On a reattach the filter is dropped, as there: the
-    // container's create-phase hooks ran when it was created, from whatever document
-    // it was created from, and an edit since must not make them run again (#883).
-    let marker_config_hash = if reattached {
-        None
-    } else {
-        Some(identity.config_hash.as_str())
-    };
-    let prior_markers = deacon_core::state::read_all_markers_for_config(
-        workspace_folder,
-        args.prebuild,
-        marker_config_hash,
-        args.user_data_folder.as_deref(),
-    )
-    .await
-    .unwrap_or_else(|e| {
-        debug!("Failed to read prior lifecycle markers: {}", e);
-        Vec::new()
-    });
-
+    // #944: no host-side completion markers. The primary container's in-container
+    // markers (#895) decide what has already run, so a reattach skips the create-time
+    // hooks whatever document the project was created from (#883), and a recreated
+    // project runs them again.
     super::lifecycle::execute_lifecycle_commands(
         container_id,
         config,
@@ -1316,10 +1386,12 @@ async fn execute_compose_lifecycle(
         env_user.effective_user,
         cache_folder,
         resolved_features,
-        prior_markers,
         Some(&identity.config_hash),
         runtime,
         Some(container_workspace_folder),
+        env_user.probe,
+        // Taken after the project's last start, as the `postStartCommand` marker requires.
+        Some(primary_inspect.clone()),
     )
     .await
 }
@@ -1328,15 +1400,14 @@ async fn execute_compose_lifecycle(
 ///
 /// Workflow when `config.features` is non-empty:
 /// 1. Inspect the target service's shape via `docker compose config --format json`.
-/// 2. For `image:` services (bead 14a), synthesize a single-container config whose
-///    `image` is the resolved compose image and whose `features` is the original
-///    config's features; reuse `build_image_with_features` to produce a
-///    feature-extended image.
-/// 3. For `build:` services (bead 14b), resolve `dockerfile` and `context` paths
+/// 2. For `image:` services, the base document is the reference's one-`FROM`
+///    `FROM <image> AS dev_container_auto_added_stage_label`, built through
+///    Compose over an empty context and tagged `vsc-<folder>-<sha256>` (#1082).
+/// 3. For `build:` services, resolve `dockerfile` and `context` paths
 ///    relative to the compose file's directory (NOT the workspace), read the
 ///    user's Dockerfile, rewrite its final `FROM` to carry a stable alias via
-///    `ensure_dockerfile_has_final_stage_name`, then build with that as the
-///    base via `build_image_with_features_from_dockerfile`.
+///    `ensure_dockerfile_has_final_stage_name`, then build it through Compose
+///    with the Feature stage appended (#629).
 /// 4. In both cases, set `project.service_image_override` so the existing
 ///    injection override rewrites the target service's `image:` line to point
 ///    at the extended tag.
@@ -1413,17 +1484,19 @@ async fn install_features_for_compose(
 /// `with_classic_builder(buildkit_off.is_some())`, so the Compose build this runs
 /// is on the builder the Feature layer is prepared for.
 ///
-/// Neither arm refuses because the runtime has no buildx (#783's Compose half):
-/// - `image:` takes the single-container builder choice
-///   ([`resolve_feature_builder`]): BuildKit, or the classic builder with the
-///   Feature content staged as an image when the probe fails or BuildKit is
-///   switched off. This is the reference's outcome on the same inputs.
-/// - `build:` is built by Compose, and Compose does not need buildx: its
-///   built-in BuildKit client serves the named build contexts. Only when
-///   BuildKit is switched off does it build on the classic builder, with the
-///   content staged as an image.
+/// Both arms are built by Compose with a build override, as the reference builds
+/// them (#629 for `build:`, #1082 for `image:`), so neither refuses because the
+/// runtime has no buildx (#783's Compose half): Compose's built-in BuildKit client
+/// serves the named build contexts. Only when BuildKit is switched off does it
+/// build on the classic builder, with the content staged as an image.
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, compose_manager, project, workspace_folder))]
+#[instrument(skip(
+    config,
+    compose_manager,
+    project,
+    workspace_folder,
+    metadata_raw_config
+))]
 pub(crate) async fn resolve_compose_feature_image(
     config: &DevContainerConfig,
     compose_manager: &ComposeManager,
@@ -1436,7 +1509,7 @@ pub(crate) async fn resolve_compose_feature_image(
     cli: &deacon_core::docker::CliRuntime,
     buildkit_off: Option<&'static str>,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<Option<FeatureBuildOutput>> {
     // Nothing to install when features is missing or an empty object.
@@ -1468,8 +1541,9 @@ pub(crate) async fn resolve_compose_feature_image(
             )
         })?;
 
-    // Compose-flavored identity: produced image tag is namespaced by
-    // workspace+service so it does not collide with the single-container path.
+    // Compose-flavored identity, namespaced by workspace+service so the staging
+    // paths and content images it names do not collide with the single-container
+    // path. The `image:` arm's produced image is named after the reference instead.
     let mut identity = ContainerIdentity::new(workspace_folder, config);
     identity.workspace_hash = format!("{}-compose-{}", workspace_hash, project.service);
 
@@ -1480,70 +1554,11 @@ pub(crate) async fn resolve_compose_feature_image(
         ))
     })?;
 
-    let output = match (&plan.image, &plan.build) {
+    let base = match (&plan.image, &plan.build) {
         // An authored `image:` wins over a `build:` alongside it, as it did when
         // this routed on `ServiceShape`.
-        (Some(base_image), _) => {
-            info!(
-                service = %project.service,
-                base_image = %base_image,
-                "Building feature-extended image for compose service (image: shape)"
-            );
-
-            // Synthesize a single-container config so `build_image_with_features`
-            // can consume it: only `image`, `features`, and
-            // `override_feature_install_order` are read.
-            let mut synth_config = config.clone();
-            synth_config.image = Some(base_image.clone());
-
-            // The single-container choice (#783): BuildKit, or the classic builder
-            // when BuildKit is switched off or the runtime has no buildx. This arm
-            // builds with `<runtime> build` directly, not through Compose, so a
-            // missing buildx is a missing BuildKit here.
-            let builder = match buildkit_off {
-                Some(why) => FeatureBuilder::Classic { why },
-                None => resolve_feature_builder(cli, None).await,
-            };
-            build_image_with_features(
-                &synth_config,
-                &identity,
-                workspace_folder,
-                config_path,
-                build_options,
-                host_ca_set,
-                cli,
-                builder,
-                lockfile_policy,
-                metadata_raw_config,
-                control_manifest,
-            )
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to build feature-extended image for compose service '{}'",
-                    project.service
-                )
-            })?
-        }
-        (None, Some(build)) => {
-            build_compose_service_with_features(
-                config,
-                compose_manager,
-                project,
-                &plan,
-                build,
-                &identity,
-                config_path,
-                build_options,
-                host_ca_set,
-                cli,
-                buildkit_off,
-                lockfile_policy,
-                metadata_raw_config,
-                control_manifest,
-            )
-            .await?
-        }
+        (Some(base_image), _) => ComposeFeatureBase::Image(base_image),
+        (None, Some(build)) => ComposeFeatureBase::Build(build),
         (None, None) => {
             return Err(DeaconError::Runtime(format!(
                 "Compose service '{}' has neither `image:` nor `build:`; cannot \
@@ -1553,6 +1568,26 @@ pub(crate) async fn resolve_compose_feature_image(
             .into());
         }
     };
+    // Boxed: inlining this future into `up`/`build` dispatch overflows the
+    // compiler query depth on the MSRV toolchain.
+    let output = Box::pin(build_compose_service_with_features(
+        config,
+        compose_manager,
+        project,
+        &plan,
+        base,
+        &identity,
+        workspace_folder,
+        config_path,
+        build_options,
+        host_ca_set,
+        cli,
+        buildkit_off,
+        lockfile_policy,
+        metadata_raw_config,
+        control_manifest,
+    ))
+    .await?;
 
     info!(
         service = %project.service,
@@ -1564,11 +1599,143 @@ pub(crate) async fn resolve_compose_feature_image(
     Ok(Some(output))
 }
 
-/// Install the configuration's Features into a `build:`-shaped Compose service,
-/// by letting COMPOSE drive the build.
+/// Where a `build:` service's build context and Dockerfile are, as Compose resolves
+/// them: `build.context` relative to the directory of the compose file, and
+/// `build.dockerfile` relative to the CONTEXT — NOT the workspace folder. When
+/// multiple compose files are stacked, the first one's directory is used (`docker
+/// compose` itself returns paths as if they were declared in the primary file).
+fn service_dockerfile_path(
+    project: &ComposeProject,
+    build: &ServiceBuildSection,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let compose_dir = project
+        .compose_files
+        .first()
+        .and_then(|p| p.parent())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| project.base_path.clone());
+    // Default context to `.` per compose schema.
+    let context_path = resolve_compose_path(&compose_dir, build.context.as_deref().unwrap_or("."));
+    // Default dockerfile to `Dockerfile` relative to the *context*.
+    let dockerfile_path = resolve_compose_path(
+        &context_path,
+        build.dockerfile.as_deref().unwrap_or("Dockerfile"),
+    );
+    (context_path, dockerfile_path)
+}
+
+/// The file name the reference gives the document it builds a Compose service
+/// from (`dockerCompose.ts`, `buildAndExtendDockerCompose`).
+const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
+
+/// Write the reference's Features-free `Dockerfile-with-features` for a `build:`
+/// service into `dir` and return its path, or `None` when the label records
+/// nothing; [`label_stage_layer`] names it in the build override.
 ///
-/// deacon prepares the merged base + Feature Dockerfile and hands Compose an
-/// inline override naming only what it adds — the document to build, the stage to
+/// The document is the service's own Dockerfile with the stage the build stops at
+/// named (its `build.target`, else the final stage, aliased if unnamed), followed
+/// by one stage on top of it that carries only the `devcontainer.metadata` `LABEL`
+/// — the reference's `getImageBuildOptions` (`containerFeatures.ts`), which it
+/// builds for every `build:` service it labels. The reference names the base
+/// through a `_DEV_CONTAINERS_BASE_IMAGE` build-arg; deacon names the stage
+/// literally, as its Feature stage does, so the override need not carry an
+/// `args:` key that Compose would merge into the author's (#629).
+///
+/// The label is the reason this exists. It cannot ride the override's
+/// `build.labels`: Compose hands the build to `docker buildx bake`, which
+/// interpolates the values a second time, and a `$` in the configuration as
+/// authored then fails the build (see [`ComposeBuildOverlay`]).
+pub(crate) async fn write_label_stage_dockerfile(
+    project: &ComposeProject,
+    build: &ServiceBuildSection,
+    label_json: &str,
+    dir: &Path,
+) -> Result<Option<PathBuf>> {
+    let Some(instruction) = super::features_build::metadata_label_instruction(label_json) else {
+        return Ok(None);
+    };
+    let (_, dockerfile_path) = service_dockerfile_path(project, build);
+    let content = tokio::fs::read_to_string(&dockerfile_path)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to read Dockerfile for compose service '{}' at {}",
+                project.service,
+                dockerfile_path.display()
+            )
+        })?;
+    let (staged_content, base_stage) = base_stage_for_features(&content, build.target.as_deref())
+        .with_context(|| {
+        format!(
+            "Failed to parse Dockerfile for compose service '{}' at {}",
+            project.service,
+            dockerfile_path.display()
+        )
+    })?;
+    let mut document = staged_content;
+    if !document.ends_with('\n') {
+        document.push('\n');
+    }
+    document.push_str(&format!(
+        "\nFROM {base_stage} AS {FEATURE_TARGET_STAGE}\n{instruction}\n"
+    ));
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("Failed to create {}", dir.display()))?;
+    let path = dir.join(LABEL_STAGE_DOCKERFILE);
+    tokio::fs::write(&path, document.as_bytes())
+        .await
+        .with_context(|| format!("Failed to write {}", path.display()))?;
+    debug!(
+        dockerfile = %path.display(),
+        "Wrote the devcontainer.metadata label stage for compose service '{}'",
+        project.service
+    );
+    Ok(Some(path))
+}
+
+/// The build-override layer naming a document [`write_label_stage_dockerfile`]
+/// wrote. `target:` is named only when the service declared one of its own, as the
+/// reference does; otherwise the label stage is the document's last and the build
+/// ends there anyway.
+pub(crate) fn label_stage_layer<'a>(
+    dockerfile: &'a Path,
+    build: &ServiceBuildSection,
+) -> FeatureBuildLayer<'a> {
+    FeatureBuildLayer {
+        dockerfile,
+        target: build.target.is_some().then_some(FEATURE_TARGET_STAGE),
+        additional_contexts: &[],
+        cache_from: &[],
+        cache_to: None,
+        platform: None,
+    }
+}
+
+/// The base a Compose service's Feature layer installs on.
+enum ComposeFeatureBase<'a> {
+    /// The service builds a Dockerfile of its own (`build:`).
+    Build(&'a ServiceBuildSection),
+    /// The service names only an image to pull (`image:`).
+    Image(&'a str),
+}
+
+/// The stage name the reference gives an `image:` service's one-`FROM` base
+/// document (`dockerCompose.ts`, `buildAndExtendDockerCompose`: `baseName`).
+const IMAGE_SERVICE_BASE_STAGE: &str = "dev_container_auto_added_stage_label";
+
+/// The base document the reference writes for an `image:` service extended with
+/// Features: `FROM <image> AS dev_container_auto_added_stage_label` and a newline
+/// (`dockerCompose.ts`, `buildAndExtendDockerCompose`, `if (!dockerfile)`).
+fn image_service_base_dockerfile(image: &str) -> String {
+    format!("FROM {image} AS {IMAGE_SERVICE_BASE_STAGE}\n")
+}
+
+/// Install the configuration's Features into a Compose service, by letting
+/// COMPOSE drive the build — for a `build:` service and an `image:` service alike.
+///
+/// deacon prepares the merged base + Feature Dockerfile and hands Compose a
+/// build override (a persisted file, #1080) naming only what it adds — the document to build, the stage to
 /// stop at, and the named contexts the install stage mounts. Compose still
 /// resolves the service, so its `build.context`, `build.args`, `build.labels` and
 /// every other key the author wrote keep applying by construction.
@@ -1580,9 +1747,18 @@ pub(crate) async fn resolve_compose_feature_image(
 /// keys would fix `args` and leave the next one to be discovered the same way.
 /// This is also the reference CLI's own shape.
 ///
-/// The produced image is the one Compose names — the service's authored `image:`,
-/// else `<project>-<service>` — not a deacon-private tag, which is again what the
-/// reference produces.
+/// An `image:` service has no Dockerfile and no context, so the base document is
+/// the reference's one-`FROM` [`image_service_base_dockerfile`], built over the
+/// reference's empty context folder, and the override also names the image to
+/// tag: `vsc-<folder>-<sha256>`, the reference's `getFolderImageName` (#265). Its
+/// own `image:` is the pulled base, which a build must not clobber. This used to
+/// be built outside Compose with the single-container builder, so the primary
+/// container's `com.docker.compose.project.config_files` named no build override
+/// where the reference's names one (#1082).
+///
+/// The produced image of a `build:` service is the one Compose names — the
+/// service's authored `image:`, else `<project>-<service>` — not a deacon-private
+/// tag, which is again what the reference produces.
 ///
 /// [#629]: https://github.com/get2knowio/deacon/issues/629
 #[allow(clippy::too_many_arguments)]
@@ -1591,46 +1767,18 @@ async fn build_compose_service_with_features(
     compose_manager: &ComposeManager,
     project: &ComposeProject,
     plan: &ServiceBuildPlan,
-    build: &ServiceBuildSection,
+    base: ComposeFeatureBase<'_>,
     identity: &ContainerIdentity,
+    workspace_folder: &Path,
     config_path: &Path,
     build_options: Option<&deacon_core::build::BuildOptions>,
     host_ca_set: Option<&CorporateCaSet>,
     cli: &deacon_core::docker::CliRuntime,
     buildkit_off: Option<&'static str>,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<FeatureBuildOutput> {
-    // Compose semantics: `build.context` and `build.dockerfile` are resolved
-    // relative to the directory containing the compose file — NOT the workspace
-    // folder. When multiple compose files are stacked, we use the first one's
-    // directory (`docker compose` itself returns paths as if they were declared
-    // in the primary compose file).
-    let compose_dir = project
-        .compose_files
-        .first()
-        .and_then(|p| p.parent())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| project.base_path.clone());
-
-    // Default context to `.` per compose schema.
-    let context_rel = build.context.as_deref().unwrap_or(".");
-    let context_path = resolve_compose_path(&compose_dir, context_rel);
-
-    // Default dockerfile to `Dockerfile` relative to the *context*, per compose
-    // semantics (NOT relative to the compose file directory).
-    let dockerfile_rel = build.dockerfile.as_deref().unwrap_or("Dockerfile");
-    let dockerfile_path = resolve_compose_path(&context_path, dockerfile_rel);
-
-    info!(
-        service = %project.service,
-        context = %context_path.display(),
-        dockerfile = %dockerfile_path.display(),
-        target = ?build.target,
-        "Building feature-extended image for compose service (build: shape)"
-    );
-
     // No buildx probe here. Compose builds this service, and Compose does not
     // need buildx: without the plugin it builds with its own BuildKit client,
     // which serves the named build contexts below. MEASURED on docker 29.9.2 with
@@ -1646,35 +1794,72 @@ async fn build_compose_service_with_features(
         classic_feature_build_option_args(why, build_options, host_ca_set)?;
     }
 
-    let dockerfile_content = tokio::fs::read_to_string(&dockerfile_path)
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to read Dockerfile for compose service '{}' at {}",
-                project.service,
-                dockerfile_path.display()
+    // The base document, the stage the Features install on, the service's own
+    // `build.target` and `build.args`, and how to name the base in a diagnostic.
+    let (staged_content, base_stage, service_target, declared_build_args, base_desc) = match base {
+        ComposeFeatureBase::Build(build) => {
+            let (context_path, dockerfile_path) = service_dockerfile_path(project, build);
+
+            info!(
+                service = %project.service,
+                context = %context_path.display(),
+                dockerfile = %dockerfile_path.display(),
+                target = ?build.target,
+                "Building feature-extended image for compose service (build: shape)"
+            );
+
+            let dockerfile_content = tokio::fs::read_to_string(&dockerfile_path)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to read Dockerfile for compose service '{}' at {}",
+                        project.service,
+                        dockerfile_path.display()
+                    )
+                })?;
+
+            // The stage the Features install on: the service's `build.target` when
+            // it declares one — that is the image the author asked for — else the
+            // document's final stage, aliased if unnamed.
+            let (staged_content, base_stage) =
+                base_stage_for_features(&dockerfile_content, build.target.as_deref())
+                    .with_context(|| {
+                        format!(
+                            "Failed to parse Dockerfile for compose service '{}' at {}",
+                            project.service,
+                            dockerfile_path.display()
+                        )
+                    })?;
+
+            let declared_build_args: HashMap<String, String> = build
+                .args
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            (
+                staged_content,
+                base_stage,
+                build.target.as_deref(),
+                declared_build_args,
+                format!("Dockerfile {}", dockerfile_path.display()),
             )
-        })?;
-
-    // The stage the Features install on: the service's `build.target` when it
-    // declares one — that is the image the author asked for — else the document's
-    // final stage, aliased if unnamed.
-    let (staged_content, base_stage) =
-        base_stage_for_features(&dockerfile_content, build.target.as_deref()).with_context(
-            || {
-                format!(
-                    "Failed to parse Dockerfile for compose service '{}' at {}",
-                    project.service,
-                    dockerfile_path.display()
-                )
-            },
-        )?;
-
-    let declared_build_args: HashMap<String, String> = build
-        .args
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+        }
+        ComposeFeatureBase::Image(image) => {
+            info!(
+                service = %project.service,
+                base_image = %image,
+                "Building feature-extended image for compose service (image: shape)"
+            );
+            (
+                image_service_base_dockerfile(image),
+                IMAGE_SERVICE_BASE_STAGE.to_string(),
+                None,
+                HashMap::new(),
+                format!("image {image}"),
+            )
+        }
+    };
+    let is_image_service = matches!(base, ComposeFeatureBase::Image(_));
 
     let prepared_build = prepare_dockerfile_feature_build(
         config,
@@ -1682,7 +1867,7 @@ async fn build_compose_service_with_features(
         &staged_content,
         &base_stage,
         config_path,
-        build.target.as_deref(),
+        service_target,
         &declared_build_args,
         host_ca_set,
         cli,
@@ -1711,22 +1896,67 @@ async fn build_compose_service_with_features(
     .await
     .with_context(|| {
         format!(
-            "Failed to prepare the feature layer for compose service '{}' using Dockerfile {}",
-            project.service,
-            dockerfile_path.display()
+            "Failed to prepare the feature layer for compose service '{}' using {}",
+            project.service, base_desc
         )
     })?;
+    // `devcontainer.metadata` is a `LABEL` at the end of the Feature stage, where the
+    // reference writes it (`#{devcontainerMetadata}` in its Feature Dockerfile), and
+    // NOT a `build.labels` value in the override: Compose hands the build to `buildx
+    // bake`, which interpolates the override's values a second time and fails on the
+    // `${devcontainerId}` a Feature's metadata carries (see `ComposeBuildOverlay`).
+    if let Some(label) = &prepared_build.metadata_label {
+        super::features_build::append_metadata_label_instruction(
+            &prepared_build.dockerfile_path,
+            label,
+        )
+        .await?;
+    }
 
     let default_options = deacon_core::build::BuildOptions::default();
     let options = build_options.unwrap_or(&default_options);
+    // An `image:` service builds nothing of its own, so the override supplies the
+    // image to tag and the (empty) context, as the reference's does.
+    let image_service_build = if is_image_service {
+        Some((
+            // The reference's name for this image, `vsc-<folder>-<sha256>` (#265): its
+            // override for an `image:` service with Features writes exactly this, and
+            // on reusing a stopped container it re-derives the name and inspects it. A
+            // container deacon created under any other name is one the reference finds
+            // and then fails on (`docker pull vsc-…`). Keyed on the workspace folder
+            // alone, as there, so `up` and `build` produce the same name.
+            deacon_core::reference_image_name::workspace_image_name(workspace_folder),
+            compose_manager
+                .empty_build_context_dir()
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to create the empty build context for compose service '{}'",
+                        project.service
+                    )
+                })?,
+        ))
+    } else {
+        None
+    };
     let overlay = ComposeBuildOverlay {
         service: &project.service,
-        metadata_label: prepared_build.metadata_label.as_deref(),
-        // Compose builds this service itself; nothing to synthesize.
-        synthesized_build: None,
+        synthesized_build: image_service_build
+            .as_ref()
+            .map(|(image_name, context_dir)| {
+                SynthesizedServiceBuild {
+                    image_name,
+                    context_dir,
+                    // The Feature layer names the document.
+                    dockerfile: None,
+                }
+            }),
         feature_layer: Some(FeatureBuildLayer {
             dockerfile: &prepared_build.dockerfile_path,
-            target: FEATURE_TARGET_STAGE,
+            // A `build:` service may name a `target` of its own, which would stop
+            // the build short of the Features. An `image:` service's document ends
+            // at the Feature stage, and the reference names no `target:` for it.
+            target: (!is_image_service).then_some(FEATURE_TARGET_STAGE),
             additional_contexts: &prepared_build.prepared.build_contexts,
             cache_from: &options.cache_from,
             cache_to: options.cache_to.as_deref(),
@@ -1789,16 +2019,18 @@ async fn build_compose_service_with_features(
         prepared_build.prepared.feature_content_image.as_deref(),
     )
     .await;
-    build_result.with_context(|| {
+    let compose_build_override = build_result.with_context(|| {
         format!(
             "Failed to build feature-extended image for compose service '{}' \
-             using Dockerfile {}",
-            project.service,
-            dockerfile_path.display()
+             using {}",
+            project.service, base_desc
         )
     })?;
 
-    let image_tag = plan.built_image_name(&project.name, &project.service);
+    let image_tag = match image_service_build {
+        Some((image_name, _)) => image_name,
+        None => plan.built_image_name(&project.name, &project.service),
+    };
     info!(
         service = %project.service,
         image = %image_tag,
@@ -1811,6 +2043,7 @@ async fn build_compose_service_with_features(
         resolved_features: prepared_build.prepared.resolved_features,
         lockfile: prepared_build.prepared.lockfile,
         metadata_label: prepared_build.metadata_label,
+        compose_build_override,
     })
 }
 
@@ -1844,6 +2077,45 @@ fn normalized_mount_to_compose_mount(
         read_only: mount.read_only,
         consistency: mount.consistency.clone(),
     }
+}
+
+/// The [`ComposeServiceOptions`](deacon_core::compose::ComposeServiceOptions) for the
+/// primary service: the configuration's and the Features' security settings merged by
+/// [`merge_security_options`](deacon_core::features::merge_security_options), and the
+/// Features' entrypoints in installation order, with `${devcontainerId}` and the other
+/// variables substituted as the single-container path substitutes them (#124).
+fn compose_service_options(
+    config: &DevContainerConfig,
+    features: &[deacon_core::features::ResolvedFeature],
+    workspace_folder: &Path,
+    identity: &deacon_core::container::ContainerIdentity,
+) -> Result<deacon_core::compose::ComposeServiceOptions> {
+    let security = deacon_core::features::merge_security_options(config, features);
+    let mut entrypoints = Vec::new();
+    if features.iter().any(|f| f.metadata.entrypoint.is_some()) {
+        let mut ctx = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
+        ctx.devcontainer_id =
+            deacon_core::container::compute_dev_container_id(&identity.id_hash_labels());
+        let mut report = deacon_core::variable::SubstitutionReport::new();
+        for feature in features {
+            if let Some(ep) = feature.metadata.entrypoint.as_deref() {
+                entrypoints.push(
+                    deacon_core::variable::VariableSubstitution::substitute_string(
+                        ep,
+                        &ctx,
+                        &mut report,
+                    ),
+                );
+            }
+        }
+    }
+    Ok(deacon_core::compose::ComposeServiceOptions {
+        privileged: security.privileged,
+        init: security.init,
+        cap_add: security.cap_add,
+        security_opt: security.security_opt,
+        entrypoints,
+    })
 }
 
 /// Dedupe compose mounts by target path, last-wins, preserving each target's
@@ -1900,6 +2172,178 @@ pub(crate) async fn handle_compose_shutdown(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project_in(dir: &Path) -> ComposeProject {
+        ComposeProject {
+            name: "ws".to_string(),
+            base_path: dir.to_path_buf(),
+            compose_files: vec![dir.join("docker-compose.yml")],
+            service: "app".to_string(),
+            run_services: Vec::new(),
+            env_files: Vec::new(),
+            additional_mounts: Vec::new(),
+            profiles: Vec::new(),
+            additional_env: IndexMap::new(),
+            external_volumes: Vec::new(),
+            override_command: None,
+            service_image_override: None,
+            deacon_labels: IndexMap::new(),
+        }
+    }
+
+    /// `devcontainer.metadata` reaches a Compose-built image as a `LABEL` in the
+    /// Dockerfile the build override names — never as a `build.labels` value in the
+    /// override itself, which `docker buildx bake` (Compose's builder) interpolates
+    /// a second time: the `$${devcontainerId}` a docker-in-docker Feature's metadata
+    /// carries then failed the build with `Unknown variable`. The label stage sits
+    /// on top of the stage the service's own `target` names, with `$` escaped for
+    /// the Dockerfile so it is not expanded there either.
+    #[tokio::test]
+    async fn the_metadata_label_is_a_dockerfile_label_and_not_in_the_compose_document() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(
+            ws.path().join("Dockerfile"),
+            "FROM alpine:3.20 AS desired\nRUN true\nFROM alpine:3.20 AS after\n",
+        )
+        .await
+        .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection {
+            context: Some(".".to_string()),
+            target: Some("desired".to_string()),
+            ..Default::default()
+        };
+        let label = r#"[{"mounts":["source=dind-${devcontainerId},target=/var/lib/docker,type=volume"]},{"remoteEnv":{"T":"$TEST"}}]"#;
+
+        let dockerfile = write_label_stage_dockerfile(&project, &build, label, out.path())
+            .await
+            .unwrap()
+            .expect("a label to record writes a document");
+        let document = tokio::fs::read_to_string(&dockerfile).await.unwrap();
+        assert!(
+            document.ends_with(concat!(
+                "\nFROM desired AS dev_containers_target_stage\n",
+                r#"LABEL devcontainer.metadata="[{\"mounts\":[\"source=dind-\${devcontainerId},target=/var/lib/docker,type=volume\"]},{\"remoteEnv\":{\"T\":\"\$TEST\"}}]""#,
+                "\n",
+            )),
+            "the label stage ends the document, on the service's target: {document}"
+        );
+        assert!(document.starts_with("FROM alpine:3.20 AS desired\n"));
+
+        let overlay = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&dockerfile, &build)),
+        };
+        let yaml = overlay.to_yaml().expect("the override names the document");
+        assert!(
+            !yaml.contains("labels") && !yaml.contains("devcontainer.metadata"),
+            "the label must not ride the Compose document: {yaml}"
+        );
+        assert!(yaml.contains("Dockerfile-with-features"), "{yaml}");
+        assert!(
+            yaml.contains("target: \"dev_containers_target_stage\""),
+            "{yaml}"
+        );
+    }
+
+    /// Nothing to record, no document: the plain build runs, as the reference writes
+    /// no `LABEL`.
+    #[tokio::test]
+    async fn an_empty_label_writes_no_label_stage() {
+        let ws = tempfile::tempdir().unwrap();
+        let project = project_in(ws.path());
+        let written = write_label_stage_dockerfile(
+            &project,
+            &ServiceBuildSection::default(),
+            "[]",
+            ws.path(),
+        )
+        .await
+        .unwrap();
+        assert!(written.is_none());
+    }
+
+    /// A service with no `target` of its own gets none from the override either: the
+    /// label stage is the document's last, and the reference names no `target:`.
+    #[test]
+    fn the_label_stage_names_a_target_only_for_a_service_that_has_one() {
+        let path = PathBuf::from("/tmp/d");
+        assert_eq!(
+            label_stage_layer(&path, &ServiceBuildSection::default()).target,
+            None
+        );
+    }
+
+    /// The primary service gets what the configuration AND every Feature ask of its
+    /// container — `privileged` from a Feature, `capAdd` unioned, `init` from the
+    /// configuration — and the Features' entrypoints in installation order with
+    /// `${devcontainerId}` substituted, as the reference's `mergedConfig` gives them
+    /// to its override (`dockerCompose.ts:524-573`).
+    #[test]
+    fn compose_service_options_merge_the_configuration_and_the_features() {
+        use deacon_core::features::{FeatureMetadata, ResolvedFeature};
+        let temp = tempfile::tempdir().unwrap();
+        let config = DevContainerConfig {
+            init: Some(true),
+            cap_add: Some(vec!["SYS_PTRACE".to_string()]),
+            ..Default::default()
+        };
+        let feature = |id: &str, metadata: FeatureMetadata| ResolvedFeature {
+            options_form: Default::default(),
+            id: id.to_string(),
+            source: format!("ghcr.io/x/{id}:1"),
+            options: HashMap::new(),
+            metadata,
+        };
+        let features = vec![
+            feature(
+                "dind",
+                FeatureMetadata {
+                    id: "dind".to_string(),
+                    privileged: Some(true),
+                    cap_add: vec!["net_admin".to_string(), "SYS_PTRACE".to_string()],
+                    entrypoint: Some("/usr/local/share/docker-init.sh".to_string()),
+                    ..Default::default()
+                },
+            ),
+            feature(
+                "plain",
+                FeatureMetadata {
+                    id: "plain".to_string(),
+                    ..Default::default()
+                },
+            ),
+            feature(
+                "second",
+                FeatureMetadata {
+                    id: "second".to_string(),
+                    entrypoint: Some("/opt/${devcontainerId}/init.sh".to_string()),
+                    ..Default::default()
+                },
+            ),
+        ];
+        let identity = ContainerIdentity::new(temp.path(), &config);
+        let options = compose_service_options(&config, &features, temp.path(), &identity).unwrap();
+        assert!(options.privileged);
+        assert!(options.init);
+        assert_eq!(options.cap_add, ["SYS_PTRACE", "NET_ADMIN"]);
+        assert!(options.security_opt.is_empty());
+        let id = deacon_core::container::compute_dev_container_id(&identity.id_hash_labels());
+        assert_eq!(
+            options.entrypoints,
+            [
+                "/usr/local/share/docker-init.sh".to_string(),
+                format!("/opt/{id}/init.sh"),
+            ]
+        );
+
+        let none =
+            compose_service_options(&DevContainerConfig::default(), &[], temp.path(), &identity)
+                .unwrap();
+        assert_eq!(none, deacon_core::compose::ComposeServiceOptions::default());
+    }
 
     /// Bead 14b: confirms compose `build.context` and `build.dockerfile` paths
     /// resolve relative to the compose file's directory, not the workspace.

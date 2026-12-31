@@ -2,24 +2,22 @@
 
 ## Supported versions
 
-| Version | Supported |
-|---------|-----------|
-| `main`  | ✅ (active development) |
-| `1.0.x` | ✅ (once cut) |
-| Latest published `0.x` release (until `1.0.0`) | ✅ urgent security fixes only (patch release on the same minor line) |
-| Older, non-Latest `0.x` releases | ❌ upgrade to the Latest release |
-| Any `0.x` after `1.0.0` is published | ❌ upgrade to a supported `1.0.x` (or later) line |
+**Status: pre-1.0.** The latest release and `main` are supported. Older releases get no backports.
 
-"Latest" `0.x` means the newest non-prerelease GitHub Release whose tag is in
-the `0.x` line (see <https://github.com/get2knowio/deacon/releases>), **while
-no `1.0.0` (or later) release exists**. This table is which *releases* receive
-security fixes. It is not a platform support claim. OS and runtime tiers are
-[docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md); no
-combination there is Primary on current evidence. A `0.x` release stops receiving
-security fixes when either (a) a newer `0.x` release is published, or (b) the
-first stable `1.0.0` is published — whichever comes first. Pre-1.0 is not a
-long-term support line; after `1.0.0`, security response moves to the `1.0.x`
-row (and later major lines as they are cut).
+Security fixes ship in a new release on the latest supported line. We do not backport them unless a table here says so.
+
+"The latest release" is the newest non-prerelease GitHub Release
+(<https://github.com/get2knowio/deacon/releases>); release candidates are not
+a supported line. A fix for it ships as a patch release on its minor line. A
+release stops receiving fixes when a newer one is published. Pre-1.0 is not a
+long-term support line. Once `1.0.0` is published, this section moves to the
+versioned status, with a table of supported lines, and no `0.x` release is
+supported after that.
+
+This section covers which *releases* receive security fixes. It is not a
+platform support claim: OS and runtime tiers are in
+[docs/readiness/SUPPORT_TIERS.md](docs/readiness/SUPPORT_TIERS.md), and no
+combination there is Primary on current evidence.
 
 ## Reporting a vulnerability
 
@@ -38,9 +36,11 @@ Please include:
 - The affected version(s) (commit hash or release tag).
 - Your name/handle for credit (or "anonymous" if you prefer).
 
-We aim to acknowledge reports within **3 business days** and to provide a
-remediation plan within **14 days** of acknowledgement. Critical issues
-affecting users of released versions will be prioritized.
+The maintainer, [@pofallon](https://github.com/pofallon), acknowledges every report within 7 days. Once a report is confirmed, we share a plan for the fix; we do not promise a fix date. We follow a 90-day coordinated-disclosure window.
+
+Critical issues affecting users of released versions are prioritized. See
+[Coordinated disclosure](#coordinated-disclosure) for when advisories are
+published.
 
 ## Scope
 
@@ -69,6 +69,111 @@ The following are **out of scope**:
   privileges the container/Dockerfile grant.
 - Denial-of-service against the local CLI process (e.g. crafted
   `devcontainer.json` that triggers an OOM).
+
+## Security model
+
+This is the short version. The sections after it give the detail for each
+deacon-specific surface.
+
+### What deacon trusts
+
+- **The machine owner.** CLI flags, environment variables,
+  `{user_data_folder}/settings.json`, owner-authored profile fragments and the
+  workspace-trust store decide the trust-gate mode, host-CA injection, the
+  browser program and strict mode. None of these is read from the workspace.
+- **Strict mode is machine-owner controlled** ([#916](https://github.com/get2knowio/deacon/issues/916)).
+  `--strict`, `DEACON_STRICT` and the `strict` key in
+  `{user_data_folder}/settings.json` decide whether a mistake the reference CLI
+  tolerates is a warning (the default) or an error. A repository cannot turn
+  it on or off, so it cannot make a checked pipeline accept what the owner
+  meant to refuse. Strict mode is not a security control: security checks (for
+  example a `--control-manifest` source that cannot be fetched, read or
+  parsed) fail the run in both modes and never go through it.
+- **The workspace you run.** Running a repository's dev container means
+  trusting that repository. Its `devcontainer.json` can ask for bind mounts,
+  the Docker socket, `privileged`, `capAdd` and `securityOpt`, and its
+  Features' `install.sh` runs with the container's privileges.
+- **The host and the container runtime** (Docker, Podman, BuildKit).
+- **Registries, over verified TLS.** deacon's own OCI client trusts its bundled
+  public roots, the host trust store and `DEACON_CUSTOM_CA_BUNDLE`. It never
+  weakens verification to make a registry succeed.
+
+### What it protects, and from whom
+
+- **Machine-owner settings, from a hostile workspace.** A cloned repository
+  cannot switch the trust gate off, enable or redirect CA injection, or choose
+  the browser program
+  ([workspace trust](#workspace-trust-model-host-side-lifecycle-hooks),
+  [CA injection](#corporate-ca-injection---inject-host-ca)).
+- **The host, from `initializeCommand`, when you enable the gate.** In
+  `allowlist` or `deny` mode, host-side hooks from an untrusted workspace do
+  not run, and a corrupt trust store fails closed.
+- **Forwarded ports, from the network.** `--auto-forward` binds `127.0.0.1`
+  only and never needs host root
+  ([port forwarding](#dynamic-port-forwarding-up---auto-forward)).
+- **Secrets, from output.** Values deacon knows to be secret are redacted from
+  logs, diagnostics and command output on stderr (`crates/core/src/redaction.rs`).
+  The result document on stdout (`up`, `build`, `read-configuration`) is masked only
+  in strict mode: by default it carries a secret as it is, as the reference CLI's
+  does ([#1009](https://github.com/get2knowio/deacon/issues/1009)). If you keep or
+  forward that document and it can contain a secret, for example under
+  `up --include-configuration`, use `--strict`.
+- **You, from a tampered download.** The installers verify the checksum and
+  GitHub's build attestation by default
+  ([verification](#release-artifacts-and-platform-trust)).
+- **Your files, from `deacon clean`.** It deletes only paths it has classified
+  as deacon-owned.
+
+### What it does not protect against
+
+- **A hostile repository.** The workspace-trust gate is opt-in and off by
+  default, and consent is not a sandbox. On a rootful Docker daemon, a
+  `devcontainer.json` that mounts `/` or the Docker socket reaches the host
+  without any host hook.
+- **Third-party Features**, and anything their install scripts do inside the
+  container.
+- **A GitHub Releases Feature's content** ([#1012](https://github.com/get2knowio/deacon/issues/1012)).
+  A `features` key of the deprecated form `owner/repo/feature[@tag]` is downloaded,
+  as the reference CLI downloads it, from the repository's GitHub Releases. The
+  asset has no digest, the lockfile does not record it, and the release can be
+  replaced under the same tag, so nothing pins or verifies what is installed.
+  deacon fetches it over HTTPS only, from `github.com` and `api.github.com` and
+  the HTTPS hosts GitHub redirects a download to, sends `GITHUB_TOKEN` only to
+  those two GitHub hosts, and warns on every run. To refuse these Features, use
+  `--strict` / `DEACON_STRICT`.
+- **Vulnerabilities in Docker, Podman or BuildKit.** Report those upstream.
+- **Denial of service** against the local CLI, such as a crafted
+  `devcontainer.json` that exhausts memory.
+- **Platform code-signing checks.** Binaries are not Apple-notarized or
+  Authenticode-signed, so Gatekeeper and SmartScreen may warn.
+
+### Where secrets and credentials live
+
+- **Registry credentials** are read, never stored, from the same sources as
+  the reference CLI: `DEVCONTAINERS_OCI_AUTH`, the Docker config
+  (`$DOCKER_CONFIG/config.json` or `~/.docker/config.json`) and its credential
+  helpers, deacon's `DEACON_REGISTRY_*` variables, the platform's default
+  helper, and `GITHUB_TOKEN` for `ghcr.io` (`crates/core/src/oci/credentials.rs`).
+- **`--secrets-file`** values (`KEY=VALUE`) are used for substitution and
+  registered for redaction: masked in logs always, and in the stdout result
+  document only under `--strict` / `DEACON_STRICT`. `--no-redact` (or
+  `DEACON_NO_REDACT`) turns redaction off everywhere, for debugging only.
+- **The environment-probe cache**, written only when `--container-data-folder`
+  is given, stores the container user's environment as JSON
+  (`env_probe_<container>_<user>.json`). Treat that folder as holding whatever
+  that environment holds.
+- **`{user_data_folder}`** (default `~/.deacon`) holds `settings.json`,
+  `trusted_workspaces.json` and `forwarded_ports.json`. They hold no
+  credentials.
+
+### How to verify a release
+
+Every release ships `SHA256SUMS`, SLSA build provenance and SBOM attestations,
+and a keyless Sigstore signature on `SHA256SUMS`. Check the archive against
+`SHA256SUMS`, then run `gh attestation verify` against this repository's
+release workflow. The installers do both and refuse to install on a failure.
+The exact commands, the opt-outs and the SBOM and signature checks are in
+[Release artifacts and platform trust](#release-artifacts-and-platform-trust).
 
 ## Workspace-trust model (host-side lifecycle hooks)
 
@@ -158,6 +263,90 @@ reports the store path and entry count and does not add trust.
 
 This trust check is **deacon-specific** and off unless enabled: the upstream
 [containers.dev spec](https://containers.dev) does not mandate it.
+
+## Template file ownership (`templates apply`)
+
+**What happens by default, and why.** deacon matches the reference CLI here
+([#969](https://github.com/get2knowio/deacon/issues/969)). The reference
+extracts a template's archive with `node-tar`, whose default when the process
+runs as **root** is to keep the uid/gid recorded in each archive entry. The
+published `ghcr.io/devcontainers/templates/*` archives record `1001:1001`, so
+`sudo devcontainer templates apply …` leaves the target folder, `.devcontainer/`,
+`.github/` and every scaffolded file owned by uid 1001. `deacon templates apply`
+run as root does the same: the files it writes, the directories the archive
+lists and — when the archive has a `./` entry, as published templates do — the
+target folder itself get the archive's uid/gid (`lchown`, never following a
+symlink). Parent directories the archive does not list, files deacon keeps
+because they already exist (no `--force`), and paths the archive's filter omits
+are left alone.
+
+**The risk.** Whoever holds that uid on your host — a different local account,
+a service user, or nobody yet — can then edit `devcontainer.json`, and its
+`initializeCommand` runs **on the host** the next time anyone opens the
+workspace. So every run that hands a path to another uid prints one warning on
+stderr:
+
+```text
+templates apply ran as root, so the applied files were given the owner recorded in the template archive, as the reference CLI does: uid 1001 gid 1001 (5 paths), including the target folder /srv/project. Any host account with uid 1001 can now edit the applied devcontainer.json, whose initializeCommand runs on this host. Use --strict (or DEACON_STRICT=1) to keep the files owned by the invoking user.
+```
+
+**The recommendation: use strict mode when you apply templates as root.**
+`--strict`, `DEACON_STRICT=1` or `deacon settings set strict true` keeps every
+applied file owned by the invoking user, copies no ownership and prints nothing.
+Like the rest of strict mode it is machine-owner controlled; a template cannot
+turn it off. To fix files a default-mode run already handed over, `chown -R` the
+target folder back to the account that should own it.
+
+**When nothing is chowned.** Run as any user other than root, `chown` to another
+account is impossible: both CLIs write the invoking user's files, and deacon
+prints no warning. As root, an archive whose entries already record the invoking
+user's uid and gid (`0:0`) needs no change and prints nothing either. A template
+applied from a local directory has no archive and keeps the invoking user's
+ownership.
+
+## Container user remapping (`updateRemoteUserUID`)
+
+`up` never changes the ownership of the workspace
+([#1014](https://github.com/get2knowio/deacon/issues/1014)). The workspace is
+normally a bind mount of your host project, so any `chown` of it inside the
+container rewrites the owner of your files on the host. Earlier deacon versions
+did exactly that — `chown <uid>:<gid>` on the container workspace folder for any
+non-root `remoteUser` — and a directory re-owned that way should be `chown`ed
+back to the account that should own it.
+
+`updateRemoteUserUID` never edits a running container
+([#1044](https://github.com/get2knowio/deacon/issues/1044)). Like the reference CLI,
+`up` builds a derived image, `vsc-<folder>-<hash>-uid`, from the reference's own
+`scripts/updateUID.Dockerfile` and creates the container from it. The build rewrites the
+remote user's uid/gid in `/etc/passwd` and `/etc/group` and runs
+`chown -R <uid>:<gid>` on that user's home folder (as `/etc/passwd` names it), only when it
+actually remaps. Because this is an image build, nothing is mounted: a host directory you
+bind-mount under the remote user's home (`~/.ssh`, `~/.aws`) and named volumes keep their
+ownership. Earlier deacon versions ran that `chown -R` inside the running container, which
+re-owned such a bind mount on the host; `chown` any such directory back to your account.
+
+The uid and gid the remote user is moved to are the real uid and gid of the deacon
+process, as the reference's `process.getuid()`/`process.getgid()`
+([#1043](https://github.com/get2knowio/deacon/issues/1043)). No environment variable
+changes them: earlier deacon versions honoured an exported `UID`/`GID`, so a stray value
+from a shell profile, CI or `sudo -E` re-owned the remote user's home, and what the
+container wrote to the workspace, to a uid that was not yours. There is deliberately no
+override; to remap to a different identity, run `up` as that user.
+
+The remap never creates a user that is not in the image, refuses to move a user onto a
+uid another user already owns ([#618](https://github.com/get2knowio/deacon/issues/618)),
+and does nothing for a root or numeric remote user, on a non-Linux host, or under
+`--update-remote-user-uid-default never`. A build that fails fails `up` before a container
+exists.
+
+**A root host user builds the `-uid` image too, with `NEW_UID=0`, as the reference
+does.** On a Debian-style image the script sees that uid 0 is root's ("User with UID
+exists (root=0)") and changes nothing. On an image whose `/etc/passwd` has entries with
+gid 0 after root's (Alpine's `sync`, `shutdown`, `halt`), the reference script's uid
+lookup misfires and the configured non-root remote user is rewritten to uid 0: **running
+`up` as root on an Alpine-style image can make the remote user root inside the
+container.** deacon does exactly what the reference does here. Run `up` as a non-root
+user, or set `"updateRemoteUserUID": false`, if the remote user must stay non-root.
 
 ## Dynamic port forwarding (`up --auto-forward`)
 

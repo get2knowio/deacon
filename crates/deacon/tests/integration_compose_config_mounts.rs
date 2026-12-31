@@ -13,6 +13,9 @@
 //! - #460: the compose path runs the FULL lifecycle phase set, in every command
 //!   form, and honors `--skip-post-create` / `--skip-non-blocking-commands` the
 //!   way the single-container path does.
+//! - #1044: `updateRemoteUserUID` on the compose path builds a `-uid` image the
+//!   service is created from, and so never re-owns a host directory the service
+//!   mounts under the remote user's home.
 //! - #564: the compose project name carries the sanitized workspace-folder stem,
 //!   and `up` says so out loud when this workspace still has named volumes under
 //!   a superseded project name (an older deacon's, or the reference CLI's).
@@ -35,10 +38,15 @@ fn is_docker_available() -> bool {
 }
 
 /// Best-effort cleanup; ignore failures since the project may already be torn down.
+/// `down --remove`: a plain `down` only stops the project, as the reference's does, and
+/// would leave every test's containers and network behind — enough runs of this binary
+/// exhaust the daemon's address pools (`all predefined address pools have been fully
+/// subnetted`).
 fn deacon_down(workspace: &Path) {
     let _ = support::deacon_command()
         .current_dir(workspace)
         .arg("down")
+        .arg("--remove")
         .arg("--workspace-folder")
         .arg(workspace)
         .output();
@@ -234,6 +242,43 @@ impl Drop for ImageGuard {
     }
 }
 
+/// A `deacon up` over `workspace` whose remap has a NON-ROOT target on every runner,
+/// with the workspace owned by that target.
+///
+/// The remap's target is deacon's own real uid (#1043). As root that is uid 0, as in
+/// the reference: on Debian the script refuses it ("User with UID exists (root=0)")
+/// and on Alpine it can make the remote user root, so either way the hook's write into
+/// a root-owned workspace would say nothing about the remap (and `up` no longer chowns
+/// the workspace, #1014). So a root runner starts deacon as a non-root uid and hands
+/// the workspace to it (`support::host_identity`); a non-root runner already is that
+/// user and owns the workspace. Either way the claim this test makes — the write
+/// succeeds only through the remap — holds. Off Unix nothing changes.
+fn up_as_a_non_root_host(workspace: &Path) -> std::process::Command {
+    #[cfg(unix)]
+    support::host_identity::hand_to_remap_host(workspace);
+    let mut up = support::deacon_as_remap_host();
+    up.current_dir(workspace)
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(workspace);
+    up
+}
+
+/// [`DeaconDownGuard`] for a project brought up by [`support::deacon_as_remap_host`]:
+/// the `down` runs as the same user.
+struct RemapHostDownGuard<'a>(&'a Path);
+impl Drop for RemapHostDownGuard<'_> {
+    fn drop(&mut self) {
+        let _ = support::deacon_as_remap_host()
+            .current_dir(self.0)
+            .arg("down")
+            .arg("--remove")
+            .arg("--workspace-folder")
+            .arg(self.0)
+            .output();
+    }
+}
+
 /// #448: a compose service image's `devcontainer.metadata` label contributes to
 /// the configuration the post-create hook runs with.
 ///
@@ -253,7 +298,7 @@ impl Drop for ImageGuard {
 ///
 /// The write itself is load-bearing for #462. The hook runs as the image's
 /// non-root `metauser`, pinned below to uid 1234, and the workspace is a
-/// `TempDir` owned by the test process's own uid — so the hook can write only
+/// `TempDir` owned by the host user deacon runs as — so the hook can write only
 /// once `updateRemoteUserUID` has remapped `metauser` to the HOST's uid.
 /// deacon applied that mapping on the single-container path only until #462;
 /// this test used to `chmod 0777` the workspace to take permissions out of what
@@ -270,7 +315,7 @@ fn test_compose_up_merges_service_image_metadata() {
 
     let temp_dir = TempDir::new().unwrap();
     let workspace = temp_dir.path();
-    let _down = DeaconDownGuard(workspace);
+    let _down = RemapHostDownGuard(workspace);
 
     // Unique tag so parallel runs in the docker-shared group never collide.
     let image_tag = format!(
@@ -342,13 +387,16 @@ fn test_compose_up_merges_service_image_metadata() {
     )
     .unwrap();
 
-    let up_output = support::deacon_command()
-        .current_dir(workspace)
-        .arg("up")
-        .arg("--workspace-folder")
-        .arg(workspace)
-        .output()
-        .unwrap();
+    let up_output = up_as_a_non_root_host(workspace).output().unwrap();
+    // The `-uid` image the remap built for the service.
+    let _uid_image = up_container_id(&up_output).map(|id| {
+        ImageGuard(
+            inspect_container(&id)["Config"]["Image"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    });
 
     if !up_output.status.success() {
         panic!(
@@ -900,26 +948,20 @@ fn test_compose_up_collects_image_metadata_and_config_hooks_for_the_same_phase()
     );
 }
 
-/// #564: `up` names the transition to the readable compose project name out loud.
+/// #997: a Compose configuration that names nothing gets the reference CLI's project
+/// name, `<workspace basename>_devcontainer` with the basename lowercased and stripped to
+/// `[-_a-z0-9]` — the expectation of the reference's own `cli.up.test.ts` "for minimal
+/// docker-compose without custom project name should succeed". Asserted against Compose's
+/// own `com.docker.compose.project` label on the container, not only against the name
+/// `up` reports.
 ///
-/// Compose prefixes every named volume with the project name, so renaming the project
-/// leaves the previous project's volumes intact but INVISIBLE to the new one. Two
-/// transitions produce that silently — an older deacon's `deacon_<wsHash>_<cfgHash>`
-/// project, and a `<folder>_devcontainer` project someone arrived with from the reference
-/// CLI — and neither is covered by `stop_superseded_containers`, which stops CONTAINERS
-/// and deliberately never touches volumes.
-///
-/// Both are staged here as real Docker volumes carrying Compose's own
-/// `com.docker.compose.project` label, which is the handle the detection reads: no volume
-/// NAME is parsed, so the assertion is about the label the daemon reports and not about
-/// how either tool spells a resource. The second `up` reconnects rather than
-/// re-provisions (same configuration), which is the point — the diagnostic is emitted
-/// before that branch, so it is reported on every shape of the call.
+/// `tempfile` names its directories `.tmpAbC123`, so the leading dot and the mixed case
+/// exercise `toProjectName` on a real path.
 #[test]
-fn test_compose_up_reports_superseded_project_volumes() {
+fn test_compose_up_derives_the_reference_project_name() {
     if !is_docker_available() {
         eprintln!(
-            "Skipping test_compose_up_reports_superseded_project_volumes: Docker not available"
+            "Skipping test_compose_up_derives_the_reference_project_name: Docker not available"
         );
         return;
     }
@@ -934,23 +976,24 @@ fn test_compose_up_reports_superseded_project_volumes() {
     command: ["sleep", "infinity"]
 "#;
     let devcontainer_json = r#"{
-  "name": "Compose Superseded Project",
-  "dockerComposeFile": "../docker-compose.yml",
+  "name": "Compose Reference Project Name",
+  "dockerComposeFile": "docker-compose.yml",
   "service": "app",
   "workspaceFolder": "/workspace"
 }"#;
-    fs::write(workspace.join("docker-compose.yml"), compose_yml).unwrap();
     fs::create_dir(workspace.join(".devcontainer")).unwrap();
+    fs::write(
+        workspace.join(".devcontainer/docker-compose.yml"),
+        compose_yml,
+    )
+    .unwrap();
     fs::write(
         workspace.join(".devcontainer/devcontainer.json"),
         devcontainer_json,
     )
     .unwrap();
 
-    // First `up` establishes the project and, with it, the workspace hash — read out of
-    // deacon's own reported name rather than recomputed, so the test cannot drift from
-    // the derivation it is checking.
-    let first = support::deacon_command()
+    let up = support::deacon_command()
         .current_dir(workspace)
         .arg("up")
         .arg("--workspace-folder")
@@ -959,104 +1002,189 @@ fn test_compose_up_reports_superseded_project_volumes() {
         .output()
         .expect("deacon up should run");
     assert!(
-        first.status.success(),
-        "first up failed: {}",
-        String::from_utf8_lossy(&first.stderr)
+        up.status.success(),
+        "up failed: {}",
+        String::from_utf8_lossy(&up.stderr)
     );
-    let project = up_project_name(&first).expect("up should report a composeProjectName");
 
-    let fields: Vec<&str> = project.split('_').collect();
+    let basename = workspace.file_name().unwrap().to_string_lossy();
+    let expected: String = format!("{basename}_devcontainer")
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-' || *c == '_')
+        .collect();
     assert_eq!(
-        fields.len(),
-        4,
-        "expected deacon_<stem>_<wsHash>_<cfgHash>, got {project}"
+        up_project_name(&up).as_deref(),
+        Some(expected.as_str()),
+        "the reported composeProjectName"
     );
-    assert_eq!(fields[0], "deacon");
-    let workspace_hash = fields[2];
 
-    // The stem is the sanitized workspace basename. `tempfile` names its directories
-    // `.tmpAbC123`, so this also exercises the leading-dot trim and the lowercasing on a
-    // real path rather than only in a unit test.
-    let basename = workspace
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let expected_stem = deacon_core::compose::sanitize_project_stem(&basename);
+    let labelled = std::process::Command::new("docker")
+        .args([
+            "ps",
+            "-q",
+            "--filter",
+            &format!("label=com.docker.compose.project={expected}"),
+            "--filter",
+            "label=com.docker.compose.service=app",
+        ])
+        .output()
+        .expect("docker ps should run");
     assert!(
-        !expected_stem.is_empty(),
-        "a tempfile basename must sanitize to something"
+        !String::from_utf8_lossy(&labelled.stdout).trim().is_empty(),
+        "the service container must carry com.docker.compose.project={expected}"
     );
-    assert_eq!(fields[1], expected_stem, "stem of {project}");
+}
 
-    // Stage both superseded projects: volumes carrying the Compose project label of a
-    // pre-#564 deacon project for THIS workspace, and of a reference-CLI project for it.
-    let legacy_project = format!("deacon_{workspace_hash}_0badc0de");
-    let reference_project = format!("{expected_stem}_devcontainer");
-    let staged = [
-        (
-            format!("{legacy_project}_probe-data"),
-            legacy_project.clone(),
-        ),
-        (
-            format!("{reference_project}_probe-data"),
-            reference_project.clone(),
-        ),
-    ];
-    for (volume, owner) in &staged {
-        let created = std::process::Command::new("docker")
-            .args([
-                "volume",
-                "create",
-                "--label",
-                &format!("com.docker.compose.project={owner}"),
-                volume,
-            ])
-            .output()
-            .expect("docker volume create should run");
+/// #1044, compose half: the remap is an image the service is created FROM — the
+/// reference's `image:` override (`dockerCompose.ts:413`) — so a host directory the
+/// service mounts under the remote user's home keeps its owner, while the user and the
+/// image's own home content move to the host's ids. Both service shapes: `image:` and
+/// `build:` (which deacon now builds before `compose up`, as the reference does, so the
+/// remap has an image to build on).
+fn compose_remap_is_an_image_and_leaves_a_home_mount_alone(build_shape: bool) {
+    if !is_docker_available() {
+        eprintln!("Skipping compose uid-image test: Docker not available");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // The host's ids, which the remap moves `metauser` to: deacon's own (#1043),
+        // a non-root uid even on a root runner (`support::host_identity`).
+        let (remap_uid, remap_gid) = support::host_identity::remap_host();
         assert!(
-            created.status.success(),
-            "docker volume create failed: {}",
-            String::from_utf8_lossy(&created.stderr)
+            remap_uid != 1234 && remap_gid != 1234,
+            "the host ids collide with the fixture's 1234"
+        );
+
+        let temp_dir = TempDir::new().unwrap();
+        let workspace = temp_dir.path();
+        support::host_identity::open_to_remap_host(workspace);
+        let _down = RemapHostDownGuard(workspace);
+        let host_aws = TempDir::new().unwrap();
+        fs::write(host_aws.path().join("credentials"), "not real\n").unwrap();
+        // Owned by a decoy that is neither the runner nor the remap target, so a
+        // chown to the target cannot hide behind an unchanged owner.
+        let _decoy = support::host_identity::DecoyOwned::new(&[host_aws.path()]);
+        let owner = |p: &Path| {
+            let m = fs::metadata(p).unwrap();
+            (m.uid(), m.gid())
+        };
+        let before = (
+            owner(host_aws.path()),
+            owner(&host_aws.path().join("credentials")),
+        );
+        assert_ne!(before.0.0, remap_uid);
+
+        let image_dir = workspace.join("image");
+        fs::create_dir_all(&image_dir).unwrap();
+        fs::write(
+            image_dir.join("Dockerfile"),
+            "FROM alpine:3.20\nRUN adduser -D -u 1234 -s /bin/sh metauser && touch /home/metauser/.image-file\n",
+        )
+        .unwrap();
+        let image_tag = format!(
+            "deacon-test-compose-uid-image-{}-{}:local",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        );
+        let _image = ImageGuard(image_tag.clone());
+        let service_source = if build_shape {
+            format!("    build: ./image\n    image: {image_tag}\n")
+        } else {
+            let build = std::process::Command::new("docker")
+                .args(["build", "-q", "-t", &image_tag])
+                .arg(&image_dir)
+                .output()
+                .expect("docker build should run");
+            assert!(
+                build.status.success(),
+                "{}",
+                String::from_utf8_lossy(&build.stderr)
+            );
+            format!("    image: {image_tag}\n")
+        };
+        fs::write(
+            workspace.join("docker-compose.yml"),
+            format!(
+                "services:\n  app:\n{service_source}    volumes:\n      - .:/workspace\n      - {}:/home/metauser/.aws\n    command: sleep infinity\n",
+                host_aws.path().display()
+            ),
+        )
+        .unwrap();
+        fs::create_dir(workspace.join(".devcontainer")).unwrap();
+        fs::write(
+            workspace.join(".devcontainer/devcontainer.json"),
+            r#"{
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "remoteUser": "metauser"
+}"#,
+        )
+        .unwrap();
+
+        let up_output = support::deacon_as_remap_host()
+            .current_dir(workspace)
+            .arg("up")
+            .arg("--workspace-folder")
+            .arg(workspace)
+            .output()
+            .unwrap();
+        assert!(
+            up_output.status.success(),
+            "deacon up failed: {}",
+            String::from_utf8_lossy(&up_output.stderr)
+        );
+        let container_id = up_container_id(&up_output).expect("containerId");
+        let inspect = inspect_container(&container_id);
+        let image = inspect["Config"]["Image"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let _uid_image = ImageGuard(image.clone());
+        assert!(
+            image.starts_with("vsc-") && image.ends_with("-uid"),
+            "the service must run the `-uid` image, got {image:?}"
+        );
+
+        let ids = std::process::Command::new("docker")
+            .args(["exec", "-u", "metauser", &container_id, "sh", "-c"])
+            .arg("id -u; id -g; stat -c %u /home/metauser/.image-file")
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ids.stdout)
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            [
+                remap_uid.to_string(),
+                remap_gid.to_string(),
+                remap_uid.to_string()
+            ],
+            "metauser and its image home content must carry the host ids"
+        );
+        assert_eq!(
+            (
+                owner(host_aws.path()),
+                owner(&host_aws.path().join("credentials"))
+            ),
+            before,
+            "`up` re-owned the host directory mounted under the remote user's home (#1044)"
         );
     }
+}
 
-    let second = support::deacon_command()
-        .current_dir(workspace)
-        .arg("up")
-        .arg("--workspace-folder")
-        .arg(workspace)
-        .arg("--skip-post-create")
-        .output()
-        .expect("deacon up should run");
+#[test]
+fn test_compose_up_remaps_an_image_service_in_a_uid_image() {
+    compose_remap_is_an_image_and_leaves_a_home_mount_alone(false);
+}
 
-    // Remove the staged volumes before asserting, so a failed assertion cannot leak them.
-    for (volume, _) in &staged {
-        let _ = std::process::Command::new("docker")
-            .args(["volume", "rm", "-f", volume])
-            .output();
-    }
-
-    assert!(
-        second.status.success(),
-        "second up failed: {}",
-        String::from_utf8_lossy(&second.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&second.stderr);
-    assert!(
-        stderr.contains(&legacy_project),
-        "the diagnostic must name the older deacon project. stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains(&reference_project),
-        "the diagnostic must name the reference CLI's project. stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains(&project),
-        "the diagnostic must name the project deacon WILL use. stderr:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("prefixes named volumes with the project name"),
-        "the diagnostic must say WHY the old volumes are invisible. stderr:\n{stderr}"
-    );
+#[test]
+fn test_compose_up_remaps_a_build_service_in_a_uid_image() {
+    compose_remap_is_an_image_and_leaves_a_home_mount_alone(true);
 }

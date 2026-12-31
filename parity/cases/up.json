@@ -304,7 +304,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The regression guard for #749, and the reason the defect survived a year: `overrideCommand` defaults to `true` for an image/Dockerfile and **`false` when referencing a Docker Compose file** (`parity/spec/c95ffeed/devcontainerjson-reference.md:21`, which spells out the reason — \"Set to `false` if the default command must run for the container to function properly\"). deacon read `unwrap_or(true)` on a path reached ONLY for compose, so it replaced the service's declared command with its own keep-alive and the service's process never ran. Any Compose service whose command matters — a server, a database bootstrap, a queue worker — silently did not start, at `{\"outcome\":\"success\"}`.\n\n**The fixture's command has an OBSERVABLE SIDE EFFECT, and that is the whole design.** Every other Compose fixture in the suite declares `command: [\"sleep\", \"infinity\"]` — the one idiom under which the defect is invisible, because replacing THAT command with deacon's own keep-alive is behaviourally identical. So the suite was green throughout and could never have reported this. A command that writes a file can tell the two apart; an assertion on liveness cannot.\n\nIt asserts through `chan-stdout` of a follow-on `exec` rather than on container state because the claim is \"the declared command RAN\", not \"something is alive\" — deacon's keep-alive also leaves the container alive, which is exactly why the old test (`BEAD-13-T01`, asserting liveness under the default) passed while asserting the defect.\n\n`spec-expectation` rather than `live-differential` so it gates every pull request, the reference having been MEASURED to agree: at oracle 0.87.0 on this shape both CLIs run the declared command and both leave `Cmd` as the service declared it, the reference wrapping it in `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and deacon in its own equivalent wrapper — same structure, differing only in the wrapper's text (deacon's falls back to `tail -f /dev/null` for BusyBox).\n\n`workspaceFolder` is deliberately absent: a Compose config without one resolves to `/`, which always exists. Declaring `/workspace` while the service mounts nothing there is the incoherent shape #460 removed from `smoke_compose_override_command`."
+      "notes": "The regression guard for #749, and the reason the defect survived a year: `overrideCommand` defaults to `true` for an image/Dockerfile and **`false` when referencing a Docker Compose file** (`parity/spec/c95ffeed/devcontainerjson-reference.md:21`, which spells out the reason — \"Set to `false` if the default command must run for the container to function properly\"). deacon read `unwrap_or(true)` on a path reached ONLY for compose, so it replaced the service's declared command with its own keep-alive and the service's process never ran. Any Compose service whose command matters — a server, a database bootstrap, a queue worker — silently did not start, at `{\"outcome\":\"success\"}`.\n\n**The fixture's command has an OBSERVABLE SIDE EFFECT, and that is the whole design.** Every other Compose fixture in the suite declares `command: [\"sleep\", \"infinity\"]` — the one idiom under which the defect is invisible, because replacing THAT command with deacon's own keep-alive is behaviourally identical. So the suite was green throughout and could never have reported this. A command that writes a file can tell the two apart; an assertion on liveness cannot.\n\nIt asserts through `chan-stdout` of a follow-on `exec` rather than on container state because the claim is \"the declared command RAN\", not \"something is alive\" — deacon's keep-alive also leaves the container alive, which is exactly why the old test (`BEAD-13-T01`, asserting liveness under the default) passed while asserting the defect.\n\n`spec-expectation` rather than `live-differential` so it gates every pull request, the reference having been MEASURED to agree: at oracle 0.87.0 on this shape both CLIs run the declared command and both leave `Cmd` as the service declared it, the reference wrapping it in `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and deacon in its own equivalent wrapper — same structure, differing then only in the wrapper's text (deacon's fell back to `tail -f /dev/null` for BusyBox); since [#1084](https://github.com/get2knowio/deacon/issues/1084) the text is the reference's too.\n\n`workspaceFolder` is deliberately absent: a Compose config without one resolves to `/`, which always exists. Declaring `/workspace` while the service mounts nothing there is the incoherent shape #460 removed from `smoke_compose_override_command`."
     },
     {
       "id": "case-up-compose-feature-restart",
@@ -522,7 +522,7 @@
     {
       "id": "case-up-compose-project-resources",
       "behaviors": [
-        "bhv-compose-project-name-robust"
+        "bhv-compose-project-name"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -554,6 +554,7 @@
           "assertion": {
             "jsonSubset": {
               "composeProjectResources": {
+                "project": "<WORKSPACE_NAME>_devcontainer",
                 "networks": [
                   "default"
                 ],
@@ -572,13 +573,13 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The Compose half of FR-054. The project-RELATIVE names are what the two CLIs must agree on; the project NAME itself is a characterized divergence (deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>`, the reference `<dir>_devcontainer`). Until 024 US5 the `compose_project_prefix` rewrite that produces these relative names was applied but never registered, and it discarded the project name leaving no trace — `composeProjectResources.project` now records what was stripped."
+      "notes": "The Compose half of FR-054. The project-RELATIVE names are what the two CLIs must agree on, and since [#997](https://github.com/get2knowio/deacon/issues/997) the project NAME is too: a fixture that names nothing gets the reference's `<workspace basename>_devcontainer`, which the normalizer's `workspace_basename_token` renders `<WORKSPACE_NAME>_devcontainer`, and the assertion pins it on this no-oracle lane. Until #997 deacon derived `deacon_<folderStem>_<workspaceHash>_<configHash>` and the name was a documented choice. Until 024 US5 the `compose_project_prefix` rewrite that produces these relative names was applied but never registered, and it discarded the project name leaving no trace — `composeProjectResources.project` now records what was stripped."
     },
     {
       "id": "case-up-compose-project-resources-differential",
       "behaviors": [
         "bhv-compose-project-file-set",
-        "bhv-compose-project-name-robust",
+        "bhv-compose-project-name",
         "bhv-container-keepalive-command"
       ],
       "context": [],
@@ -609,88 +610,53 @@
       ],
       "allowedDifferences": [
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
           "rationale": "deacon stamps five identity labels the reference does not set, so the `devcontainer` namespace's key SET differs. Scoped to that one namespace — the derived grouping is what makes a one-sided label visible (FR-052), and the per-key paths below stay named individually.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.configHash",
           "rationale": "deacon sets `devcontainer.configHash`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.config_name",
           "rationale": "deacon sets `devcontainer.config_name`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.name",
           "rationale": "deacon sets `devcontainer.name`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.source",
           "rationale": "deacon sets `devcontainer.source`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
+          "behavior": "bhv-compose-project-name",
           "context": [],
           "observablePath": "chan-container-state.labels.devcontainer.workspaceHash",
           "rationale": "deacon sets `devcontainer.workspaceHash`; the reference sets no such label (measured against the pinned oracle 0.87.0). One named key, never the `devcontainer.*` namespace.",
           "divergenceId": "ext-container-identity-labels"
         },
         {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.composeProjectResources.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. Scoped to the project NAME — the project-relative `networks` and `volumes` alongside it stay compared, which is the whole reason the prefix rewrite exists.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-container-keepalive-command",
-          "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
-          "behavior": "bhv-compose-project-file-set",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "deacon delivers its generated Compose override on stdin (recorded as `-`); the reference writes it to a temporary file under its own cache directory and names that path.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
           "behavior": "bhv-compose-project-file-set",
           "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this differs as a direct consequence of the override-delivery difference above.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it.",
           "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project",
-          "rationale": "deacon derives `deacon_<folderStem>_<workspaceHash>_<configHash>` (#564); the reference derives `<workspace-dir>_devcontainer`. The same difference the `composeProjectResources.project` tolerance names, reported by Compose's own label.",
-          "divergenceId": "bhv-compose-project-name-robust"
-        },
-        {
-          "behavior": "bhv-compose-project-name-robust",
-          "context": [],
-          "observablePath": "chan-container-state.mountSources./data",
-          "rationale": "A Compose named volume's real name carries the project prefix, so the raw mount SOURCE inherits the project-name difference. Scoped to this one destination — every other mount source, and the project-relative volume name in `composeProjectResources.volumes`, stay compared.",
-          "divergenceId": "bhv-compose-project-name-robust"
         }
       ],
       "cleanup": {
@@ -700,7 +666,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The cross-CLI half of FR-054: the same Compose project must yield the same relative network and volume, and the project NAME difference is declared rather than normalized out of sight."
+      "notes": "The cross-CLI half of FR-054: the same Compose project must yield the same relative network and volume — and, since [#997](https://github.com/get2knowio/deacon/issues/997), the same project NAME, compared with no tolerance (`composeProjectResources.project`, Compose's `com.docker.compose.project` label, and the named volume's real name under `mountSources./data`)."
     },
     {
       "id": "case-up-compose-service-graph",
@@ -1049,7 +1015,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The cross-CLI half of FR-048. Compared on the EFFECT (the chain file) rather than the container command, because the two CLIs construct the chain differently and comparing the construction would report a difference that says nothing about whether the entrypoints ran."
+      "notes": "The cross-CLI half of FR-048. Compared on the EFFECT (the chain file) rather than the container command, because the two CLIs construct the chain differently and comparing the construction would report a difference that says nothing about whether the entrypoints ran. Since [#1084](https://github.com/get2knowio/deacon/issues/1084) they also construct it the same way, one line per entrypoint in the keep-alive script (measured equal `Config.Cmd` at oracle 0.93.0); the comparison stays on the effect."
     },
     {
       "id": "case-up-entrypoint-chained-features",
@@ -1137,13 +1103,6 @@
         }
       ],
       "allowedDifferences": [
-        {
-          "behavior": "bhv-up-container-env-merge-precedence",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (both stop in ~200 ms on SIGTERM). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
         {
           "behavior": "bhv-up-container-env-merge-precedence",
           "context": [],
@@ -1746,7 +1705,10 @@
           "fixtures": [
             "fx-errors-malformed-json"
           ],
-          "expectFailurePhase": "config-resolution"
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -1765,7 +1727,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 malformed class for `up`: a hard JSONC syntax error stops the run at configuration resolution, before any container exists. The declared failure phase is the assertion that matters — an implementation that reached container creation and failed there would produce the same non-zero exit for a different reason."
+      "notes": "FR-040 malformed class for `up`: a hard JSONC syntax error stops the run at configuration resolution, before any container exists. The declared failure phase is the assertion that matters — an implementation that reached container creation and failed there would produce the same non-zero exit for a different reason. STRICT MODE since #916: by default deacon now tolerates this input as the reference does (one stderr warning), so this case runs with `DEACON_STRICT=1` and pins the rejection strict mode keeps; the default-mode agreement is asserted by the live-differential sibling."
     },
     {
       "id": "case-up-mount-source-shape-differential",
@@ -1800,13 +1762,6 @@
         }
       ],
       "allowedDifferences": [
-        {
-          "behavior": "bhv-up-mount-source-and-shape",
-          "context": [],
-          "observablePath": "chan-container-state.cmd",
-          "rationale": "The keep-alive command strings differ; the observable behavior is measured equal (both stop in ~200 ms on SIGTERM). Scoped to `cmd`; `entrypoint` and every other field stay compared.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
         {
           "behavior": "bhv-up-mount-source-and-shape",
           "context": [],
@@ -2005,13 +1960,40 @@
           "operation": "op-up"
         }
       ],
-      "allowedDifferences": [
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "FR-040 reference-lenient class for `up`, and the part of the story a `read-configuration` case cannot tell: the reference's leniency is not confined to its parse-and-echo command. It accepts `forwardPorts` written as a bare string and goes on to CREATE A CONTAINER, where deacon refuses the document. The direction is pinned by the spec-expectation twin on the same fixture. Since #916 deacon accepts it too (one warning) and completes the run, so the case agrees with no tolerance."
+    },
+    {
+      "id": "case-up-reference-lenient-unsupported-enum",
+      "behaviors": [
+        "bhv-readconfig-unsupported-enum-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
         {
-          "behavior": "bhv-readconfig-wrong-type-forwardports-rejected",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "deacon rejects a wrongly-typed `forwardPorts` before creating anything; the reference accepts it and completes the run.",
-          "waiverId": "wvr-wrong-type-forwardports"
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-unsupported-values"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
         }
       ],
       "cleanup": {
@@ -2021,7 +2003,43 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "FR-040 reference-lenient class for `up`, and the part of the story a `read-configuration` case cannot tell: the reference's leniency is not confined to its parse-and-echo command. It accepts `forwardPorts` written as a bare string and goes on to CREATE A CONTAINER, where deacon refuses the document. The direction is pinned by the spec-expectation twin on the same fixture."
+      "notes": "Default mode (#916) for `up`: `waitFor: neverCommand`, `userEnvProbe: telepathy` and `shutdownAction: detonate` are all outside their schema enums. The reference never validates them — an unknown `waitFor` matches no phase so every lifecycle command runs, an unknown `userEnvProbe` probes with a plain `shell -c`, and `shutdownAction` is an editor concern — and completes the run. deacon does the same with one warning per value. Before #916 deacon failed at configuration read (`unknown variant`), and before that would have failed at the lifecycle (`Invalid waitFor value`)."
+    },
+    {
+      "id": "case-up-reference-lenient-wrong-type-features",
+      "behaviors": [
+        "bhv-readconfig-wrong-type-features-rejected"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-errors-wrong-type-features"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Default mode (#916) for `up`: the reference accepts a bare-string `features` at read time but iterates it with `Object.keys`, so the string's first INDEX, `\"0\"`, is resolved as a Feature id and the run fails with \"Legacy feature '0' not supported\" before any container exists. deacon reads the string the same way (`DevContainerConfig::features_as_reference_iterates`) and fails at the same point with the same message, so the two exit codes agree."
     },
     {
       "id": "case-up-running-reattach-process-context",
@@ -2552,7 +2570,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The differential half of `case-up-compose-stale-config-reentry` (#883): both CLIs reattach to the Compose project the first `up` created, so with the registry stopped the changed `up` still succeeds and `generations.txt` reads `first` on both sides. The reference never had a configuration hash in its project name (`<folder>_devcontainer`); deacon still derives one for a NEW project, but finds an existing one by its id labels first. Observed only through the exit code and the host-side file, so it does not depend on the two sides' project names, which differ by design (`bhv-compose-project-name-robust`)."
+      "notes": "The differential half of `case-up-compose-stale-config-reentry` (#883): both CLIs reattach to the Compose project the first `up` created, so with the registry stopped the changed `up` still succeeds and `generations.txt` reads `first` on both sides. Neither CLI has a configuration hash in its project name (`<folder>_devcontainer`; deacon since [#997](https://github.com/get2knowio/deacon/issues/997)), so an edit names the same project. Observed only through the exit code and the host-side file."
     },
     {
       "id": "case-up-sibling-config-both-running",
@@ -2616,6 +2634,146 @@
         "tempdir": true
       },
       "notes": "The boundary of the supersede sweep, and the counterpart to `case-up-stale-config-reentry`: same channel, same census, opposite answer. That case brings up ONE document twice with its content changed and asserts `{total: 2, running: 1}` — two generations, one live, which is what #371 bought. This one brings up TWO DIFFERENT documents in one workspace via `--config` and asserts `{total: 2, running: 2}`, because a second document is not a later generation of the first. Read together the pair says what the sweep is actually scoped to; either one alone reads as a policy about the workspace.\n\nRED BEFORE THE FIX, watched rather than assumed: against `main` at 14ec091 this case failed on `chan-temporal` with `workspaceContainers.running: 1` — `stop_superseded_containers` selected on `devcontainer.source=deacon` AND `devcontainer.local_folder` alone, so the primary container was stopped the moment the sibling came up. deacon's own trace named it (`Stopped 1 superseded container(s) for this workspace count=1`). The failure is on the census and NOT on `chan-exit-code`, which stayed 0 throughout: `up` reported success while stopping a container the user did not ask it to stop, and a case that only checked the exit code would have passed. That is why the census is the assertion.\n\nMEASURED AGAINST THE REFERENCE at oracle 0.87.0 on this exact sequence before the case was written ([#584](https://github.com/get2knowio/deacon/issues/584)): the reference leaves BOTH containers running, and `devcontainer exec --workspace-folder $W echo hi` still succeeds against the primary afterwards, where deacon answered `No running container found for workspace … with config 'ParityUpSiblingPrimary'`. It is nonetheless a `spec-expectation` rather than a `live-differential`: what deacon owes here is a property of its OWN sweep, the reference has no supersede sweep to compare against (it reattaches and never creates a superseded container at all), and this lane gates every pull request where the differential lane runs nightly and gates nothing. The reference measurement is what established the expectation; it is not what enforces it.\n\nThe fixture's two documents are deliberately identical apart from `name`, so nothing but the config path distinguishes them. Both are plain `image` documents with no Features: the sweep's candidate selection is the subject, and a build would only add time and failure modes that have nothing to do with it.\n\nWHY THE SUBFOLDER SHAPE. `--config` pointing at `.devcontainer/subfolder/devcontainer.json` is the reference's own e2e shape (`src/test/cli.exec.base.ts` at v0.87.0, 'should exec with config in subfolder'), which is how mining #480 for the `exec` surface surfaced this at all. A sibling config elsewhere in the workspace would exercise the same selector; matching upstream's layout keeps the case recognizable to anyone who arrives from their suite."
+    },
+    {
+      "id": "case-up-override-config-reattach-spares-sibling",
+      "behaviors": [
+        "bhv-up-supersede-stop"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up-override",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/override.json"
+          ],
+          "fixtures": [
+            "fx-up-override-sibling"
+          ]
+        },
+        {
+          "id": "op-up-sibling",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/b/devcontainer.json"
+          ]
+        },
+        {
+          "id": "op-up-override-again",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--override-config",
+            "${WORKSPACE}/override.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-override-again",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-temporal",
+          "operation": "op-up-override-again",
+          "assertion": {
+            "jsonSubset": {
+              "running": true,
+              "status": "running",
+              "workspaceContainers": {
+                "total": 2,
+                "running": 2
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#978](https://github.com/get2knowio/deacon/issues/978): an `up --override-config` that REATTACHES leaves a sibling document's container running, as the reference does. The sequence is the issue's case 2: `up --override-config override.json` creates the workspace document's container (since #884 an override keeps `.devcontainer/devcontainer.json` as `devcontainer.config_file`), `up --config .devcontainer/b/devcontainer.json` creates the sibling's, and the second `up --override-config` reattaches to the first. Before the fix `--override-config` widened the supersede sweep to the whole workspace, and that reattach STOPPED the sibling: the census read `{total: 2, running: 1}` while every exit code stayed 0, which is why the census is the assertion. MEASURED at oracle 0.93.0 on this sequence (issue #978): the reference leaves both running; it runs no sweep at all on `up`. A `spec-expectation` like its neighbour `case-up-sibling-config-both-running`, for the same reason: the property is one of deacon's own sweep, and this lane gates every pull request. The override file differs from the workspace document only by a `containerEnv`, so the override is a real one but changes nothing the census sees."
+    },
+    {
+      "id": "case-up-identical-documents-two-containers",
+      "behaviors": [
+        "bhv-up-identical-documents-two-containers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up-first",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/a/devcontainer.json"
+          ],
+          "fixtures": [
+            "fx-up-identical-documents"
+          ]
+        },
+        {
+          "id": "op-up-second",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--config",
+            "${WORKSPACE}/.devcontainer/b/devcontainer.json"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-second",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-temporal",
+          "operation": "op-up-second",
+          "assertion": {
+            "jsonSubset": {
+              "running": true,
+              "status": "running",
+              "workspaceContainers": {
+                "total": 2,
+                "running": 2
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Two documents with IDENTICAL content in one workspace (`.devcontainer/a/devcontainer.json` and `.devcontainer/b/devcontainer.json`, the same bytes) are two dev containers: `up` on the second creates its own container and the first keeps running. The fixture's documents are byte-identical on purpose, which is what separates this from `case-up-sibling-config-both-running`, whose documents differ in `name`: here the content hash is the same on both sides, and only `devcontainer.config_file` tells the two identities apart.\n\nRED BEFORE THE FIX, watched: with the label-derived name disabled (`container_name` forced back to `workspaceHash` + `configHash`) this case failed on both `chan-exit-code` and `chan-temporal`. PR #972 removed the pre-create `devcontainer.configHash` listing, and with it the second `up` failed on `chan-exit-code` with `Conflict. The container name \"/deacon-<hash>\" is already in use`, because the container name was derived from `workspaceHash` + `configHash` and both documents computed the same one. Before #972 the listing found the first document's container by `configHash` and reported it as the second document's, which was wrong in the other direction (`total: 1`). The name is now derived from the id labels the lookup matches on (`ContainerIdentity::container_name`), so two documents get two names, and re-running either one reattaches by label as before.\n\nMEASURED AGAINST THE REFERENCE at oracle 0.93.0 on this exact sequence: `devcontainer up --config a`, then `--config b`, both exit 0 with two different container ids, both running; re-running either reattaches to its own. The reference runs `docker run` with no `--name` and tells containers apart by the `devcontainer.local_folder` + `devcontainer.config_file` labels. A `spec-expectation` rather than a `live-differential` for the reason its sibling gives: this lane gates every pull request, and the census is what the behavior is about.\n\nBoth documents are plain `image` documents with no Features: the identity and the name are the subject, and a build would only add time and failure modes."
     },
     {
       "id": "case-up-unsupported-image-reference",
@@ -2943,7 +3101,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The GATING record of [#580](https://github.com/get2knowio/deacon/issues/580). `COMPOSE_PROJECT_NAME` lives in `.devcontainer/.env`, beside the compose file — which is Compose's OWN default `.env` discovery location, because deacon passes `-f <configdir>/docker-compose.yml` and no `--project-directory`, making the compose file's directory the project directory. deacon read only the workspace folder's `.env`, so it never saw this one and fell through to its derived `deacon_<stem>_<hash>_<hash>` default.\n\nMEASURED at oracle 0.87.0 against deacon at `f6b7c10`, on a compose document authoring NO top-level `name:`, one source at a time:\n\n| where `COMPOSE_PROJECT_NAME` is set | reference | deacon |\n|---|---|---|\n| process environment | `env-wins` | derived `deacon_proc_*` |\n| workspace-folder `.env` | `from-workspace` | `from-workspace` |\n| `.devcontainer/.env` (beside the compose file) | `from-configdir` | derived `deacon_cfg_*` |\n| both `.env` files | `from-workspace` | `from-workspace` |\n| process env AND workspace `.env` | `env-wins` | `from-workspace` |\n\nThis case needs no oracle, so it runs on `parity_docker` — a required PR check and part of the release verify job. `from-configdir` is reachable only by reading that file: the derived default looks nothing like it, so the assertion cannot be satisfied by accident. Watched RED by temporarily reverting the fix in `compose.rs` and re-running the lane, where it failed on the project name and not on the exit code — the pre-fix run comes up fine, just under the wrong name. **The revert is the mechanism on purpose**: `DEACON_PARITY_DEACON_BIN` does NOT reach this lane. That override is read by `prereq::deacon_binary`, which serves the harness BINS; every parity TEST binary resolves the CLI through `env!(\"CARGO_BIN_EXE_deacon\")`, so pointing the variable at a saved pre-fix build silently exercises the freshly-built one and the case passes — which is exactly what it did on the first attempt here.\n\n**One of the three symptoms is not expressible on this lane and is deliberately not claimed here.** An `Operation` declares `argv`, `fixtures` and `stdin` and has no field for process environment variables, so the process-env row of the matrix above — both that it is honored at all and that it OUTRANKS a workspace `.env` — cannot be asserted by a case without extending the harness model. It is pinned in Rust instead, by `compose.rs`'s `derive_project_name` unit tests, which take the process-env value as a parameter for exactly this reason (`unsafe_code = \"deny\"` rules out `set_var`, so an injected parameter is the only testable shape). Saying so is the point: a lane that silently covered two thirds of an issue would read as covering it."
+      "notes": "The GATING record of [#580](https://github.com/get2knowio/deacon/issues/580). `COMPOSE_PROJECT_NAME` lives in `.devcontainer/.env`, beside the compose file — which is Compose's OWN default `.env` discovery location, because deacon passes `-f <configdir>/docker-compose.yml` and no `--project-directory`, making the compose file's directory the project directory. deacon read only the workspace folder's `.env`, so it never saw this one and fell through to its derived default (then `deacon_<stem>_<hash>_<hash>`; since [#997](https://github.com/get2knowio/deacon/issues/997) the reference's `<folder>_devcontainer`, and the name comes from `docker compose config`, as the reference's does).\n\nMEASURED at oracle 0.87.0 against deacon at `f6b7c10`, on a compose document authoring NO top-level `name:`, one source at a time:\n\n| where `COMPOSE_PROJECT_NAME` is set | reference | deacon |\n|---|---|---|\n| process environment | `env-wins` | derived `deacon_proc_*` |\n| workspace-folder `.env` | `from-workspace` | `from-workspace` |\n| `.devcontainer/.env` (beside the compose file) | `from-configdir` | derived `deacon_cfg_*` |\n| both `.env` files | `from-workspace` | `from-workspace` |\n| process env AND workspace `.env` | `env-wins` | `from-workspace` |\n\nThis case needs no oracle, so it runs on `parity_docker` — a required PR check and part of the release verify job. `from-configdir` is reachable only by reading that file: the derived default looks nothing like it, so the assertion cannot be satisfied by accident. Watched RED by temporarily reverting the fix in `compose.rs` and re-running the lane, where it failed on the project name and not on the exit code — the pre-fix run comes up fine, just under the wrong name. **The revert is the mechanism on purpose**: `DEACON_PARITY_DEACON_BIN` does NOT reach this lane. That override is read by `prereq::deacon_binary`, which serves the harness BINS; every parity TEST binary resolves the CLI through `env!(\"CARGO_BIN_EXE_deacon\")`, so pointing the variable at a saved pre-fix build silently exercises the freshly-built one and the case passes — which is exactly what it did on the first attempt here.\n\n**One of the three symptoms is not expressible on this lane and is deliberately not claimed here.** An `Operation` declares `argv`, `fixtures` and `stdin` and has no field for process environment variables, so the process-env row of the matrix above — both that it is honored at all and that it OUTRANKS a workspace `.env` — cannot be asserted by a case without extending the harness model. It is pinned in Rust instead, by `compose.rs`'s `project_name_from_sources` unit tests, which take the process-env value as a parameter for exactly this reason (`unsafe_code = \"deny\"` rules out `set_var`, so an injected parameter is the only testable shape). Saying so is the point: a lane that silently covered two thirds of an issue would read as covering it."
     },
     {
       "id": "case-up-compose-project-name-env-workspace-wins-spec",
@@ -3416,7 +3574,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "#476, the half that makes deferral safe: the deferred hooks must still RUN, and run exactly once. After `up --skip-post-create`, `run-user-commands` executes all five phases, so the append-only log holds exactly five lines in phase order. Both CLIs produce that, and their marker mechanisms differ without changing it — deacon's completion markers are host-side (`{user_data_folder}/state/<workspace-hash>/`), the reference's are container-side (`{containerDataFolder}/.<phase>CommandMarker`, keyed on the container's `createdAt`) — because neither writes a marker for a phase that never ran.\n\nThe line COUNT is what carries the regression, which is why this case can assert the deferral through a channel captured only at the end of the run: before the fix deacon wrote SEVEN lines here (`onCreate`, `updateContent` from `up`, then all five again from `run-user-commands`) against the reference's five. `jsonSubset` on the whole file content is an exact-content match for that one key, so the two extra leading lines fail it.\n\nIt carries that assertion in ADDITION to the comparison for the reason FR-043 gives: a differential alone would stay green if BOTH sides started running the base phases, and the record meant to say which side is right would then say nothing. Deliberately NOT asserted here: what a plain (non-deferred) `up` followed by `run-user-commands` produces — deacon re-runs every completed hook where the reference skips it, which is the separately characterized `wvr-ruc-completed-hooks-not-rerun` and is untouched by this fix."
+      "notes": "#476, the half that makes deferral safe: the deferred hooks must still RUN, and run exactly once. After `up --skip-post-create`, `run-user-commands` executes all five phases, so the append-only log holds exactly five lines in phase order. Both CLIs produce that, because neither writes a completion marker for a phase that never ran — the reference's container-side `~/.devcontainer/.<phase>CommandMarker` files, keyed on the container's `Created`, which deacon also keeps since #895 (alongside its own host-side `{user_data_folder}/state/<workspace-hash>/` markers).\n\nThe line COUNT is what carries the regression, which is why this case can assert the deferral through a channel captured only at the end of the run: before the fix deacon wrote SEVEN lines here (`onCreate`, `updateContent` from `up`, then all five again from `run-user-commands`) against the reference's five. `jsonSubset` on the whole file content is an exact-content match for that one key, so the two extra leading lines fail it.\n\nIt carries that assertion in ADDITION to the comparison for the reason FR-043 gives: a differential alone would stay green if BOTH sides started running the base phases, and the record meant to say which side is right would then say nothing. Deliberately NOT asserted here: what a plain (non-deferred) `up` followed by `run-user-commands` produces — only `postAttachCommand` re-runs, on both sides since #895 — which `case-run-user-commands-skips-completed-hooks` pins."
     },
     {
       "id": "case-up-frozen-lockfile-no-features",
@@ -3619,13 +3777,6 @@
         {
           "behavior": "bhv-compose-authored-project-name-honored",
           "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
-          "behavior": "bhv-compose-authored-project-name-honored",
-          "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
           "rationale": "deacon stamps identity labels the reference does not set, so the `devcontainer` namespace's key SET differs. Scoped to that one namespace — the derived grouping is what makes a one-sided label visible (FR-052), and the per-key paths below stay named individually.",
           "divergenceId": "ext-container-identity-labels"
@@ -3654,15 +3805,8 @@
         {
           "behavior": "bhv-compose-authored-project-name-honored",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "The two CLIs deliver their generated Compose override differently — deacon on Compose's stdin (recorded as `-`), the reference as a file under `/tmp/devcontainercli-vscode/` — so Compose's own record of the file set differs. Exactly the difference `wvr-compose-project-file-set` characterizes and names.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-authored-project-name-honored",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this label differs as a direct consequence of the override-delivery difference above. The project NAME label is deliberately NOT tolerated — it is the claim.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it. The project NAME label is deliberately NOT tolerated — it is the claim.",
           "waiverId": "wvr-compose-project-file-set"
         }
       ],
@@ -3673,7 +3817,7 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "GREEN, and the case that shows deacon's namespaced Compose project name is a DEFAULT rather than an override. `bhv-compose-project-name-robust` (#265, refined by #564) is a documented choice about what deacon derives when nobody said; it never claimed the right to overrule an authored name, and this case is what keeps that distinction observable — `case-up-compose-project-resources-differential` tolerates `composeProjectResources.project` because its fixture authors no name, and a reader could reasonably have concluded deacon always wins there.\n\nMEASURED at oracle 0.87.0 on this fixture, both CLIs: `composeProjectName: \"custom-project-name\"`, taken verbatim from the compose file's top-level `name:`. deacon reaches it in `compose.rs::derive_project_name`, which consults an explicit `COMPOSE_PROJECT_NAME` in a sibling `.env` and then the compose file's `name:` BEFORE any derivation; the reference reaches it through its `Rp` resolver, which reads the name off `docker compose config`'s output. Since [#572](https://github.com/get2knowio/deacon/issues/572) the two mechanisms have converged on that last step — deacon detects that a `name:` was authored by reading the line, then takes the VALUE from `docker compose config`, because the authored text is a template. This case is unaffected either way: nothing in this document interpolates, so the line and Compose's answer are the same string, which is exactly why it stayed green across the change.\n\nThe project name is pinned twice on purpose. The differential compares `chan-container-state` whole, so both `composeProjectResources.project` and Compose's own `com.docker.compose.project` label must agree; the `jsonSubset` assertion additionally pins deacon's side to the literal `custom-project-name`, because a differential alone would pass if BOTH CLIs regressed to deriving a name and happened to derive the same one. Neither project path appears in the tolerance list below — that omission is the claim.\n\nThe tolerances that ARE declared are the ones every Compose differential in this suite carries, and none of them touch the name: the keep-alive `cmd`/`entrypoint` split, deacon's identity labels, and Compose's `config_files`/`config-hash` pair, which record and hash the merged file set and therefore inherit the override-delivery difference `wvr-compose-project-file-set` characterizes. Only THREE identity labels are tolerated, not the five `ext-container-identity-labels` names: `devcontainer.name` and `devcontainer.config_name` are derived from an authored `\"name\"` property and this configuration declares none, so tolerating them would be stale bookkeeping rather than defensive breadth — measured, not assumed.\n\nMined from the reference CLI's own e2e fixtures at `v0.87.0` ([#480](https://github.com/get2knowio/deacon/issues/480), batch 3). The group was carried in the batch-2 inventory as \"blocked on a maintainer ruling\" on the assumption that it collided with the namespaced-name choice; it does not, and the reclassification is what unblocked it. Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md."
+      "notes": "GREEN. An authored `name:` overrules either CLI's default. (Until [#997](https://github.com/get2knowio/deacon/issues/997) deacon's default was a namespaced `deacon_<folderStem>_<workspaceHash>_<configHash>` and this case kept the default/override distinction observable; both CLIs now share the reference's `<folder>_devcontainer` default.)\n\nMEASURED at oracle 0.87.0 on this fixture, both CLIs: `composeProjectName: \"custom-project-name\"`, taken verbatim from the compose file's top-level `name:`. Both CLIs read it off `docker compose config`'s output: the reference through its `getProjectName`, deacon through `compose.rs::project_name_from_sources`, a port of it since #997 (since [#572](https://github.com/get2knowio/deacon/issues/572) deacon already took an authored name's VALUE from Compose, because the authored text is a template). This case is unaffected either way: nothing in this document interpolates, so the line and Compose's answer are the same string, which is exactly why it stayed green across the change.\n\nThe project name is pinned twice on purpose. The differential compares `chan-container-state` whole, so both `composeProjectResources.project` and Compose's own `com.docker.compose.project` label must agree; the `jsonSubset` assertion additionally pins deacon's side to the literal `custom-project-name`, because a differential alone would pass if BOTH CLIs regressed to deriving a name and happened to derive the same one. Neither project path appears in the tolerance list below — that omission is the claim.\n\nThe tolerances that ARE declared are the ones every Compose differential in this suite carries, and none of them touch the name: the keep-alive `cmd`/`entrypoint` split, deacon's identity labels, and Compose's `config_files`/`config-hash` pair, which record and hash the merged file set and therefore inherit the override-delivery difference `wvr-compose-project-file-set` characterizes. Only THREE identity labels are tolerated, not the five `ext-container-identity-labels` names: `devcontainer.name` and `devcontainer.config_name` are derived from an authored `\"name\"` property and this configuration declares none, so tolerating them would be stale bookkeeping rather than defensive breadth — measured, not assumed.\n\nMined from the reference CLI's own e2e fixtures at `v0.87.0` ([#480](https://github.com/get2knowio/deacon/issues/480), batch 3). The group was carried in the batch-2 inventory as \"blocked on a maintainer ruling\" on the assumption that it collided with the namespaced-name choice; it does not, and the reclassification is what unblocked it. Vendored from devcontainers/cli v0.87.0; see the fixture's UPSTREAM.md."
     },
     {
       "id": "case-up-upstream-compose-with-name-custom-yaml",
@@ -3720,13 +3864,6 @@
         {
           "behavior": "bhv-compose-authored-project-name-honored",
           "context": [],
-          "observablePath": "chan-container-state.entrypoint",
-          "rationale": "On a Compose service the keep-alive lands on `entrypoint`, and only its TEXT differs: both CLIs wrap as `[\"/bin/sh\",\"-c\",\"… exec \\\"$@\\\" …\",\"-\"]` and both leave `cmd` as the service declared it, so Docker appends the declared command to the wrapper and the service's own process runs under each. deacon's wrapper falls back to `tail -f /dev/null` for BusyBox and keeps the `trap`+background+`wait` shape its single-container path uses, so SIGTERM is serviced; the reference's echoes a line and loops on `while sleep 1`. MEASURED equal in observable behavior. Scoped to `entrypoint`; `cmd` is COMPARED here and agrees — it was tolerated until #749, when deacon stopped replacing the declared command with its keep-alive, and that tolerance went stale and was removed.",
-          "divergenceId": "bhv-container-keepalive-command"
-        },
-        {
-          "behavior": "bhv-compose-authored-project-name-honored",
-          "context": [],
           "observablePath": "chan-container-state.labelNamespaces.devcontainer",
           "rationale": "deacon stamps identity labels the reference does not set, so the `devcontainer` namespace's key SET differs. Scoped to that one namespace — the derived grouping is what makes a one-sided label visible (FR-052), and the per-key paths below stay named individually.",
           "divergenceId": "ext-container-identity-labels"
@@ -3755,15 +3892,8 @@
         {
           "behavior": "bhv-compose-authored-project-name-honored",
           "context": [],
-          "observablePath": "chan-container-state.labels.com.docker.compose.project.config_files",
-          "rationale": "The two CLIs deliver their generated Compose override differently — deacon on Compose's stdin (recorded as `-`), the reference as a file under `/tmp/devcontainercli-vscode/` — so Compose's own record of the file set differs. Exactly the difference `wvr-compose-project-file-set` characterizes and names.",
-          "waiverId": "wvr-compose-project-file-set"
-        },
-        {
-          "behavior": "bhv-compose-authored-project-name-honored",
-          "context": [],
           "observablePath": "chan-container-state.labels.com.docker.compose.config-hash",
-          "rationale": "Compose hashes the merged file set, so this label differs as a direct consequence of the override-delivery difference above. The project NAME label is deliberately NOT tolerated — it is the claim.",
+          "rationale": "Compose stamps a hash of the primary service as it rendered it, and that service differs between the two CLIs in what this channel already tolerates — the identity labels deacon adds (the keep-alive `entrypoint` text agrees since #1084) — so the hash differs as a direct consequence. MEASURED at oracle 0.93.0 after #1080: with both CLIs now composing with persisted override files and `config_files` comparing equal under `compose_override_file_token`, this label still differs, so it is the service's CONTENT, not the file set, that moves it. The project NAME label is deliberately NOT tolerated — it is the claim.",
           "waiverId": "wvr-compose-project-file-set"
         }
       ],
@@ -4496,7 +4626,7 @@
     {
       "id": "case-up-upstream-containerenv-compose-newline",
       "behaviors": [
-        "bhv-up-container-env-newline-fidelity-compose"
+        "bhv-up-container-env-newline-flattened-compose"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -4528,19 +4658,10 @@
           "assertion": {
             "jsonSubset": {
               "env": {
-                "Test_Message": "H\"\n\ne\"'''llo M:;a/t?h&^iKa%#@!``ni,sk_a-"
+                "Test_Message": "H\"\\n\\ne\"'''llo M:;a/t?h&^iKa%#@!``ni,sk_a-"
               }
             }
           }
-        }
-      ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-up-container-env-newline-fidelity-compose",
-          "context": [],
-          "observablePath": "chan-injected-process.env.Test_Message",
-          "rationale": "The ONE path this fixture's process context diverges on, and the whole subject of the case: deacon delivers the authored real newlines, the reference delivers the two-character sequence `\\n`. Scoped to the single key rather than to `env` or the channel, so any OTHER environment difference on this fixture — a dropped name, a mangled `$$` escape, a changed PATH — still fails. Measured at oracle 0.87.0: every other field of `.Config` this channel reads (`user`, `cwd`, `tty`, `path`, and all nine sibling names) is byte-identical on the two sides, so this tolerance is the only one the case needs.",
-          "divergenceId": "bhv-compose-containerenv-newline-fidelity"
         }
       ],
       "cleanup": {
@@ -4550,7 +4671,60 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Closes the open decision batch 7 referred up, under the maintainer ruling of 2026-08-22 on [#480](https://github.com/get2knowio/deacon/issues/480): deacon KEEPS preserving authored real newlines in a Compose `containerEnv` value, and the divergence is recorded rather than matched. See the ledger row for the argument; this case is what makes the record self-invalidating.\n\nWHY A DIFFERENTIAL AND NOT A SPEC-EXPECTATION. A spec-expectation would pin deacon's value and say nothing about the reference, so the day upstream fixes its flattening nothing here would notice and the ledger row would quietly become fiction. As a live-differential with ONE tolerance, the harness re-measures the divergence every nightly run and FAILS the tolerance as stale the moment it stops reproducing — the paper trail closes itself. The `assertion` is still carried, and is evaluated against DEACON's side alone: a differential cannot fail when both sides are equally wrong, and deacon's half of this row is a positive claim (the authored bytes survive) that deserves to be checked on its own.\n\nWHY `chan-injected-process`. MEASURED before choosing: on this fixture the two CLIs' `.Config` process contexts are identical but for `Test_Message` — same `user`, `cwd`, `tty`, `PATH`, same nine other `containerEnv` names — so this channel costs exactly one tolerance. `chan-container-state` would have cost eight (the keep-alive `cmd`/`entrypoint` split, deacon's five identity labels, Compose's project name and its `config_files`/`config-hash` pair) for a case whose entire subject is one string, which is why batch 7 declined to write it at all. Same fixture as `case-up-upstream-containerenv-merge-compose` and `case-up-upstream-containerenv-compose-backslash`, each observing a different one of its names.\n\nThe assertion carries the value with REAL newline bytes, which is the point — a case file that spelled them `\\\\n` would assert the reference's behavior while claiming to assert deacon's."
+      "notes": "Re-pointed by [#996](https://github.com/get2knowio/deacon/issues/996), on the maintainer's ruling of 2026-12-30 (\"match the ref impl but toggle the 'proper' behavior behind 'strict'\"), which supersedes the 2026-08-22 ruling on [#480](https://github.com/get2knowio/deacon/issues/480) that this case was written to record. By default deacon now renders each Compose `environment:` entry exactly as the reference does (`dockerCompose.ts` 0.93.0 :566-567, `- 'KEY=value'` with `\\n` → `\\\\n`, `$` → `$$`, `'` → `''`), so the authored real newlines in `Test_Message` reach the container as the two characters `\\n` on BOTH sides and the case needs no tolerance. The one-path tolerance it used to carry (`bhv-compose-containerenv-newline-fidelity`) went stale with the fix and is gone; it was there so the record would fail the day the difference stopped reproducing, and that is what retiring it means.\n\nThe `assertion` is still evaluated against DEACON's side alone, and now pins the flattened value: a differential cannot fail when both sides are equally wrong, so the reference regressing would not otherwise show. It spells the newline as the two characters `\\` `n` on purpose — that IS the reference's behavior.\n\nUnder `--strict` deacon keeps the real newlines; that arm is `case-up-containerenv-compose-newline-strict`, a spec-expectation because the reference has no strict mode.\n\nWHY `chan-injected-process`: on this fixture the two CLIs' `.Config` process contexts are identical but for the name this case exists for, so it is the channel that compares the value with no tolerance at all. Same fixture as `case-up-upstream-containerenv-merge-compose` and `case-up-upstream-containerenv-compose-backslash`, each observing a different one of its names. Mined from the reference CLI's own e2e suite (`src/test/cli.up.test.ts`, 'should follow the correct merge logic for containerEnv using docker compose')."
+    },
+    {
+      "id": "case-up-containerenv-compose-newline-strict",
+      "behaviors": [
+        "bhv-up-container-env-newline-fidelity-compose-strict"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-upstream-containerenv-dollar-escape"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-injected-process",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "env": {
+                "Test_Message": "H\"\n\ne\"'''llo M:;a/t?h&^iKa%#@!``ni,sk_a-"
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `--strict` arm of [#996](https://github.com/get2knowio/deacon/issues/996). Under `DEACON_STRICT=1` deacon renders the Compose `environment:` entry as a double-quoted YAML scalar, so `Test_Message`'s authored REAL newlines reach the container intact — what the single-container path delivers for the same value, which is the internal consistency strict mode keeps. A spec-expectation, not a differential: the reference has no strict mode and a `DEACON_`-prefixed variable is refused on a live-differential. The default-mode arm, which matches the reference, is `case-up-upstream-containerenv-compose-newline`.\n\nThe assertion carries the value with REAL newline bytes, which is the point — a case that spelled them `\\\\n` would assert the default behavior while claiming to assert strict's."
     },
     {
       "id": "case-up-upstream-subfolder-config-executes",
@@ -4653,7 +4827,7 @@
           "channel": "chan-stderr",
           "operation": "op-up",
           "assertion": {
-            "contains": "Failed to resolve workspace path"
+            "contains": "Dev container config ("
           }
         },
         {
@@ -4669,7 +4843,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "`up` against a `--workspace-folder` that does not exist must exit 1 and say so, and must still print the `{\"outcome\": \"error\"}` result document rather than dying with a bare exit code. Upstream asserts exactly those three things (`error.error.code === 1`, `JSON.parse(error.stdout).outcome === 'error'`, and a message matching `/Dev container config \\(.*\\) not found./`).\n\nHERMETIC — no `resourceGroup` — so it runs on every profile including `dev-fast` and on all three operating systems, joining the two `exec` negatives as the first `up` case that gates every pull request. The lane is a CLAIM, not a convenience: workspace resolution happens before any daemon contact, verified by re-running with `docker` off `PATH` and `DOCKER_HOST` pointed at a nonexistent socket and getting the identical output. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\nIt pins DEACON's answer rather than comparing it, on the exact precedent of its `exec` twin `case-exec-missing-workspace-rejected`. MEASURED at oracle 0.87.0: both CLIs exit 1 and both print an `outcome: error` document on stdout, but they word the diagnostic differently — deacon `Failed to resolve workspace path '<path>': path does not exist or cannot be accessed`, the reference `Dev container config (<path>/.devcontainer/devcontainer.json) not found.` deacon names the directory it could not resolve; the reference names a file it never looked for, because it never checks the directory. deacon's is the more accurate of the two, so the wording difference is not a divergence to fix, and a `live-differential` here would need a tolerance to say only that the two disagree about phrasing — worth less than what this asserts.\n\nThe `outcome: error` half IS compared in effect, because both CLIs emit it and the assertion is written against the shared shape rather than either wording.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.up.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 7."
+      "notes": "`up` against a `--workspace-folder` that does not exist must exit 1 and say so, and must still print the `{\"outcome\": \"error\"}` result document rather than dying with a bare exit code. Upstream asserts exactly those three things (`error.error.code === 1`, `JSON.parse(error.stdout).outcome === 'error'`, and a message matching `/Dev container config \\(.*\\) not found./`).\n\nHERMETIC — no `resourceGroup` — so it runs on every profile including `dev-fast` and on all three operating systems, joining the two `exec` negatives as the first `up` case that gates every pull request. The lane is a CLAIM, not a convenience: workspace resolution happens before any daemon contact, verified by re-running with `docker` off `PATH` and `DOCKER_HOST` pointed at a nonexistent socket and getting the identical output. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\nIt pins DEACON's answer rather than comparing it, on the exact precedent of its `exec` twin `case-exec-missing-workspace-rejected`. MEASURED at oracle 0.87.0: both CLIs exit 1 and both print an `outcome: error` document on stdout, but they word the diagnostic differently — deacon `Failed to resolve workspace path '<path>': path does not exist or cannot be accessed`, the reference `Dev container config (<path>/.devcontainer/devcontainer.json) not found.` deacon names the directory it could not resolve; the reference names a file it never looked for, because it never checks the directory. deacon's is the more accurate of the two, so the wording difference is not a divergence to fix, and a `live-differential` here would need a tolerance to say only that the two disagree about phrasing — worth less than what this asserts.\n\nThe `outcome: error` half IS compared in effect, because both CLIs emit it and the assertion is written against the shared shape rather than either wording.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.up.test.ts` at v0.87.0, 'should fail with \"not found\" error when config is not found'), [#480](https://github.com/get2knowio/deacon/issues/480) batch 7.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-up-upstream-cwd-default-workspace",
@@ -4781,7 +4955,7 @@
           "channel": "chan-stderr",
           "operation": "op-up",
           "assertion": {
-            "contains": "No devcontainer.json found in workspace"
+            "contains": "Dev container config ("
           }
         },
         {
@@ -4797,7 +4971,7 @@
       "cleanup": {
         "tempdir": true
       },
-      "notes": "UPSTREAM'S NEGATIVE ARM of the cwd default — 'should fail gracefully when no config in current directory' — held back from batch 7 on purpose and landed with the fix for [#610](https://github.com/get2knowio/deacon/issues/610). An EXISTING current directory with no devcontainer config, no `--workspace-folder` and no `--id-label` must exit 1 for the RIGHT reason. Before the fix both CLIs exited 1 here, so the assertion would have been green while deacon was failing on a missing FLAG and the reference on a missing CONFIG — an assertion that cannot fail for the reason it was written, which is the trap `docs/PARITY.md` names. It is worth landing now precisely because the reason changed.\n\nOmitting the flag is the whole test, exactly as in the positive twin `case-up-upstream-cwd-default-workspace-success`: the runner anchors each operation's cwd to the case workspace, so a fixture that is empty by construction (`fx-errors-missing-config` holds only a `.gitkeep`) is a cwd with nothing in it.\n\nDISTINCT from `case-up-upstream-missing-workspace-rejected`, which names a `--workspace-folder` that does not exist and fails during workspace RESOLUTION before any config is looked for. This one resolves the workspace fine — the cwd is real — and finds no document, the path a developer meets by `cd`-ing into the wrong directory. The two exercise different code and print different sentences.\n\nMEASURED at oracle 0.87.0 in an empty directory: both CLIs exit 1 and both print an `outcome: error` document naming the absolute path of the document they looked for, but they word it differently — deacon `No devcontainer.json found in workspace` / `Configuration file not found: <abs>/.devcontainer/devcontainer.json`, the reference `Dev container config (<abs>/.devcontainer/devcontainer.json) not found.` Both name the problem and both name the file. So this pins DEACON's answer rather than comparing, on the exact precedent of `case-up-upstream-missing-workspace-rejected` and its `exec` twins: a `live-differential` would need a tolerance to record only that the two disagree about phrasing, which is worth less than what this asserts. Note the wording gap is `up`'s own and NOT shared with `exec` — `case-exec-upstream-no-config-in-cwd-rejected` asserts the reference's exact sentence because `exec` happens to word it identically. Aligning `up` would mean changing the `message` field of its `outcome: error` document, a user-facing contract with its own tests, and is a separate decision from #610.\n\nThe `outcome: error` half IS compared in effect, because both CLIs emit it and the assertion is written against the shared shape rather than either wording. The stderr assertion uses `contains` rather than a path regex on purpose: the path inside deacon's second line uses backslashes on Windows, and the sentence being asserted carries the claim without it.\n\nHERMETIC — no `resourceGroup`, so it runs on every profile including `dev-fast` and on all three operating systems, joining `case-up-upstream-missing-workspace-rejected` as the second `up` case that gates every pull request. The lane is a CLAIM, not a convenience: config resolution fails before any daemon contact, verified by re-running with `docker` off `PATH` and `DOCKER_HOST` pointed at a nonexistent socket and getting the identical output. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.up.test.ts` at v0.87.0), [#480](https://github.com/get2knowio/deacon/issues/480) batch 7."
+      "notes": "UPSTREAM'S NEGATIVE ARM of the cwd default — 'should fail gracefully when no config in current directory' — held back from batch 7 on purpose and landed with the fix for [#610](https://github.com/get2knowio/deacon/issues/610). An EXISTING current directory with no devcontainer config, no `--workspace-folder` and no `--id-label` must exit 1 for the RIGHT reason. Before the fix both CLIs exited 1 here, so the assertion would have been green while deacon was failing on a missing FLAG and the reference on a missing CONFIG — an assertion that cannot fail for the reason it was written, which is the trap `docs/PARITY.md` names. It is worth landing now precisely because the reason changed.\n\nOmitting the flag is the whole test, exactly as in the positive twin `case-up-upstream-cwd-default-workspace-success`: the runner anchors each operation's cwd to the case workspace, so a fixture that is empty by construction (`fx-errors-missing-config` holds only a `.gitkeep`) is a cwd with nothing in it.\n\nDISTINCT from `case-up-upstream-missing-workspace-rejected`, which names a `--workspace-folder` that does not exist and fails during workspace RESOLUTION before any config is looked for. This one resolves the workspace fine — the cwd is real — and finds no document, the path a developer meets by `cd`-ing into the wrong directory. The two exercise different code and print different sentences.\n\nMEASURED at oracle 0.87.0 in an empty directory: both CLIs exit 1 and both print an `outcome: error` document naming the absolute path of the document they looked for, but they word it differently — deacon `No devcontainer.json found in workspace` / `Configuration file not found: <abs>/.devcontainer/devcontainer.json`, the reference `Dev container config (<abs>/.devcontainer/devcontainer.json) not found.` Both name the problem and both name the file. So this pins DEACON's answer rather than comparing, on the exact precedent of `case-up-upstream-missing-workspace-rejected` and its `exec` twins: a `live-differential` would need a tolerance to record only that the two disagree about phrasing, which is worth less than what this asserts. Note the wording gap is `up`'s own and NOT shared with `exec` — `case-exec-upstream-no-config-in-cwd-rejected` asserts the reference's exact sentence because `exec` happens to word it identically. Aligning `up` would mean changing the `message` field of its `outcome: error` document, a user-facing contract with its own tests, and is a separate decision from #610.\n\nThe `outcome: error` half IS compared in effect, because both CLIs emit it and the assertion is written against the shared shape rather than either wording. The stderr assertion uses `contains` rather than a path regex on purpose: the path inside deacon's second line uses backslashes on Windows, and the sentence being asserted carries the claim without it.\n\nHERMETIC — no `resourceGroup`, so it runs on every profile including `dev-fast` and on all three operating systems, joining `case-up-upstream-missing-workspace-rejected` as the second `up` case that gates every pull request. The lane is a CLAIM, not a convenience: config resolution fails before any daemon contact, verified by re-running with `docker` off `PATH` and `DOCKER_HOST` pointed at a nonexistent socket and getting the identical output. A regression that reached for the daemon before reading the workspace would fail here rather than pass.\n\nMined from the reference CLI's own e2e suite (`src/test/cli.up.test.ts` at v0.87.0), [#480](https://github.com/get2knowio/deacon/issues/480) batch 7.\n\nUPDATED for [#988](https://github.com/get2knowio/deacon/issues/988): the diagnostic is now the reference's own sentence, `Dev container config (<path>) not found.`, naming `--config` when given and otherwise `<workspace>/.devcontainer/devcontainer.json`, for a workspace that does not exist as well as for one with no configuration. Any earlier wording above is history."
     },
     {
       "id": "case-up-upstream-feature-no-version-tag-installs",
@@ -5469,7 +5643,138 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "[#652](https://github.com/get2knowio/deacon/issues/652). On a resume — a second `up` against the container the first one created — deacon skipped `onCreate`, `updateContent` and `postCreate` on their completion markers and then installed the dotfiles AGAIN. Both authorities say skip: the reference short-circuits its whole dotfiles script on a container-side `.dotfilesMarker` (its second run logs `dotfiles marker found` and does nothing else), and deacon's own 008 SC-002 names dotfiles in the list of phases a resume skips.\n\nThe decision was simply never asked for. `commands/up/lifecycle.rs` ran `InvocationContext::should_skip_phase` over an array of five phases that did not include `Dotfiles`, and built the dotfiles configuration from the CLI flags alone. `should_skip_phase` had handled the case correctly the whole time — `Dotfiles` is not a runtime hook, so a prior `Executed` marker returns `Some(\"prior completion marker\")` — and deacon wrote a `dotfiles.json` marker after every run and read it as a gate nowhere.\n\nMEASURED at oracle 0.87.0 on a fixture whose hooks and install script each append a line to the bind-mounted workspace: after two `up`s the reference's counts are onCreate 1 / postCreate 1 / dotfiles 1 / postStart 1, and deacon's were 1 / 1 / **2** / 2. The `postStart` difference is deliberate and stays — deacon treats it as a runtime hook that runs whenever the container is brought up, where the reference's marker suppresses it — which is why this case counts the DOTFILES runs and not the hooks.\n\nTHE LINE COUNT IS THE OBSERVATION. Both `up`s exit 0 before and after the fix, and the dotfiles directory is present either way; only the number of times the install script ran distinguishes them. Watched to fail against the pre-fix binary, where the file holds two lines.\n\nThe fix puts dotfiles on deacon's EXISTING marker semantics rather than adopting the reference's container-side marker, so it inherits the trade its sibling phases already make: markers are host-side and survive `down`, and they are cleared by `--remove-existing-container` (#117) — measured, a third `up` with that flag re-installs."
+      "notes": "[#652](https://github.com/get2knowio/deacon/issues/652). On a resume — a second `up` against the container the first one created — deacon skipped `onCreate`, `updateContent` and `postCreate` on their completion markers and then installed the dotfiles AGAIN. Both authorities say skip: the reference short-circuits its whole dotfiles script on a container-side `.dotfilesMarker` (its second run logs `dotfiles marker found` and does nothing else), and deacon's own 008 SC-002 names dotfiles in the list of phases a resume skips.\n\nThe decision was simply never asked for. `commands/up/lifecycle.rs` ran `InvocationContext::should_skip_phase` over an array of five phases that did not include `Dotfiles`, and built the dotfiles configuration from the CLI flags alone. `should_skip_phase` had handled the case correctly the whole time — `Dotfiles` is not a runtime hook, so a prior `Executed` marker returns `Some(\"prior completion marker\")` — and deacon wrote a `dotfiles.json` marker after every run and read it as a gate nowhere.\n\nMEASURED at oracle 0.87.0 on a fixture whose hooks and install script each append a line to the bind-mounted workspace: after two `up`s the reference's counts are onCreate 1 / postCreate 1 / dotfiles 1 / postStart 1, and deacon's were 1 / 1 / **2** / 2. The `postStart` difference is deliberate and stays — deacon treats it as a runtime hook that runs whenever the container is brought up, where the reference's marker suppresses it — which is why this case counts the DOTFILES runs and not the hooks.\n\nTHE LINE COUNT IS THE OBSERVATION. Both `up`s exit 0 before and after the fix, and the dotfiles directory is present either way; only the number of times the install script ran distinguishes them. Watched to fail against the pre-fix binary, where the file holds two lines.\n\nThe fix put dotfiles on deacon's then-existing host-side marker semantics; [#895](https://github.com/get2knowio/deacon/issues/895) added the reference's container-side `.dotfilesMarker`, and [#944](https://github.com/get2knowio/deacon/issues/944) stopped reading the host-side marker, which outlived the container and skipped the install on a brand-new one. The second `up` here reattaches to the same container, so the container's own marker now does the skipping and the assertion is unchanged."
+    },
+    {
+      "id": "case-up-new-container-reruns-create-hooks",
+      "behaviors": [
+        "bhv-up-new-container-reruns-create-hooks"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up-first",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-new-container-reruns-create-hooks"
+          ]
+        },
+        {
+          "id": "op-down-remove",
+          "subcommand": "down",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--remove"
+          ]
+        },
+        {
+          "id": "op-up-new-container",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up-new-container",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up-new-container",
+          "assertion": {
+            "jsonSubset": {
+              "hooks.txt": "onCreate\nupdateContent\npostCreate\nonCreate\nupdateContent\npostCreate\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "hooks.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#944](https://github.com/get2knowio/deacon/issues/944). After `down --remove`, the next `up` creates a NEW container, and the reference runs its create-time hooks on it: it gates them only on markers inside the container that record the container's `Created` time (`injectHeadless.ts`, `runPostCreateCommand` / `updateMarkerFile`), and a new container has none. deacon ALSO gated on host-side records under `~/.deacon/state/<workspaceHash>/`, keyed by workspace, so they outlived the container and the new one skipped `onCreate`, `updateContent` and `postCreate`. MEASURED at oracle 0.93.0 with a counter in a named volume: the reference reads 2 after `docker rm -f` and `up`; deacon read 1 after `down --remove` and `up`. The pinned reference has no `down` command, so this is evaluated against the declared expectation (the reference's own rule), and `integration_container_scoped_markers` covers the `docker rm -f` arm, the same-container arm and dotfiles. THE LINE COUNT IS THE OBSERVATION: every `up` exits 0 either way, and only the number of hook runs recorded in the bind-mounted workspace distinguishes the behaviors. Watched to fail against the pre-fix binary, where the file holds each hook once."
+    },
+    {
+      "id": "case-up-omit-config-remote-env-from-metadata",
+      "behaviors": [
+        "bhv-up-omit-config-remote-env-from-metadata"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--omit-config-remote-env-from-metadata"
+          ],
+          "fixtures": [
+            "fx-up-omit-config-remote-env"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-container-state",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "labels": {
+                "devcontainer.metadata": "[{\"postCreateCommand\":\"echo \\\"Val: $TEST\\\" > /workspace/hook.txt\"}]"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "hook.txt": "Val: ENV\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "hook.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#987](https://github.com/get2knowio/deacon/issues/987). With `--omit-config-remote-env-from-metadata`, the reference leaves `remoteEnv` out of the configuration's entry in the `devcontainer.metadata` label (`containerFeatures.ts`, `getOmitDevcontainerPropertyOverride` → `getDevcontainerMetadata`'s `omitDevcontainerPropertyOverride`), and ONLY out of the label: the lifecycle hooks still run with it. deacon parsed the flag and never read it, so the label carried `{\"remoteEnv\":{\"TEST\":\"ENV\"},…}`. MEASURED with the reference CLI's own suite at 0.93.0 (`imageMetadata.test.ts`, \"should avoid storing remoteEnv in metadata label with --omit-config-remote-env-from-metadata\", image / Dockerfile / Compose × BuildKit on and off). THE LABEL IS THE OBSERVATION: `up` exits 0 either way, and the label is asserted WHOLE, so a `remoteEnv` entry anywhere in it fails the case; `alpine:3.20` carries no label of its own, so the config entry is the only one. The hook file pins the other half — the hooks still see `TEST`. Evaluated against the declared expectation rather than differentially because the reference's other container labels differ from deacon's by characterized identity-label tolerances that have nothing to do with this flag; `integration_up_omit_config_remote_env` covers the image-with-Features, Dockerfile and Compose shapes against a running container. Watched to fail against the pre-fix binary, where the label also carries `remoteEnv`."
     },
     {
       "id": "case-up-dotfiles-secrets-reach-install-script",
@@ -5833,9 +6138,9 @@
       "notes": "A named control-manifest source that cannot be read FAILS the run. The reference CLI does the opposite — `updateControlManifest` falls back to an empty manifest — which silently disables the very policy the operator asked for, so a network blip or a typo'd path turns the gate off and nothing says so. deacon refuses instead ([#676](https://github.com/get2knowio/deacon/issues/676)), which is also constitution IV (no silent fallbacks) reached independently.\n\nThe fixture declares a Feature that IS on no list, so nothing here could be refused on policy grounds: the only thing that can produce this exit is the unreadable source itself. Asserted on `chan-stderr` rather than the result document because the sentence naming the unreadable path is the actionable half, and it is what distinguishes this refusal from every other way `up` exits 1.\n\n`spec-expectation`, necessarily: the reference has no `--control-manifest` to point anywhere, so there is no comparable side to run."
     },
     {
-      "id": "case-up-classic-cache-to-refused-spec",
+      "id": "case-up-classic-cache-to-strict-refused-spec",
       "behaviors": [
-        "bhv-up-classic-feature-build-cache-to-refused"
+        "bhv-up-classic-feature-build-cache-to-dropped"
       ],
       "context": [],
       "oracleType": "spec-expectation",
@@ -5855,7 +6160,10 @@
           "fixtures": [
             "fx-up-classic-feature-cache-to"
           ],
-          "expectFailurePhase": "build"
+          "expectFailurePhase": "build",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
         }
       ],
       "expected": [
@@ -5881,12 +6189,12 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "Pins deacon's side of a documented choice (#783, #787) and GATES every pull request from `parity_docker`. With `--buildkit never`, `up` builds a single-container Feature image with the classic builder, which cannot export a cache, so deacon refuses `--cache-to` before downloading any Feature. The reference 0.89.0 drops the flag on that path and exits 0 (see `case-up-classic-cache-to-refused-differential`). The stderr assertion names the sentence only this refusal produces, because a missing daemon or a failed pull would also exit 1 (docs/PARITY.md, assertion 5). PERTURBED at the input: with `--cache-to` dropped from argv, deacon exits 0 and both assertions fail."
+      "notes": "The strict half of `bhv-up-classic-feature-build-cache-to-dropped` (#916). With `--buildkit never`, `up` builds a single-container Feature image with the classic builder, which cannot export a cache; under `DEACON_STRICT=1` deacon refuses `--cache-to` before downloading any Feature, as it did unconditionally before #916. The stderr assertion names the sentence only this refusal produces, because a missing daemon or a failed pull would also exit 1. `spec-expectation` necessarily: a `DEACON_` variable is refused on a live differential. PERTURBED at the input: with `DEACON_STRICT` removed, deacon exits 0 and both assertions fail."
     },
     {
-      "id": "case-up-classic-cache-to-refused-differential",
+      "id": "case-up-classic-cache-to-dropped-differential",
       "behaviors": [
-        "bhv-up-classic-feature-build-cache-to-refused"
+        "bhv-up-classic-feature-build-cache-to-dropped"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -5913,17 +6221,8 @@
           "channel": "chan-exit-code",
           "operation": "op-up",
           "assertion": {
-            "equals": 1
+            "equals": 0
           }
-        }
-      ],
-      "allowedDifferences": [
-        {
-          "behavior": "bhv-up-classic-feature-build-cache-to-refused",
-          "context": [],
-          "observablePath": "chan-exit-code.exitCode",
-          "rationale": "With `--buildkit never`, the reference 0.89.0 builds the Feature image with plain `docker build` and appends `--cache-to` only on its BuildKit branch, so the flag is dropped and `up` exits 0. deacon refuses the flag on that path and exits 1 rather than report success for a cache export that never happened (#783, #787). The exit code is the one path where the difference is both real and addressable.",
-          "divergenceId": "bhv-up-classic-feature-build-cache-to-refused"
         }
       ],
       "cleanup": {
@@ -5933,7 +6232,57 @@
         "volumes": true,
         "tempdir": true
       },
-      "notes": "The differential half of `case-up-classic-cache-to-refused-spec`. It runs nightly, gates nothing, and re-measures the difference on every run. If the reference ever refuses `--cache-to` without BuildKit, or deacon stops refusing it, the tolerance goes STALE and the run reports it.\n\nOnly `chan-exit-code` is observed, on purpose. The reference creates a container and deacon refuses before building, so `chan-structured-output` and `chan-container-state` would diverge on the bare channel (present against absent), which no tolerance may name (FR-032). The assertion pins deacon's side at 1, so a regression to a silent drop fails here instead of being absorbed as 'the two agree'."
+      "notes": "Default mode, no tolerance (#916). With `--buildkit never` the reference builds the Feature image with plain `docker build`, appends `--cache-to` only on its BuildKit branch, and exits 0 with the container created. MEASURED at oracle 0.93.0 on this fixture with a recording shim: exit 0, two plain `build` invocations, no `--cache-to` on any argv, no cache written. deacon now does the same and warns once on stderr. Only `chan-exit-code` is compared, as before; the assertion pins deacon's side at 0 so a regression to the refusal fails here. PERTURBED: with the default refusing again, deacon exits 1 and the case diverges."
+    },
+    {
+      "id": "case-up-classic-cache-to-dropped-warns-spec",
+      "behaviors": [
+        "bhv-up-classic-feature-build-cache-to-dropped"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--buildkit",
+            "never",
+            "--cache-to",
+            "type=registry,ref=localhost:5999/deacon-parity-cache-to"
+          ],
+          "fixtures": [
+            "fx-up-classic-feature-cache-to"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "dropping --cache-to"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Default mode, gating every pull request from `parity_docker` (#916). `up --buildkit never --cache-to` on a single-container configuration with a Feature drops the flag, as the reference does, builds the Feature on the classic builder, creates the container, and says so once on stderr. PERTURBED: with the default refusing again, deacon exits 1 and both assertions fail."
     },
     {
       "id": "case-up-no-buildx-compose-feature-build-shape-spec",
@@ -6485,6 +6834,1681 @@
         "tempdir": true
       },
       "notes": "#843. When `up` fails AFTER the container exists, the reference's error document names it (`containerId`, set in its `up` catch whenever a container was found or created) and, like every `up` document, carries `ociAuthDiagnostics`. deacon's error document had neither: `UpResult::with_container_id` had no caller.\n\nThe failure is a `postCreateCommand` that exits 3, the shape the G09 real-configuration run met (`try-node`, `try-python`). MEASURED 2026-12-15 against oracle 0.92.0 as a non-root host user, on this fixture: the reference's error document carries a 64-character `containerId` and the default `ociAuthDiagnostics`; deacon before the fix carried neither. Hence `spec-expectation`, on the gating Docker lane.\n\n`containerId` is asserted by SHAPE through `chan-stdout`, for the reason `case-up-compose-result-reports-effective-user` gives. The exit code is 1 on both sides."
+    },
+    {
+      "id": "case-up-env-name-missing-differential",
+      "behaviors": [
+        "bhv-readconfig-env-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-env-name-missing"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` over a configuration holding `${localEnv}` with NO variable name fails at configuration load, before anything touches the engine: exit 1 and `{\"outcome\":\"error\",\"message\":\"'${localEnv}' in devcontainer.json can not be resolved because no environment variable name is given.\",\"description\":<the same>}` on BOTH sides (MEASURED at oracle 0.93.0, [#916](https://github.com/get2knowio/deacon/issues/916)). The result document is compared whole: the sentence is the reference's own, and deacon prints it verbatim. Docker-backed only for the reference's sake — it may probe the engine before it reads the configuration."
+    },
+    {
+      "id": "case-up-container-env-name-missing",
+      "behaviors": [
+        "bhv-up-container-env-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-name-missing"
+          ],
+          "expectFailurePhase": "container-create"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "message": "'${containerEnv}' in devcontainer.json can not be resolved because no environment variable name is given.",
+              "description": "'${containerEnv}' in devcontainer.json can not be resolved because no environment variable name is given."
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`${containerEnv}` with NO variable name fails `up` once the container exists, before any lifecycle hook: the reference's `containerSubstitute` pass runs over the whole configuration there and throws on the token. MEASURED at oracle 0.93.0: exit 1, the sentence above as both `message` and `description`, and the `containerId` of the container it created. deacon resolves `${containerEnv:*}` where each value is used rather than in one pass, so `ensure_container_lookups_name_a_variable` stands in for that pass's failure at the same point ([#916](https://github.com/get2knowio/deacon/issues/916)). With no container (`read-configuration` on the same fixture) both CLIs leave the token alone."
+    },
+    {
+      "id": "case-up-container-env-name-missing-differential",
+      "behaviors": [
+        "bhv-up-container-env-name-missing-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-name-missing"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-up-container-env-name-missing`: both sides exit 1. Exit code only because the result document carries the id of a container each side created for itself; the message is pinned by the twin."
+    },
+    {
+      "id": "case-up-from-scratch-fails",
+      "behaviors": [
+        "bhv-build-from-scratch-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-from-scratch"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "The base image 'scratch' cannot be inspected"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` on a Dockerfile whose target stage derives from `scratch` fails BEFORE it builds or creates anything, as the reference's does (MEASURED at oracle 0.93.0: exit 1, `Command failed: docker pull scratch`, no container). deacon used to build the image, create a container from it and fail starting it (`exec: \"/bin/sh\": stat /bin/sh: no such file or directory`), leaving the container behind ([#916](https://github.com/get2knowio/deacon/issues/916))."
+    },
+    {
+      "id": "case-up-unpullable-base-fails",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-unpullable-base-context"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error"
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "The base image 'deacon-parity-no-such-base' the build derives from could not be inspected or pulled"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The Dockerfile's `FROM deacon-parity-no-such-base` names no image a registry holds, but the build can still succeed: a named build context supplies it from `alpine:3.19`. The reference inspects the base image for its `devcontainer.metadata` and `USER` BEFORE it builds (`inspectDockerImage(…, pullImageOnError = true)`); the inspect, the registry lookup and five `docker pull` attempts all fail, so the run fails. MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): `up` exits 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. deacon used to build the image and create a container from it. It now fails before it builds or creates anything."
+    },
+    {
+      "id": "case-up-unpullable-base-differential",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-unpullable-base-context"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `live-differential` twin of `case-up-unpullable-base-fails`. Exit code only, as for `build`: the messages differ by design. Before #929 deacon exited 0 and left a container."
+    },
+    {
+      "id": "case-up-compose-unpullable-base-differential",
+      "behaviors": [
+        "bhv-build-unpullable-base-fails"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-compose-unpullable-base-context"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` on a Compose `build:` service with no Features whose base only an `additional_contexts` entry supplies. The reference inspects the base before `compose up` and fails; MEASURED at oracle 0.93.0 ([#929](https://github.com/get2knowio/deacon/issues/929)): exit 1 and `{\"outcome\":\"error\",\"message\":\"Command failed: docker pull deacon-parity-no-such-base\",…}`. deacon handed the build to `compose up` and created the project. It now resolves and inspects the service's base first, as `build` does. Exit code only."
+    },
+    {
+      "id": "case-up-env-nulls-differential",
+      "behaviors": [
+        "bhv-up-authored-null-env-values-passed"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-env-nulls"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^(CA|CB|RA|RB)=' | sort"
+          ]
+        },
+        {
+          "id": "op-exec-hook-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "cat",
+            "/tmp/attach-env"
+          ]
+        },
+        {
+          "id": "op-exec-clear",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "rm",
+            "/tmp/attach-env"
+          ]
+        },
+        {
+          "id": "op-ruc",
+          "subcommand": "run-user-commands",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ]
+        },
+        {
+          "id": "op-exec-ruc-hook-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "cat",
+            "/tmp/attach-env"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "CA=1\nCB=null\nRA=1\nRB=null\n"
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-hook-env",
+          "assertion": {
+            "equals": "CA=1\nCB=null\nRA=1\nRB=null\n"
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-ruc",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-ruc-hook-env",
+          "assertion": {
+            "equals": "CA=1\nCB=null\nRA=1\nRB=null\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "A `null` value in `containerEnv` or `remoteEnv` reaches the container as the STRING `null`, and every other entry reaches it as written — in `exec`, in `up`'s `postAttachCommand`, and in `run-user-commands`' one. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932)): deacon set the whole `containerEnv` aside on the one `null`, so the container got neither `CA` nor `CB`, and exported the `remoteEnv` `null` as the empty string. The env is printed with `env | grep`, so an unset variable and an empty one read differently. Perturbed: with the `containerEnv` coercion removed every stdout here loses `CA=1` and `CB=null`; with the `remoteEnv` one, `RB=` replaces `RB=null`. The strict-mode rejection is `case-up-env-nulls-strict-rejected`."
+    },
+    {
+      "id": "case-up-env-nulls-strict-rejected",
+      "behaviors": [
+        "bhv-up-authored-null-env-values-passed"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-env-nulls"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "invalid type: null, expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a `null` value in `containerEnv`, which the schema types as a string and the reference passes as `null` ([#932](https://github.com/get2knowio/deacon/issues/932)). Default mode matches the reference (`case-up-env-nulls-differential`). The `remoteEnv` `null` alone would not fail: the schema allows `null` there."
+    },
+    {
+      "id": "case-up-cap-add-null-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-cap-add-null"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`capAdd: [\"SYS_PTRACE\", null]` fails `up` on both CLIs: the reference interpolates the `null` into `--cap-add null` and Docker refuses it (`unknown capability: \"CAP_NULL\"`). MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932)): deacon set the whole property aside and created the container without ANY of its capabilities, at exit 0. Exit code only: the result documents carry each side's own Docker message. Perturbed: with `adopt_set_aside_container_properties` not called, deacon exits 0."
+    },
+    {
+      "id": "case-up-cap-add-null-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-cap-add-null"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "invalid type: null, expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a `null` entry in `capAdd` when the configuration is read, before anything reaches Docker ([#932](https://github.com/get2knowio/deacon/issues/932)). Default mode fails later, at `docker run`, as the reference does (`case-up-cap-add-null-differential`)."
+    },
+    {
+      "id": "case-up-run-args-null-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-run-args-null"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`runArgs: [\"--label=conformance=1\", null]` fails `up` on both CLIs. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932)): the reference throws `Cannot read properties of null (reading 'startsWith')` while building its arguments; deacon set the property aside and created the container without it, at exit 0. deacon now fails before creating anything. Exit code only: the two messages differ by construction. Perturbed: with `adopt_set_aside_container_properties` not called, deacon exits 0."
+    },
+    {
+      "id": "case-up-cap-add-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-cap-add-string"
+          ]
+        },
+        {
+          "id": "op-exec-caps",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "grep",
+            "CapEff",
+            "/proc/self/status"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-caps"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`capAdd: \"SYS_PTRACE\"` (a string, not a list) adds the capability on both CLIs: the reference's merge is `[].concat`, so a string is one entry. MEASURED at oracle 0.93.0 ([#932](https://github.com/get2knowio/deacon/issues/932) family): deacon set it aside and the container ran without `SYS_PTRACE`. Observed as the effective capability mask a process in the container gets, which is the same mask on both sides only when the capability arrived. Perturbed: with `adopt_set_aside_container_properties` not called, the masks differ."
+    },
+    {
+      "id": "case-up-gpu-required-but-unavailable-warns-and-proceeds",
+      "behaviors": [
+        "bhv-up-gpu-probe-only-when-asked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--gpu-availability",
+            "none"
+          ],
+          "fixtures": [
+            "fx-up-gpu-required"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "No GPU support found yet a GPU was required - consider marking it as \"optional\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`hostRequirements.gpu: true` with no GPU available creates the container without one, warns with the reference's own sentence, and succeeds: `hostRequirements` are advisory. MEASURED from the reference's compiled source at oracle 0.93.0 (`dist/spec-node/devContainersSpecCLI.js`): `GU` (single container) and `IU` (Compose) gate the whole GPU decision on the truthiness of `hostRequirements.gpu`, ask `Mf` for availability (`--gpu-availability all` is available, `none` unavailable, both without a probe; `detect` runs `docker info -f {{.Runtimes.nvidia}}`), and when it is unavailable and the value is not `\"optional\"` write `No GPU support found yet a GPU was required - consider marking it as \"optional\"` at warning level and carry on.\n\nA `spec-expectation`, not a `live-differential`, because the subject is a stderr sentence and the two CLIs' stderr streams are not comparable as wholes; the sentence asserted is the reference's own. `--gpu-availability none` makes the case independent of the host: the default `detect` would find a GPU on a host with the NVIDIA runtime and print nothing, so the case would pin the CI runners' lack of a GPU rather than the behavior. Under `none` the reference also answers \"unavailable\" without probing and warns the same way. It could not pass before the change: deacon then folded the GPU into the pre-lookup `hostRequirements` check and said `Host requirements not met: GPU: required, not available` instead.\n\nWhat no channel can observe — that a configuration WITHOUT `hostRequirements.gpu` is never probed, on create or on reattach — is pinned by the mock-runtime unit tests in `crates/core/src/gpu.rs` and by the engine-call count in `crates/deacon/tests/up_warm_engine_calls.rs`."
+    },
+    {
+      "id": "case-up-gpu-undefined-value-treated-as-required",
+      "behaviors": [
+        "bhv-up-gpu-probe-only-when-asked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--gpu-availability",
+            "none"
+          ],
+          "fixtures": [
+            "fx-up-gpu-undefined-value"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "success"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Invalid hostRequirements.gpu string 'maybe'. Expected 'optional'. Treating it as requiring a GPU, as the reference CLI does; use --strict (or DEACON_STRICT=1) to reject it."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "No GPU support found yet a GPU was required - consider marking it as \"optional\""
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`hostRequirements.gpu: \"maybe\"`, a value the spec does not define, is treated as a REQUIRED GPU, as the reference treats any truthy value other than `\"optional\"`. MEASURED live at oracle 0.93.0: `devcontainer up --gpu-availability none` on this fixture exits 0 and writes `No GPU support found yet a GPU was required - consider marking it as \"optional\"`; the compiled source (`GU`, `IU` in `dist/spec-node/devContainersSpecCLI.js`) tests only the value's truthiness and its equality with `\"optional\"`. deacon adds ONE warning naming the value and recommending strict mode, so the tolerance is never silent. `--gpu-availability none` makes the case independent of the host, as in `case-up-gpu-required-but-unavailable-warns-and-proceeds`. Perturbed: before this change deacon rejected the value with exit 1. The strict-mode rejection is `case-up-gpu-undefined-value-strict-rejected`."
+    },
+    {
+      "id": "case-up-gpu-undefined-value-strict-rejected",
+      "behaviors": [
+        "bhv-up-gpu-probe-only-when-asked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--gpu-availability",
+            "none"
+          ],
+          "fixtures": [
+            "fx-up-gpu-undefined-value"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Invalid hostRequirements.gpu string 'maybe'. Expected 'optional'."
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects a `hostRequirements.gpu` value the spec does not define (a boolean, `\"optional\"` or an object) before any container is looked up or created, with the validation error deacon has always given. Default mode treats it as the reference does (`case-up-gpu-undefined-value-treated-as-required`)."
+    },
+    {
+      "id": "case-up-mounts-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-mounts-string"
+          ]
+        },
+        {
+          "id": "op-exec-mount",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "grep ' /bdiffdata ' /proc/mounts | cut -d' ' -f1-3"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-mount",
+          "assertion": {
+            "equals": "tmpfs /bdiffdata tmpfs\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`mounts: \"type=tmpfs,target=/bdiffdata\"` (one string, not a list) is mounted by `up` on both CLIs: the reference's mount merge (`mergeMounts`, `hU` in the bundle) is `[].concat`, so a string is one mount. MEASURED at oracle 0.93.0 ([#952](https://github.com/get2knowio/deacon/issues/952)): deacon set the property aside with a warning and mounted only the workspace. Perturbed: with the `mounts` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-mounts-string-strict-rejected`."
+    },
+    {
+      "id": "case-up-mounts-string-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-mounts-string"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a sequence"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#952](https://github.com/get2knowio/deacon/issues/952)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-mounts-string-differential`)."
+    },
+    {
+      "id": "case-up-container-env-scalars-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-scalars"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^(A|B|C)=' | sort"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "A=1\nB=x\nC=true\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: {\"A\": 1, \"B\": \"x\", \"C\": true}` reaches the container with every entry, stringified, on both CLIs: the reference interpolates each value into `-e NAME=${value}`. MEASURED at oracle 0.93.0 ([#953](https://github.com/get2knowio/deacon/issues/953)): deacon set the whole property aside on the number and the container got none of it, `B` included. Perturbed: with the `containerEnv` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-container-env-scalars-strict-rejected`."
+    },
+    {
+      "id": "case-up-container-env-scalars-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-scalars"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a string"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#953](https://github.com/get2knowio/deacon/issues/953)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-container-env-scalars-differential`)."
+    },
+    {
+      "id": "case-up-container-env-string-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ]
+        },
+        {
+          "id": "op-exec-env",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "sh",
+            "-c",
+            "env | grep -E '^[01]=' | sort"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-env",
+          "assertion": {
+            "equals": "0=a\n1=b\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`containerEnv: \"ab\"` sets `0=a` and `1=b` in the container on both CLIs: the reference's merge is `Object.assign`, which spreads a string to its index keys. MEASURED at oracle 0.93.0 ([#954](https://github.com/get2knowio/deacon/issues/954)): deacon set the string aside and the container got neither. Perturbed: with the `containerEnv` adoption in `adopt_set_aside_container_properties` disabled, the exec's stdout is empty. The strict-mode rejection is `case-up-container-env-string-strict-rejected`."
+    },
+    {
+      "id": "case-up-container-env-string-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-container-env-string"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "expected a map"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#954](https://github.com/get2knowio/deacon/issues/954)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-container-env-string-differential`)."
+    },
+    {
+      "id": "case-up-forward-ports-object-differential",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`forwardPorts: [{\"a\": 1}]` fails `up` on both CLIs: the reference's `forwardPorts` merge (`mergeForwardPorts`, `fU`) tests each value against a regular expression, which stringifies it, and its configuration objects throw `Cannot convert object to primitive value`. MEASURED at oracle 0.93.0 ([#955](https://github.com/get2knowio/deacon/issues/955)): deacon set the property aside with a warning and created the container, at exit 0. deacon now fails before creating anything. Exit code only: the messages differ by construction. Perturbed: with the `forwardPorts` check in `adopt_set_aside_container_properties` disabled, deacon exits 0. The strict-mode rejection is `case-up-forward-ports-object-strict-rejected`."
+    },
+    {
+      "id": "case-up-forward-ports-object-strict-rejected",
+      "behaviors": [
+        "bhv-up-set-aside-container-properties-used"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-forward-ports-object"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "did not match any variant of untagged enum PortSpec"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Strict mode rejects this document when the configuration is read, before anything is created ([#955](https://github.com/get2knowio/deacon/issues/955)): the schema (`parity/spec/c95ffeed/devContainer.base.schema.json`) types the property differently. Default mode matches the reference (`case-up-forward-ports-object-differential`)."
+    },
+    {
+      "id": "case-up-lifecycle-hook-runs-in-bin-sh",
+      "behaviors": [
+        "bhv-lifecycle-hook-bin-sh"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-hook-shell"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "up-hook-shell.txt": "shell=[/usr/bin/dash] flags=[]\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "up-hook-shell.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#966. The reference runs every string-form lifecycle hook as `/bin/sh -c <command>` (`runLifecycleCommand` in `src/spec-common/injectHeadless.ts`), with the probed environment as `-e` flags; startup files are sourced by the probe only. On Debian `/bin/sh` is dash and `$-` is empty. Before the fix deacon ran the hook in the detected shell with the probe mode's flags, `/bin/bash -l -i -c`: `shell=[/usr/bin/bash] flags=[hiBHc]`. Image pinned to debian:bookworm-slim. Same in strict mode."
+    },
+    {
+      "id": "case-up-compose-feature-container-settings",
+      "behaviors": [
+        "bhv-up-compose-feature-container-settings",
+        "bhv-up-lifecycle-hook-headers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-feature-container-settings"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "entrypoint-ran.txt": "privileged\n",
+              "post-create.txt": "post-create\n"
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running the postCreateCommand from devcontainer.json..."
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "entrypoint-ran.txt",
+        "post-create.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#1065. On Compose deacon used to drop what a Feature asks of the container: `privileged: true` was only warned about and the Feature's `entrypoint` never ran, so `docker-in-docker` could not start its daemon. The reference renders both into the override it hands `compose up` (`dockerCompose.ts` `getDockerComposeOverride`, :524-573). The local `starter` Feature declares the two things `docker-in-docker` needs and nothing else; its entrypoint writes `privileged` or `unprivileged` (from whether `/proc/sys` is mounted read-only) into the workspace, so one file shows both that the entrypoint ran and that the container is privileged. Measured against oracle 0.93.0 on the same shape: the reference writes `privileged`; deacon before the fix wrote nothing. The stderr assertion pins the lifecycle header (#998, `injectHeadless.ts:544`). This is the spec-expectation half, on the Docker lane; its differential twin adds the comparison."
+    },
+    {
+      "id": "case-up-compose-feature-container-settings-differential",
+      "behaviors": [
+        "bhv-up-compose-feature-container-settings"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-feature-container-settings"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up"
+        }
+      ],
+      "fsAllowlist": [
+        "entrypoint-ran.txt",
+        "post-create.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The cross-CLI half of `case-up-compose-feature-container-settings` (#1065): both CLIs must leave the same marker files — `privileged`, written by the Feature's entrypoint, and the postCreate marker."
+    },
+    {
+      "id": "case-up-lifecycle-hook-headers-object-form",
+      "behaviors": [
+        "bhv-up-lifecycle-hook-headers"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-us5-lifecycle-object"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running first of postCreateCommand from devcontainer.json..."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running second of postCreateCommand from devcontainer.json..."
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "lifecycle-object-first.txt",
+        "lifecycle-object-second.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#998. Each named command of an object-form hook gets its own header, `Running <key> of <hook> from <origin>...` (`injectHeadless.ts:524`); deacon used to print none. Whole stderr is not compared across CLIs (progress output differs), so this pins deacon's side outright."
+    },
+    {
+      "id": "case-up-build-failure-reported",
+      "behaviors": [
+        "bhv-up-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "`up` over a Dockerfile whose `RUN` exits 17 fails in the build on both sides with exit 1 (MEASURED at oracle 0.93.0, [#1062](https://github.com/get2knowio/deacon/issues/1062)). Exit code only: the result document's `message` names each CLI's own builder argv (temp paths, deacon's `--iidfile`), so the two cannot be compared whole; `case-up-build-failure-command-failed-document` pins the document's shape on deacon's side. The `up` twin of `case-build-failure-reported`."
+    },
+    {
+      "id": "case-up-build-failure-command-failed-document",
+      "behaviors": [
+        "bhv-up-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "description": "An error occurred building the image."
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"message\"\\s*:\\s*\"Command failed: \\S*docker (buildx )?build "
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1062](https://github.com/get2knowio/deacon/issues/1062). An `up` whose image build exits non-zero is reported as the reference reports it: `message` is `Command failed: <cmd> <args>`, the rejection `runCommandNoPty` builds (`spec-common/commonUtils.ts:151`), and `description` is `An error occurred building the image.`, the `ContainerError` `buildAndExtendImage` wraps it in (`singleContainer.ts:261`). MEASURED at oracle 0.93.0 on this fixture, both with BuildKit (`Command failed: docker buildx build --load …`) and with `--buildkit never` (`Command failed: docker build -f …`), same description. deacon reported `message: \"Docker CLI operation failed\"` and `description: \"Image build failed: <the builder's whole stderr>\"`. The argv after the program is deacon's own and is not compared (deacon's Features-free `up` build runs `docker build`, so `buildx ` is optional in the pattern); the program is matched as any path ending in `docker` so a `--docker-path` does not break it. Spec-expectation because the two `message`s name different argv; `case-up-build-failure-reported` compares the exit code with the reference. The `up` twin of `case-build-failure-command-failed-document`."
+    },
+    {
+      "id": "case-up-compose-build-failure-command-failed-document",
+      "behaviors": [
+        "bhv-up-build-failure-reported"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-build-failure"
+          ],
+          "expectFailurePhase": "build"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "description": "An error occurred building the Docker Compose images."
+            }
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-up",
+          "assertion": {
+            "matches": "\"message\"\\s*:\\s*\"Command failed: \\S*docker compose .* build "
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1062](https://github.com/get2knowio/deacon/issues/1062), Compose shape: a `build:` service whose Dockerfile `RUN` exits 17. The reference reports `message: \"Command failed: docker compose --project-name <p> -f <files> build\"` and `description: \"An error occurred building the Docker Compose images.\"`, the `ContainerError` `buildAndExtendDockerCompose` wraps it in (`dockerCompose.ts:302`). MEASURED at oracle 0.93.0 on an equivalent workspace. deacon reported `message: \"Docker CLI operation failed\"` and `description: \"Docker compose command failed: <compose stderr>\"`. deacon's argv (`-f <file> -p <p> build <service>`, and `-f -` when it layers an override) is its own and is not compared, so the pattern requires only the program, `compose`, and the `build` subcommand. The same description covers a Compose configuration whose Feature build fails (measured on both CLIs)."
+    },
+    {
+      "id": "case-up-feature-false-value-installs-both-instances",
+      "behaviors": [
+        "bhv-features-false-value-is-a-distinct-instance"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-false-and-depends-on-empty"
+          ]
+        },
+        {
+          "id": "op-exec-installs",
+          "subcommand": "exec",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--",
+            "cat",
+            "/usr/local/share/lib-installs"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-exec-installs",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-exec-installs",
+          "assertion": {
+            "equals": "false\nd\n"
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "Fixes [#1006](https://github.com/get2knowio/deacon/issues/1006), the install half of `case-features-resolve-dependencies-false-and-empty-object`. A `false` Feature value is NOT a request to skip the Feature: the reference installs it, and its `getFeatureValueObject` overlays a bare value onto the declared defaults as the `version` option when the Feature declares one (`getFeatureMainProperty`), so the `false` instance runs `install.sh` with `VERSION=false`. The `{}` instance `app` depends on installs too, with the declared default `d`. `lib`'s `install.sh` appends `$VERSION` to a marker, so the file records how many times it ran, with what, and in which order. MEASURED 2026-12-30 at oracle 0.93.0 on this fixture: `devcontainer up` then `devcontainer exec cat` prints `false\\nd\\n`; deacon prints the same after the fix and printed `d\\n` before it (one install, defaults only). A spec-expectation over deacon's own answer, on `case-exec-feature-path-ordering`'s precedent, so the claim runs wherever a daemon does rather than only on the nightly. PERTURBED: with `OptionsForm::main_value` returning `None` (both instances then install with the default) the case diverges on `chan-stdout`; without the authored-type key the marker is `d\\n`, the pre-fix measurement above."
     }
   ]
 }

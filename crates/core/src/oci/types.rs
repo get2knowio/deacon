@@ -158,6 +158,8 @@ pub struct DownloadedTemplate {
     pub metadata: crate::templates::TemplateMetadata,
     /// Template digest for caching
     pub digest: String,
+    /// The owner every entry of the template's archive records (#969).
+    pub ownership: crate::templates::ownership::TemplateOwnership,
 }
 
 /// OCI manifest structure (minimal)

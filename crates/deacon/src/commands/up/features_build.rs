@@ -11,21 +11,27 @@
 //!   (`deacon build`'s single-invocation path)
 //! - `copy_dir_all` - Recursive directory copy helper
 
+use crate::commands::shared::feature_resolver::{
+    direct_tarball_install_key, direct_tarball_placeholder_ref, direct_tarball_uri_of_install_key,
+    github_release_install_key, github_release_placeholder_ref, is_github_release_install_key,
+};
 use crate::commands::shared::lockfile::{LockfilePolicy, resolve_lockfile_pins};
 use anyhow::{Context, Result};
 use deacon_core::build::BuildOptions;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
 use deacon_core::control_manifest::ControlManifestSource;
-use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::{
     DockerfileConfig, DockerfileGenerator, FeatureInstallEnv, HOST_CA_BUILD_CONTEXT,
     HOST_CA_MOUNT_TARGET, cache_to_values_from_argv, push_inline_cache_build_arg,
 };
 use deacon_core::errors::DeaconError;
-use deacon_core::feature_ref::canonicalize_user_feature_id;
+use deacon_core::feature_ref::{
+    RemoteFeatureSource, canonicalize_user_feature_id, classify_remote_feature_id,
+};
 use deacon_core::features::{
-    FeatureDependencyResolver, InstallationPlan, OptionSetKey, OptionValue, ResolvedFeature,
+    FeatureDependencyResolver, InstallationPlan, OptionSetKey, OptionValue, OptionsForm,
+    ResolvedFeature, options_from_json,
 };
 use deacon_core::host_ca::{CorporateCaSet, build_install_script};
 use deacon_core::lockfile::{Lockfile, LockfileFeature, LockfilePins};
@@ -68,6 +74,19 @@ pub(crate) struct FeatureBuildOutput {
     /// the caller asked for one (`metadata_raw_config`). `None` when it did not,
     /// or when there was nothing to record.
     pub metadata_label: Option<String>,
+    /// The persisted Compose build override the image was built with (#1080), when
+    /// Compose built it; `None` on every other path.
+    pub compose_build_override: Option<std::path::PathBuf>,
+}
+
+/// What a caller that wants a `devcontainer.metadata` label written onto the image
+/// hands the Feature build: the configuration as authored, and the Feature
+/// properties to leave out of each Feature's entry
+/// ([`super::merged_config::feature_entry_omissions`]).
+#[derive(Clone, Copy)]
+pub(crate) struct MetadataLabelSource<'a> {
+    pub raw_config: &'a DevContainerConfig,
+    pub feature_omissions: &'a [&'a str],
 }
 
 /// Compute the `devcontainer.metadata` label a Feature build should write, from
@@ -83,15 +102,19 @@ pub(crate) struct FeatureBuildOutput {
 async fn compute_metadata_label(
     cli: &deacon_core::docker::CliRuntime,
     base_image_ref: Option<&str>,
-    raw_config: Option<&DevContainerConfig>,
+    source: Option<MetadataLabelSource<'_>>,
     features: &[ResolvedFeature],
 ) -> Option<String> {
-    let raw_config = raw_config?;
+    let source = source?;
     let entries = crate::commands::up::merged_config::container_metadata_entries(
         cli,
         base_image_ref,
-        raw_config,
+        source.raw_config,
         features,
+        // Only `build` asks for an image label here (`up` stamps its container
+        // instead), and `build` never omits a config property (#987).
+        &[],
+        source.feature_omissions,
     )
     .await;
     if entries.is_empty() {
@@ -110,6 +133,66 @@ async fn compute_metadata_label(
 /// The stage name every deacon-generated Feature-install layer ends at, and the
 /// `--target` every build that carries one must ask for.
 pub(crate) const FEATURE_TARGET_STAGE: &str = "dev_containers_target_stage";
+
+/// The `LABEL devcontainer.metadata="…"` instruction for a serialized
+/// `devcontainer.metadata` array, escaped as the reference's
+/// `getDevcontainerMetadataLabel` escapes it (`imageMetadata.ts`, `toLabelString`):
+/// a backslash before every `"`, `\` and `$`, so the Dockerfile parser hands the
+/// value to the image byte for byte and expands nothing in it. `None` for an empty
+/// array, where the reference writes no `LABEL` at all.
+///
+/// The value stays on one line, as deacon serializes it. The reference spreads the
+/// entries over continuation lines, which only pads the array with spaces
+/// (`[ {…}, {…} ]`); keeping deacon's spelling keeps the label byte-identical to
+/// what its single-container builds pass as `--label` and to what the parity cases
+/// pin.
+///
+/// This is how a COMPOSE-driven build records the label. The Dockerfile is the only
+/// place it can travel intact: a `build.labels` value in the Compose override is
+/// interpolated twice — by Compose reading the file, then by `docker buildx bake`,
+/// to which Compose hands the build as JSON — so the `$${devcontainerId}` that
+/// survives the first pass fails the second and the build with it. A
+/// single-container build passes the label as a `--label` argv element instead,
+/// which nothing interpolates.
+pub(crate) fn metadata_label_instruction(label_json: &str) -> Option<String> {
+    let trimmed = label_json.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return None;
+    }
+    let mut value = String::with_capacity(trimmed.len() + 16);
+    for c in trimmed.chars() {
+        if matches!(c, '"' | '\\' | '$') {
+            value.push('\\');
+        }
+        value.push(c);
+    }
+    Some(format!("LABEL devcontainer.metadata=\"{value}\""))
+}
+
+/// Append [`metadata_label_instruction`] to the generated Dockerfile at `path`, so
+/// it lands in the document's LAST stage — the one the build ends at.
+pub(crate) async fn append_metadata_label_instruction(path: &Path, label_json: &str) -> Result<()> {
+    let Some(instruction) = metadata_label_instruction(label_json) else {
+        return Ok(());
+    };
+    let mut document = tokio::fs::read_to_string(path)
+        .await
+        .with_context(|| format!("Failed to read the generated Dockerfile {}", path.display()))?;
+    if !document.ends_with('\n') {
+        document.push('\n');
+    }
+    document.push('\n');
+    document.push_str(&instruction);
+    document.push('\n');
+    tokio::fs::write(path, document.as_bytes())
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to write the generated Dockerfile {}",
+                path.display()
+            )
+        })
+}
 
 /// Recover the `K=V` pairs from a pre-formatted argv slice's `--build-arg` flags,
 /// so a `FROM $ARG` or `USER $ARG` can be resolved against the values this build
@@ -350,7 +433,7 @@ struct StagedFeatures {
 /// in the generated build command. This enables cache-from/cache-to/no-cache/builder
 /// options to propagate to feature builds per spec (data-model.md).
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(config, identity, build_options, cli))]
+#[instrument(skip(config, identity, build_options, cli, metadata_raw_config))]
 pub(crate) async fn build_image_with_features(
     config: &DevContainerConfig,
     identity: &ContainerIdentity,
@@ -361,10 +444,13 @@ pub(crate) async fn build_image_with_features(
     cli: &deacon_core::docker::CliRuntime,
     builder: FeatureBuilder,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
     control_manifest: Option<&ControlManifestSource>,
 ) -> Result<FeatureBuildOutput> {
     info!(?builder, "Building extended image with features");
+    // `up`'s single-container tag. A Compose `image:` service is built through
+    // Compose instead (#1082), under the reference's `vsc-<folder>-<sha256>`.
+    let extended_image_tag = feature_image_tag(identity);
 
     // Get base image
     let base_image = config
@@ -387,6 +473,7 @@ pub(crate) async fn build_image_with_features(
                 features: HashMap::new(),
             },
             metadata_label: None,
+            compose_build_override: None,
         });
     }
 
@@ -472,7 +559,7 @@ pub(crate) async fn build_image_with_features(
                 &generator,
                 dockerfile_content,
                 &staged,
-                identity,
+                &extended_image_tag,
                 base_image,
                 build_options,
                 classic_option_args,
@@ -487,7 +574,6 @@ pub(crate) async fn build_image_with_features(
     drop_feature_content_image(cli, feature_content_image.as_deref()).await;
     let metadata_label = result?;
 
-    let extended_image_tag = feature_image_tag(identity);
     info!("Successfully built extended image: {}", extended_image_tag);
 
     Ok(FeatureBuildOutput {
@@ -496,6 +582,7 @@ pub(crate) async fn build_image_with_features(
         resolved_features: staged.plan.features.clone(),
         lockfile: staged.lockfile,
         metadata_label,
+        compose_build_override: None,
     })
 }
 
@@ -514,11 +601,11 @@ async fn build_generated_feature_image(
     generator: &DockerfileGenerator,
     mut dockerfile_content: String,
     staged: &StagedFeatures,
-    identity: &ContainerIdentity,
+    extended_image_tag: &str,
     base_image: &str,
     build_options: Option<&BuildOptions>,
     classic_option_args: Option<Vec<String>>,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
 ) -> Result<Option<String>> {
     // No Dockerfile of the user's on this path, so the reference's prefix is
     // either nothing or its injected default frontend (#732). Without build
@@ -539,9 +626,6 @@ async fn build_generated_feature_image(
     tokio::fs::write(&dockerfile_path, dockerfile_content.as_bytes()).await?;
 
     debug!("Generated Dockerfile at {}", dockerfile_path.display());
-
-    // Generate image tag
-    let extended_image_tag = feature_image_tag(identity);
 
     log_cache_configuration(build_options);
 
@@ -566,7 +650,7 @@ async fn build_generated_feature_image(
         // buildx driver can resolve this build's `FROM` and no builder is pinned (#595).
         None => generator.generate_build_args(
             &dockerfile_path,
-            &extended_image_tag,
+            extended_image_tag,
             build_options,
             &extra_labels,
         ),
@@ -598,7 +682,7 @@ async fn build_generated_feature_image(
                 "-f".to_string(),
                 dockerfile_path.display().to_string(),
                 "-t".to_string(),
-                extended_image_tag.clone(),
+                extended_image_tag.to_string(),
                 empty_context.display().to_string(),
             ]);
             args
@@ -688,7 +772,13 @@ pub(crate) struct DockerfileFeatureBuild {
 /// `FROM base-${TARGETARCH}` needs to name a stage at all (#812).
 #[allow(clippy::too_many_arguments)]
 #[instrument(
-    skip(config, identity, base_dockerfile_content, declared_build_args),
+    skip(
+        config,
+        identity,
+        base_dockerfile_content,
+        declared_build_args,
+        metadata_raw_config
+    ),
     fields(base_stage = %base_dockerfile_final_stage, target = ?target)
 )]
 /// `content_image_builder` is passed through to [`prepare_feature_layer`], and the
@@ -707,7 +797,7 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     host_ca_set: Option<&CorporateCaSet>,
     cli: &deacon_core::docker::CliRuntime,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
     control_manifest: Option<&ControlManifestSource>,
     content_image_builder: Option<&deacon_core::docker::CliDocker>,
     omit_syntax_directive: bool,
@@ -743,21 +833,14 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         target,
         &global_buildx_args,
     );
-    let base_image_env = match &base_image_ref {
-        Some(image) => match cli.ensure_image_available(image).await {
-            Ok(info) => info.map(|info| info.env).unwrap_or_default(),
-            Err(e) => {
-                debug!(
-                    image = %image,
-                    error = %e,
-                    "Could not make the base image available for metadata inspection; \
-                     proceeding with no inherited devcontainer.metadata entries"
-                );
-                HashMap::new()
-            }
-        },
-        None => HashMap::new(),
-    };
+    // The reference inspects this image before it builds, and fails the run on
+    // `scratch` (#916) and on a base it cannot inspect or pull (#929).
+    let base_image_info =
+        super::merged_config::require_base_image(cli, base_image_ref.as_deref()).await?;
+    let base_image_env = base_image_info
+        .as_ref()
+        .map(|info| info.env.clone())
+        .unwrap_or_default();
 
     // `_REMOTE_USER` / `_CONTAINER_USER` for this shape. The "base" is a *stage
     // name* inside the user's Dockerfile, so there is no image to inspect until
@@ -771,11 +854,32 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         &global_buildx_args,
         target,
     );
-    let feature_install_env = FeatureInstallEnv::resolve(
-        config.remote_user.as_deref(),
-        config.container_user.as_deref(),
-        dockerfile_user.as_deref(),
-    );
+    //
+    // The fallback is the base image's: its `Config.User` (else `root`) and the
+    // `remoteUser` / `containerUser` its `devcontainer.metadata` records, folded
+    // under the configuration's — the reference's `dockerfileUser ||
+    // imageDetails.Config.User || 'root'` and `findContainerUsers`
+    // (`imageMetadata.ts`, `internalGetImageBuildInfoFromDockerfile`). It matters
+    // most for an `image:` Compose service, whose one-`FROM` document names no
+    // user at all (#1082).
+    let feature_install_env = match (base_image_ref.as_deref(), base_image_info.as_ref()) {
+        (Some(base_image), Some(info)) => {
+            let image_user = dockerfile_user
+                .as_deref()
+                .unwrap_or_else(|| info.user.as_deref().unwrap_or("root"));
+            super::merged_config::resolve_feature_install_env_from_image(
+                base_image,
+                info.labels.get("devcontainer.metadata"),
+                Some(image_user),
+                config,
+            )
+        }
+        _ => FeatureInstallEnv::resolve(
+            config.remote_user.as_deref(),
+            config.container_user.as_deref(),
+            dockerfile_user.as_deref(),
+        ),
+    };
 
     let prepared = prepare_feature_layer(
         config,
@@ -882,7 +986,14 @@ pub(crate) async fn prepare_dockerfile_feature_build(
 ///   rather than by an earlier one, anything the base needs has to arrive here.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
-    skip(config, identity, base_dockerfile_content, build_options, extra_build_args),
+    skip(
+        config,
+        identity,
+        base_dockerfile_content,
+        build_options,
+        extra_build_args,
+        metadata_raw_config
+    ),
     fields(
         base_stage = %base_dockerfile_final_stage,
         base_context = %base_context_dir.display(),
@@ -902,7 +1013,7 @@ pub(crate) async fn build_image_with_features_from_dockerfile(
     cli: &deacon_core::docker::CliRuntime,
     builder: FeatureBuilder,
     lockfile_policy: LockfilePolicy,
-    metadata_raw_config: Option<&DevContainerConfig>,
+    metadata_raw_config: Option<MetadataLabelSource<'_>>,
     extra_build_args: &[String],
     control_manifest: Option<&ControlManifestSource>,
 ) -> Result<FeatureBuildOutput> {
@@ -971,6 +1082,7 @@ pub(crate) async fn build_image_with_features_from_dockerfile(
         resolved_features: prepared.resolved_features,
         lockfile: prepared.lockfile,
         metadata_label,
+        compose_build_override: None,
     })
 }
 
@@ -1200,28 +1312,6 @@ pub(crate) async fn feature_syntax_directive(
     directive
 }
 
-/// Convert a `devcontainer.json` feature-options JSON value (the value side of
-/// a `features` entry, or of a `dependsOn` entry) into the internal option map.
-/// A non-object value (e.g. `true`) yields no options.
-fn parse_feature_options(value: &serde_json::Value) -> HashMap<String, OptionValue> {
-    let Some(obj) = value.as_object() else {
-        return HashMap::new();
-    };
-    obj.iter()
-        .map(|(k, v)| {
-            let opt = match v {
-                serde_json::Value::Bool(b) => OptionValue::Boolean(*b),
-                serde_json::Value::String(s) => OptionValue::String(s.clone()),
-                serde_json::Value::Number(n) => OptionValue::Number(n.clone()),
-                serde_json::Value::Array(a) => OptionValue::Array(a.clone()),
-                serde_json::Value::Object(o) => OptionValue::Object(o.clone()),
-                serde_json::Value::Null => OptionValue::Null,
-            };
-            (k.clone(), opt)
-        })
-        .collect()
-}
-
 /// One requested Feature instance: the resource it names plus the options it was
 /// requested with. Both halves are the Feature's identity per
 /// `feature-dependencies.md` §Definition: Feature Equality, so the set is a `Vec` and not
@@ -1234,6 +1324,8 @@ struct RequestedFeature {
     /// Options AS AUTHORED. Declared defaults are applied downstream, at the point they
     /// are consumed, so they cannot blur two differently-authored instances together.
     options: HashMap<String, OptionValue>,
+    /// The JSON type the options were authored as — `false` is not `{}` (#1006).
+    options_form: OptionsForm,
 }
 
 /// Is this exact Feature — same resource AND same option set — already requested?
@@ -1251,13 +1343,12 @@ struct RequestedFeature {
 fn already_installed(
     requested: &[RequestedFeature],
     dep_install_key: &str,
-    dep_options: &HashMap<String, OptionValue>,
+    dep_option_set: &OptionSetKey,
 ) -> bool {
     let dep_resource = deacon_core::features::canonical_feature_id(dep_install_key);
-    let dep_option_set = OptionSetKey::of(dep_options);
     requested.iter().any(|r| {
         deacon_core::features::canonical_feature_id(&r.canonical_id) == dep_resource
-            && OptionSetKey::of(&r.options) == dep_option_set
+            && OptionSetKey::of_authored(&r.options_form, &r.options) == *dep_option_set
     })
 }
 
@@ -1323,6 +1414,12 @@ async fn prefetch_dependencies<C: deacon_core::oci::HttpClient>(
     for (dep_key, _) in deps {
         if dep_key.starts_with("./") || dep_key.starts_with("../") || dep_key.starts_with('/') {
             continue; // local: nothing to fetch
+        }
+        if deacon_core::feature_ref::is_github_release_feature_id(dep_key) {
+            continue; // GitHub Releases: fetched by the caller (#1012)
+        }
+        if deacon_core::feature_ref::is_direct_tarball_feature_id(dep_key) {
+            continue; // a direct tarball: fetched by the caller (#992)
         }
         let Ok(canonical_dep) = canonicalize_user_feature_id(dep_key) else {
             continue;
@@ -1556,6 +1653,39 @@ async fn resolve_and_stage_features(
                 None,
             );
             (canonical_id, feature_ref)
+        } else if let RemoteFeatureSource::DirectTarball(tarball) =
+            classify_remote_feature_id(feature_id).map_err(|e| {
+                DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
+            })?
+        {
+            // A direct `https://` tarball (#992): fetched here, pinned by the
+            // `integrity` the lockfile records under its URL
+            // (`lockfile?.features[uri]?.integrity` in the reference's `fetchFeatures`).
+            let canonical_id = direct_tarball_install_key(&tarball);
+            if !downloaded_features.contains_key(&canonical_id) {
+                let downloaded = fetcher
+                    .fetch_direct_tarball(&tarball, pins.pin_for(&tarball.tarball_uri))
+                    .await
+                    .with_context(|| format!("Failed to fetch feature '{}'", feature_id))?;
+                downloaded_features.insert(canonical_id.clone(), downloaded);
+            }
+            (canonical_id, direct_tarball_placeholder_ref(&tarball))
+        } else if let RemoteFeatureSource::GithubRelease(release) =
+            classify_remote_feature_id(feature_id).map_err(|e| {
+                DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
+            })?
+        {
+            // The deprecated GitHub Releases form (#1012): fetched here, like a local
+            // Feature is read here, so the concurrent OCI fetch below skips it.
+            let canonical_id = github_release_install_key(&release);
+            if !downloaded_features.contains_key(&canonical_id) {
+                let downloaded = fetcher
+                    .fetch_github_release(&release)
+                    .await
+                    .with_context(|| format!("Failed to fetch feature '{}'", feature_id))?;
+                downloaded_features.insert(canonical_id.clone(), downloaded);
+            }
+            (canonical_id, github_release_placeholder_ref(&release))
         } else {
             let canonical_ref = canonicalize_user_feature_id(feature_id).map_err(|e| {
                 DeaconError::Runtime(format!("Invalid feature ID '{}': {}", feature_id, e))
@@ -1578,7 +1708,8 @@ async fn resolve_and_stage_features(
         requested.push(RequestedFeature {
             canonical_id,
             feature_ref,
-            options: parse_feature_options(feature_options),
+            options: options_from_json(feature_options),
+            options_form: OptionsForm::of(feature_options),
         });
     }
 
@@ -1658,7 +1789,9 @@ async fn resolve_and_stage_features(
             prefetch_dependencies(&fetcher, &deps, &downloaded_features, &pins).await;
 
         for (dep_key, dep_options_value) in deps {
-            let dep_options = parse_feature_options(&dep_options_value);
+            let dep_options = options_from_json(&dep_options_value);
+            let dep_options_form = OptionsForm::of(&dep_options_value);
+            let dep_option_set = OptionSetKey::of_authored(&dep_options_form, &dep_options);
             // Absolute stays classified local so `resolve_local_feature_dir`
             // rejects it per #495 — see the declared-features loop above.
             let is_local =
@@ -1677,7 +1810,7 @@ async fn resolve_and_stage_features(
                     ))
                 })?;
                 let dep_canonical = format!("local:{}", canonical_path.display());
-                if already_installed(&requested, &dep_canonical, &dep_options) {
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
                     continue;
                 }
                 if !downloaded_features.contains_key(&dep_canonical) {
@@ -1711,6 +1844,43 @@ async fn resolve_and_stage_features(
                     None,
                 );
                 (dep_canonical, dep_ref)
+            } else if let Ok(RemoteFeatureSource::DirectTarball(tarball)) =
+                classify_remote_feature_id(&dep_key)
+            {
+                let dep_canonical = direct_tarball_install_key(&tarball);
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
+                    continue;
+                }
+                if !downloaded_features.contains_key(&dep_canonical) {
+                    let downloaded = fetcher
+                        .fetch_direct_tarball(&tarball, pins.pin_for(&tarball.tarball_uri))
+                        .await
+                        .map_err(|e| {
+                            DeaconError::Runtime(format!(
+                                "dependsOn feature '{}' (of '{}'): {}",
+                                dep_key, scan_id, e
+                            ))
+                        })?;
+                    downloaded_features.insert(dep_canonical.clone(), downloaded);
+                }
+                (dep_canonical, direct_tarball_placeholder_ref(&tarball))
+            } else if let Ok(RemoteFeatureSource::GithubRelease(release)) =
+                classify_remote_feature_id(&dep_key)
+            {
+                let dep_canonical = github_release_install_key(&release);
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
+                    continue;
+                }
+                if !downloaded_features.contains_key(&dep_canonical) {
+                    let downloaded = fetcher.fetch_github_release(&release).await.map_err(|e| {
+                        DeaconError::Runtime(format!(
+                            "dependsOn feature '{}' (of '{}'): {}",
+                            dep_key, scan_id, e
+                        ))
+                    })?;
+                    downloaded_features.insert(dep_canonical.clone(), downloaded);
+                }
+                (dep_canonical, github_release_placeholder_ref(&release))
             } else {
                 let canonical_dep = canonicalize_user_feature_id(&dep_key).map_err(|e| {
                     DeaconError::Runtime(format!(
@@ -1727,7 +1897,7 @@ async fn resolve_and_stage_features(
                     })?;
                 let dep_ref = FeatureRef::new(registry_url, namespace, name, tag);
                 let dep_canonical = dep_ref.reference();
-                if already_installed(&requested, &dep_canonical, &dep_options) {
+                if already_installed(&requested, &dep_canonical, &dep_option_set) {
                     continue;
                 }
                 info!(
@@ -1755,6 +1925,7 @@ async fn resolve_and_stage_features(
                 canonical_id: dep_canonical,
                 feature_ref: dep_ref,
                 options: dep_options,
+                options_form: dep_options_form,
             });
         }
     }
@@ -1787,6 +1958,7 @@ async fn resolve_and_stage_features(
                 .cloned()
                 .unwrap_or_else(|| reference.clone()),
             options,
+            options_form: entry.options_form.clone(),
             metadata: downloaded.metadata.clone(),
         });
     }
@@ -1818,6 +1990,12 @@ async fn resolve_and_stage_features(
     deacon_core::features::validate_feature_dependency_references(&resolved_features)?;
 
     let resolver = FeatureDependencyResolver::new(override_order);
+    crate::commands::shared::feature_resolver::process_unmatched_override_entries(
+        &resolver,
+        &resolved_features,
+        &fetcher,
+    )
+    .await?;
     let installation_plan = resolver.resolve(&resolved_features)?;
 
     debug!(
@@ -1900,9 +2078,32 @@ async fn resolve_and_stage_features(
             let src = downloaded.path.clone();
             // copy_dir_all is sync std::fs; offload to the blocking pool so we
             // don't stall the runtime on a recursive file copy.
-            tokio::task::spawn_blocking(move || copy_dir_all(&src, &feature_dest))
+            let dest = feature_dest.clone();
+            tokio::task::spawn_blocking(move || copy_dir_all(&src, &dest))
                 .await
                 .map_err(|e| DeaconError::Runtime(format!("copy_dir_all join error: {}", e)))??;
+            // A v1 GitHub Releases collection runs its own `install.sh`, which sources
+            // `devcontainer-features.env` for its `_BUILD_ARG_*` options (#1012).
+            if is_github_release_install_key(&feature.id) {
+                let authored = features_obj
+                    .get(feature.source.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        // An auto-installed `dependsOn` target: its options as given there.
+                        if feature.options.is_empty() {
+                            serde_json::Value::Bool(true)
+                        } else {
+                            serde_json::to_value(&feature.options)
+                                .unwrap_or(serde_json::Value::Bool(true))
+                        }
+                    });
+                let metadata_id = feature.metadata.id.clone();
+                tokio::task::spawn_blocking(move || {
+                    deacon_core::oci::write_v1_feature_env(&feature_dest, &metadata_id, &authored)
+                })
+                .await
+                .map_err(|e| DeaconError::Runtime(format!("feature env join error: {}", e)))??;
+            }
         }
     }
 
@@ -2033,11 +2234,44 @@ fn build_lockfile_from_features(
             );
             continue;
         }
+        // GitHub Releases Features have no digest to record; the reference's
+        // `generateLockfile` keeps only `oci` and `direct-tarball` sources (#1012).
+        if is_github_release_install_key(canonical_id) {
+            debug!(
+                feature = %canonical_id,
+                "Skipping lockfile entry for GitHub Releases feature (no digest to record)"
+            );
+            continue;
+        }
 
         let user_id = user_id_by_canonical
             .get(canonical_id)
             .cloned()
             .unwrap_or_else(|| canonical_id.clone());
+
+        let depends_on = if downloaded.metadata.depends_on.is_empty() {
+            None
+        } else {
+            let mut deps: Vec<String> = downloaded.metadata.depends_on.keys().cloned().collect();
+            deps.sort();
+            Some(deps)
+        };
+
+        // A direct tarball is recorded with its URL as `resolved` and the archive's
+        // `sha256` as `integrity` (`generateLockfile`: `source.tarballUri`,
+        // `set.computedDigest`), #992.
+        if let Some(tarball_uri) = direct_tarball_uri_of_install_key(canonical_id) {
+            entries.insert(
+                user_id,
+                LockfileFeature {
+                    version: downloaded.metadata.version.clone().unwrap_or_default(),
+                    resolved: tarball_uri.to_string(),
+                    integrity: downloaded.manifest_digest.clone(),
+                    depends_on,
+                },
+            );
+            continue;
+        }
 
         let version = match &downloaded.metadata.version {
             Some(v) if !v.is_empty() => v.clone(),
@@ -2050,14 +2284,6 @@ fn build_lockfile_from_features(
                 );
                 fallback.to_string()
             }
-        };
-
-        let depends_on = if downloaded.metadata.depends_on.is_empty() {
-            None
-        } else {
-            let mut deps: Vec<String> = downloaded.metadata.depends_on.keys().cloned().collect();
-            deps.sort();
-            Some(deps)
         };
 
         let entry = LockfileFeature::from_resolved(
@@ -2161,9 +2387,11 @@ pub(crate) async fn resolve_feature_builder(
 
 /// Refuse the inputs a classic (non-BuildKit) Feature build cannot honour.
 ///
-/// The reference silently drops `--cache-to` on this path. deacon refuses it
-/// instead, as `deacon build --buildkit never --cache-to` already does: a cache
-/// export the user asked for and never got is a silent fallback. `--cache-from`
+/// The reference drops `--cache-to` on this path. On `up`'s single-container
+/// route deacon drops it too by default, with a warning, before calling this
+/// (#916, `commands/up/container.rs`), so a `cache_to` that reaches here is one
+/// `--strict` kept, or one on the Compose route, where `--buildkit never` is
+/// deacon's own extension; both are refused. `--cache-from`
 /// and `--no-cache` are flags the classic builder accepts, and they pass through.
 /// Build-time host-CA injection mounts the bundle through a BuildKit build context
 /// and a `RUN --mount`, and the classic builder has neither, so it is refused.
@@ -2194,12 +2422,16 @@ pub(crate) fn classic_feature_build_option_args(
                 .into());
             }
         }
+        // With `--no-cache`, no `--cache-from` and no `--pull`: the reference adds
+        // `--pull` only when BuildKit runs the build or no Feature stage is built
+        // (`singleContainer.ts:217-222`), and this build is neither (#949).
         if opts.no_cache {
             args.push("--no-cache".to_string());
-        }
-        for source in &opts.cache_from {
-            args.push("--cache-from".to_string());
-            args.push(source.clone());
+        } else {
+            for source in &opts.cache_from {
+                args.push("--cache-from".to_string());
+                args.push(source.clone());
+            }
         }
     }
     Ok(args)
@@ -2223,18 +2455,127 @@ fn log_cache_configuration(build_options: Option<&BuildOptions>) {
 }
 
 /// Recursively copy a directory
+///
+/// A symlink is copied as a symlink with its target verbatim, never followed:
+/// following it would put whatever the link names on the host — possibly a
+/// file outside the Feature — into the image build context. This is also what
+/// the reference CLI does (`ncp` without `dereference`). On platforms without
+/// unprivileged symlinks the copy fails, naming the link, rather than
+/// dereferencing it.
 pub(crate) fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
     std::fs::create_dir_all(&dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        // `DirEntry::file_type` does not follow a symlink.
         let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(entry.path(), dst.as_ref().join(entry.file_name()))?;
+        let target = dst.as_ref().join(entry.file_name());
+        if ty.is_symlink() {
+            copy_symlink(&entry.path(), &target)?;
+        } else if ty.is_dir() {
+            copy_dir_all(entry.path(), target)?;
         } else {
-            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
+            std::fs::copy(entry.path(), target)?;
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn copy_symlink(link: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(link)?, dst)
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(link: &Path, _dst: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!(
+            "cannot copy symbolic link {} into the Feature build context on this platform",
+            link.display()
+        ),
+    ))
+}
+
+#[cfg(all(test, unix))]
+mod copy_dir_all_tests {
+    use super::copy_dir_all;
+
+    /// A link to a host file outside the tree is copied as the link, not as
+    /// the host file's content, and a link back up the tree is not descended.
+    #[test]
+    fn symlinks_are_copied_as_links_not_followed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let outside = tmp.path().join("secret.txt");
+        std::fs::write(&outside, b"host secret").unwrap();
+        let src = tmp.path().join("feature");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::write(src.join("install.sh"), b"echo hi").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("leak")).unwrap();
+        std::os::unix::fs::symlink("..", src.join("lib/up")).unwrap();
+        std::os::unix::fs::symlink("../install.sh", src.join("lib/install")).unwrap();
+
+        let dst = tmp.path().join("copy");
+        copy_dir_all(&src, &dst).unwrap();
+
+        assert_eq!(std::fs::read(dst.join("install.sh")).unwrap(), b"echo hi");
+        for (name, target) in [
+            ("leak", outside.as_path()),
+            ("lib/up", std::path::Path::new("..")),
+            ("lib/install", std::path::Path::new("../install.sh")),
+        ] {
+            let meta = std::fs::symlink_metadata(dst.join(name)).unwrap();
+            assert!(meta.file_type().is_symlink(), "{name} must stay a link");
+            assert_eq!(std::fs::read_link(dst.join(name)).unwrap(), target);
+        }
+    }
+}
+
+#[cfg(test)]
+mod metadata_label_instruction_tests {
+    use super::*;
+
+    /// The reference's escaping (`toLabelString`): a backslash before every `"`,
+    /// `\` and `$`, so neither the Dockerfile's quoting nor its variable expansion
+    /// touches the value — the `${devcontainerId}` a docker-in-docker Feature's
+    /// metadata carries reaches the image as written.
+    #[test]
+    fn escapes_quotes_backslashes_and_dollars_as_the_reference_does() {
+        let label = r#"[{"mounts":[{"source":"dind-var-lib-docker-${devcontainerId}"}]},{"remoteEnv":{"T":"$TEST","Q":"a\"b\\c"}}]"#;
+        assert_eq!(
+            metadata_label_instruction(label).unwrap(),
+            concat!(
+                r#"LABEL devcontainer.metadata="[{\"mounts\":[{\"source\":\"dind-var-lib-docker-\${devcontainerId}\"}]},"#,
+                r#"{\"remoteEnv\":{\"T\":\"\$TEST\",\"Q\":\"a\\\"b\\\\c\"}}]""#,
+            )
+        );
+    }
+
+    /// Nothing to record, no `LABEL` — as the reference, which returns `''`.
+    #[test]
+    fn an_empty_array_writes_no_instruction() {
+        assert_eq!(metadata_label_instruction("[]"), None);
+    }
+
+    /// The instruction lands at the END of the generated document, so it belongs to
+    /// the stage the build ends at.
+    #[tokio::test]
+    async fn the_instruction_is_appended_to_the_last_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Dockerfile-with-features");
+        tokio::fs::write(&path, "FROM a AS b\nFROM b AS dev_containers_target_stage")
+            .await
+            .unwrap();
+        append_metadata_label_instruction(&path, r#"[{"remoteUser":"node"}]"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::fs::read_to_string(&path).await.unwrap(),
+            concat!(
+                "FROM a AS b\nFROM b AS dev_containers_target_stage\n\n",
+                "LABEL devcontainer.metadata=\"[{\\\"remoteUser\\\":\\\"node\\\"}]\"\n",
+            )
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2309,10 +2650,10 @@ mod lockfile_assembly_tests {
     use deacon_core::features::FeatureMetadata;
 
     #[test]
-    fn parse_feature_options_handles_object_and_non_object() {
+    fn options_from_json_handles_object_and_non_object() {
         // Object → typed options (the `dependsOn` value side and the `features`
         // value side share this shape).
-        let opts = parse_feature_options(&serde_json::json!({
+        let opts = options_from_json(&serde_json::json!({
             "version": "22",
             "moby": true,
             "count": 3
@@ -2324,9 +2665,10 @@ mod lockfile_assembly_tests {
         assert_eq!(opts.get("moby"), Some(&OptionValue::Boolean(true)));
         assert!(matches!(opts.get("count"), Some(OptionValue::Number(_))));
 
-        // Non-object (e.g. `dependsOn: { "ref": true }`) → no options.
-        assert!(parse_feature_options(&serde_json::Value::Bool(true)).is_empty());
-        assert!(parse_feature_options(&serde_json::json!("str")).is_empty());
+        // Non-object (e.g. `dependsOn: { "ref": true }`) → no option entries; what it
+        // authors is its `OptionsForm` (#1006).
+        assert!(options_from_json(&serde_json::Value::Bool(true)).is_empty());
+        assert!(options_from_json(&serde_json::json!("str")).is_empty());
     }
 
     fn make_downloaded(version: Option<&str>, digest: &str) -> DownloadedFeature {
@@ -2387,6 +2729,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2450,6 +2793,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2498,6 +2842,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2541,6 +2886,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2579,6 +2925,7 @@ mod lockfile_assembly_tests {
 
         let lockfile = build_lockfile_from_features(
             &[RequestedFeature {
+                options_form: OptionsForm::Object,
                 canonical_id: canonical,
                 feature_ref,
                 options: HashMap::new(),
@@ -2589,6 +2936,68 @@ mod lockfile_assembly_tests {
 
         let entry = lockfile.features.get(&user_id).unwrap();
         assert!(entry.depends_on.is_none());
+    }
+
+    /// The reference's `generateLockfile` keeps only `oci` and `direct-tarball`
+    /// sources, so a GitHub Releases Feature — which has no digest to pin — is never
+    /// recorded (#1012).
+    #[test]
+    fn build_lockfile_omits_github_releases_features() {
+        let release = deacon_core::feature_ref::parse_github_release_feature_id(
+            "codspace/myfeatures/helloworld",
+        )
+        .unwrap();
+        let canonical = github_release_install_key(&release);
+        let mut downloaded_features = HashMap::new();
+        let mut downloaded = make_downloaded(None, "");
+        downloaded.digest =
+            "sha256:5555555555555555555555555555555555555555555555555555555555555555".to_string();
+        downloaded_features.insert(canonical.clone(), downloaded);
+        let mut user_id_by_canonical = HashMap::new();
+        user_id_by_canonical.insert(canonical.clone(), release.user_feature_id.clone());
+
+        let lockfile = build_lockfile_from_features(
+            &[RequestedFeature {
+                options_form: OptionsForm::Object,
+                canonical_id: canonical,
+                feature_ref: github_release_placeholder_ref(&release),
+                options: HashMap::new(),
+            }],
+            &downloaded_features,
+            &user_id_by_canonical,
+        );
+        assert!(lockfile.features.is_empty(), "{:?}", lockfile.features);
+    }
+
+    /// #992: the reference's `generateLockfile` records a `direct-tarball` source
+    /// keyed by its URL, with `resolved` the URL and `integrity` the archive's
+    /// sha256 — the suite's `lockfile/expected.devcontainer-lock.json` entry.
+    #[test]
+    fn build_lockfile_records_a_direct_tarball_feature_by_its_url() {
+        let url = "https://github.com/codspace/features/releases/download/tarball02/devcontainer-feature-docker-in-docker.tgz";
+        let tarball = deacon_core::feature_ref::parse_direct_tarball_feature_id(url).unwrap();
+        let canonical = direct_tarball_install_key(&tarball);
+        let digest = "sha256:41607bd6aba3975adcd0641cc479e67b04abd21763ba8a41ea053bcc04a6a818";
+        let mut downloaded_features = HashMap::new();
+        downloaded_features.insert(canonical.clone(), make_downloaded(Some("2.0.1"), digest));
+        let mut user_id_by_canonical = HashMap::new();
+        user_id_by_canonical.insert(canonical.clone(), url.to_string());
+
+        let lockfile = build_lockfile_from_features(
+            &[RequestedFeature {
+                options_form: OptionsForm::Object,
+                canonical_id: canonical,
+                feature_ref: direct_tarball_placeholder_ref(&tarball),
+                options: HashMap::new(),
+            }],
+            &downloaded_features,
+            &user_id_by_canonical,
+        );
+        let entry = lockfile.features.get(url).expect("keyed by the URL");
+        assert_eq!(entry.version, "2.0.1");
+        assert_eq!(entry.resolved, url);
+        assert_eq!(entry.integrity, digest);
+        assert_eq!(entry.depends_on, None);
     }
 }
 

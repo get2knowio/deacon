@@ -303,7 +303,7 @@ impl UpResult {
     /// Returns 0 for success, 1 for error.
     #[allow(dead_code)] // TODO: Alternative to inline JSON emission in cli.rs
     pub fn emit(&self) -> Result<i32> {
-        let json = serde_json::to_string_pretty(self)?;
+        let json = serde_json::to_string(self)?;
         crate::commands::shared::stdout_document::write_stdout_document(&json)?;
 
         match self {
@@ -312,20 +312,25 @@ impl UpResult {
         }
     }
 
-    /// Pretty-print this result after redacting every string in the JSON tree.
+    /// Serialize this result on ONE line after redacting every string in the
+    /// JSON tree.
+    ///
+    /// One line because the reference CLI writes its `up` result as
+    /// `JSON.stringify(result)` plus a newline (#893): a caller reading the last
+    /// line of stdout gets the whole document.
     ///
     /// Serializing first and then scanning the text misses a secret that
     /// contains `"`, `\`, or a newline: those bytes are escaped in the JSON
     /// document, and parsing the document recovers the original secret.
     /// [`deacon_core::redaction::redact_json_if_enabled`] runs on the value
-    /// tree, then the redacted tree is pretty-printed.
-    pub fn to_redacted_pretty_json(
+    /// tree, then the redacted tree is serialized.
+    pub fn to_redacted_json(
         &self,
         redaction: &deacon_core::redaction::RedactionConfig,
     ) -> Result<String> {
         let mut value = serde_json::to_value(self)?;
         deacon_core::redaction::redact_json_if_enabled(&mut value, redaction);
-        Ok(serde_json::to_string_pretty(&value)?)
+        Ok(serde_json::to_string(&value)?)
     }
 
     /// Check if this is a success result
@@ -365,24 +370,45 @@ impl UpResult {
             Err(error) => error,
         };
 
+        // A `--frozen-lockfile` refusal is the reference's bare sentence, with the
+        // reference's generic description (#990): it throws a plain `Error`, which
+        // its `up` wraps in a `ContainerError` with that description.
+        if let Some(refusal) =
+            error.downcast_ref::<crate::commands::shared::lockfile::LockfileRefusal>()
+        {
+            return UpResult::error(
+                refusal.sentence().to_string(),
+                "An error occurred setting up the container.".to_string(),
+            );
+        }
+
+        // A builder that exited non-zero is the reference's `Command failed: <cmd>
+        // <args>` (`spec-common/commonUtils.ts:151`), described by the stage it failed
+        // in (#1062). A build with no stage recorded is one the reference reaches from
+        // its single-container setup — an image extended with Features, the
+        // `updateRemoteUserUID` image — and `createSetupError` describes those
+        // (`singleContainer.ts:64`).
+        if let Some(command) = failed_build_command(&error) {
+            let description = error
+                .downcast_ref::<BuildStage>()
+                .map_or(SETTING_UP_THE_CONTAINER, |stage| stage.0);
+            return UpResult::error(
+                format!("Command failed: {command}"),
+                description.to_string(),
+            );
+        }
+
         // Try to downcast to DeaconError for specific handling
         if let Some(deacon_error) = error.downcast_ref::<DeaconError>() {
             match deacon_error {
                 DeaconError::Config(config_error) => match config_error {
-                    ConfigError::NotFound { path } => UpResult::error(
-                        "No devcontainer.json found in workspace".to_string(),
-                        format!("Configuration file not found: {}", path),
-                    ),
-                    // `up` normally fails earlier, in `resolve_workspace_folder`, so
-                    // this arm is reached only by a path that discovers config without
-                    // that guard. It carries the same sentence either way (#644).
-                    ConfigError::WorkspaceNotFound { path } => UpResult::error(
-                        "Workspace folder not found".to_string(),
-                        format!(
-                            "Failed to resolve workspace path '{}': path does not exist or cannot be accessed",
-                            path
-                        ),
-                    ),
+                    // The reference's sentence, as both `message` and
+                    // `description` (#988): its `ContainerError` carries only a
+                    // description, which becomes the message too.
+                    ConfigError::NotFound { .. } | ConfigError::DockerfileNotFound { .. } => {
+                        let sentence = config_error.to_string();
+                        UpResult::error(sentence.clone(), sentence)
+                    }
                     ConfigError::Validation { message } => UpResult::error(
                         "Invalid configuration or arguments".to_string(),
                         message.clone(),
@@ -419,6 +445,11 @@ impl UpResult {
                             result = result.with_learn_more_url(url.clone());
                         }
                         result
+                    }
+                    // The reference reports the same sentence as both message and
+                    // description.
+                    e @ ConfigError::VariableNameMissing { .. } => {
+                        UpResult::error(e.to_string(), e.to_string())
                     }
                     ConfigError::Parsing { message } => UpResult::error(
                         "Failed to parse configuration file".to_string(),
@@ -473,6 +504,11 @@ impl UpResult {
                     DockerError::TTYFailed { reason } => {
                         UpResult::error("TTY allocation failed".to_string(), reason.clone())
                     }
+                    // Mapped above, by `failed_build_command`.
+                    DockerError::BuildFailed { command, .. } => UpResult::error(
+                        format!("Command failed: {command}"),
+                        SETTING_UP_THE_CONTAINER.to_string(),
+                    ),
                 },
                 DeaconError::Network { message } => {
                     UpResult::error("Network error".to_string(), message.clone())
@@ -493,6 +529,55 @@ impl UpResult {
             let description = format!("{:?}", error);
             UpResult::error(message, description)
         }
+    }
+}
+
+/// The reference's description of a failure in its single-container setup
+/// (`createSetupError`, `singleContainer.ts:64`).
+const SETTING_UP_THE_CONTAINER: &str = "An error occurred setting up the container.";
+
+/// The stage of `up` an image build failed in, as the reference's `ContainerError`
+/// describes it (#1062).
+///
+/// Attached with [`describe_build_failure`] as anyhow context, so it rides the error
+/// to [`UpResult::from_error`] through any further context the call chain adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BuildStage(&'static str);
+
+impl BuildStage {
+    /// A Dockerfile configuration's build, with or without Features
+    /// (`buildAndExtendImage`, `singleContainer.ts:261`).
+    pub(crate) const IMAGE: BuildStage = BuildStage("An error occurred building the image.");
+    /// A Compose configuration's build (`buildAndExtendDockerCompose`,
+    /// `dockerCompose.ts:302`).
+    pub(crate) const COMPOSE_IMAGES: BuildStage =
+        BuildStage("An error occurred building the Docker Compose images.");
+}
+
+impl std::fmt::Display for BuildStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Record the stage a failed image build happened in, when `error` is one.
+///
+/// Any other error passes through untouched, so a stage never relabels a failure
+/// that is not the builder's.
+pub(crate) fn describe_build_failure(error: anyhow::Error, stage: BuildStage) -> anyhow::Error {
+    if failed_build_command(&error).is_some() && error.downcast_ref::<BuildStage>().is_none() {
+        error.context(stage)
+    } else {
+        error
+    }
+}
+
+/// The command of the image build `error` reports, if it is a failed build.
+fn failed_build_command(error: &anyhow::Error) -> Option<&str> {
+    use deacon_core::errors::{DeaconError, DockerError};
+    match error.downcast_ref::<DeaconError>() {
+        Some(DeaconError::Docker(DockerError::BuildFailed { command, .. })) => Some(command),
+        _ => None,
     }
 }
 
@@ -613,7 +698,7 @@ mod redacted_json_tests {
             "fixture no longer shows the escaped-secret gap: {scanned_leaves:?}"
         );
 
-        let json = result.to_redacted_pretty_json(&config).unwrap();
+        let json = result.to_redacted_json(&config).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         let mut leaves = Vec::new();
         collect_strings(&parsed, &mut leaves);
@@ -622,7 +707,7 @@ mod redacted_json_tests {
             "secret recovered from a parsed JSON string: {leaves:?}\n{json}"
         );
         assert!(
-            leaves.iter().any(|s| s.contains("****")),
+            leaves.iter().any(|s| s.contains("********")),
             "redaction placeholder missing: {leaves:?}"
         );
     }
@@ -664,6 +749,32 @@ mod redacted_json_tests {
         );
         assert_emitted_json_hides_secret(&result, secret);
     }
+
+    /// #893: the reference CLI writes `up`'s result as `JSON.stringify(result)`,
+    /// so a caller reading the last line of stdout gets the whole document. A
+    /// nested configuration and a value holding a newline must not split it.
+    #[test]
+    fn up_json_is_one_line() {
+        let result = UpResult::success(
+            "container-1".to_string(),
+            "dev".to_string(),
+            "/workspaces/demo".to_string(),
+        )
+        .with_configuration(serde_json::json!({
+            "image": "alpine:3.19",
+            "remoteEnv": { "NOTE": "first line\nsecond line" },
+            "forwardPorts": [3000, 8080]
+        }));
+        let json = result
+            .to_redacted_json(&RedactionConfig::default())
+            .unwrap();
+        assert!(!json.contains('\n'), "up result spans lines: {json}");
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            parsed["configuration"]["remoteEnv"]["NOTE"],
+            "first line\nsecond line"
+        );
+    }
 }
 
 /// #843: the result document's `containerId`-on-error and `ociAuthDiagnostics`.
@@ -680,6 +791,26 @@ mod result_document_843_tests {
             "registryRedirectWouldPreventCredentialForwarding": false,
             "authServerRedirect": false
         })
+    }
+
+    /// #990: a frozen-lockfile refusal is the reference's `{message, description}`
+    /// pair, measured at 0.93.0 — the bare sentence and `up`'s generic description.
+    #[test]
+    fn a_frozen_lockfile_refusal_is_the_references_error_document() {
+        use crate::commands::shared::lockfile::LockfileRefusal;
+        for (refusal, sentence) in [
+            (LockfileRefusal::DoesNotExist, "Lockfile does not exist."),
+            (LockfileRefusal::DoesNotMatch, "Lockfile does not match."),
+        ] {
+            let json =
+                serde_json::to_value(UpResult::from_error(anyhow::Error::new(refusal))).unwrap();
+            assert_eq!(json["outcome"], "error");
+            assert_eq!(json["message"], sentence);
+            assert_eq!(
+                json["description"],
+                "An error occurred setting up the container."
+            );
+        }
     }
 
     #[test]
@@ -760,5 +891,81 @@ mod result_document_843_tests {
     fn an_error_without_a_container_has_no_container_id_key() {
         let json = serde_json::to_value(UpResult::error("m".into(), "d".into())).unwrap();
         assert!(json.get("containerId").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deacon_core::errors::{DeaconError, DockerError};
+
+    fn failed_build() -> anyhow::Error {
+        DeaconError::Docker(DockerError::BuildFailed {
+            command: "docker buildx build --load -f Dockerfile .".to_string(),
+            detail: "Image build failed: exit code: 17".to_string(),
+        })
+        .into()
+    }
+
+    fn message_and_description(result: UpResult) -> (String, String) {
+        match result {
+            UpResult::Error(e) => (e.message, e.description),
+            UpResult::Success(_) => panic!("expected an error result"),
+        }
+    }
+
+    /// #1062: a failed image build is the reference's `Command failed: <cmd> <args>`,
+    /// described by the stage it failed in — through any context the call chain adds
+    /// after the stage is recorded — and by `createSetupError` when none was.
+    #[test]
+    fn a_failed_build_reports_the_command_and_the_stage() {
+        let (message, description) = message_and_description(UpResult::from_error(
+            describe_build_failure(
+                failed_build().context("image build failed"),
+                BuildStage::IMAGE,
+            )
+            .context("outer context"),
+        ));
+        assert_eq!(
+            message,
+            "Command failed: docker buildx build --load -f Dockerfile ."
+        );
+        assert_eq!(description, "An error occurred building the image.");
+
+        let (_, description) = message_and_description(UpResult::from_error(
+            describe_build_failure(failed_build(), BuildStage::COMPOSE_IMAGES),
+        ));
+        assert_eq!(
+            description,
+            "An error occurred building the Docker Compose images."
+        );
+
+        // The innermost stage wins: a Compose build reached through a nested build
+        // keeps the stage recorded first.
+        let (_, description) =
+            message_and_description(UpResult::from_error(describe_build_failure(
+                describe_build_failure(failed_build(), BuildStage::IMAGE),
+                BuildStage::COMPOSE_IMAGES,
+            )));
+        assert_eq!(description, "An error occurred building the image.");
+
+        let (message, description) = message_and_description(UpResult::from_error(failed_build()));
+        assert_eq!(
+            message,
+            "Command failed: docker buildx build --load -f Dockerfile ."
+        );
+        assert_eq!(description, "An error occurred setting up the container.");
+    }
+
+    /// A stage never relabels a failure that is not the builder's.
+    #[test]
+    fn a_build_stage_leaves_other_errors_alone() {
+        let other: anyhow::Error =
+            DeaconError::Docker(DockerError::CLIError("no such image".to_string())).into();
+        let wrapped = describe_build_failure(other, BuildStage::IMAGE);
+        assert!(wrapped.downcast_ref::<BuildStage>().is_none());
+        let (message, description) = message_and_description(UpResult::from_error(wrapped));
+        assert_eq!(message, "Docker CLI operation failed");
+        assert_eq!(description, "no such image");
     }
 }

@@ -12,6 +12,12 @@ fn test_down_command_basic() {
 
     // Create a temp directory for testing
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     // Default log level is now `warn`; the "nothing to tear down" outcome is
     // emitted at INFO, so opt into it via the global `-v` flag.
@@ -43,6 +49,12 @@ fn test_down_command_with_remove() {
 
     // Create a temp directory for testing
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     let assert = cmd
         .arg("-v")
@@ -87,6 +99,12 @@ fn test_up_command_with_shutdown() {
 
     // Create a temp directory without devcontainer.json (will fail but should accept the flag)
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     cmd.arg("up")
         .arg("--shutdown")
@@ -94,9 +112,7 @@ fn test_up_command_with_shutdown() {
         .arg(temp_dir.path())
         .assert()
         .failure() // Will fail because no devcontainer.json
-        .stderr(predicate::str::contains(
-            "No devcontainer.json found in workspace",
-        ));
+        .stderr(predicate::str::contains("Dev container config ("));
 }
 
 /// Test that down command accepts --all flag
@@ -105,6 +121,12 @@ fn test_down_command_with_all() {
     let mut cmd = support::deacon_command();
 
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     let assert = cmd
         .arg("-v")
@@ -134,6 +156,12 @@ fn test_down_command_with_volumes() {
     let mut cmd = support::deacon_command();
 
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     let assert = cmd
         .arg("-v")
@@ -163,6 +191,12 @@ fn test_down_command_with_force() {
     let mut cmd = support::deacon_command();
 
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     let assert = cmd
         .arg("-v")
@@ -192,6 +226,12 @@ fn test_down_command_with_timeout() {
     let mut cmd = support::deacon_command();
 
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     let assert = cmd
         .arg("-v")
@@ -222,6 +262,12 @@ fn test_down_command_with_combined_flags() {
     let mut cmd = support::deacon_command();
 
     let temp_dir = TempDir::new().unwrap();
+    // A config-less `down` asks the runtime for labelled containers (#854); give
+    // it one that has none, so these run on hosts without Docker too.
+    cmd.env(
+        "DEACON_DOCKER_PATH",
+        support::empty_runtime(temp_dir.path()),
+    );
 
     let assert = cmd
         .arg("-v")

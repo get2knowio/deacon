@@ -310,6 +310,23 @@ impl ContainerRuntimeImpl {
         }
     }
 
+    /// The standalone Compose executable (`--docker-compose-path`) the Compose
+    /// clients built from this runtime fall back to; see
+    /// [`CliRuntime::with_compose_path`].
+    #[must_use]
+    pub fn with_compose_path(self, compose_path: String) -> Self {
+        match self {
+            Self::Docker(mut runtime) => {
+                runtime.docker = runtime.docker.with_compose_path(compose_path);
+                Self::Docker(runtime)
+            }
+            Self::Podman(mut runtime) => {
+                runtime.runtime = runtime.runtime.with_compose_path(compose_path);
+                Self::Podman(runtime)
+            }
+        }
+    }
+
     /// Get the underlying CliDocker/CliRuntime instance for feature installation
     pub fn cli_docker(&self) -> CliRuntime {
         match self {
@@ -417,23 +434,34 @@ impl Docker for ContainerRuntimeImpl {
         }
     }
 
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        match self {
+            Self::Docker(runtime) => runtime.open_shell_session(container_id, user).await,
+            Self::Podman(runtime) => runtime.open_shell_session(container_id, user).await,
+        }
+    }
+
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         match self {
             Self::Docker(runtime) => runtime.stop_container(container_id, timeout).await,
             Self::Podman(runtime) => runtime.stop_container(container_id, timeout).await,
         }
     }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        match self {
+            Self::Docker(runtime) => runtime.detect_gpu_capability().await,
+            Self::Podman(runtime) => runtime.detect_gpu_capability().await,
+        }
+    }
 }
 
 #[allow(async_fn_in_trait)]
 impl ContainerOps for ContainerRuntimeImpl {
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        match self {
-            Self::Docker(runtime) => runtime.find_matching_containers(identity).await,
-            Self::Podman(runtime) => runtime.find_matching_containers(identity).await,
-        }
-    }
-
     async fn create_container(
         &self,
         identity: &ContainerIdentity,
@@ -510,12 +538,11 @@ impl DockerLifecycle for ContainerRuntimeImpl {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         match self {
             Self::Docker(runtime) => {
                 runtime
@@ -523,7 +550,6 @@ impl DockerLifecycle for ContainerRuntimeImpl {
                         identity,
                         config,
                         workspace_path,
-                        remove_existing,
                         gpu_mode,
                         merged_security,
                         merged_mounts,
@@ -537,7 +563,6 @@ impl DockerLifecycle for ContainerRuntimeImpl {
                         identity,
                         config,
                         workspace_path,
-                        remove_existing,
                         gpu_mode,
                         merged_security,
                         merged_mounts,
@@ -636,17 +661,25 @@ impl Docker for DockerRuntime {
             .await
     }
 
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        self.docker.open_shell_session(container_id, user).await
+    }
+
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         self.docker.stop_container(container_id, timeout).await
+    }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        self.docker.detect_gpu_capability().await
     }
 }
 
 #[allow(async_fn_in_trait)]
 impl ContainerOps for DockerRuntime {
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        self.docker.find_matching_containers(identity).await
-    }
-
     async fn create_container(
         &self,
         identity: &ContainerIdentity,
@@ -694,18 +727,16 @@ impl DockerLifecycle for DockerRuntime {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         self.docker
             .up(
                 identity,
                 config,
                 workspace_path,
-                remove_existing,
                 gpu_mode,
                 merged_security,
                 merged_mounts,
@@ -811,17 +842,25 @@ impl Docker for PodmanRuntime {
             .await
     }
 
+    async fn open_shell_session(
+        &self,
+        container_id: &str,
+        user: Option<&str>,
+    ) -> Result<crate::shell_session::ShellSession> {
+        self.runtime.open_shell_session(container_id, user).await
+    }
+
     async fn stop_container(&self, container_id: &str, timeout: Option<u32>) -> Result<()> {
         self.runtime.stop_container(container_id, timeout).await
+    }
+
+    async fn detect_gpu_capability(&self) -> crate::gpu::HostGpuCapability {
+        self.runtime.detect_gpu_capability().await
     }
 }
 
 #[allow(async_fn_in_trait)]
 impl ContainerOps for PodmanRuntime {
-    async fn find_matching_containers(&self, identity: &ContainerIdentity) -> Result<Vec<String>> {
-        self.runtime.find_matching_containers(identity).await
-    }
-
     async fn create_container(
         &self,
         identity: &ContainerIdentity,
@@ -869,18 +908,16 @@ impl DockerLifecycle for PodmanRuntime {
         identity: &ContainerIdentity,
         config: &DevContainerConfig,
         workspace_path: &Path,
-        remove_existing: bool,
         gpu_mode: crate::gpu::GpuMode,
         merged_security: &crate::features::MergedSecurityOptions,
         merged_mounts: &crate::mount::MergedMounts,
         entrypoint_chain: &crate::features::EntrypointChain,
-    ) -> Result<ContainerResult> {
+    ) -> Result<(ContainerResult, ContainerInfo)> {
         self.runtime
             .up(
                 identity,
                 config,
                 workspace_path,
-                remove_existing,
                 gpu_mode,
                 merged_security,
                 merged_mounts,

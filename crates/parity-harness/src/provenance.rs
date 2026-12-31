@@ -53,8 +53,16 @@ use serde_json::Value;
 /// `feature_staging_dir_token` rewrites each side's Feature staging directory — the
 /// per-run path that appears as `featuresConfiguration.dstFolder` and as the prefix of
 /// every `cachePath` — to one token, so the two sides' staging locations stop being
-/// compared while their PRESENCE still is.
-pub const NORMALIZER_VERSION: &str = "8";
+/// compared while their PRESENCE still is. #916 set it to `"9"`: `drop_absent_optional`
+/// is deleted, its `mergedConfiguration` half retired now that deacon emits the computed
+/// properties the reference synthesizes there, so an empty value on that block is
+/// compared rather than elided. #938 set it to `"10"`: `devcontainer_id_token` gives each
+/// DISTINCT id value in a document its own token (`<ID>`, `<ID2>`, …), so two fields
+/// carrying different ids no longer compare equal to two carrying the same one. #1080 set
+/// it to `"11"`: `compose_override_file_token` rewrites the persisted Compose override
+/// files named in `com.docker.compose.project.config_files` — a per-side folder and a
+/// per-run clock reading — to one token per KIND, so the two sides' file sets compare.
+pub const NORMALIZER_VERSION: &str = "11";
 
 /// The `provenance.json` record — the FR-017 identity/environment elements (data-model
 /// §7, contract snapshot-provenance.md). Thirteen fields: twelve identity/environment

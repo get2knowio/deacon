@@ -33,7 +33,8 @@ use assert_cmd::Command;
 use tempfile::TempDir;
 
 /// A recording docker. Each argv is logged as `BK=<DOCKER_BUILDKIT> <argv>`, and
-/// a Compose override read from stdin (`-f -`) is appended to `$SHIM_LOG.stdin`.
+/// every override file deacon passes to Compose (`-f …/docker-compose.devcontainer.*`,
+/// #1080) is appended to `$SHIM_LOG.overrides`.
 /// `BUILDX_RC` is what `buildx version` exits with; every other `buildx`
 /// subcommand fails as it does on an engine without the plugin.
 fn write_shim(path: &Path, buildx_rc: i32) {
@@ -41,10 +42,12 @@ fn write_shim(path: &Path, buildx_rc: i32) {
         r#"#!/bin/sh
 printf 'BK=%s %s\n' "${{DOCKER_BUILDKIT-unset}}" "$*" >> "$SHIM_LOG"
 prev=""
-stdin_override=0
+overrides=""
 for a in "$@"; do
   [ "$prev" = "--iidfile" ] && printf 'sha256:shim' > "$a"
-  [ "$prev" = "-f" ] && [ "$a" = "-" ] && stdin_override=1
+  if [ "$prev" = "-f" ]; then
+    case "$a" in */docker-compose.devcontainer.*) overrides="$overrides $a" ;; esac
+  fi
   prev="$a"
 done
 case "$*" in
@@ -68,7 +71,7 @@ case "$1" in
     fi
     exit 0 ;;
   compose)
-    [ $stdin_override -eq 1 ] && /bin/cat >> "$SHIM_LOG.stdin"
+    for o in $overrides; do /bin/cat "$o" >> "$SHIM_LOG.overrides"; done
     for a in "$@"; do
       [ "$a" = --services ] && echo app && exit 0
     done
@@ -191,6 +194,10 @@ impl Host {
             .env("PATH", format!("{}:/nonexistent", self.path_dir.display()))
             .env_remove("DEACON_CONTAINER_RUNTIME")
             .env_remove("DOCKER_BUILDKIT")
+            .env_remove("DEACON_STRICT")
+            // The persisted Compose overrides (#1080) land in the temp dir when no
+            // `--user-data-folder` is given; keep them inside this test's root.
+            .env("TMPDIR", self._root.path())
             .env("SHIM_LOG", &self.log)
             .env("SHIM_COMPOSE_JSON", &self.compose_json);
         if sub == "up" {
@@ -199,12 +206,12 @@ impl Host {
         let output = cmd.output().unwrap();
         let mut said = String::from_utf8_lossy(&output.stderr).into_owned();
         said.push_str(&String::from_utf8_lossy(&output.stdout));
-        let stdin_log = PathBuf::from(format!("{}.stdin", self.log.display()));
+        let overrides_log = PathBuf::from(format!("{}.overrides", self.log.display()));
         (
             output.status.success(),
             said,
             fs::read_to_string(&self.log).unwrap_or_default(),
-            fs::read_to_string(stdin_log).unwrap_or_default(),
+            fs::read_to_string(overrides_log).unwrap_or_default(),
         )
     }
 }
@@ -262,12 +269,42 @@ fn assert_classic_primary_build(what: &str, features: bool, said: &str, recorded
             "{what}: the primary build does not stop at the Feature stage:\n{}",
             primary[0]
         );
+        assert_content_dockerfile_is_private(what, content[0]);
     } else {
         assert!(
             content.is_empty(),
             "{what}: a content image was built for a configuration with no Features:\n{recorded}"
         );
     }
+}
+
+/// The content image's Dockerfile sits alone in a private directory, never loose
+/// in the shared temp dir: BuildKit transfers the `-f` file's directory as the
+/// build's `dockerfile` source, and a concurrent build whose Dockerfile shares that
+/// directory can fail with "failed to read dockerfile: open <name>: no such file or
+/// directory".
+fn assert_content_dockerfile_is_private(what: &str, line: &str) {
+    let argv: Vec<&str> = line.split_whitespace().collect();
+    let dockerfile = argv
+        .iter()
+        .position(|a| *a == "-f")
+        .and_then(|i| argv.get(i + 1))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("{what}: the content build names no `-f`:\n{line}"));
+    assert_eq!(
+        dockerfile.file_name().and_then(|n| n.to_str()),
+        Some("Dockerfile"),
+        "{what}: {line}"
+    );
+    let dir = dockerfile
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    assert!(
+        dir.starts_with("deacon-feature-content-"),
+        "{what}: the content Dockerfile is not in a directory of its own:\n{line}"
+    );
 }
 
 /// `deacon build` on a docker whose `buildx version` fails runs the primary build
@@ -319,52 +356,158 @@ fn build_with_buildx_keeps_the_buildx_invocation() {
     );
 }
 
-/// The flags the classic builder cannot honour are refused before anything is
-/// built, and the refusal names the missing buildx rather than advising the user
-/// to "enable BuildKit". `--platform` and `--push` are the reference's own
-/// refusal set; `--output` and `--cache-to` are refused where the reference
-/// drops them silently (`bhv-build-classic-builder-export-flags-refused`).
+/// `--platform` and `--push`, the reference's own refusal set, are refused before
+/// anything is built, in both modes, and the refusal names the missing buildx
+/// rather than advising the user to "enable BuildKit". Under `--strict`,
+/// `--output` and `--cache-to` are refused the same way
+/// (`bhv-build-classic-builder-export-flags-dropped`).
 #[test]
 fn build_without_buildx_refuses_buildkit_only_flags_naming_the_cause() {
-    for flag in [
-        &["--platform", "linux/amd64"][..],
-        &["--push", "--image-name", "localhost:5999/x:1"][..],
-        &["--output", "type=tar,dest=/tmp/x.tar"][..],
-        &["--cache-to", "type=inline"][..],
-    ] {
+    let cases: [(&[&str], &[&str]); 6] = [
+        (&[], &["--platform", "linux/amd64"]),
+        (&[], &["--push", "--image-name", "localhost:5999/x:1"]),
+        (&["--strict"], &["--platform", "linux/amd64"]),
+        (
+            &["--strict"],
+            &["--push", "--image-name", "localhost:5999/x:1"],
+        ),
+        (&["--strict"], &["--output", "type=tar,dest=/tmp/x.tar"]),
+        (&["--strict"], &["--cache-to", "type=inline"]),
+    ];
+    for (mode, flag) in cases {
         let host = Host::new(Shape::Image, false, 1);
-        let (success, said, recorded, _) = host.run("build", flag);
-        assert!(!success, "{flag:?}: must refuse; recorded:\n{recorded}");
+        let flags = [mode, flag].concat();
+        let (success, said, recorded, _) = host.run("build", &flags);
+        assert!(!success, "{flags:?}: must refuse; recorded:\n{recorded}");
         assert!(
-            said.contains(&format!("BuildKit is required for {}", flag[0]))
+            said.contains(&expected_buildkit_refusal(flag[0]))
                 && said.contains("buildx version` failed"),
-            "{flag:?}: expected a refusal naming the missing buildx:\n{said}"
+            "{flags:?}: expected a refusal naming the missing buildx:\n{said}"
         );
         assert!(
             argv_lines(&recorded, "build ").is_empty()
                 && argv_lines(&recorded, "buildx build").is_empty(),
-            "{flag:?}: a build ran despite the refusal:\n{recorded}"
+            "{flags:?}: a build ran despite the refusal:\n{recorded}"
         );
     }
 }
 
+/// The refusal's `message` for `flag`: the reference's own sentence for
+/// `--platform` and `--push` (`singleContainer.ts:181`, #989), and the same shape
+/// for the strict-only `--output` / `--cache-to` refusals.
+fn expected_buildkit_refusal(flag: &str) -> String {
+    match flag {
+        "--platform" | "--push" => "--platform or --push require BuildKit enabled.".to_string(),
+        other => format!("{other} requires BuildKit enabled."),
+    }
+}
+
+/// By default `--output` and `--cache-to` are dropped on the classic builder, as
+/// the reference drops them (MEASURED at 0.93.0: exit 0, neither on any argv): the
+/// build runs, neither flag reaches an invocation, and each is named once on
+/// stderr (#916).
+#[test]
+fn build_without_buildx_drops_export_flags_by_default() {
+    let host = Host::new(Shape::Image, true, 1);
+    let (_, said, recorded, _) = host.run(
+        "build",
+        &[
+            "--output",
+            "type=tar,dest=/tmp/x.tar",
+            "--cache-to",
+            "type=inline",
+        ],
+    );
+    for flag in ["--output", "--cache-to"] {
+        assert_eq!(
+            said.matches(&format!("dropping {flag}")).count(),
+            1,
+            "expected exactly one warning for {flag}:\n{said}"
+        );
+    }
+    assert!(
+        !said.contains("BuildKit enabled."),
+        "refused instead of dropped:\n{said}"
+    );
+    assert_classic_primary_build_feature_stage("build image:", &recorded);
+    assert!(
+        !recorded.contains("--output") && !recorded.contains("--cache-to"),
+        "a dropped flag reached an invocation:\n{recorded}"
+    );
+}
+
 /// A Compose `image:` service with Features on a docker without buildx is built
-/// the single-container classic way, on `up` and on `build`. Both refused before.
+/// by Compose, as a `build:` service is (#1082): the build override names the
+/// reference's `vsc-…` image, its empty context and no `target:`, and Compose's own
+/// BuildKit client serves the named build contexts. It used to be built the
+/// single-container classic way, outside Compose; both refused before that.
 #[test]
 fn compose_image_service_installs_features_without_buildx() {
     for sub in ["up", "build"] {
         let host = Host::new(Shape::ComposeImage, true, 1);
-        let (_, said, recorded, _) = host.run(sub, &[]);
+        let (_, said, recorded, overrides) = host.run(sub, &[]);
         let what = format!("{sub} compose image:");
+        assert_compose_feature_build_with_buildkit(&what, &said, &recorded, &overrides);
         assert!(
-            !said.contains(FEATURE_REFUSAL),
-            "{what}: refused instead of built:\n{said}\nrecorded:\n{recorded}"
+            overrides.contains("    image: \"vsc-ws-")
+                && overrides.contains("empty-folder\"\n")
+                && !overrides.contains("target:"),
+            "{what}: the override must build the reference's `vsc-…` image over an empty \
+             context, with no `target:`:\n{overrides}"
         );
-        assert_classic_primary_build_feature_stage(&what, &recorded);
+        assert!(
+            argv_lines(&recorded, "build ").is_empty(),
+            "{what}: the image was built outside Compose:\n{recorded}"
+        );
     }
 }
 
-/// The image-arm Feature build's two classic invocations.
+/// One `compose … build app` on Compose's own BuildKit, with the Feature content
+/// as a named build context and no content image.
+fn assert_compose_feature_build_with_buildkit(
+    what: &str,
+    said: &str,
+    recorded: &str,
+    overrides: &str,
+) {
+    assert!(
+        !said.contains(FEATURE_REFUSAL),
+        "{what}: refused instead of built:\n{said}\nrecorded:\n{recorded}"
+    );
+    // Service name is last; BuildKit feature builds may insert
+    // `--build-arg BUILDKIT_INLINE_CACHE=1` before it (reference
+    // `dockerCompose.ts` when BuildKit is on).
+    let builds: Vec<&str> = argv_lines(recorded, "compose ")
+        .into_iter()
+        .filter(|l| l.contains(" build ") && l.ends_with(" app"))
+        .collect();
+    assert_eq!(
+        builds.len(),
+        1,
+        "{what}: expected one `compose … build app`:\n{recorded}\n{said}"
+    );
+    assert!(
+        builds[0].starts_with("BK=unset "),
+        "{what}: Compose must keep its own BuildKit here:\n{}",
+        builds[0]
+    );
+    assert!(
+        builds[0].contains("--build-arg BUILDKIT_INLINE_CACHE=1"),
+        "{what}: BuildKit Compose feature builds request inline cache:\n{}",
+        builds[0]
+    );
+    assert!(
+        overrides.contains("additional_contexts")
+            && overrides.contains("dev_containers_feature_content_source"),
+        "{what}: the override must carry the Feature content as a named context:\n{overrides}"
+    );
+    assert!(
+        argv_lines(recorded, "build -t deacon-feature-content:").is_empty(),
+        "{what}: no content image when Compose has BuildKit:\n{recorded}"
+    );
+}
+
+/// The single-container classic Feature build's two invocations.
 fn assert_classic_primary_build_feature_stage(what: &str, recorded: &str) {
     assert!(
         argv_lines(recorded, "buildx build").is_empty(),
@@ -400,57 +543,34 @@ fn compose_build_service_installs_features_without_buildx() {
         let host = Host::new(Shape::ComposeBuild, true, 1);
         let (_, said, recorded, overrides) = host.run(sub, &[]);
         let what = format!("{sub} compose build:");
-        assert!(
-            !said.contains(FEATURE_REFUSAL),
-            "{what}: refused instead of built:\n{said}\nrecorded:\n{recorded}"
-        );
-        // Service name is last; BuildKit feature builds may insert
-        // `--build-arg BUILDKIT_INLINE_CACHE=1` before it (reference
-        // `dockerCompose.ts` when BuildKit is on).
-        let builds: Vec<&str> = argv_lines(&recorded, "compose ")
-            .into_iter()
-            .filter(|l| l.contains(" build ") && l.ends_with(" app"))
-            .collect();
-        assert_eq!(
-            builds.len(),
-            1,
-            "{what}: expected one `compose … build app`:\n{recorded}\n{said}"
-        );
-        assert!(
-            builds[0].starts_with("BK=unset "),
-            "{what}: Compose must keep its own BuildKit here:\n{}",
-            builds[0]
-        );
-        assert!(
-            builds[0].contains("--build-arg BUILDKIT_INLINE_CACHE=1"),
-            "{what}: BuildKit Compose feature builds request inline cache:\n{}",
-            builds[0]
-        );
-        assert!(
-            overrides.contains("additional_contexts")
-                && overrides.contains("dev_containers_feature_content_source"),
-            "{what}: the override must carry the Feature content as a named context:\n{overrides}"
-        );
-        assert!(
-            argv_lines(&recorded, "build -t deacon-feature-content:").is_empty(),
-            "{what}: no content image when Compose has BuildKit:\n{recorded}"
-        );
+        assert_compose_feature_build_with_buildkit(&what, &said, &recorded, &overrides);
     }
 }
 
 /// `--buildkit never` on a Compose configuration is honoured rather than ignored:
 /// every Compose invocation runs with `DOCKER_BUILDKIT=0`, the switch Compose
 /// reads to build with the classic builder, and the Feature content of a
-/// `build:` service is staged as an image, since that builder has no named build
-/// contexts. An `image:` service takes the single-container classic route.
+/// service is staged as an image, since that builder has no named build contexts.
+/// An `image:` service is built by Compose the same way (#1082); it used to take
+/// the single-container classic route.
 #[test]
 fn compose_buildkit_never_builds_on_the_classic_builder() {
-    for sub in ["up", "build"] {
-        // `build:` service.
-        let host = Host::new(Shape::ComposeBuild, true, 0);
+    for (sub, shape) in [
+        ("up", Shape::ComposeBuild),
+        ("build", Shape::ComposeBuild),
+        ("up", Shape::ComposeImage),
+        ("build", Shape::ComposeImage),
+    ] {
+        let host = Host::new(shape, true, 0);
         let (_, said, recorded, overrides) = host.run(sub, &["--buildkit", "never"]);
-        let what = format!("{sub} --buildkit never compose build:");
-        let compose: Vec<&str> = argv_lines(&recorded, "compose ");
+        let what = format!("{sub} --buildkit never {shape:?}:");
+        // The once-per-run `compose version --short` that selects the plugin over
+        // `--docker-compose-path` (#951) builds nothing, so it is not one of the
+        // invocations the builder switch is about.
+        let compose: Vec<&str> = argv_lines(&recorded, "compose ")
+            .into_iter()
+            .filter(|l| !l.ends_with("compose version --short"))
+            .collect();
         assert!(!compose.is_empty(), "{what}: Compose never ran:\n{said}");
         assert!(
             compose.iter().all(|l| l.starts_with("BK=0 ")),
@@ -473,13 +593,9 @@ fn compose_buildkit_never_builds_on_the_classic_builder() {
             argv_lines(&recorded, "buildx build").is_empty(),
             "{what}: `buildx build` was invoked:\n{recorded}"
         );
-
-        // `image:` service.
-        let host = Host::new(Shape::ComposeImage, true, 0);
-        let (_, _, recorded, _) = host.run(sub, &["--buildkit", "never"]);
-        assert_classic_primary_build_feature_stage(
-            &format!("{sub} --buildkit never compose image:"),
-            &recorded,
+        assert!(
+            argv_lines(&recorded, "build -f ").is_empty(),
+            "{what}: the service was built outside Compose:\n{recorded}"
         );
     }
 }

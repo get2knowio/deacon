@@ -13,12 +13,12 @@
 //! - Image-metadata extraction from the container's `devcontainer.metadata`
 //!   label and merge with the parsed config
 //! - Variable substitution (config + merged config)
-//! - **`/etc/environment` + `/etc/profile` root patches** (PR-6c; the `/etc/profile` one
-//!   is the reference's own edit, shared with `up` through `shared::etc_profile`, #844) — guarded
-//!   by markers under `--container-system-data-folder` (default
-//!   `/var/devcontainer/`). Best-effort: a non-zero exit from the
-//!   patch shell emits a WARN and proceeds (spec §9 — system-level patches
-//!   "do not abort set-up unless critical")
+//! - **`/etc/environment` + `/etc/profile` root patches**, the reference's own, shared
+//!   with `up` through `shared::etc_environment` (#965, #844): the container's inspected
+//!   `Config.Env` — never `remoteEnv` or `--remote-env` — appended to `/etc/environment`,
+//!   and the `/etc/profile` `PATH` edit, each guarded by a marker under
+//!   `--container-system-data-folder` (default `/var/devcontainer/`) and applied even
+//!   with `--skip-post-create`
 //! - Lifecycle hook execution (`onCreate` → `updateContent` → `postCreate` →
 //!   `postStart` → `postAttach`) via the shared `ContainerLifecycle` helper,
 //!   gated by `--skip-post-create` and `--skip-non-blocking-commands`
@@ -37,7 +37,7 @@ use deacon_core::container_lifecycle::{
     ContainerLifecycleCommands, ContainerLifecycleConfig, DotfilesConfig, LifecycleCommandList,
     aggregate_lifecycle_commands, execute_container_lifecycle_with_progress_callback_and_docker,
 };
-use deacon_core::docker::{CliRuntime, ContainerInfo, Docker, ExecConfig};
+use deacon_core::docker::{CliRuntime, ContainerInfo, Docker};
 use deacon_core::lifecycle::LifecyclePhase;
 use deacon_core::runtime::RuntimeKind;
 use deacon_core::variable::SubstitutionContext;
@@ -51,6 +51,9 @@ use tracing::{debug, info, instrument, warn};
 /// (the containers.dev spec / reference CLI).
 #[derive(Debug, Clone)]
 pub struct SetUpArgs {
+    /// How a mistake the reference CLI tolerates in the configuration is treated
+    /// (#916): tolerated with one warning by default, an error under `--strict`.
+    pub strictness: deacon_core::strict::Strictness,
     /// Required: container id of the already-running container to set up.
     pub container_id: String,
     /// Optional path to a devcontainer.json to layer on top of the
@@ -100,6 +103,9 @@ pub struct SetUpArgs {
     pub docker_args: Vec<String>,
     /// Progress tracker shared with the CLI shell.
     pub progress_tracker: Arc<Mutex<Option<deacon_core::progress::ProgressTracker>>>,
+    /// `--default-user-env-probe`: the probe mode when the merged configuration
+    /// authors no `userEnvProbe` (#964).
+    pub default_user_env_probe: deacon_core::container_env_probe::ContainerProbeMode,
 }
 
 /// JSON result emitted on stdout. Per spec §10:
@@ -146,6 +152,8 @@ fn configuration_document(
 ) -> Result<serde_json::Value> {
     let mut document =
         serde_json::to_value(config).context("Failed to serialize set-up configuration")?;
+    // The reference echoes an authored `null` on every property (#916).
+    config.insert_authored_nulls(&mut document, |_| false);
     if let Some(path) = config_path {
         crate::commands::read_configuration::insert_config_file_path(&mut document, path, true);
     }
@@ -194,14 +202,22 @@ fn configuration_document(
 /// fragments by then. The per-fragment objects now ride down on
 /// [`DevContainerConfig::metadata_customizations_layers`], the same carrier
 /// [`DevContainerConfig::metadata_lifecycle_layers`] gave the hooks in #477.
+///
+/// `label_has_entries` says whether the container's `devcontainer.metadata` label
+/// contributed at least one entry: with none, and nothing picked off the `--config`
+/// either, upstream's merge runs over ZERO entries and reports the `hostRequirements`
+/// that produces (`read_configuration::insert_host_requirements_of_no_entries`).
 fn merged_configuration_document(
     merged: &DevContainerConfig,
     base_config: &DevContainerConfig,
     config_path: Option<&std::path::Path>,
+    label_has_entries: bool,
 ) -> Result<serde_json::Value> {
     use crate::commands::read_configuration::{
         apply_customizations_shape, apply_upstream_merge_shape, collect_entry_from_config_json,
-        insert_config_file_path, normalize_merged_configuration_shape,
+        config_contributes_metadata_entry, insert_config_file_path,
+        insert_host_requirements_of_no_entries, normalize_merged_configuration_shape,
+        skip_in_merged_configuration,
     };
 
     let merged_json =
@@ -240,6 +256,17 @@ fn merged_configuration_document(
     let mut shaped = apply_upstream_merge_shape(merged_json, &entries);
     shaped = apply_customizations_shape(shaped, &customizations_entries);
     normalize_merged_configuration_shape(&mut shaped);
+    crate::commands::read_configuration::merge_set_aside_array_properties(
+        &mut shaped,
+        base_config,
+    )?;
+    // An authored `null` the merge does not recompute survives the reference's
+    // `{...config}` spread (#916).
+    base_config.insert_authored_nulls(&mut shaped, skip_in_merged_configuration);
+    // …and a `containerEnv` `null` from any entry survives its `Object.assign` (#932).
+    merged.insert_container_env_nulls(&mut shaped);
+    let any_entry = label_has_entries || config_contributes_metadata_entry(base_config)?;
+    insert_host_requirements_of_no_entries(&mut shaped, any_entry);
     if let Some(path) = config_path {
         insert_config_file_path(&mut shaped, path, true);
     }
@@ -254,6 +281,24 @@ fn merged_configuration_document(
 /// (handled in `crates/deacon/src/main.rs` via the existing error path).
 #[instrument(skip(args, runtime), fields(container_id = %args.container_id))]
 pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Result<()> {
+    let result = execute_set_up_inner(args, runtime).await;
+    // The reference prints `{"outcome":"error","message":…,"description":…}` on a
+    // failure too (MEASURED at oracle 0.93.0); deacon printed nothing (#930). The
+    // error is still propagated so the binary boundary reports it and exits 1.
+    if let Err(err) = &result {
+        let document = crate::commands::run_user_commands::error_document(err);
+        if let Ok(json) = serde_json::to_string(&document) {
+            if let Err(write_err) =
+                crate::commands::shared::stdout_document::write_stdout_document(&json)
+            {
+                tracing::warn!(error = %write_err, "could not write the set-up failure document to stdout");
+            }
+        }
+    }
+    result
+}
+
+async fn execute_set_up_inner(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Result<()> {
     info!("Starting set-up execution");
 
     // Phase 1: Validate --remote-env early (fail-fast per spec §9).
@@ -262,9 +307,15 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     // Select the runtime (docker/podman) honoring --runtime/DEACON_CONTAINER_RUNTIME.
     // Hardcoding CliDocker::new() here would inspect/exec via docker while the
     // container lives in podman → "Dev container not found" (mirrors up/exec/down).
-    let docker = resolve_runtime(runtime, &args.docker_path, &args.docker_args)
-        .await
-        .cli_docker();
+    let docker = resolve_runtime(
+        runtime,
+        &args.docker_path,
+        // Runs no Compose: it reaches its container by id or label.
+        deacon_core::compose::DEFAULT_COMPOSE_PATH,
+        &args.docker_args,
+    )
+    .await
+    .cli_docker();
 
     // Phase 2: Inspect the target container. Per spec §9, a missing container
     // produces the upstream-aligned summary "Dev container not found."
@@ -286,7 +337,7 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     );
 
     // Phase 3: Load the optional --config and the image-metadata config.
-    let base_config = load_optional_config(args.config_path.as_deref()).await?;
+    let base_config = load_optional_config(args.config_path.as_deref(), args.strictness).await?;
     let metadata_config = extract_image_metadata_config(&container)?;
 
     // Phase 4: Build the merged configuration. Per spec §4 the merge order is
@@ -326,21 +377,50 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
     // The merge belongs to `mergedConfiguration` (#483/#501), and this is the same
     // authored-vs-resolved contract `up`'s and `read-configuration`'s blocks keep
     // (#490/#407). Measured at oracle 0.87.0 (#502).
-    let (substituted_config, _) = base_config.apply_variable_substitution(&substitution_context);
+    let (substituted_config, report) =
+        base_config.apply_variable_substitution(&substitution_context);
+    // A `${localEnv}` / `${env}` naming no variable fails the reference's read of the
+    // `--config` document, before anything else happens (#930, MEASURED at oracle
+    // 0.93.0). `set-up` substitutes the document itself rather than through the shared
+    // loader, which is where every other subcommand gets this check.
+    report.ensure_variable_names_given(args.config_path.as_deref())?;
+    if let Some(path) = args.config_path.as_deref() {
+        deacon_core::config::ConfigLoader::validate_substituted(
+            &substituted_config,
+            path,
+            args.strictness,
+        )?;
+    }
     let (substituted_merged, _) = merged_config.apply_variable_substitution(&substitution_context);
 
-    // Phase 6: System patches (spec §5 phase 3a). Best-effort per spec §9
-    // — failure to write either /etc patch logs a WARN but does NOT abort
-    // set-up. The shell scripts are guarded by per-file markers under
-    // `--container-system-data-folder` (default `/var/devcontainer`) so
-    // repeated set-up runs against the same container are no-ops.
-    //
-    // Skipped when --skip-post-create is set, mirroring upstream: post-create
-    // is the conceptual umbrella for "user-customization work", which
-    // includes the env patches.
-    if !args.skip_post_create {
-        apply_etc_patches(&args, &docker, &container, &substituted_merged).await;
+    // The reference's `containerSubstitute` pass runs next, over the merged
+    // configuration, and fails on a `${containerEnv}` that names no variable before
+    // any patch or hook runs (#930). An empty environment means the inspect gave
+    // nothing to look anything up in.
+    if !container.env.is_empty() {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            &substituted_merged,
+            &cwd,
+            &container.env,
+            args.config_path.as_deref(),
+        )?;
     }
+
+    // Phase 6: the reference's two one-time root patches, shared with `up`: the
+    // container's own `Config.Env` appended to `/etc/environment` (#965) — never
+    // `remoteEnv` or `--remote-env` — then the `/etc/profile` edit (#844). Guarded by
+    // markers under `--container-system-data-folder` (default `/var/devcontainer`), so a
+    // repeated set-up against the same container is a no-op. Applied even with
+    // `--skip-post-create`, as the reference applies them (MEASURED at oracle 0.93.0).
+    // A failed `/etc/environment` write after its marker was created fails the run, as
+    // it does in the reference; see `shared::etc_environment`.
+    crate::commands::shared::etc_environment::apply_etc_patches(
+        &docker,
+        &container.id,
+        args.container_system_data_folder.as_deref(),
+        &container.env_list,
+    )
+    .await?;
 
     // Phase 7: Lifecycle hook execution. Skipped entirely when
     // `--skip-post-create` is set (spec §2: "Skip all lifecycle hooks").
@@ -416,6 +496,7 @@ pub async fn execute_set_up(args: SetUpArgs, runtime: Option<RuntimeKind>) -> Re
                     &reported_merged,
                     &reported_config,
                     args.config_path.as_deref(),
+                    metadata_config.is_some(),
                 )
             })
             .transpose()?,
@@ -454,7 +535,10 @@ fn parse_remote_env(entries: &[String]) -> Result<Vec<(String, String)>> {
 /// extends chain is honored (per CLAUDE.md "use `ConfigLoader::load_with_extends`").
 ///
 /// Returns a default `DevContainerConfig` when no path is provided.
-async fn load_optional_config(path: Option<&std::path::Path>) -> Result<DevContainerConfig> {
+async fn load_optional_config(
+    path: Option<&std::path::Path>,
+    strictness: deacon_core::strict::Strictness,
+) -> Result<DevContainerConfig> {
     let Some(path) = path else {
         debug!("No --config provided; using empty base configuration");
         return Ok(DevContainerConfig::default());
@@ -468,7 +552,7 @@ async fn load_optional_config(path: Option<&std::path::Path>) -> Result<DevConta
     }
 
     use deacon_core::config::ConfigLoader;
-    let resolved = ConfigLoader::load_with_extends(path)
+    let resolved = ConfigLoader::load_with_extends(path, strictness)
         .await
         .with_context(|| {
             format!(
@@ -576,7 +660,7 @@ fn restrict_to_metadata_properties(metadata: &DevContainerConfig) -> Result<DevC
     if let Some(object) = value.as_object_mut() {
         object.retain(|key, _| METADATA_MERGE_PROPERTIES.contains(&key.as_str()));
     }
-    let mut restricted: DevContainerConfig = serde_json::from_value(value)
+    let mut restricted: DevContainerConfig = deacon_core::config::type_metadata_entry(value)
         .context("Failed to re-read the restricted container metadata configuration")?;
     restricted
         .metadata_lifecycle_layers
@@ -584,6 +668,11 @@ fn restrict_to_metadata_properties(metadata: &DevContainerConfig) -> Result<DevC
     restricted
         .metadata_customizations_layers
         .clone_from(&metadata.metadata_customizations_layers);
+    // Not serialized either: the `containerEnv` `null`s a label entry was typed around
+    // (#932), which the merged document prints back.
+    restricted
+        .authored_nulls
+        .clone_from(&metadata.authored_nulls);
     Ok(restricted)
 }
 
@@ -630,36 +719,52 @@ async fn execute_lifecycle_hooks(
     substitution_context: &SubstitutionContext,
     cli: &CliRuntime,
 ) -> Result<()> {
-    let remote_env_pairs = parse_remote_env(&args.remote_env)?;
+    // A later `--remote-env` of the same name replaces an earlier one, as the
+    // reference's `envListToObj` does.
+    let cli_remote_env: deacon_core::IndexMap<String, String> =
+        parse_remote_env(&args.remote_env)?.into_iter().collect();
 
-    // CLI --remote-env overlays the config's remoteEnv map (CLI wins per
-    // spec §3 normalization). The lifecycle helper consumes container_env
-    // separately, so we fold the CLI env into the config's container_env
-    // for the duration of this exec.
-    // Collected into a `HashMap` because that is where the authored-order map
-    // (#394) stops: this becomes `docker exec -e K=V` flags, where order carries
-    // no meaning, and nothing downstream re-serializes it.
-    let mut container_env: HashMap<String, String> =
-        merged_config.container_env().clone().into_iter().collect();
-    for (k, v) in &remote_env_pairs {
-        container_env.insert(k.clone(), v.clone());
-    }
+    let hook_env = hook_environment(
+        merged_config,
+        substitution_context,
+        &container.env,
+        &cli_remote_env,
+    );
+
+    let user = merged_config
+        .remote_user
+        .clone()
+        .or_else(|| merged_config.container_user.clone());
 
     // Two different uses of one path, split by #513.
     //
-    // The exec CWD must always be a path — `docker exec -w` needs one — so an
-    // unauthored `workspaceFolder` still falls back to `/`, unchanged.
+    // The exec CWD is the reference's `remoteWorkspaceFolder || homeFolder`
+    // (`runLifecycleCommand`, `src/spec-common/injectHeadless.ts`): the `--config`'s
+    // own `workspaceFolder` when it authors one, `/` for a Compose configuration that
+    // does not (`getRemoteWorkspaceFolder`), and otherwise the remote user's home —
+    // `HOME` from the container's `Config.Env`, else its passwd entry, else `/root`
+    // (#967). `/` used to be the fallback for every configuration.
     //
     // The SUBSTITUTION value must be able to be absent, and is whatever the
     // caller's context resolved (the `--config`'s own `workspaceFolder`, or
     // `None`). Reading it from the context rather than recomputing it is what
     // makes the reported blocks and the commands set-up actually runs agree by
     // construction: before, the report left `${containerWorkspaceFolder}` literal
-    // while the exec substituted an invented `/`.
-    let container_workspace_folder = merged_config
-        .workspace_folder
-        .clone()
-        .unwrap_or_else(|| "/".to_string());
+    // while the exec substituted an invented `/`. An unauthored `workspaceFolder`
+    // leaves it literal still; only the cwd falls back to the home folder.
+    let container_workspace_folder = match authored_hook_cwd(merged_config) {
+        Some(folder) => folder,
+        None => {
+            deacon_core::container_env_probe::resolve_home_folder(
+                cli,
+                &container.id,
+                user.as_deref()
+                    .or(container.user.as_deref().filter(|u| !u.is_empty())),
+                &container.env,
+            )
+            .await
+        }
+    };
     let substitution_workspace_folder = substitution_context.container_workspace_folder.clone();
 
     // #372: every lifecycle-marker writer stamps the hash of the config it actually
@@ -680,22 +785,27 @@ async fn execute_lifecycle_hooks(
         deacon_core::container::ContainerIdentity::new(marker_anchor, merged_config).config_hash;
 
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        // Phase 2's inspect keys the in-container completion markers: `set-up` never
+        // starts the container, so that inspect was taken after its last start, as
+        // `prior_inspect` requires, and the markers need no inspect of their own.
+        prior_inspect: Some(container.clone()),
         capture_output: false,
         container_id: container.id.clone(),
-        user: merged_config
-            .remote_user
-            .clone()
-            .or_else(|| merged_config.container_user.clone()),
+        user,
         container_workspace_folder,
         substitution_workspace_folder,
-        container_env,
+        container_env: hook_env,
         // We've already gated all-skip in the caller; pass false here so the
         // lifecycle helper runs the individual phases it would normally run.
         skip_post_create: false,
         skip_non_blocking_commands: args.skip_non_blocking_commands,
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: true,
-        user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::LoginShell,
+        // The merged configuration's `userEnvProbe` (container metadata included),
+        // else `--default-user-env-probe`: the reference's `getUserEnvProb` (#964).
+        user_env_probe: merged_config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         cache_folder: args.container_data_folder.clone(),
         user_data_folder: args.user_data_folder.clone(),
         force_pty: false,
@@ -800,174 +910,49 @@ async fn execute_lifecycle_hooks(
     Ok(())
 }
 
-/// Default location for root-owned marker files inside the container.
-/// Matches the upstream `devcontainers/cli` convention and the spec's §6
-/// default for `--container-system-data-folder`.
-const DEFAULT_CONTAINER_SYSTEM_DATA_FOLDER: &str = "/var/devcontainer";
-
-/// Delimiter marking the start of deacon's appended block in `/etc/*` files.
-/// MUST appear on its own line so re-running set-up can detect it cheaply.
-const ETC_BLOCK_BEGIN: &str = "# >>> deacon set-up >>>";
-/// Delimiter marking the end of deacon's appended block.
-const ETC_BLOCK_END: &str = "# <<< deacon set-up <<<";
-
-/// Apply the spec-§5 phase 3a system patches against the live container.
+/// The hooks' environment is the reference's `probeRemoteEnv`: the probed shell
+/// environment (laid underneath by the lifecycle runner), then `--remote-env`,
+/// then the merged configuration's `remoteEnv` — and NOT `containerEnv` (#957,
+/// #976). `containerEnv` is a create-time property: on a container deacon created
+/// it is already the container's own environment, which every `docker exec`
+/// inherits; on a container `set-up` adopts, nothing ever applied it, and the
+/// reference's hooks do not see it.
 ///
-/// Both patches are guarded by marker files under
-/// `--container-system-data-folder` (default `/var/devcontainer`); a second
-/// invocation against the same container is a no-op. Per spec §9 the patches
-/// are best-effort — any failure (no root, read-only `/etc`, etc.) emits a
-/// WARN and proceeds so that set-up still runs lifecycle hooks against
-/// containers we can't fully personalize.
-async fn apply_etc_patches<D: Docker>(
-    args: &SetUpArgs,
-    docker: &D,
-    container: &ContainerInfo,
+/// The `remoteEnv` is read after the container pass, because the reference's is:
+/// `setupInContainer` hands its hooks `containerSubstitute(…, mergedConfig)`, so a
+/// `${containerEnv:VAR}` in `remoteEnv` resolves against the adopted container's
+/// `Config.Env` here, while the hook COMMANDS (from the unsubstituted lifecycle
+/// map) keep it literal.
+fn hook_environment(
     merged_config: &DevContainerConfig,
-) {
-    let env_pairs = collect_env_pairs(args, merged_config);
-    let system_data_folder = args
-        .container_system_data_folder
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONTAINER_SYSTEM_DATA_FOLDER));
-    let system_data_folder_str = system_data_folder.to_string_lossy().to_string();
-
-    let environment_script = build_etc_environment_patch_script(
-        &env_pairs,
-        &format!("{}/.patchEtcEnvironmentMarker", system_data_folder_str),
-        &system_data_folder_str,
-    );
-    if let Err(err) = run_root_shell(docker, &container.id, &environment_script).await {
-        warn!(
-            container_id = %container.id,
-            error = %err,
-            "Best-effort patch of /etc/environment failed; continuing without it"
+    substitution_context: &SubstitutionContext,
+    container_env: &HashMap<String, String>,
+    cli_remote_env: &deacon_core::IndexMap<String, String>,
+) -> HashMap<String, String> {
+    let container_pass =
+        crate::commands::shared::container_substitution::container_substituted_with_context(
+            merged_config,
+            substitution_context,
+            Some(container_env).filter(|env| !env.is_empty()),
         );
-    }
-
-    // The reference's own `/etc/profile` edit, shared with `up` (#844): same marker, same
-    // `sed`, so a container either subcommand set up is recognized by the other.
-    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
-        docker,
-        &container.id,
-        Some(system_data_folder.as_path()),
-    )
-    .await;
+    // Collected into a `HashMap` because that is where the authored-order map
+    // (#394) stops: this becomes `docker exec -e K=V` flags, where order carries
+    // no meaning, and nothing downstream re-serializes it.
+    crate::commands::shared::remote_env::hook_remote_env(&container_pass, cli_remote_env)
+        .into_iter()
+        .collect()
 }
 
-/// Collect the env pairs that should be appended to `/etc/environment`.
-///
-/// Merges (in this order):
-/// 1. The merged config's `containerEnv` map.
-/// 2. The merged config's `remoteEnv` map (where the value is `Some`).
-/// 3. The CLI `--remote-env` overlays (CLI wins).
-///
-/// Returned as a vector sorted by key so the appended block is deterministic
-/// across runs — important for the marker-driven idempotency check.
-fn collect_env_pairs(
-    args: &SetUpArgs,
-    merged_config: &DevContainerConfig,
-) -> Vec<(String, String)> {
-    let mut env: HashMap<String, String> = HashMap::new();
-    for (k, v) in merged_config.container_env() {
-        env.insert(k.clone(), v.clone());
+/// The hooks' working directory when the configuration decides it: its own
+/// `workspaceFolder`, else `/` for a Compose configuration (the reference's
+/// `getRemoteWorkspaceFolder`). `None` means the configuration does not decide it and
+/// the hooks run in the remote user's home folder (#967).
+fn authored_hook_cwd(config: &DevContainerConfig) -> Option<String> {
+    match &config.workspace_folder {
+        Some(folder) => Some(folder.clone()),
+        None if config.docker_compose_file.is_some() => Some("/".to_string()),
+        None => None,
     }
-    for (k, v) in merged_config.remote_env() {
-        if let Some(value) = v {
-            env.insert(k.clone(), value.clone());
-        }
-    }
-    if let Ok(cli_pairs) = parse_remote_env(&args.remote_env) {
-        for (k, v) in cli_pairs {
-            env.insert(k, v);
-        }
-    }
-    let mut pairs: Vec<(String, String)> = env.into_iter().collect();
-    pairs.sort();
-    pairs
-}
-
-/// Build the shell script that patches `/etc/environment`.
-///
-/// The script is idempotent: it short-circuits when the marker file already
-/// exists. When it runs it writes a delimited block of `KEY="VALUE"` lines,
-/// preceded by the literal lines `ETC_BLOCK_BEGIN` and followed by
-/// `ETC_BLOCK_END`, then touches the marker file. Empty env-pair lists
-/// result in a no-op (no block written, no marker touched).
-fn build_etc_environment_patch_script(
-    env_pairs: &[(String, String)],
-    marker_path: &str,
-    system_data_folder: &str,
-) -> String {
-    if env_pairs.is_empty() {
-        // Nothing to patch — skip cleanly so an empty config doesn't even
-        // touch the marker. Re-running with a populated config will still
-        // perform the patch on the next invocation.
-        return "exit 0".to_string();
-    }
-
-    let mut lines = String::new();
-    lines.push_str(ETC_BLOCK_BEGIN);
-    lines.push('\n');
-    for (k, v) in env_pairs {
-        // Escape backslash and double-quote so the value parses as a
-        // standard `KEY="VALUE"` line that `/etc/environment` consumers
-        // (PAM, systemd-environd) understand.
-        let escaped = v.replace('\\', r"\\").replace('"', r#"\""#);
-        lines.push_str(&format!("{}=\"{}\"\n", k, escaped));
-    }
-    lines.push_str(ETC_BLOCK_END);
-    lines.push('\n');
-
-    // The outer shell wrapper:
-    // - Bails out if the marker is present (idempotency).
-    // - Creates the system data folder so the touch on the marker succeeds
-    //   on fresh containers that don't ship with it.
-    // - Uses a heredoc to append the block atomically — no intermediate
-    //   temp file required.
-    format!(
-        "#!/bin/sh\nset -e\nif [ -f '{marker}' ]; then exit 0; fi\nmkdir -p '{sysdir}'\ncat >> /etc/environment <<'DEACON_ETC_ENV_EOF'\n{lines}DEACON_ETC_ENV_EOF\ntouch '{marker}'\n",
-        marker = marker_path,
-        sysdir = system_data_folder,
-        lines = lines,
-    )
-}
-
-/// Run a script in the container as root via `sh -c`. Returns an error when
-/// the exec command itself fails OR when the script exits non-zero — the
-/// caller decides whether that's fatal or best-effort.
-async fn run_root_shell<D: Docker>(docker: &D, container_id: &str, script: &str) -> Result<()> {
-    let exec_config = ExecConfig {
-        user: Some("root".to_string()),
-        working_dir: None,
-        env: HashMap::new(),
-        tty: false,
-        interactive: false,
-        detach: false,
-        // Patches are noisy on first run (mkdir, touch, cat); suppress stdout
-        // so set-up's JSON output stays clean. The lifecycle helper handles
-        // its own streaming separately.
-        silent: true,
-        stdout_to_stderr: false,
-        terminal_size: None,
-    };
-    let result = docker
-        .exec(
-            container_id,
-            &["sh".to_string(), "-c".to_string(), script.to_string()],
-            exec_config,
-        )
-        .await
-        .with_context(|| format!("docker exec failed against container '{}'", container_id))?;
-
-    if !result.success {
-        return Err(anyhow::anyhow!(
-            "Patch script exited {} (stderr: {})",
-            result.exit_code,
-            result.stderr.trim()
-        ));
-    }
-    Ok(())
 }
 
 /// Build a `DotfilesConfig` from set-up CLI args.
@@ -993,6 +978,80 @@ fn build_dotfiles_config(args: &SetUpArgs) -> Option<DotfilesConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #957 / #976: the hooks get `--remote-env` with the configuration's `remoteEnv`
+    /// over it — `${localEnv:…}` and `${containerEnv:…}` resolved — and never
+    /// `containerEnv`, a create-time property `set-up` does not apply.
+    #[test]
+    fn hook_environment_is_remote_env_over_the_cli_and_never_container_env() {
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "image": "alpine:3.20",
+            "containerEnv": { "CE": "ce" },
+            "remoteEnv": {
+                "RE": "re-val",
+                "BOTH": "config",
+                "FROM_CONTAINER": "c-${containerEnv:ADOPTED}",
+                "NULLED": null
+            }
+        }))
+        .unwrap();
+        let anchor = tempfile::TempDir::new().unwrap();
+        let context = SubstitutionContext::without_workspace(anchor.path()).unwrap();
+        let container_env = HashMap::from([("ADOPTED".to_string(), "yes".to_string())]);
+        let cli: deacon_core::IndexMap<String, String> = [
+            ("BOTH".to_string(), "cli".to_string()),
+            ("CLIONLY".to_string(), "x".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let env = hook_environment(&config, &context, &container_env, &cli);
+
+        assert_eq!(env.get("RE").map(String::as_str), Some("re-val"));
+        assert_eq!(
+            env.get("BOTH").map(String::as_str),
+            Some("config"),
+            "the configuration wins over --remote-env"
+        );
+        assert_eq!(env.get("CLIONLY").map(String::as_str), Some("x"));
+        assert_eq!(env.get("FROM_CONTAINER").map(String::as_str), Some("c-yes"));
+        assert_eq!(env.get("NULLED").map(String::as_str), Some("null"));
+        assert!(
+            !env.contains_key("CE"),
+            "containerEnv must not reach the hooks"
+        );
+        assert!(
+            !env.contains_key("ADOPTED"),
+            "the container's own env is inherited, not re-sent"
+        );
+    }
+
+    /// #967: an unauthored `workspaceFolder` leaves the cwd to the remote user's home,
+    /// except on a Compose configuration, whose default is `/`.
+    #[test]
+    fn hook_cwd_is_the_authored_workspace_folder_else_home() {
+        let config = |value: serde_json::Value| -> DevContainerConfig {
+            serde_json::from_value(value).unwrap()
+        };
+        assert_eq!(
+            authored_hook_cwd(&config(serde_json::json!({
+                "image": "alpine:3.20", "workspaceFolder": "/work"
+            }))),
+            Some("/work".to_string())
+        );
+        assert_eq!(
+            authored_hook_cwd(&config(serde_json::json!({ "image": "alpine:3.20" }))),
+            None,
+            "unauthored: the remote user's home, resolved against the container"
+        );
+        assert_eq!(
+            authored_hook_cwd(&config(serde_json::json!({
+                "dockerComposeFile": "compose.yml", "service": "app"
+            }))),
+            Some("/".to_string())
+        );
+    }
+
     use std::collections::HashMap;
     use std::path::Path;
 
@@ -1005,6 +1064,7 @@ mod tests {
     /// (labels for metadata-extraction tests).
     fn make_container(id: &str, image: &str, labels: HashMap<String, String>) -> ContainerInfo {
         ContainerInfo {
+            env_list: Vec::new(),
             id: id.to_string(),
             names: vec![],
             image: image.to_string(),
@@ -1016,11 +1076,15 @@ mod tests {
             labels,
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
         }
     }
 
     fn make_args(container_id: &str) -> SetUpArgs {
         SetUpArgs {
+            strictness: deacon_core::strict::Strictness::Strict,
             container_id: container_id.to_string(),
             config_path: None,
             skip_post_create: false,
@@ -1037,6 +1101,8 @@ mod tests {
             docker_path: "docker".to_string(),
             docker_args: Vec::new(),
             progress_tracker: empty_progress_tracker(),
+            default_user_env_probe:
+                deacon_core::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
         }
     }
 
@@ -1072,7 +1138,9 @@ mod tests {
 
     #[tokio::test]
     async fn load_optional_config_returns_default_when_none() {
-        let cfg = load_optional_config(None).await.unwrap();
+        let cfg = load_optional_config(None, deacon_core::strict::Strictness::Strict)
+            .await
+            .unwrap();
         assert!(cfg.name.is_none());
         assert!(cfg.image.is_none());
     }
@@ -1080,7 +1148,9 @@ mod tests {
     #[tokio::test]
     async fn load_optional_config_errors_on_missing_path() {
         let bogus = std::path::Path::new("/tmp/definitely-does-not-exist/devcontainer.json");
-        let err = load_optional_config(Some(bogus)).await.unwrap_err();
+        let err = load_optional_config(Some(bogus), deacon_core::strict::Strictness::Strict)
+            .await
+            .unwrap_err();
         // Spec §9: "Dev container config (<path>) not found."
         assert!(err.to_string().contains("Dev container config"));
         assert!(err.to_string().contains("not found"));
@@ -1395,7 +1465,7 @@ mod tests {
     #[test]
     fn merged_configuration_reports_the_collected_plural_arrays() {
         let (merged, file_cfg) = merged_for_report();
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert_eq!(
             doc["onCreateCommands"],
@@ -1460,9 +1530,13 @@ mod tests {
     fn merged_configuration_reports_config_file_path_only_when_config_was_named() {
         let (merged, file_cfg) = merged_for_report();
 
-        let named =
-            merged_configuration_document(&merged, &file_cfg, Some(Path::new("/ws/overlay.json")))
-                .expect("shaping a named config succeeds");
+        let named = merged_configuration_document(
+            &merged,
+            &file_cfg,
+            Some(Path::new("/ws/overlay.json")),
+            true,
+        )
+        .expect("shaping a named config succeeds");
         assert_eq!(named["configFilePath"]["scheme"], serde_json::json!("file"));
         assert!(
             named["configFilePath"]["fsPath"]
@@ -1471,7 +1545,7 @@ mod tests {
             "the reported path names the file the caller passed: {named:#}"
         );
 
-        let unnamed = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let unnamed = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
         assert!(unnamed.get("configFilePath").is_none());
     }
 
@@ -1521,7 +1595,7 @@ mod tests {
             serde_json::json!({"customizations": {"vscode": {"settings": {"fromConfig": true}}}}),
         );
 
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert_eq!(
             doc["customizations"],
@@ -1551,7 +1625,7 @@ mod tests {
             serde_json::json!({"customizations": {}}),
         );
 
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert!(
             doc.get("customizations").is_none(),
@@ -1574,7 +1648,7 @@ mod tests {
             serde_json::json!({"customizations": {"vscode": {"settings": {"fromConfig": 2}}}}),
         );
 
-        let doc = merged_configuration_document(&merged, &file_cfg, None).unwrap();
+        let doc = merged_configuration_document(&merged, &file_cfg, None, true).unwrap();
 
         assert_eq!(
             doc["customizations"]["vscode"],
@@ -1622,7 +1696,8 @@ mod tests {
         let (substituted_config, _) = file_cfg.apply_variable_substitution(&context);
 
         let doc =
-            merged_configuration_document(&substituted_merged, &substituted_config, None).unwrap();
+            merged_configuration_document(&substituted_merged, &substituted_config, None, true)
+                .unwrap();
 
         assert_eq!(
             doc["customizations"]["vscode"],
@@ -1930,162 +2005,6 @@ mod tests {
         assert!(!args.skip_non_blocking_commands);
         assert!(args.config_path.is_none());
         assert!(args.remote_env.is_empty());
-    }
-
-    // =========================================================================
-    // /etc patch builders (PR-6c)
-    // =========================================================================
-
-    #[test]
-    fn build_etc_environment_patch_returns_noop_when_env_empty() {
-        // Empty env → no block to write. Returning `exit 0` keeps the
-        // exec a no-op without touching the marker, so a later run with a
-        // populated env still performs the patch.
-        let script = build_etc_environment_patch_script(
-            &[],
-            "/var/devcontainer/.patchEtcEnvironmentMarker",
-            "/var/devcontainer",
-        );
-        assert_eq!(script, "exit 0");
-    }
-
-    #[test]
-    fn build_etc_environment_patch_short_circuits_when_marker_present() {
-        // The script's outer `if -f marker` guard is the idempotency anchor
-        // — without it, re-running set-up would duplicate the env block.
-        let env = vec![("FOO".to_string(), "bar".to_string())];
-        let script = build_etc_environment_patch_script(
-            &env,
-            "/var/devcontainer/.patchEtcEnvironmentMarker",
-            "/var/devcontainer",
-        );
-        assert!(
-            script
-                .contains("if [ -f '/var/devcontainer/.patchEtcEnvironmentMarker' ]; then exit 0"),
-            "expected marker guard in script, got: {}",
-            script
-        );
-    }
-
-    #[test]
-    fn build_etc_environment_patch_writes_sorted_env_block() {
-        // Sorted-by-key output is what makes the block byte-stable across
-        // runs — a prerequisite for any future "did we already patch this?"
-        // content check. The caller passes a pre-sorted slice; we just
-        // verify the script preserves order.
-        let env = vec![
-            ("ALPHA".to_string(), "1".to_string()),
-            ("BETA".to_string(), "2".to_string()),
-        ];
-        let script = build_etc_environment_patch_script(
-            &env,
-            "/var/devcontainer/.patchEtcEnvironmentMarker",
-            "/var/devcontainer",
-        );
-        let alpha_pos = script.find("ALPHA=\"1\"").expect("ALPHA missing");
-        let beta_pos = script.find("BETA=\"2\"").expect("BETA missing");
-        assert!(alpha_pos < beta_pos, "env entries must appear in order");
-    }
-
-    #[test]
-    fn build_etc_environment_patch_wraps_block_in_delimiters() {
-        // Future tooling needs to find/replace deacon's block without
-        // touching user-managed lines; the delimiters are the seam.
-        let env = vec![("X".to_string(), "y".to_string())];
-        let script = build_etc_environment_patch_script(
-            &env,
-            "/var/devcontainer/.patchEtcEnvironmentMarker",
-            "/var/devcontainer",
-        );
-        assert!(script.contains(ETC_BLOCK_BEGIN));
-        assert!(script.contains(ETC_BLOCK_END));
-    }
-
-    #[test]
-    fn build_etc_environment_patch_escapes_special_chars_in_values() {
-        // `/etc/environment` is a PAM-style `KEY="VALUE"` file; embedded
-        // double-quotes and backslashes break the parser when not escaped.
-        let env = vec![(
-            "MIX".to_string(),
-            r#"quoted "literal" with \backslash"#.to_string(),
-        )];
-        let script = build_etc_environment_patch_script(
-            &env,
-            "/var/devcontainer/.patchEtcEnvironmentMarker",
-            "/var/devcontainer",
-        );
-        // The literal `\` and `"` characters should be escaped in the
-        // emitted line. We check for the escaped form rather than asserting
-        // the exact post-substitution string so the test stays robust to
-        // formatter changes.
-        assert!(
-            script.contains(r#"MIX="quoted \"literal\" with \\backslash""#),
-            "expected escaped value in script, got: {}",
-            script
-        );
-    }
-
-    #[test]
-    fn collect_env_pairs_merges_config_remote_and_cli() {
-        // Spec §3 + §5 expect set-up to overlay container_env, remote_env,
-        // and CLI --remote-env (CLI last so it wins). Verify all three
-        // sources surface, with CLI overriding any conflicting key.
-        let merged = DevContainerConfig {
-            container_env: {
-                let mut m = deacon_core::IndexMap::new();
-                m.insert("FROM_CONTAINER".to_string(), "c".to_string());
-                m.insert("OVERRIDDEN".to_string(), "from-config".to_string());
-                Some(m)
-            },
-            remote_env: {
-                let mut m = deacon_core::IndexMap::new();
-                m.insert("FROM_REMOTE".to_string(), Some("r".to_string()));
-                m.insert("DROPPED".to_string(), None); // None-valued keys are skipped
-                Some(m)
-            },
-            ..DevContainerConfig::default()
-        };
-        let mut args = make_args("abc");
-        args.remote_env = vec![
-            "FROM_CLI=cli".to_string(),
-            "OVERRIDDEN=from-cli".to_string(),
-        ];
-        let pairs = collect_env_pairs(&args, &merged);
-        let map: std::collections::HashMap<_, _> = pairs.iter().cloned().collect();
-
-        assert_eq!(map.get("FROM_CONTAINER").map(|s| s.as_str()), Some("c"));
-        assert_eq!(map.get("FROM_REMOTE").map(|s| s.as_str()), Some("r"));
-        assert_eq!(map.get("FROM_CLI").map(|s| s.as_str()), Some("cli"));
-        assert_eq!(
-            map.get("OVERRIDDEN").map(|s| s.as_str()),
-            Some("from-cli"),
-            "CLI --remote-env must win over config containerEnv on key conflicts"
-        );
-        assert!(
-            !map.contains_key("DROPPED"),
-            "remote_env entries with None values must be excluded"
-        );
-    }
-
-    #[test]
-    fn collect_env_pairs_returns_sorted_output() {
-        // Sorted output is what gives the appended block its byte-stable
-        // form; the order matters for any future "did we already patch this
-        // exact env?" check.
-        let merged = DevContainerConfig {
-            container_env: {
-                let mut m = deacon_core::IndexMap::new();
-                m.insert("ZED".to_string(), "z".to_string());
-                m.insert("ALPHA".to_string(), "a".to_string());
-                m.insert("MID".to_string(), "m".to_string());
-                Some(m)
-            },
-            ..DevContainerConfig::default()
-        };
-        let args = make_args("abc");
-        let pairs = collect_env_pairs(&args, &merged);
-        let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, vec!["ALPHA", "MID", "ZED"]);
     }
 
     #[test]

@@ -1,8 +1,17 @@
 //! Secret redaction and sensitive output filtering
 //!
 //! This module provides centralized redaction of secret values across logs, events,
-//! doctor bundle, and errors. It maintains an in-memory set of secret keys and hashed
-//! values for detection via naive substring scanning with length thresholds.
+//! doctor bundle, and errors. It maintains an in-memory set of secret values and their
+//! hashes, and replaces every literal occurrence of each in the text it is given.
+//!
+//! Every value in the registry was handed to it as a secret by a known source — the
+//! user's `--secrets-file`, a `build --secret`, a registry credential — never guessed
+//! from its shape, so a value is masked at ANY non-empty length (#1009). That matches
+//! the reference CLI's `maskSecrets` (`replaceAllLog(handler, Object.values(secrets),
+//! '********')`): empty values are skipped, longer values are replaced first so a
+//! secret that contains another is masked whole, and the match is a literal substring,
+//! never a pattern. A one-character secret therefore masks that character everywhere
+//! in the output, exactly as the reference does.
 //!
 //! References: the containers.dev spec / reference CLI "Security and Compliance"
 
@@ -12,11 +21,26 @@ use std::sync::{Arc, RwLock};
 
 use serde_json::Value;
 
-/// Minimum length for a value to be considered for redaction
-const MIN_REDACTION_LENGTH: usize = 8;
+/// Replacement text for redacted secrets: the reference CLI's mask (`maskSecrets`
+/// in `devContainers.ts`), used for every redaction deacon performs.
+pub const REDACTION_PLACEHOLDER: &str = "********";
 
-/// Replacement text for redacted secrets
-const REDACTION_PLACEHOLDER: &str = "****";
+/// The NAMES of an environment-shaped map, sorted, for a `Debug` impl or a span
+/// field that must not carry the values (#999).
+///
+/// Every map of variable values deacon holds — the host environment captured for
+/// `${localEnv:…}`, a container's `Config.Env`, a configuration's `containerEnv` —
+/// can hold a credential nobody registered with the [`SecretRegistry`], so the
+/// redaction layer cannot catch it. Printing names only keeps a log useful
+/// ("which variables were there?") without making it a copy of the environment.
+pub fn env_var_names<'a, I>(keys: I) -> Vec<&'a str>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut names: Vec<&str> = keys.into_iter().map(String::as_str).collect();
+    names.sort_unstable();
+    names
+}
 
 /// Thread-safe registry for storing secrets that should be redacted
 #[derive(Debug, Clone)]
@@ -27,8 +51,10 @@ pub struct SecretRegistry {
 
 #[derive(Debug, Default)]
 struct SecretRegistryInner {
-    /// Exact secret strings to redact
-    exact_secrets: HashSet<String>,
+    /// Exact secret strings to redact, kept longest first (ties in byte order) so
+    /// a secret that contains another one is replaced whole, as the reference's
+    /// `replaceAllLog` does, and so the result does not depend on hash order.
+    exact_secrets: Vec<String>,
     /// SHA-256 hashes of secrets for additional detection
     secret_hashes: HashSet<String>,
     /// Structured secrets with context information to reduce false positives
@@ -56,7 +82,7 @@ impl StructuredSecret {
         context_pattern: Option<String>,
         require_key_context: bool,
     ) -> Option<Self> {
-        if value.len() < MIN_REDACTION_LENGTH {
+        if value.is_empty() {
             return None;
         }
 
@@ -100,15 +126,26 @@ impl SecretRegistry {
     /// Add a secret value to the registry
     ///
     /// The secret will be stored both as an exact string and as a SHA-256 hash
-    /// for detection purposes. Only values meeting the minimum length threshold
-    /// will be added.
+    /// for detection purposes. Any non-empty value is added, however short: the
+    /// caller declared it a secret, and the reference masks declared secrets at
+    /// every length. An empty value is ignored — replacing it would insert the
+    /// placeholder between every character of the output.
     pub fn add_secret(&self, secret: &str) {
-        if secret.len() < MIN_REDACTION_LENGTH {
+        if secret.is_empty() {
             return;
         }
 
         if let Ok(mut inner) = self.inner.write() {
-            inner.exact_secrets.insert(secret.to_string());
+            let position = inner.exact_secrets.binary_search_by(|existing| {
+                secret
+                    .len()
+                    .cmp(&existing.len())
+                    .then_with(|| existing.as_str().cmp(secret))
+            });
+            match position {
+                Ok(_) => return,
+                Err(index) => inner.exact_secrets.insert(index, secret.to_string()),
+            }
 
             // Add SHA-256 hash for additional detection
             let hash = sha256_hash(secret);
@@ -180,17 +217,18 @@ impl SecretRegistry {
         if let Ok(inner) = self.inner.read() {
             let mut result = text.to_string();
 
-            // Redact exact secret matches
-            for secret in &inner.exact_secrets {
-                if result.contains(secret) {
-                    result = result.replace(secret, REDACTION_PLACEHOLDER);
+            // Redact hash matches first: a short secret replaced inside a
+            // printed hash would otherwise break the hash's own match.
+            for hash in &inner.secret_hashes {
+                if result.contains(hash.as_str()) {
+                    result = result.replace(hash.as_str(), REDACTION_PLACEHOLDER);
                 }
             }
 
-            // Redact hash matches (only if they meet minimum length)
-            for hash in &inner.secret_hashes {
-                if hash.len() >= MIN_REDACTION_LENGTH && result.contains(hash) {
-                    result = result.replace(hash, REDACTION_PLACEHOLDER);
+            // Redact exact secret matches, longest first
+            for secret in &inner.exact_secrets {
+                if result.contains(secret.as_str()) {
+                    result = result.replace(secret.as_str(), REDACTION_PLACEHOLDER);
                 }
             }
 
@@ -297,6 +335,37 @@ impl RedactionConfig {
             custom_registry: Some(registry),
         }
     }
+
+    /// The redaction a command's RESULT DOCUMENT on stdout gets (#1009).
+    ///
+    /// The reference CLI masks declared secrets only in its log stream: the
+    /// document it prints on stdout (`up`'s `{"outcome":"success",…}`, `build`'s
+    /// result) carries them as they are. By default
+    /// ([`Strictness::Reference`](crate::strict::Strictness::Reference)) deacon
+    /// does the same, so this returns a disabled config. Under `--strict` /
+    /// `DEACON_STRICT` it returns `self` unchanged, so the document is masked
+    /// like the logs (a deacon extension). `--no-redact` already made `self`
+    /// disabled, so it stays off in both modes.
+    ///
+    /// This governs ONLY the stdout result document. Logs, diagnostics and
+    /// forwarded command output on stderr keep `self`.
+    ///
+    /// ```
+    /// use deacon_core::redaction::RedactionConfig;
+    /// use deacon_core::strict::Strictness;
+    ///
+    /// let logs = RedactionConfig::default();
+    /// assert!(!logs.for_stdout_document(Strictness::Reference).enabled);
+    /// assert!(logs.for_stdout_document(Strictness::Strict).enabled);
+    /// assert!(!RedactionConfig::disabled().for_stdout_document(Strictness::Strict).enabled);
+    /// ```
+    pub fn for_stdout_document(&self, strictness: crate::strict::Strictness) -> RedactionConfig {
+        if strictness.is_strict() {
+            self.clone()
+        } else {
+            RedactionConfig::disabled()
+        }
+    }
 }
 
 /// Redact text using the global registry if redaction is enabled
@@ -341,7 +410,7 @@ pub fn redact_json_value(value: &mut Value, registry: &SecretRegistry) {
 /// Like [`redact_if_enabled`], for a JSON value tree instead of a flat string.
 ///
 /// A disabled config leaves `value` unchanged. A custom placeholder replaces
-/// the default `****` in each redacted string, same as [`redact_with_registry`].
+/// the default `********` in each redacted string, same as [`redact_with_registry`].
 pub fn redact_json_if_enabled(value: &mut Value, config: &RedactionConfig) {
     if !config.enabled {
         return;
@@ -474,7 +543,7 @@ where
 /// writer.flush().unwrap();
 ///
 /// let result = String::from_utf8(output).unwrap();
-/// assert_eq!(result, "This contains **** data\n");
+/// assert_eq!(result, "This contains ******** data\n");
 /// ```
 #[derive(Debug)]
 pub struct RedactingWriter<W> {
@@ -531,7 +600,7 @@ impl<W: Write> RedactingWriter<W> {
     /// writer.write_line("This contains secret123 data").unwrap();
     ///
     /// let result = String::from_utf8(output).unwrap();
-    /// assert_eq!(result, "This contains **** data\n");
+    /// assert_eq!(result, "This contains ******** data\n");
     /// ```
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
         self.write_all(line.as_bytes())?;
@@ -615,6 +684,48 @@ fn sha256_hash(input: &str) -> String {
 mod tests {
     use super::*;
 
+    /// #1009 ruling: the stdout result document is masked only in strict mode,
+    /// and never under `--no-redact`; the log config itself is left alone.
+    #[test]
+    fn stdout_document_redaction_follows_strict_mode() {
+        use crate::strict::Strictness;
+
+        let registry = SecretRegistry::new();
+        registry.add_secret("sentinel-doc-0001");
+        let logs = RedactionConfig::with_custom_registry(registry);
+        let mut doc = serde_json::json!({"remoteEnv": {"X": "sentinel-doc-0001"}});
+
+        let mut default_doc = doc.clone();
+        redact_json_if_enabled(
+            &mut default_doc,
+            &logs.for_stdout_document(Strictness::Reference),
+        );
+        assert_eq!(
+            default_doc["remoteEnv"]["X"], "sentinel-doc-0001",
+            "default mode must leave the stdout document unmasked, as the reference does"
+        );
+
+        redact_json_if_enabled(&mut doc, &logs.for_stdout_document(Strictness::Strict));
+        assert_eq!(
+            doc["remoteEnv"]["X"], REDACTION_PLACEHOLDER,
+            "strict mode must mask the stdout document"
+        );
+
+        // The log stream keeps masking in both modes.
+        assert!(logs.enabled);
+        assert_eq!(
+            redact_if_enabled("x sentinel-doc-0001 y", &logs),
+            format!("x {REDACTION_PLACEHOLDER} y")
+        );
+
+        // `--no-redact` stays off in strict mode too.
+        assert!(
+            !RedactionConfig::disabled()
+                .for_stdout_document(Strictness::Strict)
+                .enabled
+        );
+    }
+
     #[test]
     fn test_secret_registry_creation() {
         let registry = SecretRegistry::new();
@@ -628,11 +739,85 @@ mod tests {
         assert_eq!(registry.secret_count(), 1);
     }
 
+    /// #1009: a declared secret is masked at every non-empty length, with the
+    /// reference CLI's `********`. The reference's fixture secret is `cycle`.
     #[test]
-    fn test_add_secret_too_short() {
+    fn declared_secrets_of_any_non_empty_length_are_masked() {
+        // Failure messages name the case by its length, never the value, so a
+        // failing run does not print a (fixture) secret.
+        for secret in ["Q", "cycle", "eight888", "a-much-longer-secret-value"] {
+            let len = secret.len();
+            let registry = SecretRegistry::new();
+            registry.add_secret(secret);
+            assert_eq!(
+                registry.secret_count(),
+                1,
+                "{len}-char secret not registered"
+            );
+            assert_eq!(
+                registry.redact_text(&format!("before {secret} after")),
+                "before ******** after",
+                "{len}-char secret not masked"
+            );
+        }
+    }
+
+    /// An empty value is never registered: replacing it would put the
+    /// placeholder between every character of the output.
+    #[test]
+    fn an_empty_secret_is_not_registered_and_changes_nothing() {
         let registry = SecretRegistry::new();
-        registry.add_secret("short"); // Only 5 characters
+        registry.add_secret("");
         assert_eq!(registry.secret_count(), 0);
+        assert_eq!(
+            registry.redact_text("output stays intact"),
+            "output stays intact"
+        );
+        assert!(StructuredSecret::new(String::new(), None, None, false).is_none());
+    }
+
+    /// A one-character secret masks that character everywhere — the reference
+    /// does the same (measured: `up --secrets-file` with `{"S":"a"}` prints
+    /// `f********lse` for `false`).
+    #[test]
+    fn a_one_character_secret_masks_every_occurrence_like_the_reference() {
+        let registry = SecretRegistry::new();
+        registry.add_secret("a");
+        assert_eq!(registry.redact_text("false abc"), "f********lse ********bc");
+    }
+
+    /// A secret that contains another is replaced whole, whatever order they were
+    /// registered in: the reference sorts values longest first.
+    #[test]
+    fn a_secret_containing_another_is_masked_whole() {
+        for order in [["cycle", "cyclecycleLONG"], ["cyclecycleLONG", "cycle"]] {
+            let registry = SecretRegistry::new();
+            for secret in order {
+                registry.add_secret(secret);
+            }
+            assert_eq!(
+                registry.redact_text("x cyclecycleLONG y cycle z"),
+                "x ******** y ******** z",
+                "registration order {order:?}"
+            );
+        }
+    }
+
+    /// Registering the same value twice keeps one entry.
+    #[test]
+    fn a_duplicate_secret_is_registered_once() {
+        let registry = SecretRegistry::new();
+        registry.add_secret("dup");
+        registry.add_secret("dup");
+        assert_eq!(registry.secret_count(), 1);
+    }
+
+    /// The match is literal: regex metacharacters in a secret mean themselves.
+    #[test]
+    fn a_secret_with_regex_metacharacters_is_matched_literally() {
+        let registry = SecretRegistry::new();
+        registry.add_secret("x.y*z");
+        assert_eq!(registry.redact_text("x.y*z xAyyz"), "******** xAyyz");
     }
 
     #[test]
@@ -643,7 +828,7 @@ mod tests {
 
         let text = "The password is my-secret-password and should be hidden";
         let redacted = registry.redact_text(text);
-        assert_eq!(redacted, "The password is **** and should be hidden");
+        assert_eq!(redacted, "The password is ******** and should be hidden");
     }
 
     #[test]
@@ -654,7 +839,7 @@ mod tests {
 
         let text = "secret123 appears twice: secret123";
         let redacted = registry.redact_text(text);
-        assert_eq!(redacted, "**** appears twice: ****");
+        assert_eq!(redacted, "******** appears twice: ********");
     }
 
     #[test]
@@ -774,7 +959,7 @@ mod tests {
         add_global_secret("secret123");
 
         let result = redact_if_enabled(text, &config);
-        assert_eq!(result, "This contains **** and should be redacted");
+        assert_eq!(result, "This contains ******** and should be redacted");
 
         // Clean up
         global_registry().clear();
@@ -803,7 +988,7 @@ mod tests {
         let text = "This contains test-secret-123";
 
         let result = redact_if_enabled(text, &config);
-        assert_eq!(result, "This contains ****");
+        assert_eq!(result, "This contains ********");
         assert!(!result.contains("test-secret-123"));
 
         // Verify global registry is unaffected
@@ -838,7 +1023,7 @@ mod tests {
         writer.flush().unwrap();
 
         let result = String::from_utf8(output).unwrap();
-        assert_eq!(result, "This contains **** data\n");
+        assert_eq!(result, "This contains ******** data\n");
     }
 
     #[test]
@@ -873,7 +1058,7 @@ mod tests {
         writer.flush().unwrap();
 
         let result = String::from_utf8(output).unwrap();
-        assert_eq!(result, "User **** has ****\n");
+        assert_eq!(result, "User ******** has ********\n");
     }
 
     #[test]
@@ -891,7 +1076,7 @@ mod tests {
         writer.flush().unwrap();
 
         let result = String::from_utf8(output).unwrap();
-        assert_eq!(result, "This contains **** data\n");
+        assert_eq!(result, "This contains ******** data\n");
     }
 
     #[test]
@@ -911,7 +1096,7 @@ mod tests {
         let result = String::from_utf8(output).unwrap();
         assert_eq!(
             result,
-            "Line 1 has ****\nLine 2 is clean\nLine 3 has **** again\n"
+            "Line 1 has ********\nLine 2 is clean\nLine 3 has ******** again\n"
         );
     }
 
@@ -945,7 +1130,7 @@ mod tests {
         writer.write_line("This contains secret123 data").unwrap();
 
         let result = String::from_utf8(output).unwrap();
-        assert_eq!(result, "This contains **** data\n");
+        assert_eq!(result, "This contains ******** data\n");
     }
 
     #[test]
@@ -962,7 +1147,7 @@ mod tests {
         writer.flush().unwrap();
 
         let result = String::from_utf8(output).unwrap();
-        assert_eq!(result, "This contains **** data");
+        assert_eq!(result, "This contains ******** data");
     }
 
     #[test]
@@ -997,7 +1182,7 @@ mod tests {
 
         // The hash should be redacted
         let redacted = registry.redact_text(&text_with_hash);
-        assert!(redacted.contains("****"));
+        assert!(redacted.contains("********"));
         assert!(!redacted.contains(&hash));
     }
 
@@ -1018,34 +1203,28 @@ mod tests {
         let redacted = redact_if_enabled(&text, &config);
 
         // Both secret and hash should be redacted
-        assert_eq!(redacted.matches("****").count(), 2);
+        assert_eq!(redacted.matches("********").count(), 2);
         assert!(!redacted.contains(secret));
         assert!(!redacted.contains(&hash));
     }
 
     #[test]
-    fn test_hash_redaction_minimum_length() {
+    fn test_hash_redaction_of_a_short_secret() {
         let registry = SecretRegistry::new();
 
-        // Add a short secret that won't be stored
-        registry.add_secret("short");
-
-        // The count should be 0 since it's too short
-        assert_eq!(registry.secret_count(), 0);
-
-        // Add a secret that meets minimum length
-        let long_secret = "long-secret-12345";
-        registry.add_secret(long_secret);
-
-        // This should be stored
+        // A short secret is stored too (#1009), and so is its hash.
+        let short_secret = "a";
+        registry.add_secret(short_secret);
         assert_eq!(registry.secret_count(), 1);
 
-        // The hash should also be stored and redacted
-        let hash = sha256_hash(long_secret);
+        // The hash is redacted whole, even though it contains the secret's
+        // character: hashes are replaced before exact values.
+        let hash = sha256_hash(short_secret);
+        assert!(hash.contains(short_secret));
         let text_with_hash = format!("Found hash: {}", hash);
 
         let redacted = registry.redact_text(&text_with_hash);
-        assert!(redacted.contains("****"));
+        assert!(redacted.contains("********"));
         assert!(!redacted.contains(&hash));
     }
 
@@ -1075,7 +1254,7 @@ mod tests {
         let redacted = redact_if_enabled(&text, &config);
 
         // All secrets and hashes should be redacted (6 total)
-        assert_eq!(redacted.matches("****").count(), 6);
+        assert_eq!(redacted.matches("********").count(), 6);
         assert!(!redacted.contains(secret1));
         assert!(!redacted.contains(secret2));
         assert!(!redacted.contains(secret3));
@@ -1142,7 +1321,7 @@ mod tests {
         let result = String::from_utf8(output).unwrap();
 
         // Both should be redacted
-        assert_eq!(result.matches("****").count(), 2);
+        assert_eq!(result.matches("********").count(), 2);
         assert!(!result.contains(secret));
         assert!(!result.contains(&hash));
     }
@@ -1162,7 +1341,7 @@ mod tests {
         let result = redact_if_enabled(&text, &config);
 
         // Nothing should be redacted
-        assert!(!result.contains("****"));
+        assert!(!result.contains("********"));
         assert_eq!(result, text);
     }
 
@@ -1183,7 +1362,7 @@ mod tests {
         let redacted = redact_if_enabled(&json, &config);
 
         // Both secret and hash should be redacted in JSON
-        assert!(redacted.contains("****"));
+        assert!(redacted.contains("********"));
         assert!(!redacted.contains(secret));
         assert!(!redacted.contains(&hash));
         assert!(redacted.contains("other"));
@@ -1288,7 +1467,6 @@ mod tests {
     fn redact_json_value_hides_secret_that_json_escaping_hides_from_text_scan() {
         let secret = "p@ss\"word\\with\nnewlineXX";
         assert!(secret.contains('"') && secret.contains('\\') && secret.contains('\n'));
-        assert!(secret.len() >= MIN_REDACTION_LENGTH);
 
         let registry = SecretRegistry::new();
         registry.add_secret(secret);
@@ -1326,12 +1504,12 @@ mod tests {
             "secret recovered from a JSON string: {leaves:?}"
         );
         assert!(
-            leaves.iter().any(|s| s.contains("****")),
+            leaves.iter().any(|s| s.contains("********")),
             "redaction placeholder missing: {leaves:?}"
         );
         assert!(leaves.iter().any(|s| s == "plain-value"), "{leaves:?}");
         assert!(
-            leaves.iter().any(|s| s.contains("prefix **** suffix")),
+            leaves.iter().any(|s| s.contains("prefix ******** suffix")),
             "{leaves:?}"
         );
         assert_eq!(parsed["count"], 7);

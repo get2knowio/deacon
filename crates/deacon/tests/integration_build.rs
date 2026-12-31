@@ -114,7 +114,10 @@ fn test_build_with_missing_dockerfile() {
         .assert()
         .failure()
         .stderr(
-            predicate::str::contains("Configuration file not found")
+            // The reference's sentence for a missing Dockerfile (#988); it
+            // used to share the configuration file's.
+            predicate::str::contains("Dockerfile (")
+                .and(predicate::str::contains(") not found."))
                 .or(predicate::str::contains("Permission denied"))
                 .or(predicate::str::contains("permission denied")),
         );
@@ -709,6 +712,298 @@ fn test_build_relative_config_from_outside_the_workspace() {
         run_and_capture(&tag, &["cat", "/marker"]).trim(),
         format!("relcfg-{}", nonce)
     );
+}
+
+/// Run `deacon build` from `root` with a RELATIVE `--workspace-folder`, with its own
+/// user-data folder so the build-result cache cannot answer for the engine (#920),
+/// and return the image id `tag` names. Panics with stderr unless the build succeeds.
+fn build_from_parent(root: &std::path::Path, workspace_arg: &str, tag: &str) -> String {
+    let user_data = TempDir::new().unwrap();
+    let assert = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(root)
+        .arg("--user-data-folder")
+        .arg(user_data.path())
+        .args(["build", "--workspace-folder", workspace_arg])
+        .args(["--image-name", tag, "--output-format", "json"])
+        .assert();
+    let output = assert.get_output();
+    assert!(
+        output.status.success(),
+        "`build --workspace-folder {workspace_arg}` run from the workspace's parent must \
+         build like its absolute form (#920)\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    image_id(tag)
+}
+
+/// A RELATIVE `--workspace-folder` builds exactly like its absolute spelling (#920),
+/// with and without a leading `./`.
+///
+/// Run from the workspace's parent, `--workspace-folder s` failed with `unable to
+/// prepare context: path "s/.devcontainer/." not found`: the context and Dockerfile
+/// derived from the workspace stayed relative to deacon's own cwd, and `docker buildx
+/// build` runs with its working directory set to the workspace. `./s` failed the
+/// same way and only looked fixed when the build-result cache answered for it, which
+/// is why each spelling gets its own user-data folder here. Asserted on the image's
+/// CONTENTS, not the JSON outcome, so a build of any other context cannot pass.
+#[test]
+fn test_build_relative_workspace_folder_from_its_parent() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+
+    let nonce = std::process::id();
+    let root = TempDir::new().unwrap();
+    let dot_devcontainer = root.path().join("s/.devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nRUN echo relws-{} > /marker\n", nonce),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+    )
+    .unwrap();
+
+    for (spelling, workspace_arg) in [("bare", "s"), ("dot", "./s")] {
+        let tag = format!("deacon-920-relative-ws-{}-{}:v1", spelling, nonce);
+        let _cleanup = ImageTags(vec![tag.clone()]);
+        // Removing by ID also drops the `deacon-build:<hash>` tag the build adds.
+        let _by_id = ImageTags(vec![build_from_parent(root.path(), workspace_arg, &tag)]);
+        assert_eq!(
+            run_and_capture(&tag, &["cat", "/marker"]).trim(),
+            format!("relws-{}", nonce),
+            "--workspace-folder {workspace_arg}"
+        );
+    }
+}
+
+/// The Feature-extended build with a relative `--workspace-folder` (#920): the
+/// merged Dockerfile is a temp file, but the context beside the configuration was
+/// still relative. Asserts both the base layer and the Feature's own marker.
+#[test]
+fn test_build_relative_workspace_folder_with_features() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+
+    let nonce = std::process::id();
+    let tag = format!("deacon-920-relative-ws-features-{}:v1", nonce);
+    let _cleanup = ImageTags(vec![tag.clone()]);
+
+    let root = TempDir::new().unwrap();
+    let dot_devcontainer = root.path().join("s/.devcontainer");
+    let feature = dot_devcontainer.join("marker");
+    fs::create_dir_all(&feature).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!(
+            "FROM debian:bookworm-slim\nRUN echo base-{} > /base-marker\n",
+            nonce
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "build": { "dockerfile": "Dockerfile" }, "features": { "./marker": {} } }"#,
+    )
+    .unwrap();
+    fs::write(
+        feature.join("devcontainer-feature.json"),
+        r#"{ "id": "marker", "version": "1.0.0", "name": "marker" }"#,
+    )
+    .unwrap();
+    fs::write(
+        feature.join("install.sh"),
+        format!("#!/bin/sh\necho feature-{} > /feature-marker\n", nonce),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            feature.join("install.sh"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+
+    let _by_id = ImageTags(vec![build_from_parent(root.path(), "s", &tag)]);
+    assert_eq!(
+        run_and_capture(&tag, &["cat", "/base-marker"]).trim(),
+        format!("base-{}", nonce)
+    );
+    assert_eq!(
+        run_and_capture(&tag, &["cat", "/feature-marker"]).trim(),
+        format!("feature-{}", nonce)
+    );
+}
+
+/// The Compose build with a relative `--workspace-folder` (#920): `docker compose`
+/// runs with its working directory set to the project's base path, so a relative
+/// `-f` named a file inside the workspace's own copy of itself.
+#[test]
+fn test_build_relative_workspace_folder_compose() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+
+    let nonce = std::process::id();
+    let tag = format!("deacon-920-relative-ws-compose-{}:v1", nonce);
+    let _cleanup = ImageTags(vec![tag.clone()]);
+
+    let root = TempDir::new().unwrap();
+    let dot_devcontainer = root.path().join("s/.devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nRUN echo compose-{} > /marker\n", nonce),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("docker-compose.yml"),
+        "services:\n  app:\n    build:\n      context: .\n      dockerfile: Dockerfile\n    command: sleep infinity\n",
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+
+    let id = build_from_parent(root.path(), "s", &tag);
+    // The Compose-built service image keeps its own Compose-derived tag as well;
+    // removing by id drops every tag that names it.
+    let _by_id = ImageTags(vec![id]);
+    assert_eq!(
+        run_and_capture(&tag, &["cat", "/marker"]).trim(),
+        format!("compose-{}", nonce)
+    );
+}
+
+/// Run `deacon build --image-name tag` in `workspace` against `user_data` (shared
+/// across calls, so the second build can find the first one's cached result), with
+/// `extra` flags; panics with stderr unless it succeeds.
+fn build_with_user_data(
+    workspace: &std::path::Path,
+    user_data: &std::path::Path,
+    tag: &str,
+    extra: &[&str],
+) {
+    let output = Command::cargo_bin("deacon")
+        .unwrap()
+        .arg("--user-data-folder")
+        .arg(user_data)
+        .arg("build")
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .args(["--image-name", tag, "--output-format", "json"])
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "`build {extra:?}` failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Build `workspace` twice into `tag`, the second time with `--no-cache`, and
+/// assert the second build really ran (#933): a new image, and a `/stamp` the
+/// `RUN date` layer wrote again.
+fn assert_no_cache_rebuilds(workspace: &std::path::Path, tag: &str) {
+    let user_data = TempDir::new().unwrap();
+    build_with_user_data(workspace, user_data.path(), tag, &[]);
+    let first_id = image_id(tag);
+    let _first = ImageTags(vec![first_id.clone()]);
+    let first_stamp = run_and_capture(tag, &["cat", "/stamp"]);
+
+    build_with_user_data(workspace, user_data.path(), tag, &["--no-cache"]);
+    let second_id = image_id(tag);
+    let _second = ImageTags(vec![second_id.clone()]);
+    let second_stamp = run_and_capture(tag, &["cat", "/stamp"]);
+
+    assert_ne!(
+        first_id, second_id,
+        "`build --no-cache` must rebuild, not return deacon's cached result (#933)"
+    );
+    assert_ne!(
+        first_stamp.trim(),
+        second_stamp.trim(),
+        "`build --no-cache` must reach the builder without its layer cache (#933)"
+    );
+}
+
+/// `build --no-cache` rebuilds a Dockerfile configuration without any cache (#933).
+///
+/// It used to return deacon's own cached build result for the unchanged
+/// configuration without calling Docker at all, so the image and its `/stamp` were
+/// the first build's; only `--force` skipped that cache. The reference rebuilds and
+/// hands `--no-cache` to BuildKit.
+#[test]
+fn test_build_no_cache_rebuilds_a_dockerfile_configuration() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let nonce = std::process::id();
+    let workspace = TempDir::new().unwrap();
+    let dot_devcontainer = workspace.path().join(".devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nLABEL nonce={nonce}\nRUN date +%s%N > /stamp\n"),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+    )
+    .unwrap();
+    let tag = format!("deacon-933-no-cache-dockerfile-{nonce}:v1");
+    let _cleanup = ImageTags(vec![tag.clone()]);
+    assert_no_cache_rebuilds(workspace.path(), &tag);
+}
+
+/// `build --no-cache` on a Compose configuration reaches `docker compose build`
+/// (#933): the result cache was skipped for neither, and the Compose build never
+/// received `--no-cache` at all.
+#[test]
+fn test_build_no_cache_rebuilds_a_compose_configuration() {
+    if !docker_available() {
+        eprintln!("Skipping: Docker is not available");
+        return;
+    }
+    let nonce = std::process::id();
+    let workspace = TempDir::new().unwrap();
+    let dot_devcontainer = workspace.path().join(".devcontainer");
+    fs::create_dir_all(&dot_devcontainer).unwrap();
+    fs::write(
+        dot_devcontainer.join("Dockerfile"),
+        format!("FROM alpine:3.19\nLABEL nonce={nonce}\nRUN date +%s%N > /stamp\n"),
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("docker-compose.yml"),
+        "services:\n  app:\n    build:\n      context: .\n      dockerfile: Dockerfile\n    command: sleep infinity\n",
+    )
+    .unwrap();
+    fs::write(
+        dot_devcontainer.join("devcontainer.json"),
+        r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "workspaceFolder": "/workspace" }"#,
+    )
+    .unwrap();
+    let tag = format!("deacon-933-no-cache-compose-{nonce}:v1");
+    let _cleanup = ImageTags(vec![tag.clone()]);
+    assert_no_cache_rebuilds(workspace.path(), &tag);
 }
 
 /// Removes the tags it names on drop so a failed assertion still leaves the daemon
@@ -1340,8 +1635,10 @@ fn test_push_and_output_mutual_exclusivity() {
         .arg("json")
         .assert()
         .failure()
+        .code(1)
+        // The reference's sentence, verbatim (#989).
         .stdout(predicate::str::contains(
-            "Cannot use both --push and --output",
+            "--push true cannot be used with --output.",
         ));
 }
 
@@ -1390,8 +1687,8 @@ fn test_push_requires_buildkit() {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         // Check if the error is about BuildKit requirement
-        if stdout.contains("BuildKit is required for --push")
-            || stderr.contains("BuildKit is required for --push")
+        if stdout.contains("--platform or --push require BuildKit enabled.")
+            || stderr.contains("--platform or --push require BuildKit enabled.")
         {
             // This is expected if BuildKit is not available
             // Expected behavior - BuildKit requirement properly enforced
@@ -1442,8 +1739,8 @@ fn test_output_requires_buildkit() {
         let stderr = String::from_utf8_lossy(&output.stderr);
 
         // Check if the error is about BuildKit requirement
-        if stdout.contains("BuildKit is required for --output")
-            || stderr.contains("BuildKit is required for --output")
+        if stdout.contains("--output requires BuildKit enabled.")
+            || stderr.contains("--output requires BuildKit enabled.")
         {
             // This is expected if BuildKit is not available
             // Expected behavior - BuildKit requirement properly enforced
@@ -1497,8 +1794,8 @@ fn test_platform_requires_buildkit() {
         // 1. BuildKit requirement error (if BuildKit is not available)
         // 2. Docker/build error (if BuildKit is available but build fails for other reasons)
         // We accept both cases as the test is checking that --platform is handled correctly
-        let is_buildkit_error = stdout.contains("BuildKit is required for --platform")
-            || stderr.contains("BuildKit is required for --platform");
+        let is_buildkit_error = stdout.contains("--platform or --push require BuildKit enabled.")
+            || stderr.contains("--platform or --push require BuildKit enabled.");
         let is_docker_error =
             stderr.contains("Docker") || stderr.contains("error getting credentials");
 
@@ -1560,8 +1857,8 @@ fn test_cache_to_requires_buildkit() {
             "Expected build to fail when BuildKit is not available or driver doesn't support cache"
         );
         assert!(
-            stderr.contains("BuildKit is required")
-                || stdout.contains("BuildKit is required")
+            stderr.contains("requires BuildKit enabled.")
+                || stdout.contains("requires BuildKit enabled.")
                 || stdout.contains("Cannot use --cache-to with Podman")
                 || stderr.contains("Cache export is not supported")
                 || stderr.contains("Docker")

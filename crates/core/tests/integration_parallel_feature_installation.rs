@@ -31,7 +31,7 @@ fn create_test_feature(id: &str, dependencies: Vec<String>) -> ResolvedFeature {
         documentation_url: None,
         license_url: None,
         options: HashMap::new(),
-        container_env: HashMap::new(),
+        container_env: Default::default(),
         customizations: None,
         mounts: vec![],
         init: None,
@@ -49,6 +49,7 @@ fn create_test_feature(id: &str, dependencies: Vec<String>) -> ResolvedFeature {
     };
 
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("test://features/{}", id),
         options: HashMap::new(),
@@ -65,7 +66,7 @@ fn create_test_feature_with_mount(id: &str, mounts: Vec<String>) -> ResolvedFeat
         documentation_url: None,
         license_url: None,
         options: HashMap::new(),
-        container_env: HashMap::new(),
+        container_env: Default::default(),
         customizations: None,
         mounts: mounts.into_iter().map(serde_json::Value::String).collect(),
         init: None,
@@ -83,6 +84,7 @@ fn create_test_feature_with_mount(id: &str, mounts: Vec<String>) -> ResolvedFeat
     };
 
     ResolvedFeature {
+        options_form: Default::default(),
         id: id.to_string(),
         source: format!("test://features/{}", id),
         options: HashMap::new(),

@@ -1,0 +1,13 @@
+{
+	"id": "apply-output",
+	"version": "1.0.0",
+	"name": "apply output",
+	"description": "A template whose result differs if templates apply substitutes more than templateOption, applies the root README.md/NOTES.md, or prints no file list (#908).",
+	"options": {
+		"imageVariant": {
+			"type": "string",
+			"default": "3.20",
+			"description": "Alpine version"
+		}
+	}
+}

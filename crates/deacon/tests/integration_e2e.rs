@@ -666,13 +666,27 @@ fn test_e2e_error_handling() {
     ]);
     result
         .assert_failure()
-        .assert_stderr_contains("Configuration file not found");
+        .assert_stderr_contains("Dev container config (");
 
     // Test 2: Invalid JSON
     let invalid_config = r#"{ "name": "invalid" missing comma }"#;
     harness.create_devcontainer_config(invalid_config);
 
+    // By default it is recovered as the reference CLI recovers it (#916): the
+    // property that parses is kept, and one warning names the error.
     let result = harness.run_deacon_command([
+        "read-configuration",
+        "--workspace-folder",
+        harness.workspace_path.to_str().unwrap(),
+    ]);
+    result
+        .assert_success()
+        .assert_stdout_contains("\"name\":\"invalid\"")
+        .assert_stderr_contains("as the reference CLI does");
+
+    // Strict mode rejects it at parse.
+    let result = harness.run_deacon_command([
+        "--strict",
         "read-configuration",
         "--workspace-folder",
         harness.workspace_path.to_str().unwrap(),

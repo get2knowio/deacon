@@ -35,7 +35,7 @@ fn test_outdated_text_multiple_features() -> Result<(), Box<dyn Error>> {
     cmd.assert()
         .success()
         .stdout(predicate::str::contains(
-            "Feature | Current | Wanted | Latest",
+            "Feature                                Current  Wanted  Latest",
         ))
         .stdout(predicate::str::contains(
             "ghcr.io/devcontainers/features/node",
@@ -66,7 +66,7 @@ fn test_outdated_text_with_lockfile() -> Result<(), Box<dyn Error>> {
     // Lockfile shows older version installed
     let lockfile = r#"{
   "features": {
-    "ghcr.io/devcontainers/features/node": {
+    "ghcr.io/devcontainers/features/node:20": {
       "version": "18.5.0",
       "resolved": "ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "integrity": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -86,8 +86,11 @@ fn test_outdated_text_with_lockfile() -> Result<(), Box<dyn Error>> {
 
     cmd.assert()
         .success()
-        .stdout(predicate::str::contains("18.5.0")) // current from lockfile
-        .stdout(predicate::str::contains("| 20 |")); // wanted from config
+        // `current` from the lockfile; `wanted` is resolved only from the published
+        // versions, which the unreachable registry did not list (#994)
+        .stdout(predicate::str::contains(
+            "ghcr.io/devcontainers/features/node  18.5.0   -       -",
+        ));
 
     Ok(())
 }
@@ -107,10 +110,7 @@ fn test_outdated_text_empty_features() -> Result<(), Box<dyn Error>> {
     // Should show header only
     cmd.assert()
         .success()
-        .stdout(predicate::str::contains(
-            "Feature | Current | Wanted | Latest",
-        ))
-        .stdout(predicate::str::contains("ghcr.io").not());
+        .stdout(predicate::eq("Feature  Current  Wanted  Latest\n"));
 
     Ok(())
 }
@@ -144,7 +144,17 @@ fn test_outdated_text_unknown_values_shown_as_dash() -> Result<(), Box<dyn Error
     let stdout = String::from_utf8(output.stdout)?;
 
     // Should show dashes for unknown values
-    assert!(stdout.contains(" - |"));
+    let row = stdout
+        .lines()
+        .nth(1)
+        .expect("one row after the header")
+        .split_whitespace()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        row,
+        ["ghcr.io/devcontainers/features/node", "-", "-", "-"],
+        "{stdout}"
+    );
 
     Ok(())
 }
@@ -213,6 +223,12 @@ fn test_outdated_text_with_semver_versions() -> Result<(), Box<dyn Error>> {
       }
     }"#;
     fs::write(devcontainer_dir.join("devcontainer.json"), config)?;
+    // The version comes from the lockfile: with the registry unreachable, an exact
+    // pin resolves to nothing, as in the reference (#994).
+    fs::write(
+        devcontainer_dir.join("devcontainer-lock.json"),
+        r#"{"features":{"ghcr.io/devcontainers/features/node:18.16.0":{"version":"18.16.0","resolved":"ghcr.io/devcontainers/features/node@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","integrity":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}"#,
+    )?;
 
     let nonexist = td.path().join("nonexistent-ca.pem");
 
@@ -231,7 +247,7 @@ fn test_outdated_text_with_semver_versions() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn test_outdated_text_strips_v_prefix() -> Result<(), Box<dyn Error>> {
+fn test_outdated_text_does_not_echo_a_v_prefixed_tag() -> Result<(), Box<dyn Error>> {
     let td = tempdir()?;
     let devcontainer_dir = td.path().join(".devcontainer");
     fs::create_dir_all(&devcontainer_dir)?;
@@ -258,27 +274,17 @@ fn test_outdated_text_strips_v_prefix() -> Result<(), Box<dyn Error>> {
 
     let stdout = String::from_utf8(output.stdout)?;
 
-    // The version COLUMNS strip the `v`; the identifier column does not, because it
-    // echoes the reference exactly as declared (#407) and the tag really is `v18.0.0`.
-    // Assert on the row's columns rather than on the whole line, which now contains the
-    // declared tag and would make a bare `!contains("v18")` fail for the wrong reason.
-    let row = stdout
+    // The row is keyed by the id without its tag, and the tag is not reported as a
+    // version: `wanted` is resolved only from the published versions, which the
+    // unreachable registry did not list (#994). deacon used to strip the `v` and
+    // echo `18.0.0` in both version columns.
+    let row: Vec<&str> = stdout
         .lines()
-        .find(|l| l.contains("features/node:v18.0.0"))
-        .expect("the node row must be present, keyed by its declared reference");
-    let cols: Vec<&str> = row.split('|').map(str::trim).collect();
-    assert_eq!(
-        cols[0], "ghcr.io/devcontainers/features/node:v18.0.0",
-        "identifier column echoes the declared reference verbatim"
-    );
-    for (i, c) in cols.iter().enumerate().skip(1) {
-        assert!(
-            !c.starts_with('v'),
-            "version column {i} must have the `v` prefix stripped, got {c:?}"
-        );
-    }
-    assert_eq!(cols[1], "18.0.0");
-    assert_eq!(cols[2], "18.0.0");
+        .nth(1)
+        .expect("one row after the header")
+        .split_whitespace()
+        .collect();
+    assert_eq!(row, ["ghcr.io/devcontainers/features/node", "-", "-", "-"]);
 
     Ok(())
 }

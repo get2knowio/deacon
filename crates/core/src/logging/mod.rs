@@ -364,7 +364,7 @@ mod tests {
             "secret leaked into formatted output: {captured:?}"
         );
         assert!(
-            captured.contains("****"),
+            captured.contains("********"),
             "redaction placeholder missing from output: {captured:?}"
         );
     }

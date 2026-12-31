@@ -1,0 +1,11 @@
+# Compose project for the Feature-container-settings case (#1065).
+#
+# A stock `alpine:3.19`, so the only things that can make the container
+# privileged or run a start-up script are what the Feature declares — and what
+# the CLI carries from the Feature into the override it hands `compose up`.
+services:
+  app:
+    image: alpine:3.19
+    volumes:
+      - ..:/workspace
+    command: sleep infinity

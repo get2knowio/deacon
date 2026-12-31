@@ -1,0 +1,6 @@
+{
+	"name": "ParitySetUpEtcEnvironmentOverlay",
+	"remoteEnv": {
+		"PARITY_OVERLAY_TOKEN": "overlay-remote-env-secret-must-not-persist"
+	}
+}

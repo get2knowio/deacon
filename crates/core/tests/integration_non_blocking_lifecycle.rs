@@ -33,6 +33,8 @@ async fn test_non_blocking_phases_are_deferred() {
 
     // Create lifecycle configuration with non-blocking commands enabled
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("root".to_string()),
@@ -42,7 +44,6 @@ async fn test_non_blocking_phases_are_deferred() {
         skip_post_create: false,
         skip_non_blocking_commands: false, // Enable non-blocking commands
         non_blocking_timeout: Duration::from_secs(30),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -143,6 +144,8 @@ async fn test_skip_non_blocking_commands_behavior() {
 
     // Create lifecycle configuration with non-blocking commands DISABLED
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("root".to_string()),
@@ -152,7 +155,6 @@ async fn test_skip_non_blocking_commands_behavior() {
         skip_post_create: false,
         skip_non_blocking_commands: true, // Disable non-blocking commands
         non_blocking_timeout: Duration::from_secs(30),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -220,6 +222,8 @@ async fn test_non_blocking_phases_sync_execution() {
 
     // Create lifecycle configuration with non-blocking commands enabled
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("root".to_string()),
@@ -229,7 +233,6 @@ async fn test_non_blocking_phases_sync_execution() {
         skip_post_create: false,
         skip_non_blocking_commands: false, // Enable non-blocking commands
         non_blocking_timeout: Duration::from_secs(30),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -298,7 +301,7 @@ async fn test_non_blocking_phase_command_failures_are_handled() {
     let mut exec_responses = HashMap::new();
     // Success responses for blocking phases
     exec_responses.insert(
-        "sh -c echo 'onCreate'".to_string(),
+        "/bin/sh -c echo 'onCreate'".to_string(),
         MockExecResponse {
             exit_code: 0,
             success: true,
@@ -308,7 +311,7 @@ async fn test_non_blocking_phase_command_failures_are_handled() {
         },
     );
     exec_responses.insert(
-        "sh -c echo 'postCreate'".to_string(),
+        "/bin/sh -c echo 'postCreate'".to_string(),
         MockExecResponse {
             exit_code: 0,
             success: true,
@@ -319,7 +322,7 @@ async fn test_non_blocking_phase_command_failures_are_handled() {
     );
     // Failure responses for non-blocking phases - but still return Ok with success: false
     exec_responses.insert(
-        "sh -c echo 'postStart'".to_string(),
+        "/bin/sh -c echo 'postStart'".to_string(),
         MockExecResponse {
             exit_code: 1,
             success: false,
@@ -329,7 +332,7 @@ async fn test_non_blocking_phase_command_failures_are_handled() {
         },
     );
     exec_responses.insert(
-        "sh -c echo 'postAttach'".to_string(),
+        "/bin/sh -c echo 'postAttach'".to_string(),
         MockExecResponse {
             exit_code: 1,
             success: false,
@@ -347,6 +350,8 @@ async fn test_non_blocking_phase_command_failures_are_handled() {
 
     // Create lifecycle configuration with non-blocking commands enabled
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("root".to_string()),
@@ -356,7 +361,6 @@ async fn test_non_blocking_phase_command_failures_are_handled() {
         skip_post_create: false,
         skip_non_blocking_commands: false,
         non_blocking_timeout: Duration::from_secs(30),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -469,6 +473,8 @@ async fn test_non_blocking_phase_timeout_handling() {
 
     // Create lifecycle configuration with very short timeout
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("root".to_string()),
@@ -478,7 +484,6 @@ async fn test_non_blocking_phase_timeout_handling() {
         skip_post_create: false,
         skip_non_blocking_commands: false,
         non_blocking_timeout: Duration::from_millis(100), // Very short timeout
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -553,6 +558,8 @@ async fn test_non_blocking_phases_with_progress_streaming() {
 
     // Create lifecycle configuration with non-blocking commands enabled
     let lifecycle_config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "test-container".to_string(),
         user: Some("root".to_string()),
@@ -562,7 +569,6 @@ async fn test_non_blocking_phases_with_progress_streaming() {
         skip_post_create: false,
         skip_non_blocking_commands: false,
         non_blocking_timeout: Duration::from_secs(30),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,

@@ -43,7 +43,6 @@
 //!   with no lockfile on disk exits **0**.
 
 use anyhow::{Context, Result};
-use deacon_core::errors::DeaconError;
 use deacon_core::lockfile::{
     Lockfile, LockfilePins, LockfileValidationResult, get_lockfile_path, lockfile_text_matches,
     read_lockfile, read_lockfile_pins, validate_lockfile_against_config, write_lockfile,
@@ -57,6 +56,48 @@ use tracing::{debug, info, warn};
 /// stabilized in Rust 1.83 and this workspace's MSRV predates it.
 #[cfg(unix)]
 const EROFS: i32 = 30;
+
+/// A `--frozen-lockfile` refusal: the reference's own sentence, and nothing
+/// else, so it is the whole `message` of the `build`/`up` result (#990).
+///
+/// The reference throws `new Error('Lockfile does not exist.')` and
+/// `new Error('Lockfile does not match.')` from `writeLockfile`
+/// (`src/spec-configuration/lockfile.ts:64-81`, 0.93.0), and both subcommands
+/// report an error's `message` as the result's `message`. deacon's longer
+/// explanation (where the file was expected, which Features differ, how to fix
+/// it) goes to stderr as a warning just before the refusal is returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockfileRefusal {
+    /// `--frozen-lockfile` with no lockfile on disk.
+    DoesNotExist,
+    /// `--frozen-lockfile` with a lockfile that is empty, not JSON, or says
+    /// something resolution does not.
+    DoesNotMatch,
+}
+
+impl LockfileRefusal {
+    /// The reference's sentence.
+    pub(crate) fn sentence(self) -> &'static str {
+        match self {
+            Self::DoesNotExist => "Lockfile does not exist.",
+            Self::DoesNotMatch => "Lockfile does not match.",
+        }
+    }
+
+    /// Log `explanation` on stderr, then return the refusal as an error.
+    fn refuse(self, explanation: &str) -> anyhow::Error {
+        warn!("{explanation}");
+        anyhow::Error::new(self)
+    }
+}
+
+impl std::fmt::Display for LockfileRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.sentence())
+    }
+}
+
+impl std::error::Error for LockfileRefusal {}
 
 /// What the CLI flags ask us to do with the lockfile.
 ///
@@ -199,6 +240,20 @@ pub(crate) async fn ensure_lockfile_usable(
         lockfile_path.display()
     );
 
+    // An EMPTY lockfile is the reference's "initialize me" marker when the
+    // lockfile is written, but under `--frozen-lockfile` it is a file whose
+    // content cannot match: `writeLockfile` finds it present (an empty Buffer is
+    // truthy), fails to parse it, and throws `Lockfile does not match.`.
+    if let Ok(text) = tokio::fs::read_to_string(&lockfile_path).await {
+        if text.trim().is_empty() {
+            return Err(LockfileRefusal::DoesNotMatch.refuse(&format!(
+                "The lockfile at '{}' is empty, so it cannot match the resolved Features. \
+                 Run without --frozen-lockfile to fill it in, or run `deacon upgrade`.",
+                lockfile_path.display()
+            )));
+        }
+    }
+
     let lockfile = read_lockfile(&lockfile_path)
         .await
         .with_context(|| lockfile_read_failure_context(&lockfile_path))?;
@@ -211,12 +266,10 @@ pub(crate) async fn ensure_lockfile_usable(
             );
             Ok(())
         }
-        other => Err(
-            DeaconError::Config(deacon_core::errors::ConfigError::Validation {
-                message: other.format_error(),
-            })
-            .into(),
-        ),
+        missing @ LockfileValidationResult::Missing { .. } => {
+            Err(LockfileRefusal::DoesNotExist.refuse(&missing.format_error()))
+        }
+        other => Err(LockfileRefusal::DoesNotMatch.refuse(&other.format_error())),
     }
 }
 
@@ -272,17 +325,11 @@ async fn compare_lockfile_frozen(lockfile_path: &Path, lockfile: &Lockfile) -> R
     let actual_text = match tokio::fs::read_to_string(lockfile_path).await {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(
-                DeaconError::Config(deacon_core::errors::ConfigError::Validation {
-                    message: format!(
-                        "Lockfile does not exist.\nExpected at '{}'.\n\
-                         Run without --frozen-lockfile to generate a lockfile, or \
-                         generate one with `deacon upgrade`.",
-                        lockfile_path.display()
-                    ),
-                })
-                .into(),
-            );
+            return Err(LockfileRefusal::DoesNotExist.refuse(&format!(
+                "No lockfile at '{}'. Run without --frozen-lockfile to generate a lockfile, \
+                 or generate one with `deacon upgrade`.",
+                lockfile_path.display()
+            )));
         }
         Err(e) => {
             return Err(anyhow::Error::from(e).context(format!(
@@ -293,17 +340,11 @@ async fn compare_lockfile_frozen(lockfile_path: &Path, lockfile: &Lockfile) -> R
     };
 
     if !lockfile_text_matches(&actual_text, lockfile) {
-        return Err(
-            DeaconError::Config(deacon_core::errors::ConfigError::Validation {
-                message: format!(
-                    "Lockfile does not match.\n\
-                     The on-disk lockfile at '{}' differs from the freshly-resolved feature set.\n\
-                     Run without --frozen-lockfile to update the lockfile, or run `deacon upgrade`.",
-                    lockfile_path.display()
-                ),
-            })
-            .into(),
-        );
+        return Err(LockfileRefusal::DoesNotMatch.refuse(&format!(
+            "The on-disk lockfile at '{}' differs from the freshly-resolved feature set. \
+             Run without --frozen-lockfile to update the lockfile, or run `deacon upgrade`.",
+            lockfile_path.display()
+        )));
     }
 
     info!(
@@ -462,6 +503,55 @@ mod tests {
             !get_lockfile_path(&config_path).exists(),
             "the refusal must not create the lockfile it refused over"
         );
+    }
+
+    /// #990: the refusal is the reference's bare sentence, typed so the error
+    /// documents can carry it verbatim — not a sentence wrapped in deacon's own
+    /// explanation.
+    #[tokio::test(flavor = "current_thread")]
+    async fn frozen_refusals_are_the_reference_sentences() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = config_path_in(&tmp);
+        let features = serde_json::json!({ "ghcr.io/devcontainers/features/git:1": {} });
+
+        let err = ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &features)
+            .await
+            .expect_err("missing");
+        assert_eq!(err.to_string(), "Lockfile does not exist.");
+        assert_eq!(
+            err.downcast_ref::<LockfileRefusal>(),
+            Some(&LockfileRefusal::DoesNotExist)
+        );
+
+        // An empty file is present, so it does not "not exist": it cannot match.
+        for empty in ["", "\n", "  \n"] {
+            std::fs::write(get_lockfile_path(&config_path), empty).unwrap();
+            let err = ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &features)
+                .await
+                .expect_err("empty");
+            assert_eq!(err.to_string(), "Lockfile does not match.", "{empty:?}");
+            assert_eq!(
+                std::fs::read_to_string(get_lockfile_path(&config_path)).unwrap(),
+                empty,
+                "a frozen refusal must not touch the file"
+            );
+        }
+
+        // A lockfile that pins some other Feature: the declared one is missing from it.
+        std::fs::write(
+            get_lockfile_path(&config_path),
+            canonical_lockfile_json(&one_feature_lockfile(
+                "ghcr.io/devcontainers/features/node:1",
+                "1.0.0",
+                'a',
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &features)
+            .await
+            .expect_err("unpinned Feature");
+        assert!(err.downcast_ref::<LockfileRefusal>().is_some(), "{err:#}");
     }
 
     /// A local (`./…`) Feature counts toward the gate: the reference's early

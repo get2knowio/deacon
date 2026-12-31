@@ -6,15 +6,14 @@
 
 use super::args::UpArgs;
 use super::features_build::{build_image_with_features, build_image_with_features_from_dockerfile};
-use super::helpers::{apply_user_mapping, handle_lockfile_post_build};
+use super::helpers::handle_lockfile_post_build;
 use super::lifecycle::{HostTrustArgs, execute_initialize_command, execute_lifecycle_commands};
 use super::merged_config::{
     build_merged_configuration_with_options, inspect_for_merged_configuration,
-    merge_image_metadata_after_image_ready,
 };
 use super::ports::handle_container_port_events;
 use super::result::UpContainerInfo;
-use crate::commands::shared::resolve_env_and_user;
+use crate::commands::shared::resolve_env_and_user_with_inspect;
 use anyhow::{Context, Result};
 use deacon_core::IndexMap;
 use deacon_core::build::BuildOptions;
@@ -22,9 +21,7 @@ use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerIdentity;
 use deacon_core::docker::{Docker, DockerLifecycle};
 use deacon_core::errors::{DeaconError, DockerError};
-use deacon_core::features::{
-    build_entrypoint_chain, generate_wrapper_script, merge_security_options,
-};
+use deacon_core::features::{build_entrypoint_chain, merge_security_options};
 use deacon_core::host_ca::{
     CorporateCaSet, HOST_CA_BUNDLE_PATH, apply_ca_env_vars, inject_runtime,
 };
@@ -293,12 +290,22 @@ pub(crate) async fn execute_container_up(
         find_existing_container(docker, identity).await?
     };
 
+    // On a reattach, the lookup that found the container is carried forward; on both
+    // paths, so is the inspect that describes the container after its last start (the
+    // reattach's, or the create's running check). Nothing below asks the runtime again
+    // for what it already said: warm `up` used to inspect the container six times and
+    // list the workspace twice, and cold `up` inspected it three more times after the
+    // running check (for the image id, `Config.Env` and `Config.User`).
+    let mut reattach_lookup: Option<deacon_core::container::IdLabelLookup> = None;
+    let post_start_inspect: deacon_core::docker::ContainerInfo;
     let (container_result, config, resolved_features, auto_forward_declared) = match existing {
-        Some(existing) => {
-            *container_in_hand = Some(existing.id.clone());
-            let (container_result, config) =
-                reattach_existing_container(docker, &existing, config, identity, workspace_folder)
+        Some(found) => {
+            *container_in_hand = Some(found.existing.id.clone());
+            let (container_result, config, inspect) =
+                reattach_existing_container(docker, &found, config, identity, workspace_folder)
                     .await?;
+            post_start_inspect = inspect;
+            reattach_lookup = Some(found.lookup);
             let auto_forward_declared: Vec<String> = if args.auto_forward {
                 crate::commands::up::forward::declared_port_specs(&config, &[])
             } else {
@@ -320,6 +327,35 @@ pub(crate) async fn execute_container_up(
                 .is_some_and(|features| !features.is_empty())
             {
                 if let Some(build_config) = dockerfile_build {
+                    // The reference inspects the Dockerfile's base image before it
+                    // builds, and fails the run on `scratch` (#916) or on a base it
+                    // cannot inspect or pull (#929) — before it has built or created
+                    // anything.
+                    let dockerfile_content = tokio::fs::read_to_string(&build_config.dockerfile)
+                        .await
+                        .with_context(|| {
+                            format!("Failed to read Dockerfile '{}'", build_config.dockerfile)
+                        })?;
+                    let global_buildx_args =
+                        deacon_core::build_platform::resolve_global_buildx_args(
+                            &runtime.cli_docker(),
+                            None,
+                        )
+                        .await
+                        .context(
+                            "Failed to resolve the build platform for the Dockerfile's FROM",
+                        )?;
+                    super::merged_config::require_base_image(
+                        &runtime.cli_docker(),
+                        deacon_core::dockerfile_utils::resolve_base_image(
+                            &dockerfile_content,
+                            &build_config.build_args,
+                            build_config.target.as_deref(),
+                            &global_buildx_args,
+                        )
+                        .as_deref(),
+                    )
+                    .await?;
                     info!("Building image from Dockerfile configuration");
                     let built_image_id = {
                         // Pause the spinner so the build's streaming renderer owns stderr.
@@ -328,10 +364,16 @@ pub(crate) async fn execute_container_up(
                         );
                         super::image_build::build_image_from_config(
                             build_config,
-                            build_options,
+                            &build_config.dockerfile_build_options(build_options),
                             &runtime.cli_docker(),
                         )
-                        .await?
+                        .await
+                        .map_err(|e| {
+                            super::result::describe_build_failure(
+                                e,
+                                super::result::BuildStage::IMAGE,
+                            )
+                        })?
                     };
                     info!("Successfully built image: {}", built_image_id);
                     config.image = Some(built_image_id);
@@ -387,6 +429,32 @@ pub(crate) async fn execute_container_up(
                     args.buildkit.as_ref(),
                 )
                 .await;
+                // The classic builder cannot export a cache. The reference drops
+                // `--cache-to` there and exits 0, so by default deacon does too and
+                // warns once (#916); under `--strict` the option is kept, and
+                // `classic_feature_build_option_args` refuses it before anything is
+                // downloaded, as it always did.
+                let without_cache_to;
+                let build_options = match (feature_builder, &build_options.cache_to) {
+                    (super::features_build::FeatureBuilder::Classic { why }, Some(_))
+                        if args
+                            .strictness
+                            .tolerate(format!(
+                                "dropping --cache-to: this Feature build runs on the classic \
+                                 builder ({why}), which cannot honour it; nothing will be \
+                                 cached, and the reference drops it the same way. Build with \
+                                 BuildKit to use --cache-to, or pass --strict to refuse it"
+                            ))
+                            .is_ok() =>
+                    {
+                        without_cache_to = BuildOptions {
+                            cache_to: None,
+                            ..build_options.clone()
+                        };
+                        &without_cache_to
+                    }
+                    _ => build_options,
+                };
                 let feature_build = {
                     let _pause = crate::commands::shared::progress::SpinnerPause::new(
                         &args.progress_tracker,
@@ -433,6 +501,8 @@ pub(crate) async fn execute_container_up(
                                 extra_build_args.push(format!("{}={}", key, value));
                             }
                             extra_build_args.extend(build_config.options.iter().cloned());
+                            let dockerfile_build_options =
+                                build_config.dockerfile_build_options(build_options);
                             build_image_with_features_from_dockerfile(
                                 &config,
                                 identity,
@@ -441,7 +511,7 @@ pub(crate) async fn execute_container_up(
                                 &context_path,
                                 config_path,
                                 build_config.target.as_deref(),
-                                Some(build_options),
+                                Some(&dockerfile_build_options),
                                 host_ca_set,
                                 &runtime.cli_docker(),
                                 feature_builder,
@@ -453,7 +523,13 @@ pub(crate) async fn execute_container_up(
                                 args.control_manifest.as_ref(),
                             )
                             .await
-                            .with_context(|| "Failed to build feature-extended image")?
+                            .with_context(|| "Failed to build feature-extended image")
+                            .map_err(|e| {
+                                super::result::describe_build_failure(
+                                    e,
+                                    super::result::BuildStage::IMAGE,
+                                )
+                            })?
                         }
                         None => build_image_with_features(
                             &config,
@@ -514,8 +590,16 @@ pub(crate) async fn execute_container_up(
             // to the final configuration. For plain `image:` configs without features
             // the image may not be local yet; the helper pulls it first (#840), so the
             // first `up` on a cold image store merges exactly what the second would.
+            let mut image_info = None;
+            let mut image_info_ref = None;
             if let Some(image_ref) = config.image.clone() {
-                config = merge_image_metadata_after_image_ready(docker, &image_ref, config).await?;
+                let (merged, info) = super::merged_config::merge_image_metadata_and_inspect(
+                    docker, &image_ref, config,
+                )
+                .await?;
+                config = merged;
+                image_info = Some(info);
+                image_info_ref = Some(image_ref);
             }
 
             // Merge security options from config and features
@@ -594,7 +678,7 @@ pub(crate) async fn execute_container_up(
             // DevContainerConfig does not currently have an entrypoint field; pass None for config entrypoint.
             //
             // Per #124, feature entrypoints may legally reference `${devcontainerId}`
-            // etc.; substitute before chaining so the Docker `--entrypoint` arg
+            // etc.; substitute before chaining so the keep-alive script
             // doesn't see literal `${...}`.
             let features_owned: Vec<deacon_core::features::ResolvedFeature>;
             let features_slice: &[deacon_core::features::ResolvedFeature] =
@@ -622,118 +706,36 @@ pub(crate) async fn execute_container_up(
                 };
             let entrypoint_chain = build_entrypoint_chain(features_slice, None);
 
-            // T044: Log entrypoint chain decision
-            match &entrypoint_chain {
-                deacon_core::features::EntrypointChain::None => {
-                    debug!(
-                        feature_count = features_slice.len(),
-                        "No entrypoints found in features or config"
-                    );
-                }
-                deacon_core::features::EntrypointChain::Single(path) => {
-                    info!(
-                        entrypoint = %path,
-                        feature_count = features_slice.len(),
-                        "Single entrypoint from features, no wrapper needed"
-                    );
-                }
-                deacon_core::features::EntrypointChain::Chained {
-                    wrapper_path,
-                    entrypoints,
-                } => {
-                    info!(
-                        wrapper_path = %wrapper_path,
-                        entrypoint_count = entrypoints.len(),
-                        feature_count = features_slice.len(),
-                        "Multiple entrypoints detected, wrapper script required"
-                    );
-                    for (i, ep) in entrypoints.iter().enumerate() {
-                        debug!(index = i, entrypoint = %ep, "Chained entrypoint");
-                    }
-                }
-            }
+            // The Feature entrypoints run one per line in the keep-alive script, as the
+            // reference runs them (`deacon_core::keepalive`); nothing is written or mounted.
+            debug!(
+                entrypoints = ?entrypoint_chain.entrypoints(),
+                feature_count = features_slice.len(),
+                "Feature entrypoints for the keep-alive script"
+            );
 
-            // For the Chained variant, generate the wrapper script and write it to a persistent
-            // location on the host, then add a bind mount so it is available inside the container.
-            // The script lives in the host user-data folder
-            // (`~/.deacon/entrypoints/<workspace_hash>/`) — keyed by the stable workspace hash so
-            // the bind-mounted path survives container restarts — rather than inside the project
-            // (`<workspace>/.devcontainer/.deacon/`), so `up` leaves no stray files in the repo (#280).
             let mut merged_mounts = merged_mounts;
             if let Some(ref worktree) = worktree_common_dir {
                 merged_mounts
                     .mounts
                     .push(worktree.additional_mount_string());
             }
-            if let deacon_core::features::EntrypointChain::Chained {
-                ref wrapper_path,
-                ref entrypoints,
-            } = entrypoint_chain
-            {
-                let script_content = generate_wrapper_script(entrypoints);
-                debug!(
-                    wrapper_path = %wrapper_path,
-                    script_length = script_content.len(),
-                    "Generated entrypoint wrapper script"
-                );
-
-                // Write wrapper script to a persistent location in the user-data folder so the
-                // bind-mounted path remains valid across container restarts.
-                let wrapper_dir =
-                    deacon_core::trust::user_data_root(args.user_data_folder.as_deref())
-                        .context("Failed to resolve user-data folder for entrypoint wrapper")?
-                        .join("entrypoints")
-                        .join(&identity.workspace_hash);
-                tokio::fs::create_dir_all(&wrapper_dir)
-                    .await
-                    .context("Failed to create entrypoints directory for entrypoint wrapper")?;
-
-                let wrapper_host_path = wrapper_dir.join("entrypoint-wrapper.sh");
-                tokio::fs::write(&wrapper_host_path, script_content.as_bytes())
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Failed to write entrypoint wrapper script to '{}'",
-                            wrapper_host_path.display()
-                        )
-                    })?;
-
-                // Make the script executable
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let perms = std::fs::Permissions::from_mode(0o755);
-                    tokio::fs::set_permissions(&wrapper_host_path, perms)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "Failed to set executable permissions on wrapper script '{}'",
-                                wrapper_host_path.display()
-                            )
-                        })?;
-                }
-
-                // Add a bind mount from the host file to the wrapper path inside the container
-                let host_path = wrapper_host_path.display().to_string();
-                let mount_spec = format!(
-                    "type=bind,{},{},readonly",
-                    deacon_core::mount::format_mount_field("source", &host_path),
-                    deacon_core::mount::format_mount_field("target", wrapper_path)
-                );
-                debug!(
-                    host_path = %host_path,
-                    container_path = %wrapper_path,
-                    "Adding bind mount for entrypoint wrapper script"
-                );
-                merged_mounts.mounts.push(mount_spec);
-            }
-
-            // Log GPU mode application
-            if args.gpu_mode == deacon_core::gpu::GpuMode::All {
-                info!("Applying GPU mode: all - requesting GPU access for container");
-            } else if args.gpu_mode != deacon_core::gpu::GpuMode::None {
-                debug!("GPU mode: {:?}", args.gpu_mode);
-            }
+            // GPU access for the container about to be created: probed only when the
+            // configuration's `hostRequirements.gpu` asks, and only here on the create
+            // path, as the reference's `GU` does (reattach keeps what the container was
+            // created with).
+            let gpu_mode = deacon_core::gpu::resolve_gpu_request(
+                docker,
+                args.gpu_mode,
+                deacon_core::gpu::GpuRequirement::classify(
+                    config
+                        .host_requirements
+                        .as_ref()
+                        .and_then(|hr| hr.gpu.as_ref()),
+                ),
+                args.ignore_host_requirements,
+            )
+            .await;
 
             // When `--auto-forward` is set, declared ports are routed to the detached
             // forwarder and must NOT also be statically `-p` published, so Docker and
@@ -786,8 +788,16 @@ pub(crate) async fn execute_container_up(
                     match super::merged_config::build_container_metadata_label(
                         docker,
                         image_ref,
+                        // The inspect the metadata merge took of this same image; nothing
+                        // has built over it since.
+                        image_info
+                            .as_ref()
+                            .filter(|_| image_info_ref.as_deref() == Some(image_ref)),
                         raw_config,
                         resolved_features.as_deref().unwrap_or(&[]),
+                        super::merged_config::config_entry_omissions(
+                            args.omit_config_remote_env_from_metadata,
+                        ),
                     )
                     .await
                     {
@@ -799,6 +809,40 @@ pub(crate) async fn execute_container_up(
                     }
                 }
                 None => identity,
+            };
+
+            // `updateRemoteUserUID` (#1044): build the `-uid` image and create the container
+            // from it, as the reference does right before `spawnDevContainer`
+            // (`singleContainer.ts:42`). The image is final here and the configuration has
+            // its metadata merged; the label above was read from the image the remap builds
+            // ON, which the `-uid` image inherits unchanged. A failed build fails `up` before
+            // anything is created.
+            let uid_config;
+            let config_for_create: &DevContainerConfig = match config.image.as_deref() {
+                Some(image_ref) => {
+                    let run_args_user = deacon_core::user_mapping::find_user_arg(config.run_args())
+                        .or_else(|| config.container_user.clone());
+                    match super::helpers::update_remote_user_uid(
+                        &runtime.cli_docker(),
+                        &config,
+                        args,
+                        image_ref,
+                        image_info.as_ref(),
+                        run_args_user.as_deref(),
+                        workspace_folder,
+                    )
+                    .await?
+                    {
+                        Some(uid_image) => {
+                            let mut c = config_for_create.clone();
+                            c.image = Some(uid_image);
+                            uid_config = c;
+                            &uid_config
+                        }
+                        None => config_for_create,
+                    }
+                }
+                None => config_for_create,
             };
 
             // Create container using DockerLifecycle trait.
@@ -814,8 +858,7 @@ pub(crate) async fn execute_container_up(
                     create_identity,
                     config_for_create,
                     &workspace_mount_source,
-                    args.remove_existing_container,
-                    args.gpu_mode,
+                    gpu_mode,
                     &merged_security,
                     &merged_mounts,
                     &entrypoint_chain,
@@ -827,7 +870,7 @@ pub(crate) async fn execute_container_up(
             let container_id = container_result
                 .as_ref()
                 .ok()
-                .map(|r| r.container_id.clone());
+                .map(|(r, _)| r.container_id.clone());
 
             // Emit container create end event
             emit_progress_event(deacon_core::progress::ProgressEvent::ContainerCreateEnd {
@@ -849,7 +892,8 @@ pub(crate) async fn execute_container_up(
                 }
             }
 
-            let container_result = container_result?;
+            let (container_result, inspect) = container_result?;
+            post_start_inspect = inspect;
             *container_in_hand = Some(container_result.container_id.clone());
             (
                 container_result,
@@ -881,36 +925,49 @@ pub(crate) async fn execute_container_up(
         container_result.image_id
     );
 
-    // #371: whatever container this `up` settled on is now the workspace's live
-    // generation, so every OTHER container of this document that is still running was
-    // provisioned before it. Since #882 an edited document reattaches rather than
-    // creating a generation, so this mostly sweeps up generations an older deacon
-    // created; it still matters after `--remove-existing-container` and for a
-    // container created without the id labels.
+    // #371: whatever container this `up` REATTACHED to is the workspace's live generation,
+    // so every OTHER container of this document that is still running was provisioned
+    // before it. Since #882 an edited document reattaches rather than creating a
+    // generation, so this sweeps up generations an older deacon created (they carry the
+    // same id labels, which is how the lookup listed them).
     //
-    // Deliberately NOT gated on `!container_result.reused`. Editing a document
-    // and editing it back reuses the first generation rather than creating a
-    // third, and gating on create leaves that round trip with two containers
-    // running — the same accumulation, reached by a route the create-only check
-    // cannot see. The invariant worth holding is total: after any successful
-    // `up`, exactly one container for this workspace is live.
+    // Deliberately run on every reattach, not only after a configuration change. Editing a
+    // document and editing it back reuses the first generation rather than creating a
+    // third, and that round trip would otherwise leave two containers running.
     //
-    // Stopped, not removed (maintainer ruling 2026-08-07): ports and memory are
-    // released, container-local state and volumes survive so a generation can be
-    // recovered with `docker start` — which is precisely what makes the round
-    // trip above reattach instead of rebuild. `--remove-existing-container`
-    // remains the explicit removal path. Lifecycle markers are untouched: they
-    // are workspace-scoped, and only #117's explicit replace clears them.
-    deacon_core::container::stop_superseded_containers(
-        docker,
-        identity,
-        deacon_core::container::CurrentContainer {
-            container_id: Some(&container_result.container_id),
-            compose_project: None,
-        },
-        args.supersede_scope(),
-    )
-    .await;
+    // Stopped, not removed (maintainer ruling 2026-08-07): ports and memory are released,
+    // container-local state and volumes survive so a generation can be recovered with
+    // `docker start`. `--remove-existing-container` remains the explicit removal path.
+    // The stopped generations keep their in-container lifecycle markers, so one brought
+    // back with `docker start` does not re-run its create-time hooks. Reattach created nothing, so the workspace listing that found
+    // the container is still the whole candidate set and is swept instead of listing the
+    // workspace again (#963).
+    //
+    // Not run on the CREATE path, as the reference runs no sweep at all. There the
+    // id-label lookup has already listed this workspace and found no container of this
+    // document (or `--remove-existing-container` removed every one it found, stopping
+    // the rest of a removed Compose primary's project), and the sweep selects candidates
+    // by those same labels, so it had nothing left to stop.
+    //
+    // The sweep is scoped to this document on every path, `--override-config` included
+    // (#978). That flag used to widen it to the whole workspace, which stopped the
+    // containers of OTHER documents — a sibling `--config` document's, which the
+    // reference leaves running, and an `--override-config` container from a deacon
+    // before #884 (released in v0.6.0-rc.3), which carries the override file as its
+    // `devcontainer.config_file`. Both are left running now; `deacon down --all` stops
+    // every container of the workspace.
+    if let Some(lookup) = reattach_lookup.as_ref() {
+        deacon_core::container::stop_superseded_containers_in_listing(
+            docker,
+            identity,
+            deacon_core::container::CurrentContainer {
+                container_id: Some(&container_result.container_id),
+                compose_project: None,
+            },
+            lookup,
+        )
+        .await;
+    }
 
     // Host-CA runtime injection (016, T026): stream the corporate bundle into
     // the running container and install it into the distro trust store BEFORE
@@ -935,102 +992,62 @@ pub(crate) async fn execute_container_up(
         workspace_hash
     );
 
-    // Apply user mapping: create remote user, update UID/GID to match host, set ownership
-    // Security options (privileged, capAdd, securityOpt, init) are already applied during
-    // container creation via merged_security (see above).
-    if config.remote_user.is_some() || config.container_user.is_some() {
-        apply_user_mapping(
-            runtime,
-            &container_result.container_id,
-            &config,
-            workspace_folder,
-        )
-        .await?;
-    }
-
-    // Patch `/etc/profile` once per container so the probe's login shell keeps the
-    // container's PATH instead of the distribution's default (#844) — the reference's
-    // `patchEtcProfile`, at the same point: after the container is up, before the probe
-    // and before any lifecycle hook. Marker-guarded, so a reattach is a no-op.
-    crate::commands::shared::etc_profile::patch_etc_profile_best_effort(
+    // The reference's two one-time root patches, at the same point it applies them: after
+    // the container is up, before the probe and before any lifecycle hook. First
+    // `/etc/environment` gets the container's own `Config.Env` (#965) — never `remoteEnv`
+    // — then `/etc/profile` is patched so the probe's login shell keeps the container's
+    // PATH instead of the distribution's default (#844). Marker-guarded, so a reattach is
+    // a no-op. `Config.Env` comes from the inspect taken after the container's last start
+    // (the reattach's, or the create's running check), as does the probe's: neither path
+    // makes an engine call for it.
+    crate::commands::shared::etc_environment::apply_etc_patches(
         runtime,
         &container_result.container_id,
         args.container_system_data_folder.as_deref(),
+        &post_start_inspect.env_list,
     )
-    .await;
+    .await?;
 
     let config_user = config
         .remote_user
         .clone()
         .or_else(|| config.container_user.clone());
-    let env_user_resolution = resolve_env_and_user(
+    let env_user_resolution = resolve_env_and_user_with_inspect(
         runtime,
         &container_result.container_id,
         None,
         config_user.clone(),
-        config.user_env_probe.unwrap_or(args.default_user_env_probe),
+        config
+            .effective_user_env_probe()
+            .unwrap_or(args.default_user_env_probe),
         Some(config.remote_env()),
         cli_remote_env,
         cache_folder.as_deref(),
+        Some(&post_start_inspect),
     )
     .await;
 
-    // T014: Read prior lifecycle markers for resume decision logic
-    // Per SC-002: On resume, skip onCreate, updateContent, postCreate, dotfiles; run postStart, postAttach
-    // Per FR-004: On partial resume, skip completed phases, run remaining from earliest incomplete
-    //
-    // Spec parity (#117): `--remove-existing-container` destroys and
-    // recreates the container. A new container has never had any lifecycle
-    // phase run on it, so wipe the workspace's prior markers before we
-    // build the invocation context — otherwise onCreate / updateContent /
-    // postCreate are silently skipped on the fresh container.
-    if args.remove_existing_container {
-        if let Err(e) = deacon_core::state::clear_markers(
+    // The reference's `containerSubstitute` runs here, over the whole configuration,
+    // and fails the run on a `${containerEnv}` that names no variable (#916). An
+    // empty map means the inspect failed; there is nothing to look anything up in.
+    if !env_user_resolution.container_env.is_empty() {
+        crate::commands::shared::container_substitution::ensure_container_lookups_name_a_variable(
+            &config,
             workspace_folder,
-            args.prebuild,
-            args.user_data_folder.as_deref(),
-        )
-        .await
-        {
-            debug!(
-                "Failed to clear lifecycle markers for --remove-existing-container: {}",
-                e
-            );
-        }
+            &env_user_resolution.container_env,
+            Some(config_path),
+        )?;
     }
 
-    // Spec parity (#93): filter markers by the *current* config_hash so
-    // a re-invocation with a different `--override-config` (or any input
-    // that produces a different resolved config) reruns lifecycle from
-    // scratch. Markers without a recorded config_hash predate this
-    // change and remain compatible with any current hash.
-    //
-    // Not on a reattach (#882): the container being started has already run its
-    // create phases, whatever configuration it was created from, and the reference
-    // does not run them again — its markers live in the container itself. Filtering
-    // here would re-run `onCreate`/`postCreate` on the existing container after an edit.
-    let marker_config_hash = if container_result.reused {
-        None
-    } else {
-        Some(identity.config_hash.as_str())
-    };
-    let prior_markers = deacon_core::state::read_all_markers_for_config(
-        workspace_folder,
-        args.prebuild,
-        marker_config_hash,
-        args.user_data_folder.as_deref(),
-    )
-    .await
-    .unwrap_or_else(|e| {
-        debug!("Failed to read prior lifecycle markers: {}", e);
-        Vec::new()
-    });
-
-    debug!(
-        "Prior lifecycle markers: {} markers loaded (prebuild={})",
-        prior_markers.len(),
-        args.prebuild
-    );
+    // #944: no host-side completion markers are read or cleared here. Which create-time
+    // hooks and whether the dotfiles already ran is decided per container by the
+    // reference's in-container markers (`core::container_markers`, #895), which record
+    // the container's `Created` time. A new container — after `docker rm -f`,
+    // `down --remove` or `--remove-existing-container` — has none, so everything runs
+    // again; a reattached container keeps them, so a second `up` skips them, whatever
+    // configuration the container was created from (#882). The host markers under
+    // `~/.deacon/state/<workspace hash>/` were keyed by workspace and outlived the
+    // container, so a brand-new container skipped its create-time hooks and dotfiles.
 
     // Execute lifecycle commands if not skipped
     // Pass resolved features for lifecycle command aggregation (feature commands execute before config)
@@ -1043,12 +1060,15 @@ pub(crate) async fn execute_container_up(
         env_user_resolution.effective_user.clone(),
         cache_folder,
         resolved_features.as_deref().unwrap_or(&[]),
-        prior_markers,
         Some(&identity.config_hash),
         runtime,
         // Host-side derivation is correct here: `up` created this container and
         // injected its workspace mount, so the derived path is the mounted one.
         None,
+        env_user_resolution.probe.clone(),
+        // Taken after the container's last start (see `reattach_existing_container`
+        // and `DockerLifecycle::up`), as the `postStartCommand` marker requires.
+        Some(post_start_inspect.clone()),
     )
     .await?;
 
@@ -1096,14 +1116,12 @@ pub(crate) async fn execute_container_up(
     // Collect container information for JSON output. The same rule as the
     // Compose path, from one helper (#842).
     let remote_user = super::helpers::reported_remote_user(
-        runtime,
-        &container_result.container_id,
         env_user_resolution
             .effective_user
             .as_deref()
             .or(config_user.as_deref()),
-    )
-    .await;
+        &post_start_inspect,
+    );
 
     // Spec default for the container workspace folder is
     // `/workspaces/${localWorkspaceFolderBasename}` (not a bare `/workspaces`).
@@ -1150,7 +1168,7 @@ pub(crate) async fn execute_container_up(
         // Use shared helper with injected runtime
         let options = inspect_for_merged_configuration(
             docker,
-            &container_result.container_id,
+            &post_start_inspect,
             reported_config.image.as_deref(),
             None, // Single container, no service context
             resolved_features,
@@ -1224,28 +1242,55 @@ struct ExistingContainer {
     config_hash: Option<String>,
 }
 
+/// The container [`find_existing_container`] chose, with what the lookup learned about
+/// it on the way.
+struct FoundContainer {
+    existing: ExistingContainer,
+    /// The lookup's inspect of `existing`, taken BEFORE any start.
+    inspect: deacon_core::docker::ContainerInfo,
+    /// The lookup itself: the workspace listing and every inspect it made.
+    lookup: deacon_core::container::IdLabelLookup,
+}
+
 /// Find the container this `up` should start instead of creating one: the one whose id
 /// labels (`devcontainer.local_folder` + `devcontainer.config_file`) name this workspace
 /// and document, running or stopped. See [`pick_existing_container`] for the choice.
 async fn find_existing_container(
     docker: &ContainerRuntimeImpl,
     identity: &ContainerIdentity,
-) -> Result<Option<ExistingContainer>> {
-    let found = deacon_core::container::find_by_id_labels(
+) -> Result<Option<FoundContainer>> {
+    let Some(lookup) = deacon_core::container::lookup_by_id_labels(
         docker,
         identity,
         deacon_core::container::IdLabelStates::AnyButRemoving,
     )
     .await?
-    .unwrap_or_default();
-    Ok(pick_existing_container(found, &identity.config_hash))
+    else {
+        return Ok(None);
+    };
+    let Some(existing) = pick_existing_container(lookup.matches.clone(), &identity.config_hash)
+    else {
+        return Ok(None);
+    };
+    let Some(inspect) = lookup.inspected.get(&existing.id).cloned() else {
+        // Every match was inspected to become one; this cannot happen, and if it did the
+        // container would be reported missing exactly as a failed re-inspect reports it.
+        return Err(DeaconError::Docker(DockerError::ContainerNotFound {
+            id: existing.id.clone(),
+        })
+        .into());
+    };
+    Ok(Some(FoundContainer {
+        existing,
+        inspect,
+        lookup,
+    }))
 }
 
 /// `--remove-existing-container`: remove every container the id labels name, whatever
 /// configuration created it, so the one this `up` creates replaces it (#882). The
-/// reference removes the container its id-label lookup found; deacon's own
-/// `configHash`-pinned removal in [`DockerLifecycle::up`] still runs after this and
-/// catches a container created without the id labels.
+/// reference removes the container its id-label lookup found. This is the only removal:
+/// the create that follows looks nothing up (see [`DockerLifecycle::up`]).
 async fn remove_existing_containers(
     docker: &ContainerRuntimeImpl,
     identity: &ContainerIdentity,
@@ -1324,18 +1369,37 @@ fn pick_existing_container(
 /// building anything (#882). The reference's reattach: `startExistingContainer`, then
 /// the configuration merged with the container's own `devcontainer.metadata` label —
 /// the record of what the container was actually built with.
+///
+/// Returns the inspect that describes the container from here on: the lookup's own when
+/// the container was already running (nothing was started, so nothing moved), else the
+/// one taken after the start. That is the only inspect the `postStartCommand` marker may
+/// be keyed on.
 async fn reattach_existing_container(
     docker: &ContainerRuntimeImpl,
-    existing: &ExistingContainer,
+    found: &FoundContainer,
     config: DevContainerConfig,
     identity: &ContainerIdentity,
     workspace_folder: &Path,
-) -> Result<(deacon_core::container::ContainerResult, DevContainerConfig)> {
+) -> Result<(
+    deacon_core::container::ContainerResult,
+    DevContainerConfig,
+    deacon_core::docker::ContainerInfo,
+)> {
+    let existing = &found.existing;
     info!(
         container_id = %existing.id,
         "Found the workspace's existing container; starting it without building"
     );
-    if existing.config_hash.as_deref() != Some(identity.config_hash.as_str()) {
+    if existing.config_hash.is_none() {
+        debug!(
+            container_id = %existing.id,
+            "The existing container carries no configHash label (deacon did not create it)"
+        );
+    }
+    if deacon_core::container::config_hash_is_stale(
+        existing.config_hash.as_deref(),
+        &identity.config_hash,
+    ) {
         warn!(
             container_id = %existing.id,
             "The existing container was created from an earlier version of this \
@@ -1343,23 +1407,16 @@ async fn reattach_existing_container(
              with the changes"
         );
     }
-    let container_result =
-        deacon_core::docker::start_existing_container(docker, &existing.id).await?;
-    let info = docker
-        .inspect_container(&existing.id)
-        .await?
-        .ok_or_else(|| {
-            DeaconError::Docker(DockerError::ContainerNotFound {
-                id: existing.id.clone(),
-            })
-        })?;
+    let (container_result, info) =
+        deacon_core::docker::start_inspected_container(docker, &existing.id, found.inspect.clone())
+            .await?;
     let substitution_context = deacon_core::variable::SubstitutionContext::new(workspace_folder)?;
     let resolved = crate::commands::shared::container_metadata::resolve_config_against_container(
         &info,
         config,
         &substitution_context,
     );
-    Ok((container_result, resolved.config))
+    Ok((container_result, resolved.config, info))
 }
 
 #[cfg(test)]
@@ -1374,6 +1431,7 @@ mod existing_container_tests {
             running,
             compose_project: None,
             compose_service: None,
+            compose_config_files: None,
         }
     }
 

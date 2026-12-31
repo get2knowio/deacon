@@ -6,6 +6,9 @@ use assert_cmd::Command;
 use std::sync::OnceLock;
 use tempfile::TempDir;
 
+#[cfg(unix)]
+pub mod host_identity;
+
 /// Process-global isolated temp home, created once per test process.
 ///
 /// deacon's workspace-state cache lives at
@@ -50,6 +53,33 @@ pub fn deacon_command() -> Command {
 /// [`assert_cmd`]. Set it as `TMPDIR`/`TMP`/`TEMP` on the outer process.
 pub fn isolated_home_for_external_spawn() -> &'static std::path::Path {
     isolated_tmp_home()
+}
+
+/// `deacon` as the host user the `updateRemoteUserUID` remap targets: the runner, or
+/// on a root runner a non-root uid ([`host_identity::deacon`]). The remap's host
+/// identity is the process's own real uid (#1043), so this is how a test chooses it.
+/// Off Unix, where nothing is remapped, a plain `deacon` with the isolated temp home.
+pub fn deacon_as_remap_host() -> std::process::Command {
+    #[cfg(unix)]
+    {
+        host_identity::deacon()
+    }
+    #[cfg(not(unix))]
+    {
+        let home = isolated_tmp_home();
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_deacon"));
+        cmd.env("TMPDIR", home).env("TMP", home).env("TEMP", home);
+        cmd
+    }
+}
+
+/// Let [`deacon_as_remap_host`] read `path` ([`host_identity::open_to_remap_host`]);
+/// nothing to do off Unix.
+pub fn open_to_remap_host(path: &std::path::Path) {
+    #[cfg(unix)]
+    host_identity::open_to_remap_host(path);
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Helper to skip tests that require network access.
@@ -357,12 +387,13 @@ pub fn runtime_state_dump(workspace: &std::path::Path) -> String {
         }
     };
 
-    // deacon names a compose project `deacon_<sanitized-workspace-stem>_<hashes>`
-    // (`compose.rs::generate_project_name`), so the workspace's basename, reduced
-    // to lowercase alphanumerics, identifies this test's containers among any
-    // siblings running concurrently. Approximated here rather than shared: a
+    // A compose project that names nothing is `<workspace basename>_devcontainer`
+    // (`compose.rs::project_name_from_sources`, #997), so the workspace's basename,
+    // reduced to lowercase alphanumerics, identifies this test's containers among
+    // any siblings running concurrently. Approximated here rather than shared: a
     // diagnostic filter that is slightly too broad costs nothing, and coupling a
-    // test helper to the sanitizer would make a product change able to break it.
+    // test helper to the product's naming would make a product change able to
+    // break it.
     let fragment: String = workspace
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
@@ -412,4 +443,33 @@ pub fn runtime_state_dump(workspace: &std::path::Path) -> String {
     }
 
     out
+}
+
+/// A stand-in runtime, created in `dir`, whose `ps` succeeds and lists no
+/// containers, and which fails anything else. For tests of a path that must ask
+/// the runtime and is expected to find nothing, on hosts with no runtime at all. Unix: a shebang script; Windows: a batch file, which
+/// `std::process::Command` runs through `cmd.exe`.
+pub fn empty_runtime(dir: &std::path::Path) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("docker");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncase \"$1\" in\n  ps) exit 0 ;;\n  *) exit 1 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+    #[cfg(windows)]
+    {
+        let script = dir.join("docker.cmd");
+        std::fs::write(
+            &script,
+            "@echo off\r\nif \"%1\"==\"ps\" exit /b 0\r\nexit /b 1\r\n",
+        )
+        .unwrap();
+        script
+    }
 }

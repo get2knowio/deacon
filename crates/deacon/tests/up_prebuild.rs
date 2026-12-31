@@ -268,28 +268,30 @@ fn test_prebuild_without_update_content_command() {
     // Should succeed even with no updateContentCommand defined
 }
 
-/// Test SC-004/FR-008: Normal `up` after prebuild reruns onCreate and updateContent
+/// A normal `up` after `up --prebuild` on the SAME container runs every hook exactly once
+/// across the two runs, as the reference does.
 ///
-/// This test verifies prebuild marker isolation per FR-008:
-/// "Prebuild executions MUST keep lifecycle markers isolated from normal `up` runs so that
-/// a subsequent standard `up` reruns onCreate and updateContent before proceeding to
-/// postCreate, postStart, and postAttach."
+/// MEASURED at oracle 0.93.0 (`devcontainer up --prebuild`, then `devcontainer up`, one
+/// container): the log reads onCreate, updateContent, postCreate, postStart, postAttach —
+/// each once. The reference gates the create-time hooks on markers inside the container
+/// that record its `Created` time, and `--prebuild` only FORCES `updateContentCommand`
+/// on the prebuild run itself; the later normal run finds both markers current.
 ///
-/// The prebuild markers are stored in `.devcontainer-state/prebuild/` while normal markers
-/// are stored in `.devcontainer-state/`. This isolation ensures that a normal `up` after
-/// prebuild treats onCreate/updateContent as not yet run.
+/// This test used to assert deacon's 008 FR-008 ("a subsequent standard `up` reruns
+/// onCreate and updateContent"), read off host-side markers kept in a separate prebuild
+/// directory. It has failed since #895 adopted the in-container markers, and #944 made
+/// those the only gate, so the expectation now follows the reference. A NEW container
+/// after a prebuild still runs onCreate and updateContent again — every new container
+/// does (`integration_container_scoped_markers`).
 ///
-/// Test strategy:
-/// 1. Each lifecycle hook increments a counter in a marker file
-/// 2. First run: prebuild mode - onCreate and updateContent run, counters set to 1
-/// 3. Second run: normal mode - all hooks should run since normal markers are fresh
-/// 4. Verification: onCreate/updateContent counters = 2 (ran in both modes)
-///    postCreate/postStart/postAttach counters = 1 (only ran in normal mode)
+/// Test strategy: each hook increments a counter in the container; after the prebuild
+/// onCreate/updateContent read 1 and the post* hooks are unset; after the normal `up`
+/// every counter reads 1.
 #[test]
-fn test_prebuild_to_normal_transition_reruns_oncreate_updatecontent() {
+fn test_prebuild_then_normal_up_on_the_same_container_runs_each_hook_once() {
     if !is_docker_available() {
         eprintln!(
-            "Skipping test_prebuild_to_normal_transition_reruns_oncreate_updatecontent: Docker not available"
+            "Skipping test_prebuild_then_normal_up_on_the_same_container_runs_each_hook_once: Docker not available"
         );
         return;
     }
@@ -418,11 +420,10 @@ fn test_prebuild_to_normal_transition_reruns_oncreate_updatecontent() {
     println!("  - postAttach: skipped (prebuild mode)");
 
     // ========================================================================
-    // Phase 2: Run normal up (should rerun onCreate and updateContent per FR-008)
+    // Phase 2: Run normal up on the same container
     // ========================================================================
-    // Per FR-008: Normal markers are isolated from prebuild markers, so the normal
-    // up should see no markers and treat this as a fresh environment, running all
-    // lifecycle phases including onCreate and updateContent again.
+    // The container's own markers record that onCreate and updateContent ran, so
+    // only the post* hooks run now (the reference's behavior, measured).
 
     let mut normal_cmd = support::deacon_command();
     let normal_output = normal_cmd
@@ -442,36 +443,26 @@ fn test_prebuild_to_normal_transition_reruns_oncreate_updatecontent() {
         String::from_utf8_lossy(&normal_output.stderr)
     );
 
-    // After normal up following prebuild:
-    // Per FR-008, because prebuild markers are in a separate directory (.devcontainer-state/prebuild/),
-    // the normal up should see no markers in .devcontainer-state/ and treat this as fresh.
-    //
-    // Expected:
-    // - onCreate: counter = 2 (ran in prebuild + ran in normal)
-    // - updateContent: counter = 2 (ran in prebuild + ran in normal)
-    // - postCreate: counter = 1 (only ran in normal)
-    // - postStart: counter = 1 (only ran in normal)
-    // - postAttach: counter = 1 (only ran in normal)
-
+    // After normal up following prebuild, every hook has run exactly once.
     let oncreate_after_normal = read_counter("onCreate", &temp_dir);
     let updatecontent_after_normal = read_counter("updateContent", &temp_dir);
     let postcreate_after_normal = read_counter("postCreate", &temp_dir);
     let poststart_after_normal = read_counter("postStart", &temp_dir);
     let postattach_after_normal = read_counter("postAttach", &temp_dir);
 
-    // Verify FR-008: onCreate and updateContent reran in normal mode
+    // onCreate and updateContent are NOT re-run on the container that already ran them.
     assert_eq!(
         oncreate_after_normal,
-        Some(2),
-        "FR-008 violation: After normal up, onCreate should have counter=2 (ran in both prebuild and normal). \
-         Got {:?}. This indicates prebuild markers are not properly isolated.",
+        Some(1),
+        "After normal up on the prebuilt container, onCreate must not run again \
+         (its in-container marker is current, as in the reference). Got {:?}",
         oncreate_after_normal
     );
     assert_eq!(
         updatecontent_after_normal,
-        Some(2),
-        "FR-008 violation: After normal up, updateContent should have counter=2 (ran in both prebuild and normal). \
-         Got {:?}. This indicates prebuild markers are not properly isolated.",
+        Some(1),
+        "After normal up on the prebuilt container, updateContent must not run again \
+         (--prebuild forces it only on the prebuild run). Got {:?}",
         updatecontent_after_normal
     );
 
@@ -495,17 +486,7 @@ fn test_prebuild_to_normal_transition_reruns_oncreate_updatecontent() {
         postattach_after_normal
     );
 
-    println!("Phase 2 (normal up after prebuild) completed:");
-    println!("  - onCreate: counter=2 (reran per FR-008 marker isolation)");
-    println!("  - updateContent: counter=2 (reran per FR-008 marker isolation)");
-    println!("  - postCreate: counter=1 (first run in normal mode)");
-    println!("  - postStart: counter=1 (first run in normal mode)");
-    println!("  - postAttach: counter=1 (first run in normal mode)");
-    println!();
-    println!("SC-004/FR-008 verification PASSED:");
-    println!(
-        "  Prebuild markers are properly isolated, allowing normal up to rerun onCreate/updateContent."
-    );
+    println!("Phase 2 (normal up after prebuild) completed: every hook ran once.");
 }
 
 /// Test SC-004/FR-008: Verify prebuild and normal marker directories are separate
@@ -616,7 +597,7 @@ fn test_prebuild_marker_directory_isolation() {
     println!("  - Normal markers do NOT exist in .devcontainer-state/");
 
     // ========================================================================
-    // Phase 2: Run normal up and verify markers are in base directory
+    // Phase 2: Run normal up on the same container
     // ========================================================================
 
     let mut normal_cmd = support::deacon_command();
@@ -636,28 +617,30 @@ fn test_prebuild_marker_directory_isolation() {
         String::from_utf8_lossy(&normal_output.stderr)
     );
 
-    // Now verify both sets of markers exist independently
+    // The prebuild records are untouched, and the normal up recorded only what it ran.
+    // These host files are a record, not a gate (#944): on the same container the
+    // in-container markers skip onCreate and updateContent (they ran in the prebuild),
+    // so no normal record of them appears. This
+    // used to assert normal onCreate/updateContent records, which encoded FR-008's
+    // re-run on the same container — not the reference's behavior (measured at 0.93.0)
+    // and failing since #895.
     assert!(
         prebuild_oncreate_marker.exists(),
         "Prebuild onCreate marker should still exist at {:?}",
         prebuild_oncreate_marker
     );
     assert!(
-        normal_oncreate_marker.exists(),
-        "Normal onCreate marker should now exist at {:?}",
+        !normal_oncreate_marker.exists(),
+        "onCreate did not run again on the prebuilt container, so no normal record at {:?}",
         normal_oncreate_marker
     );
     assert!(
-        normal_updatecontent_marker.exists(),
-        "Normal updateContent marker should now exist at {:?}",
+        !normal_updatecontent_marker.exists(),
+        "updateContent did not run again on the prebuilt container, so no normal record at {:?}",
         normal_updatecontent_marker
     );
 
-    println!("Normal marker creation verified:");
-    println!("  - Normal markers now exist in .devcontainer-state/");
-    println!("  - Prebuild markers still exist in .devcontainer-state/prebuild/");
-    println!();
     println!(
-        "FR-008 marker isolation verified: Prebuild and normal markers are in separate directories."
+        "Prebuild records stay isolated; the normal up re-ran nothing the container had done."
     );
 }

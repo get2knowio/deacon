@@ -1,0 +1,9 @@
+{
+	"name": "ConformanceBuildComposeFeatureDollarMetadata",
+	"dockerComposeFile": "docker-compose.yml",
+	"service": "app",
+	"workspaceFolder": "/workspace",
+	"remoteUser": "root",
+	"remoteEnv": { "PARITY_TEST": "$TEST", "PARITY_ESCAPED": "fo$o" },
+	"features": { "./features/dollar": {} }
+}

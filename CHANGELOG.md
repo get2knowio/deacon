@@ -11,6 +11,668 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: an `image:` Compose service extended with Features is built through Compose**
+  ([#1082](https://github.com/get2knowio/deacon/issues/1082)), as in the reference CLI. `up` and
+  `build` used to build its Feature-extended image with the single-container builder and point the
+  service at it from the start override alone. They now write a build override
+  (`docker-compose.devcontainer.build-<ms>.yml`) naming `image: vsc-<folder>-<sha256>`, the merged
+  `Dockerfile-with-features` over `FROM <image> AS dev_container_auto_added_stage_label`, an empty
+  context (`<user-data-folder>/empty-folder`) and the Feature contexts, and run
+  `docker compose build`, so the container's `com.docker.compose.project.config_files` names the
+  project's file, the build override and the start override. The image name is unchanged. The
+  Feature install users (`_REMOTE_USER`, `_CONTAINER_USER`) and the user the Feature stage
+  restores now fall back to the base image's `USER` and `devcontainer.metadata` on every
+  Dockerfile-shaped Feature build whose Dockerfile names no `USER`, as the reference's do; they
+  used to be left unset there, and the stage restored `root`.
+
+- **User-visible: containers start with the reference CLI's keep-alive script**
+  ([#1084](https://github.com/get2knowio/deacon/issues/1084)), on single containers and Compose
+  services alike: `echo Container started`, `trap "exit 0" 15`, one line per Feature entrypoint,
+  `exec "$@"`, then `while sleep 1 & wait $!; do :; done` (`/bin/sh -c … -`; in the Compose
+  override, with `$` doubled). `docker logs` now starts with `Container started`, and the
+  container's `Config.Entrypoint`/`Config.Cmd` are the reference's. `docker stop` still ends the
+  container in about 0.15 s with exit 0, on Alpine and Debian. Consequences:
+  - Feature entrypoints run as lines of that script, verbatim, and no longer through
+    `~/.deacon/entrypoints/<workspace hash>/entrypoint-wrapper.sh`, which is no longer written or
+    bind-mounted. A failing entrypoint no longer stops the ones after it, as in the reference.
+  - With `overrideCommand: false` a single container still gets `--entrypoint /bin/sh` and the
+    script, followed by the image's own Entrypoint and Cmd for `exec "$@"` to run, as in the
+    reference; deacon used to start the image's entrypoint directly.
+  - The script no longer prepends a standard `PATH`, so a `containerEnv` that removes `/bin` and
+    `/usr/bin` from `PATH` stops the container (`sleep: not found`), as it does under the reference.
+  - On Compose a Feature entrypoint is inserted as the reference inserts it, so Compose
+    interpolates a `$` in it, and deacon warns once when that changes one; `--strict` escapes it
+    so the shell receives the text as written, which is what the single-container path delivers.
+
+  This reverses the documented choice to keep deacon's own script (`sleep infinity || tail -f
+  /dev/null`, trapping `TERM INT`) because its measured behaviour was equal.
+
+- **User-visible: Compose overrides are files in the user-data folder, and a stopped project
+  reuses them** ([#1080](https://github.com/get2knowio/deacon/issues/1080)), as in the reference
+  CLI. `up` and `build` used to pipe each override they layer over a workspace's Compose files to
+  Compose on stdin (`-f -`). They now write them to `<--user-data-folder>/docker-compose/` (without
+  the flag, `<temp dir>/devcontainercli-<user>/docker-compose/`) as
+  `docker-compose.devcontainer.build-<ms>.yml` and
+  `docker-compose.devcontainer.containerFeatures-<ms>-<uuid>.yml`, and pass them with `-f <path>`,
+  so the container's `com.docker.compose.project.config_files` label names them. An `up` that
+  finds the project stopped reads that label and, when the files it names still exist, starts the
+  project with `up -d --no-recreate` over them; otherwise it starts the existing containers as
+  before. The files are not cleaned up, as the reference does not clean up its own. This reverses
+  the choice recorded on 2026-08-03 to keep stdin delivery.
+  The `docker-compose/` folder is set to 0700 and each override file is created 0600, because
+  the start override carries the service's `environment:` (which can hold `${localEnv:…}` values)
+  and the folder may already exist at 0755 from the reference CLI.
+- **Faster `run-user-commands`, `set-up` and `up`: the lifecycle completion-marker checks share one
+  shell in the container**, as the reference CLI's `shellServer` does, instead of one `docker exec`
+  per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`
+  goes from 12 engine calls to 7 and `set-up` from 13 to 9; `run-user-commands` also inspects the
+  container once where it inspected it four times. Nothing the hooks see or print changes.
+- **User-visible: a Feature value of `false`, `true` or a string is kept as written**
+  ([#1006](https://github.com/get2knowio/deacon/issues/1006)), as in the reference CLI. `false` is a
+  different Feature instance from `{}`, so `"x": false` plus another Feature's `dependsOn: {"x": {}}`
+  installs `x` twice (was: once), in `features resolve-dependencies`, `read-configuration` and
+  `up`/`build` alike, and a string `"1.2"` is likewise a different instance from `{"version": "1.2"}`; and `false` installs the Feature (it never skipped it). On a Feature that
+  declares a `version` option, a bare `true`/`false`/string sets that option, so `"x": false` installs
+  with `VERSION="false"` and `"x": "1.2"` now reaches `up`/`build` as `VERSION="1.2"` (it used to
+  be dropped there). `read-configuration` now uses the shared option conversion.
+- **User-visible: `set-up` refuses `--secrets-file`**
+  ([#1010](https://github.com/get2knowio/deacon/issues/1010)) with a usage error (exit 1), as the
+  reference does; it used to accept and ignore it. `DEACON_SECRETS_FILE` is not refused.
+- **Faster Compose `up`: the project's configuration is rendered once.** `up` read the
+  `docker compose … config --format json` document six times — for the external volumes, the
+  profiles, the service's build plan, its shape, its `user:` and its entrypoint — each a full
+  Compose start-up;
+  it now renders it once per distinct invocation, plus once to name the project, as the reference
+  CLI does. `up` also inspects the image once for its metadata merge and its
+  `devcontainer.metadata` label, where it inspected it twice. A Compose `up` goes from 21 engine
+  calls to 15, an image `up` from 13 to 12.
+- **User-visible: a relative `--docker-path` / `--docker-compose-path` is resolved against
+  the directory deacon was run from, once, and every engine call runs that binary**
+  ([#951](https://github.com/get2knowio/deacon/issues/951)). It used to name a different
+  binary per call: the cwd one for most calls, the workspace folder's for `buildx build` and
+  every `docker compose` call. The reference resolves both against the workspace folder;
+  deacon deliberately does not, so that a repository cannot supply the program that runs on
+  the user's machine. A bare name (`docker`, `podman`, `docker-compose`) is still looked up
+  on `PATH`, as in the reference.
+- **User-visible: Compose falls back to `--docker-compose-path` when the engine has no Compose
+  plugin** ([#951](https://github.com/get2knowio/deacon/issues/951)), as the reference does:
+  `<docker> compose version --short` is tried once per run, and when it fails every Compose
+  call runs `--docker-compose-path` (default `docker-compose`) with no `compose` subcommand and
+  no `--docker-arg` values. deacon used to ignore the flag and fail with `Docker compose
+  command failed` when the plugin was missing. When neither answers, the error names both
+  attempts.
+- **User-visible: Features referenced by a direct `https://…/devcontainer-feature-<id>.tgz` URL
+  are downloaded and installed** ([#992](https://github.com/get2knowio/deacon/issues/992)), as the
+  reference CLI and the Features distribution spec do (was: the URL was parsed as an OCI reference
+  and failed with a registry 404). The lockfile records such a Feature under its URL, with the URL
+  as `resolved` and the archive's `sha256` as `integrity`, and a locked `integrity` the download
+  does not have fails the Feature. `GITHUB_TOKEN` is sent only to `github.com`/`api.github.com`.
+- **User-visible: `outdated` reports what the reference reports**
+  ([#994](https://github.com/get2knowio/deacon/issues/994)). `wanted` is the newest published
+  version the declared tag allows (no longer the tag text when the registry lists nothing that
+  satisfies it), `current` is the locked version or else `wanted`, and a field that is not known is
+  left out of the JSON instead of being `null` — an entry can be `{}`. Keys the reference cannot
+  read as OCI references are skipped (a legacy bare id such as `terraform`, as well as local paths
+  and tarball URLs). The text report is the reference's aligned table
+  (`Feature  Current  Wanted  Latest`, two-space columns) keyed by the id without its version, in
+  place of deacon's `Feature | Current | Wanted | Latest` rows. With the registry unreachable
+  `--fail-on-outdated` therefore finds nothing to compare and exits 0.
+- **User-visible: `--frozen-lockfile` refusals are the reference's sentences**
+  ([#990](https://github.com/get2knowio/deacon/issues/990)): the result document of `up` and
+  `build` carries exactly `Lockfile does not exist.` or `Lockfile does not match.` as `message`,
+  with the reference's description, and the explanation (which file, which Features differ) goes
+  to stderr as a warning. An empty lockfile under `--frozen-lockfile` is `Lockfile does not
+  match.` (was a read failure).
+- **User-visible: a Compose devcontainer gets the configuration's and the Features'
+  `privileged`, `init`, `capAdd`, `securityOpt` and Feature `entrypoint`s**
+  ([#1065](https://github.com/get2knowio/deacon/issues/1065)). `up` used to warn that these
+  "must be defined in docker-compose.yml" and apply none of them, so `docker-in-docker` could
+  not start its daemon on Compose. They now go into the override deacon hands `compose up`,
+  as the reference CLI does, and a Feature's `entrypoint` runs in the keep-alive wrapper
+  before the service's own entrypoint and command. `runArgs` are still ignored on Compose.
+- **User-visible: each lifecycle command is announced on stderr**
+  ([#998](https://github.com/get2knowio/deacon/issues/998)) with the reference CLI's
+  `Running the postCreateCommand from devcontainer.json...` (or `Running <name> of
+  <hook> from Feature '<id>'...` for a named command), under `up`, `run-user-commands` and
+  `set-up`.
+- **User-visible: a newline in a Compose `containerEnv` value reaches the container as the two
+  characters `\n`, as the reference CLI delivers it**
+  ([#996](https://github.com/get2knowio/deacon/issues/996)). deacon now writes each
+  `environment:` entry of the Compose override exactly as the reference does
+  (`- 'KEY=value'`, the value's newlines replaced by `\n` and `$` and `'` doubled), so Compose
+  reads it as the reference's: a carriage return arrives as a space, a tab or backslash
+  verbatim, and another control character such as 0x01 fails `up`. When a value holds a
+  line break deacon prints one warning naming the variables and recommending `--strict`.
+  Under `--strict` / `DEACON_STRICT` deacon keeps its earlier rendering and delivers real
+  newlines, as the image path does. The image and Dockerfile paths are unchanged.
+- **User-visible: a failed `build` reports the command that failed, as the reference CLI
+  does** ([#1061](https://github.com/get2knowio/deacon/issues/1061)). When the builder exits
+  non-zero, the JSON result's `message` is now `Command failed: <cmd> <args>` and its
+  `description` `An error occurred building the image.` (Dockerfile configurations) or
+  `An error occurred building the container.` (image reference with Features). It was
+  `Docker CLI error: Docker build failed: <builder stderr>` with no `description`. The builder's
+  output is still streamed, and the text-mode diagnostic on stderr still ends with
+  `Docker build failed: <builder stderr>`.
+- **User-visible: a failed image build during `up` reports the command that failed, as the
+  reference CLI does** ([#1062](https://github.com/get2knowio/deacon/issues/1062)). The JSON
+  result's `message` is now `Command failed: <cmd> <args>` and its `description` names the stage:
+  `An error occurred building the image.` (Dockerfile configurations, with or without Features),
+  `An error occurred building the Docker Compose images.` (Compose configurations) or
+  `An error occurred setting up the container.` (an image extended with Features). It was
+  `message: "Docker CLI operation failed"` with the builder's whole stderr as the `description`.
+  The builder's output is still streamed to stderr. Only the builder exiting non-zero changes;
+  every other Docker failure is reported as before.
+- **User-visible: lifecycle hooks run as `/bin/sh -c <command>`**
+  ([#966](https://github.com/get2knowio/deacon/issues/966)). `up`, `run-user-commands` and
+  `set-up` used to run each string-form hook in the detected shell (the user's `$SHELL`,
+  else zsh/bash/sh) with login and interactive flags taken from `userEnvProbe`
+  (`/bin/bash -l -i -c` under `up`). They now run it the way the reference CLI does:
+  `/bin/sh -c`, no login or interactive flags, with the probed environment passed in. A hook
+  that uses bash syntax on a bash-default image (`[[ … ]]`, arrays, `source`) now fails as it
+  does under the reference, and startup files are no longer sourced again inside each hook.
+- **User-visible: `run-user-commands` and `set-up` follow `userEnvProbe`**
+  ([#964](https://github.com/get2knowio/deacon/issues/964)). Both used a login shell (`-lc`)
+  for the environment probe whatever the configuration said. They now use the merged
+  configuration's `userEnvProbe`, else `--default-user-env-probe` (default
+  `loginInteractiveShell`, `-lic`), and make no probe for `none`, as `up` and `exec` already
+  did. Variables an interactive rc file exports now reach these commands' hooks.
+- **User-visible: `set-up` hands its hooks `remoteEnv`, not `containerEnv`**
+  ([#957](https://github.com/get2knowio/deacon/issues/957),
+  [#976](https://github.com/get2knowio/deacon/issues/976)). The hooks get `--remote-env` with
+  the configuration's `remoteEnv` over it (`${localEnv:…}` and `${containerEnv:…}` resolved),
+  so the configuration's value wins for a name both set, as in `run-user-commands` and the
+  reference. `containerEnv`, a create-time property `set-up` never applies, is no longer
+  exported to them.
+- **User-visible: `set-up` runs hooks in the remote user's home when `workspaceFolder` is
+  unauthored** ([#967](https://github.com/get2knowio/deacon/issues/967)), was `/`. A Compose
+  configuration without `workspaceFolder` still uses `/`, as the reference does.
+- **User-visible: `run-user-commands` hooks see the `${devcontainerId}` `up` stamped**
+  ([#959](https://github.com/get2knowio/deacon/issues/959)): the hash of
+  `{devcontainer.local_folder, devcontainer.config_file}` (or of `--id-label`), not of the
+  workspace label alone. A resource a hook keyed on the old id under `run-user-commands` is
+  not reused afterwards; nothing is deleted.
+- **User-visible: a Dockerfile beside `image` is built, as the reference CLI does**
+  ([#1033](https://github.com/get2knowio/deacon/issues/1033),
+  [#1034](https://github.com/get2knowio/deacon/issues/1034)). A configuration that sets
+  `image` and a top-level `dockerFile` used to fail every subcommand with `Cannot specify
+  both 'image' and 'dockerFile' - choose one`; one that set `image` and `build.dockerfile`
+  silently built from the image. Both are now Dockerfile configurations (the reference's
+  `isDockerFileConfig`): `build` and `up` build the Dockerfile and ignore `image`, with one
+  warning, and `read-configuration` echoes both. `--strict` refuses either document (the
+  schema's root `oneOf`).
+- **User-visible: `build.options` of `null` or `""` means no options**
+  ([#1037](https://github.com/get2knowio/deacon/issues/1037)), with one warning, where it
+  used to fail the build. Every other non-array shape still fails. `--strict` keeps the
+  refusal.
+- **User-visible: an `overrideFeatureInstallOrder` entry that names no Feature in the set is
+  ignored** ([#1035](https://github.com/get2knowio/deacon/issues/1035)), with one warning,
+  where it used to fail with `does not exist in feature set`. An OCI entry is still fetched,
+  as the reference does, and one that cannot be fetched fails with `Feature '<id>' in
+  'overrideFeatureInstallOrder' could not be processed.` `--strict` keeps the refusal.
+- **User-visible: `build --no-cache` / `up --build-no-cache` add `--pull` and drop
+  `--cache-from`, and `build.cacheFrom` reaches the builder**
+  ([#949](https://github.com/get2knowio/deacon/issues/949)). On a Dockerfile configuration
+  `--no-cache` now also passes `--pull` (when BuildKit runs the build or no Feature stage is
+  built) and no `--cache-from`, so the base image is fetched fresh. Without it, the
+  configuration's `build.cacheFrom` (string or array) follows the CLI's `--cache-from`s.
+- **User-visible: `build` no longer warns about `hostRequirements.gpu`**
+  ([#973](https://github.com/get2knowio/deacon/issues/973)). `build` creates no container, so
+  it no longer reports `GPU: required, not available` (which it printed even on a GPU host);
+  `up` decides the GPU when it creates the container, as before.
+- **User-visible: a command-line usage error exits 1, and every option takes the reference
+  CLI's spellings** ([#983](https://github.com/get2knowio/deacon/issues/983)). The camelCase
+  name (`--workspaceFolder`, `--skipFeatureAutoMapping`), a boolean followed by `true`/`false`
+  (`--push true`, `--push=false`) and a bare valued boolean (`--mount-workspace-git-root`)
+  all parse, as they do under the reference's yargs parser. A `--no-` negation
+  (`--no-push`) does not: the reference turns yargs' negation off, so it is an unknown
+  argument on both.
+  A usage error exits 1 (was clap's 2); `--help`, `--version` and
+  `outdated --fail-on-outdated` are unchanged.
+- **User-visible: a Feature whose manifest cannot be fetched fails with the reference CLI's
+  sentence** ([#991](https://github.com/get2knowio/deacon/issues/991)). `Could not resolve
+  Feature '<id>'.  Ensure the Feature is published and accessible from your current
+  environment.`, followed by the registry's answer in parentheses, after the reference's
+  warning that suggests `docker login`. It used to be `Authentication error: Failed to
+  authenticate for manifest: …` or `Failed to download manifest: …`.
+- **User-visible: a warm `up` on a running Compose project goes through the lifecycle**
+  ([#968](https://github.com/get2knowio/deacon/issues/968)). It used to return without any
+  `docker exec`, so `postAttachCommand` never ran on a second `up`, hooks deferred by
+  `up --skip-post-create` never ran, `initializeCommand` was skipped and no state was
+  recorded for `down` ([#941](https://github.com/get2knowio/deacon/issues/941)). It now takes
+  the reattach path a stopped project takes, without starting anything, as the reference CLI
+  does; completed hooks are still skipped by their in-container markers.
+- **User-visible: `up --override-config` stops no other container of the workspace**
+  ([#978](https://github.com/get2knowio/deacon/issues/978)). A reattaching
+  `up --override-config` stopped a sibling `--config` document's container and an override
+  container from a deacon before v0.6.0-rc.3. The workspace-wide supersede scope is gone; every
+  sweep is pinned to the document, and the reference stops nothing on `up`.
+- **User-visible: a plain `down` finds a container the reference CLI created**
+  ([#941](https://github.com/get2knowio/deacon/issues/941)) when no state is recorded: one with
+  no `devcontainer.source` whose `devcontainer.config_file` names this configuration, which is
+  what `up` adopts.
+- **A Compose `build:` service with no Features is built with `devcontainer.metadata`**
+  ([#943](https://github.com/get2knowio/deacon/issues/943)) by `up`, as by `build` and the
+  reference; its container inherits the label instead of getting one stamped. The
+  configuration used for the lifecycle and the result document is read from that label, as
+  the reference reads it. So a `devcontainer.metadata` `LABEL` written by the service's own
+  Dockerfile (not by its base image) now counts only when the configuration contributes
+  nothing to the label; otherwise it is replaced, as in the reference. Metadata on the base
+  image is kept either way.
+- **No "created from an earlier version of this configuration" warning for a container the
+  reference CLI created** ([#942](https://github.com/get2knowio/deacon/issues/942)), on `up`
+  (single and Compose) and `exec`. Only a `devcontainer.configHash` that is present and
+  differs is stale.
+- **User-visible: an object in `forwardPorts`, or an object `containerEnv` value, fails `up`**
+  ([#955](https://github.com/get2knowio/deacon/issues/955)), before anything is created, as
+  the reference CLI's `up` fails with `Cannot convert object to primitive value`. An object
+  anywhere in `forwardPorts` (`{"a": 3000}`, `[{"a": 1}]`, `[[3000, {"a": 1}]]`) also fails
+  `read-configuration --include-merged-configuration`. deacon used to warn and continue. A
+  plain `read-configuration` still exits 0, as the reference's does.
+- **User-visible: `templates apply` accepts any option value, as the reference CLI does**
+  ([#1036](https://github.com/get2knowio/deacon/issues/1036)). An option the template does not
+  declare, a value outside a declared `enum` and a non-`true`/`false` value for a boolean option
+  are substituted as given with one warning each, and an option with no value and no default
+  becomes the empty string (was: exit 1, nothing written). An unset boolean option whose default
+  is `false` now substitutes as the empty string, as in the reference (was `false`). Under
+  `--strict` the out-of-`enum` and non-boolean values are still refused, as the templates spec
+  forbids them.
+- **User-visible: `templates apply` writes the template's own file modes**
+  ([#977](https://github.com/get2knowio/deacon/issues/977)). Directories and files take the
+  mode the template archive records, filtered by the umask, as the reference does: under umask
+  `002` that is `755`/`644`, where deacon wrote `775`/`664`, and a templated executable keeps
+  its execute bit. Unix only.
+- **User-visible: OCI Feature and Template references are lowercased before they are fetched**
+  ([#993](https://github.com/get2knowio/deacon/issues/993)), as the reference CLI does, tag
+  included. `ghcr.io/codspace/dependson/A:2` now resolves instead of failing with 404. Lockfile
+  keys keep the id as written.
+- **User-visible: `upgrade --feature` matches a declared Feature by its id without version**
+  ([#995](https://github.com/get2knowio/deacon/issues/995)), as the reference does:
+  `--feature ghcr.io/x/foo --target-version 2` rewrites a declared `ghcr.io/x/foo:1` to
+  `ghcr.io/x/foo:2` (was: `Feature … was not found`).
+- **User-visible: `read-configuration --container-id <id>` fails when `<id>` names no
+  container** ([#960](https://github.com/get2knowio/deacon/issues/960)): exit 1, `Dev container
+  not found.`, nothing on stdout, as the reference does (was exit 0 with the configuration).
+  An `--id-label` that matches nothing still reads the configuration.
+- **`build` reports a variable lookup with no name bare**
+  ([#956](https://github.com/get2knowio/deacon/issues/956)): the result document's `message`
+  is the reference's sentence with no `Configuration error: ` prefix, as on the other
+  subcommands.
+- **User-visible: a missing configuration fails every subcommand with the reference CLI's
+  sentence** ([#988](https://github.com/get2knowio/deacon/issues/988)). `Dev container config
+  (<path>) not found.`, bare (no `Configuration error: ` prefix), naming `--config` when given
+  and otherwise `<workspace>/.devcontainer/devcontainer.json`. This now also covers a
+  `--workspace-folder` that does not exist, which used to say `Failed to resolve workspace
+  path '…': path does not exist or cannot be accessed` (`up`, `exec`, `build`,
+  `run-user-commands`, `read-configuration`); `up` used to say `No devcontainer.json found in
+  workspace`, and the others `Configuration file not found: …`. A configuration's missing
+  Dockerfile, which shared that error and so was called a configuration file, now says
+  `Dockerfile (<path>) not found.`, the reference's own sentence for it
+  (`singleContainer.ts`). Exit codes are unchanged (1).
+- **User-visible: `build`'s flag refusals use the reference CLI's sentences**
+  ([#989](https://github.com/get2knowio/deacon/issues/989)). A Compose configuration with
+  `--platform` or `--push` says `--platform or --push not supported.`, with `--output`
+  `--output not supported.`, and with `--cache-to` `--cache-to not supported.` (was `Cannot
+  use <flag> with Docker Compose configurations`). `--push` with `--output` says `--push true
+  cannot be used with --output.` (was `Cannot use both --push and --output`). A
+  classic-builder build with `--platform` or `--push` says `--platform or --push require
+  BuildKit enabled.` (was `BuildKit is required for <flag>`); the `description` still names
+  why the builder is classic. The strict-only `--output`/`--cache-to` refusals say
+  `<flag> requires BuildKit enabled.` The refusals now follow the configuration load, in the
+  reference's order (`--push`/`--output`, then Compose, then BuildKit), so a missing
+  configuration is reported as one whatever the flags, and a Compose configuration with
+  `--buildkit never --platform` gets the Compose refusal. `--push` also takes an optional
+  value, `--push true` / `--push false`, as the reference's boolean option does (the general
+  spelling question is [#983](https://github.com/get2knowio/deacon/issues/983)).
+- **User-visible: a three-part Feature id with no registry host is now a GitHub Releases
+  Feature, as in the reference CLI** ([#1012](https://github.com/get2knowio/deacon/issues/1012)).
+  A `features` key such as `codspace/myfeatures/helloworld` or
+  `codspace/myfeatures/helloworld@v0.0.8` — three segments, the first with no `.`, no `:`
+  and not `localhost` — is the deprecated GitHub Releases form. deacon used to fetch it
+  from `ghcr.io`, which failed with an authentication error for every such Feature. It now
+  does what the reference does: it warns `Could not resolve Feature manifest for '…'`,
+  then downloads `https://github.com/<owner>/<repo>/releases/latest/download/<feature>.tgz`
+  (or `…/releases/download/<tag>/…` for `@tag`), then the v1 collection
+  `devcontainer-features.tgz`, and installs it — a v1 collection through its own
+  `install.sh` with the `_BUILD_ARG_*` options in `devcontainer-features.env`. With
+  `GITHUB_TOKEN` set it asks the GitHub API for the asset first, as the reference does.
+  A failure reads `Failed to fetch tarball for '…' after attempting 2 possibilities.`
+  This applies to `up`, `build`, `read-configuration`, `upgrade` and
+  `features resolve-dependencies` (which, like the reference, classifies the id without
+  downloading it). A key that relied on the old implicit `ghcr.io` (for example
+  `devcontainers/features/node`) must now name the registry
+  (`ghcr.io/devcontainers/features/node`).
+  **Security:** these downloads cannot be integrity-pinned. A release asset has no digest,
+  the lockfile does not record the Feature (the reference's does not either), and its
+  content can change under the same tag. The download is HTTPS-only, goes only to
+  `github.com` / `api.github.com` and the HTTPS hosts GitHub redirects to, and sends
+  `GITHUB_TOKEN` only to the two GitHub hosts. deacon prints a second warning saying the
+  Feature came from this deprecated, unpinnable source. `--strict` / `DEACON_STRICT`
+  refuses these ids, citing the spec (`devcontainer-features.md:53`,
+  `devcontainer-lockfile.md:32`).
+- **User-visible: create-time lifecycle hooks and the dotfiles install run again on a
+  new container** ([#944](https://github.com/get2knowio/deacon/issues/944)). After
+  `docker rm -f`, `down --remove` or `up --remove-existing-container`, the next `up` runs
+  `onCreateCommand`, `updateContentCommand` and `postCreateCommand` and installs the
+  dotfiles on the new container, as the reference CLI does. deacon used to skip them,
+  because it also gated on host-side records under
+  `~/.deacon/state/<workspace hash>/`, keyed by workspace, which outlived the container.
+  The only gate now is the reference's own markers inside the container (#895), so a
+  second `up` on the SAME container still skips them. The host records are still written
+  but nothing reads them; `down` and `--remove-existing-container` no longer touch them.
+  A create-time hook that is not idempotent against a persistent volume (seeding a
+  database, appending to a file) now runs again on every new container, as it does under
+  the reference. A hook interrupted midway is not retried by the next `up` on the same
+  container, also as in the reference (its marker is written before the hook). This
+  reverses three older deacon decisions: the CLAUDE.md "Verified Non-Bug" that markers
+  survive `down && up` for resume workflows, #280's rationale for keying markers by
+  workspace, and #117's clearing of them on `--remove-existing-container`.
+
+- **User-visible: the result document on stdout may now contain declared secret
+  values, unless you run in strict mode**
+  ([#1009](https://github.com/get2knowio/deacon/issues/1009), PR
+  [#1011](https://github.com/get2knowio/deacon/pull/1011)). The reference CLI masks
+  `--secrets-file` values only in its log stream; its `up` result on stdout (for
+  example `configuration` and `mergedConfiguration` under `--include-configuration`)
+  prints them as they are. deacon used to mask that document too. It now matches the
+  reference by default for `up`, `build` and `read-configuration`. Logs, diagnostics
+  and hook output on stderr are masked exactly as before. `--strict` /
+  `DEACON_STRICT` keeps masking the stdout document; `--no-redact` still turns every
+  surface off. If you store or forward the stdout of `deacon up` and your
+  configuration or image names contain secret values, use `--strict`.
+
+- **Breaking: a Compose devcontainer's project name now matches the reference CLI's**
+  ([#997](https://github.com/get2knowio/deacon/issues/997)). A configuration that names no
+  project used to get `deacon_<folder>_<workspaceHash>_<configHash>`; it now gets what
+  `devcontainer up` and the VS Code Dev Containers extension give it —
+  `<workspace folder>_devcontainer` for the usual `.devcontainer/docker-compose.yml` layout
+  (the folder name lowercased and stripped to `a-z`, `0-9`, `-` and `_`), else the compose
+  file's directory name — after `COMPOSE_PROJECT_NAME` from the environment, from the
+  workspace folder's `.env`, and an authored `name:` in the compose files, in the
+  reference's order. Those values now go through the same lowercase-and-strip step, as in
+  the reference. Compose prefixes containers, networks and named volumes with the project
+  name, so **an existing deacon Compose devcontainer comes up as a new project, and its old
+  named volumes (a database, say) are not reused**. Nothing is deleted: the old project and
+  its volumes stay as they were, and `up` no longer looks for them or warns about them.
+  To clean up, `docker compose -p <old name> down` (add `-v` to delete its volumes); to
+  carry data over, copy each volume, e.g.
+  `docker run --rm -v <old name>_db-data:/from -v <new name>_db-data:/to alpine cp -a /from/. /to/`.
+  `docker compose ls -a` lists the old `deacon_*` names. As a result, deacon and the
+  reference CLI now share one project for the same workspace.
+- **User-visible: `up` gives a container a GPU only when its configuration asks for
+  one.** Until now `up` ran `docker info` on every invocation and, on a host with the
+  NVIDIA container runtime, created EVERY container with `--gpus all`, including
+  configurations that never mention a GPU. Now, as in the reference CLI, a configuration
+  without `hostRequirements.gpu` (or with `"gpu": false`) gets no GPU, and nothing is
+  probed. If you relied on the old behavior, add `"hostRequirements": {"gpu": true}` (or
+  `"optional"`) to `devcontainer.json`. `--gpu-availability all` no longer adds a GPU on
+  its own: as in the reference, it only says a GPU is available (so nothing is probed) for
+  a configuration that asks for one. A configuration that asks is probed
+  (`docker info -f {{.Runtimes.nvidia}}`, the reference's own query) only when a
+  container is being created, never when `up` reattaches to an existing one, and when a
+  required (not `"optional"`) GPU is missing `up` warns with the reference's sentence and
+  continues. `--gpu-availability none` still never requests a GPU and now never probes.
+  The probe was also ≈60 ms of every `up`: a warm `up` makes 7 container-engine calls
+  instead of 8, a stopped one 10 instead of 11. A Compose configuration that asks for a
+  GPU now gets one through the reference's `deploy.resources.reservations.devices`
+  override: deacon used to pass `--gpus all` to `docker compose up`, which has no such
+  flag, so a Compose `up` on a GPU host failed with `unknown flag: --gpus`. Podman still
+  reports no GPU. A `hostRequirements.gpu` value the spec does not define (`"maybe"`, a
+  number, an array) is no longer an error: it is read as the reference reads it (truthy
+  means a required GPU, `0` and `""` mean none), with one warning naming the value.
+  `--strict` / `DEACON_STRICT` keeps rejecting it. `deacon build` takes the same warning
+  or strict-mode error.
+- **A cold `up` lists containers once, as the reference CLI does**: 21 → 19
+  container-engine calls for an `image` configuration, about 50–80 ms less. The
+  create path no longer lists containers by deacon's `devcontainer.configHash` label
+  before `docker create`, or lists the workspace again afterwards to stop other
+  containers. Both were guards for containers that the id-label lookup
+  (`devcontainer.local_folder` + `devcontainer.config_file`) cannot see. Compose is
+  unchanged. Upgrading (see [`docs/MIGRATION.md`](docs/MIGRATION.md)): a container
+  that `up --override-config` created with deacon before v0.6.0-rc.3 used to be
+  reused; `up --override-config` now creates a new container next to it, as the
+  reference does. `up --override-config` no longer stops the workspace's other
+  containers when it creates one.
+- **A cold `up` inspects the new container once**: 14 → 11 container-engine calls for
+  an `image: alpine:3.20` configuration, about 60 ms less (median of 10 interleaved
+  release-build runs, 654 → 590 ms). The inspect that confirms the container is running
+  after `docker start` is now kept and reused for the image id (it used to ask again with
+  `inspect --format {{.Image}}`), for `Config.Env` when writing `/etc/environment`
+  (#965), for `Config.User` in the result document's `remoteUser`, and for the
+  `Created` / `State.StartedAt` that key the lifecycle completion markers, and
+  `--include-merged-configuration` reads the container's labels from it. Nothing starts
+  the container again in between, so every value is the one a fresh inspect returned.
+  Compose `up` does the same with the inspect that canonicalizes the primary container's
+  id, instead of inspecting it again for each of those readers (and, on a reattach,
+  twice in a row), and `set-up` keys its completion markers on the inspect it already
+  took. Warm and stopped single-container `up` make the same calls as before.
+- **Two documents with identical content in one workspace get a container each**, as
+  in the reference CLI. `up --config b.json` used to report the container of another
+  document with the same content. deacon now names a container it creates after the
+  id labels the lookup uses (workspace path + document path) rather than after the
+  content; nothing finds a container by that name, so existing containers are still
+  reattached by their labels.
+- **`up` against a container that already exists makes fewer container-engine calls**:
+  17 → 8 when it is running (the reference CLI makes 10), 18 → 11 when it is stopped.
+  It no longer starts a running container again, inspects the container once instead
+  of six times (once more after a real start, which keys the `postStartCommand`
+  marker), reuses the workspace listing that found the container for the superseded
+  container sweep instead of listing again, and runs shell detection and the
+  userEnvProbe in one `docker exec`. The same container state, result document and
+  lifecycle-hook decisions as before.
+- **The Feature-extended image of a Compose `image:` service is named the way the
+  reference CLI names it** ([#265](https://github.com/get2knowio/deacon/issues/265)):
+  `vsc-<workspace folder name>-<sha256 of the workspace path>` replaces
+  `deacon-devcontainer-features:<hash>-compose-<service>` (and `build`'s
+  `…-build-compose-<service>`). When deacon and the reference share a Compose project
+  (an authored `name:`), the reference now reuses a stopped container deacon created
+  instead of failing with `docker pull vsc-…`. Single-container Feature images,
+  Dockerfile images and Compose `build:` services are unchanged. Upgrading: an existing
+  container on the old name is reattached as before; the reference can reuse it once it
+  has been recreated (`deacon up --remove-existing-container`). The old image is not
+  removed.
+- **A malformed or mistyped `devcontainer.json` is read the way the reference CLI
+  reads it** ([#916](https://github.com/get2knowio/deacon/issues/916)). By
+  default deacon now recovers a hard JSONC syntax error exactly as the reference's
+  recovering parser does (the property it cannot parse is dropped, the rest kept),
+  and keeps a wrong-typed `features` / `forwardPorts` or an out-of-range enum value
+  (`userEnvProbe`, `waitFor`, `shutdownAction`) as written, so `read-configuration`
+  reports it and the run proceeds — or fails — where the reference's does: a string
+  `features` fails on the Feature id `"0"`, an unknown `waitFor` runs every
+  lifecycle command, an unknown `userEnvProbe` probes with a plain `shell -c`. Each
+  mistake prints one warning on stderr. `--strict` / `DEACON_STRICT` keeps the
+  previous errors.
+
+- **Unknown top-level properties in `devcontainer.json` have their variables
+  substituted, as the reference CLI substitutes them**
+  ([#921](https://github.com/get2knowio/deacon/issues/921)). A property the dev
+  container schema does not declare (often a typo such as `forwardsPorts`) is still
+  kept and reported by `read-configuration`, in `configuration` and
+  `mergedConfiguration`, but `${localEnv:…}`, `${localWorkspaceFolder}`,
+  `${containerWorkspaceFolder}` and the rest now resolve inside it (nested values
+  included) instead of being echoed as written. deacon prints one warning per such
+  property, naming it. `--strict` / `DEACON_STRICT` rejects it, per the schema's
+  top-level `"unevaluatedProperties": false` (spec `c95ffeed`, now vendored under
+  `parity/spec/c95ffeed/`). `customizations` and every nested value stay free-form.
+
+### Added
+
+- **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and
+  `exec` take the hidden `--skip-feature-auto-mapping`**
+  ([#985](https://github.com/get2knowio/deacon/issues/985)), as the reference CLI does. Both
+  used to be refused (`run-user-commands`: `unexpected argument`, exit 2), and `exec` took
+  `--skip-feature-auto-mapping` as the command to run. `--mount-git-worktree-common-dir` (with
+  `--mount-workspace-git-root`, as on `up`) moves the derived container workspace folder of a
+  worktree created with relative paths to where `up` mounts it, on `exec` as well;
+  `--skip-feature-auto-mapping` has no effect and says so, as on `up`.
+- **`build --skip-persisting-customizations-from-features`**
+  ([#984](https://github.com/get2knowio/deacon/issues/984)). The reference CLI's hidden flag:
+  each Feature's `customizations` are left out of the image's `devcontainer.metadata` label,
+  while its other properties are kept. `build` only, as in the reference.
+- **Strict mode: `up` refuses a `updateRemoteUserUID` remap the image cannot honour**
+  ([#1048](https://github.com/get2knowio/deacon/issues/1048)). When another `/etc/passwd`
+  entry already owns the host uid, or another `/etc/group` entry the host gid, the
+  reference's `updateUID.Dockerfile` only echoes `User with UID exists (…)` / `Group with
+  GID exists (…)` and `up` succeeds with the user at its old ids (or its old gid). That
+  stays the default. Under `--strict` / `DEACON_STRICT` deacon reads the image's
+  `/etc/passwd` and `/etc/group` first (one `run --rm` of the image, made only in strict
+  mode and only when a remap is planned) and fails `up` with exit 1 before anything is
+  built, naming the user, the host id, the entry that owns it, and the two remedies (a
+  base image without the collision, or `"updateRemoteUserUID": false`). The spec says the
+  user's UID/GID "will be updated to match the local user's UID/GID". As a root host user
+  every such remap is refused this way, since uid 0 is always `root`'s.
+- **Strict mode: `updateRemoteUserUID` remaps only a configured user**
+  ([#1049](https://github.com/get2knowio/deacon/issues/1049)). The reference remaps
+  `remoteUser`, else the run user, else the image's `USER`, and so does deacon by
+  default. The spec makes the remap conditional on "`containerUser` or `remoteUser`"
+  being specified, so under `--strict` / `DEACON_STRICT` an image whose `USER` is the only
+  user named is not remapped, and stderr says `updateRemoteUserUID: no containerUser or
+  remoteUser is configured; not remapping the image user '<user>' (--strict)`. Values from
+  image or Feature `devcontainer.metadata` count as configured; a `runArgs` `-u` or a
+  Compose service `user:` does not.
+- **`features resolve-dependencies`** ([#1000](https://github.com/get2knowio/deacon/issues/1000)),
+  the reference CLI's read-only command that prints a configuration's Feature dependency
+  graph (a Mermaid `flowchart`) and its install order as JSON
+  (`{"installOrder": [{"id", "options"}, …]}`). It takes `--workspace-folder` (default: the
+  current directory), reads `.devcontainer.json` or `.devcontainer/devcontainer.json`
+  (or `--config`), reports an OCI Feature as `<registry>/<repository>@<manifest digest>` at
+  the digest the lockfile pins, and never writes a lockfile. It exits 1 when the
+  configuration is missing, declares no Features, or has no viable install order. The
+  `features` group holds only this command: Feature authoring (`test`, `info`,
+  `package`, `publish`, `generate-docs`) stays out of scope.
+- **Strict mode: `--strict`, `DEACON_STRICT` and the `strict` setting**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon's default
+  is moving to match the reference CLI on mistakes the reference tolerates,
+  with one warning line on stderr for each; strict mode turns those warnings
+  into errors. Precedence is `--strict` > `DEACON_STRICT` (`true`/`false`,
+  `1`/`0`, `yes`/`no`, `on`/`off`) > `deacon settings set strict true` > off,
+  and nothing in the workspace can change it. `deacon doctor` reports the
+  resolved mode (`strict_mode` in `--json`) and whether `DEACON_STRICT` is set.
+  This release adds the switch and the principle; the individual behaviours
+  move to reference-by-default in follow-up changes.
+
+- **`--oci-auth-hardening` and `--allow-cross-origin-auth-host`**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)), the reference CLI's
+  global flags. With hardening on, a registry's credentials go only to its own
+  origin and the token service it names there, a token service on another host is
+  refused unless `--allow-cross-origin-auth-host <registry-host>=<auth-host>` (or a
+  built-in Docker Hub/GitLab mapping) trusts it, and token requests do not follow
+  redirects. Off by default, as in the reference; deacon used to reject both flags.
+
+- **`run-user-commands` accepts and implements the reference CLI's
+  `--remote-env`, `--dotfiles-repository`, `--dotfiles-install-command`,
+  `--dotfiles-target-path` and `--mount-workspace-git-root`**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)), which it used to
+  refuse with `error: unexpected argument`. `--remote-env NAME=value`
+  (repeatable) reaches the hooks and the dotfiles installer; as in the reference,
+  a `remoteEnv` entry in the configuration for the same name takes precedence,
+  and a value with no name before `=` fails the run with `Unmatched argument
+  format: remote-env must match <name>=<value>`. Dotfiles are installed between
+  `postCreateCommand` and `postStartCommand`, exactly as on `up`.
+  `--mount-workspace-git-root false` roots the container workspace folder at the
+  workspace folder where the container's workspace mount does not already decide
+  it.
+
+- **`up` and `build` accept the reference CLI's deprecated lockfile flags**
+  ([#894](https://github.com/get2knowio/deacon/issues/894)).
+  `--experimental-lockfile` has no effect (lockfiles are written by default) and
+  `--experimental-frozen-lockfile` is an alias for `--frozen-lockfile`. Each
+  prints the reference's deprecation warning on stderr and is refused beside
+  `--no-lockfile`. deacon used to reject both as unknown arguments.
+- **`templates apply` accepts the reference CLI's flags**
+  ([#899](https://github.com/get2knowio/deacon/issues/899)), so
+  `devcontainer templates apply …` command lines run unchanged:
+  `--template-id`/`-t` (beside the positional template), `--workspace-folder`/`-w`
+  (beside `--output`), `--template-args`/`-a` (a JSON object of string values,
+  merged with `--option`), `--features`/`-f` (a JSON array of Features added to the
+  applied `devcontainer.json`, keeping its comments) and `--tmp-dir` (where a
+  registry template is downloaded and extracted, instead of the shared cache).
+  Giving both spellings of one input is refused. `DEACON_WORKSPACE_FOLDER` still
+  does not redirect `templates apply`.
+
+### Changed
+
+- **`${localEnv}`, `${env}` and `${containerEnv}` with no variable name now fail
+  the run, as in the reference CLI**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). deacon used to
+  leave the token unchanged and exit 0. `read-configuration` now exits 1 with
+  nothing on stdout, and `up`, `build` and `run-user-commands` exit 1 with the
+  reference's message, `'${localEnv}' in devcontainer.json can not be resolved
+  because no environment variable name is given.`, in their result document.
+  deacon also prints that message on stderr. `${containerEnv}` fails only once
+  there is a container to look it up in. `${localEnv:}`, with an empty name,
+  still resolves to the empty string.
+
+- **A Dockerfile whose target stage is built `FROM scratch` now fails `build`,
+  `up` and `read-configuration --include-merged-configuration`, as in the
+  reference CLI** ([#916](https://github.com/get2knowio/deacon/issues/916)). The
+  reference reads the base image's `devcontainer.metadata` and `USER` and fails
+  because `scratch` can't be pulled. deacon used to skip `scratch` and build
+  the image. `up` then created a container it couldn't start. deacon now fails
+  before it builds anything, and the error says that `scratch` can't be
+  inspected. A `FROM` whose `ARG` resolves to nothing is still not inspected,
+  as in the reference.
+
+- **`read-configuration` echoes a property authored as `null`, and
+  `mergedConfiguration` carries the properties the reference always computes**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)), as the reference CLI
+  does. `{"name": null}` is reported as `"name": null` rather than as a property
+  that was never written, including inside `hostRequirements` / `portsAttributes`,
+  and `"features": null` / `"customizations": null` now load instead of being
+  rejected; the `null` changes nothing deacon does. `mergedConfiguration` always
+  reports `containerEnv`, `remoteEnv` and `portsAttributes` (as `{}` when nothing
+  contributed), reports `hostRequirements.cpus` as `0` beside a contributed
+  `memory`, `storage` or `gpu`, and, for a configuration with no image metadata,
+  no Features and none of the properties the merge picks, reports the reference's
+  `hostRequirements: {"cpus": null, "memory": "-Infinity", "storage": "-Infinity"}`.
+  The same applies to `set-up`'s `configuration` and `mergedConfiguration` blocks.
+
+- **`build`, `up` and `outdated` tolerate what the reference tolerates on three
+  paths, with one warning; `--strict` restores the refusal**
+  ([#916](https://github.com/get2knowio/deacon/issues/916)). Measured against the
+  reference 0.93.0:
+  - `build` on the classic builder (no buildx, or `--buildkit never`) drops
+    `--output` and `--cache-to`, builds, and exits 0. It used to refuse both.
+  - `up --buildkit never --cache-to …` (or `up` on a docker with no buildx) on a
+    single-container configuration with Features drops `--cache-to`, builds the
+    Features on the classic builder, and exits 0. It used to exit 1.
+  - `outdated` with a `devcontainer-lock.json` that parses but fails validation
+    reports from the file's `version` fields and exits 0. It used to exit 1. A
+    lockfile that is unreadable, not JSON, or has no `features` still fails, as it
+    does in the reference; an empty one is now treated as no lockfile.
+
+  Each tolerance prints one `WARN` line on stderr naming what was dropped or
+  ignored. Under `--strict` / `DEACON_STRICT` each is the error it was before.
+
+- **`up` and `exec` reach a running container in a fraction of the time**
+  ([#912](https://github.com/get2knowio/deacon/issues/912)). A warm `up` used to
+  make 18 sequential `docker exec` calls: the shell was detected three times and
+  the environment probed twice. It now probes once and hands the result to the
+  lifecycle hooks, and shell detection is one `docker exec` instead of up to six.
+  On the spec 025 benchmark host, warm `up` went from 1.94 s to 0.61 s (the
+  reference CLI: 0.57 s), cold `up` from 2.26 s to 0.86 s, and `exec` from 0.83 s to
+  0.42 s. The order in which the shell is chosen is unchanged.
+- **`templates apply` writes and prints what the reference CLI does**
+  ([#908](https://github.com/get2knowio/deacon/issues/908)). Only
+  `${templateOption:…}` is substituted in the scaffolded files, so
+  `${localWorkspaceFolder}` stays as written and is resolved later against
+  wherever the workspace is, instead of being baked in as the absolute target
+  path. The template's root `README.md` and `NOTES.md` are no longer copied into
+  the workspace (a nested `docs/README.md` still is), which also ends a misleading
+  `Unknown variables found` warning about shell syntax in them. A successful apply
+  prints `{"files":["./…"]}` on stdout, listing every file it wrote.
+- **`build` prints its JSON result document by default, and `up` prints its
+  result on one line, as the reference CLI does**
+  ([#893](https://github.com/get2knowio/deacon/issues/893)). The reference's
+  `build` always writes `{"outcome":"success","imageName":[…]}` on stdout and
+  has no flag to change it; deacon printed a text summary unless given
+  `--output-format json`. That summary is now `--output-format text`. `up` used
+  to pretty-print its document over many lines, so a caller reading the last
+  line of stdout got only `}`.
+- **The configuration's `remoteEnv` now wins over `--remote-env`** for a name both
+  set, in `exec` and in `up`'s lifecycle hooks
+  ([#902](https://github.com/get2knowio/deacon/issues/902)). This is the reference
+  CLI's order; deacon used to let the command line win. Names only one side sets are
+  unaffected.
 - **The workspace-trust gate is opt-in; `initializeCommand` runs by default, as
   in the reference CLI**
   ([#892](https://github.com/get2knowio/deacon/issues/892)). `up` used to refuse
@@ -31,9 +693,190 @@ The 1.0 release is being assembled across a series of PRs tracked in
 - **The parity suite's reference CLI is pinned to 0.93.0**
   ([#888](https://github.com/get2knowio/deacon/pull/888)), up from 0.92.0. Nothing
   between the two releases changes Docker-observable behavior.
+- **`run-user-commands` skips lifecycle hooks the container already ran, as the
+  reference CLI does** ([#895](https://github.com/get2knowio/deacon/issues/895)).
+  It used to re-run `onCreateCommand`, `updateContentCommand` and
+  `postCreateCommand` (and the dotfiles install) on every invocation, so calling it
+  again on reconnect repeated non-idempotent setup such as database seeding or
+  `git clone`. deacon now keeps the reference's own markers inside the container,
+  in the remote user's `~/.devcontainer/`: the create-time hooks run once per
+  container, `postStartCommand` once per container start, dotfiles once per
+  container, and `postAttachCommand` every time. `up` and `set-up` keep the same
+  markers, so one container is handled the same whichever of `deacon` and
+  `devcontainer` created it or runs next. One visible change to `up`: reattaching
+  to a container that is still running no longer re-runs `postStartCommand`
+  (starting a stopped one still does). A hook that fails is not retried by the next
+  run; to run every hook again, recreate the container with
+  `up --remove-existing-container`.
 
 ### Fixed
 
+- **A Compose build no longer fails when `devcontainer.metadata` contains a `$`.** `deacon
+  build` on an `image:` Compose service with Features (a regression of the Compose-routed Feature
+  build of #1082), on a Features-free Compose service, and `up` on a Features-free `build:`
+  service passed the label as a `build.labels` value in the build override. Compose hands the
+  build to `docker buildx bake` as JSON, and bake interpolates those values a second time, so the
+  `${devcontainerId}` a `docker-in-docker` Feature's metadata carries — or any `${…}`/`$` in the
+  configuration as authored — failed the build with `Unknown variable; There is no variable named
+  "devcontainerId"`. The label is now a `LABEL` instruction in the Dockerfile the override names,
+  escaped as the reference escapes it (`getDevcontainerMetadataLabel`): at the end of the Feature
+  stage, in the synthesized one-`FROM` document of an `image:` service, and — for a Features-free
+  `build:` service — in the reference's added `dev_containers_target_stage` on top of the
+  service's own Dockerfile. The recorded value is unchanged and keeps its templates verbatim.
+- **`--log-level trace` writes the reference's `LifecycleCommandExecutionMap:` line**
+  ([#1071](https://github.com/get2knowio/deacon/issues/1071)). Before any lifecycle hook runs, `up`,
+  `run-user-commands` and `set-up` log each hook's commands with their origin (a Feature's id, or
+  `devcontainer.json`) as the reference does, masked like every other log line.
+- The classic-builder Feature-content image's Dockerfile is written into a private
+  temporary directory, so concurrent builds no longer fail intermittently with `failed to
+  read dockerfile: open deacon-feature-content-….Dockerfile: no such file or directory`
+  ([#1066](https://github.com/get2knowio/deacon/issues/1066)).
+- **User-visible: `up --omit-config-remote-env-from-metadata` now leaves `remoteEnv` out of
+  the container's `devcontainer.metadata` label**
+  ([#987](https://github.com/get2knowio/deacon/issues/987)). deacon accepted the flag and
+  ignored it, so the configuration's entry in the label still carried `remoteEnv`. It now
+  drops `remoteEnv` from that entry, as the reference CLI does, for image, Dockerfile and
+  Compose configurations, with or without Features. Only the label changes: the lifecycle
+  hooks still get `remoteEnv`, and `read-configuration --include-merged-configuration` still
+  reports it from the workspace configuration. A tool that reads the container's `remoteEnv`
+  only from the label will not find it on a container created with the flag. Without the
+  flag nothing changes. `build` has no such flag, in deacon or the reference.
+- **A Feature's `containerEnv` is set while its own `install.sh` runs**
+  ([#1013](https://github.com/get2knowio/deacon/issues/1013)). deacon wrote a Feature's
+  `containerEnv` as `ENV` lines after that Feature's install step, so an installer reading its
+  own variable saw it unset — `ghcr.io/devcontainers/features/dotnet` installs into
+  `"$DOTNET_ROOT"` and failed with `mkdir: cannot create directory ''`. The `ENV` lines now come
+  before the install step, as in the reference CLI, on `build` and `up` and every configuration
+  shape, and keep the Feature's declaration order instead of being sorted by key. The
+  configuration's own `containerEnv` still comes after every Feature's.
+- **`upgrade -v` is `--target-version`, as in the reference CLI**
+  ([#986](https://github.com/get2knowio/deacon/issues/986)). `deacon upgrade --feature X -v 2`
+  now pins `X` to version 2, as `devcontainer upgrade` does; it used to raise the log level and
+  reject `2` as an unexpected argument. **User-visible:** on `upgrade` only, `-v` no longer
+  means verbose; use `--verbose` there (or put `-v` before the subcommand: `deacon -v upgrade`).
+  Every other subcommand keeps `-v`/`-vv` as the verbosity counter. `upgrade -v` with no value
+  is a usage error naming `--target-version`.
+- **`run-user-commands --secrets-file` passes the secrets to the lifecycle hooks**
+  ([#1003](https://github.com/get2knowio/deacon/issues/1003)), as the reference CLI
+  does. The file used to be read only to substitute variables in the configuration;
+  the hooks' environment never got the values. A secret now also WINS over
+  `remoteEnv`, `--remote-env`, `containerEnv` and the probed shell environment for a
+  name they share, on `run-user-commands` and on `up`: the reference hands a hook
+  `{ ...remoteEnv, ...secrets }` (measured at 0.93.0). `up` used to let an explicit
+  `remoteEnv` or `--remote-env` value win. `set-up` passes no secrets to the hooks, as
+  in the reference, whose `set-up` has no `--secrets-file` option. A hook that echoes
+  a secret prints `********`, as the reference masks it (`--no-redact` prints it raw):
+  `--secrets-file` values were already registered for redaction before the
+  subcommand runs, so only the values themselves were missing.
+- **An OCI Feature reference is case-insensitive, as in the reference CLI.** The
+  reference downcases a Feature id before parsing it, so a `features` key or a
+  `dependsOn` entry such as `ghcr.io/codspace/dependson/C` names the repository
+  `…/dependson/c`. deacon fetched it as written and got a 404 (registry repository names
+  are lowercase-only), and an uppercase `dependsOn` entry did not match the Feature it
+  named. Found by the reference suite's `features resolve-dependencies` test (#1000).
+- **`build` and `up` fail when the base image cannot be inspected or pulled**, as the
+  reference does (#929). A `FROM` that only a named build context supplies (a
+  `build.options` `--build-context`, or a Compose service's `additional_contexts`)
+  used to log the failed pull and build an image without the base's
+  `devcontainer.metadata` entries. Both commands now fail before building, on
+  Dockerfile and Compose configurations, naming the image.
+- **`build --no-cache` rebuilds** instead of returning deacon's cached build result
+  (#933), and `--no-cache` now reaches `docker compose build`. `up --build-no-cache`
+  rebuilds a Compose `build:` service that already has an image.
+- **A relative `--env-file` is resolved from the directory deacon was run in** (#934),
+  on `up`, `build` and `exec`, not from the workspace folder `docker compose` runs in.
+- **`exec`, `set-up` and `run-user-commands` fail on a `${containerEnv}`, `${localEnv}`
+  or `${env}` that names no variable**, as the reference does and as `up` and
+  `read-configuration` already did
+  ([#930](https://github.com/get2knowio/deacon/issues/930)). `set-up` now prints its
+  error document on failure, and `run-user-commands` reports the reference's sentence
+  without a `Configuration error: ` prefix.
+- **`mergedConfiguration` turns a scalar `forwardPorts`, `capAdd`, `securityOpt` or
+  `mounts` into a one-element list**, as the reference's `[].concat` merge does
+  ([#931](https://github.com/get2knowio/deacon/issues/931)). `--strict` still rejects it.
+- **A `null` in `containerEnv` no longer drops the whole property on `up`**: every entry
+  reaches the container, the null one as the string `null`, and a `null` in `remoteEnv`
+  is exported as `null`, as in the reference
+  ([#932](https://github.com/get2knowio/deacon/issues/932)). `up` also uses a scalar
+  `capAdd`/`securityOpt` and fails on a `null` inside `capAdd`, `securityOpt`, `runArgs`
+  or `appPort`, as the reference does, where it used to drop the property. `--strict`
+  rejects the `containerEnv` null.
+- **`up` uses a set-aside `mounts` and `containerEnv` as the reference does**, where it used
+  to drop the property with a warning. A `mounts` written as one string (or one object) is
+  one mount ([#952](https://github.com/get2knowio/deacon/issues/952)). A `containerEnv`
+  number or boolean reaches the container stringified (`A=1`, `C=true`), and every other
+  entry with it ([#953](https://github.com/get2knowio/deacon/issues/953)). A string
+  `containerEnv` is spread to index keys, `"ab"` setting `0=a` and `1=b`, on `up` and in
+  `mergedConfiguration` ([#954](https://github.com/get2knowio/deacon/issues/954)). The warning
+  line stays, and `--strict` still rejects each at load.
+- **`shutdownAction`, `waitFor`, `userEnvProbe`, `service`, `runServices`, `capAdd` and
+  `securityOpt` are variable-substituted**, as the reference substitutes them, and the
+  `shutdownAction`/`userEnvProbe` checks run on the substituted value, so `--strict` no
+  longer rejects a valid `"${localEnv:SA}"`
+  ([#939](https://github.com/get2knowio/deacon/issues/939)). This reverses #124's
+  ruling that these fields stay unsubstituted.
+- **`read-configuration` resolves `${devcontainerId}` to the id `up` used for the
+  container it reads**, as the reference does
+  ([#938](https://github.com/get2knowio/deacon/issues/938)). With `--container-id`
+  and `--workspace-folder` it reported `0h0jduhl…` — the hash of an empty label set,
+  the same for every container — in `name`, `remoteEnv` and `mergedConfiguration`; with
+  `--workspace-folder` alone and a container running it left the token literal. The id
+  is now computed after the container lookup from the workspace and config-file labels
+  `up` stamps (or from `--id-label` when given), and stays literal when no container is
+  found. With `--container-id` and no workspace it stays literal on purpose: the
+  reference hashes the string `undefined` there, one id for every container on the
+  host, which the spec's per-host uniqueness rules out.
+
+- **`outdated` reports the locked version as `current` for a lockfile `upgrade`
+  wrote** ([#922](https://github.com/get2knowio/deacon/issues/922)). Both CLIs'
+  `upgrade` key each lockfile entry by the Feature reference the configuration
+  declared (`ghcr.io/devcontainers/features/git:1`), and the reference CLI's
+  `outdated` looks it up the same way; deacon looked it up by the untagged id
+  (`…/git`), missed it, and reported the newest version satisfying the pin
+  instead (`git:1` locked at 1.3.0 was reported `current` 1.3.8). A lockfile
+  keyed by the untagged id is no longer read for a tagged declaration, as in the
+  reference.
+- **`outdated` reports `wanted` for a Feature declared without a tag or pinned by
+  digest** ([#935](https://github.com/get2knowio/deacon/issues/935),
+  [#936](https://github.com/get2knowio/deacon/issues/936)), where it reported
+  `current`, `wanted` and `wantedMajor` as `null`. As in the reference CLI, an
+  untagged reference (`ghcr.io/devcontainers/features/git`) is `latest`, and
+  `latest` — spelled out or implied — is the newest published version (deacon
+  echoed `:latest` as the string `"latest"`). A digest reference
+  (`…/git@sha256:…`) wants its locked `version`, else the version in the pinned
+  manifest's `dev.containers.metadata` annotation, and `current` is the same value.
+  `outdated --output-format json` now ends its document with a newline, as every
+  JSON mode does.
+- **`build` resolves a relative `--workspace-folder` against the directory it was
+  run in**, as the reference does
+  ([#920](https://github.com/get2knowio/deacon/issues/920)). `deacon build
+  --workspace-folder s` failed with `unable to prepare context: path
+  "s/.devcontainer/." not found` because the engine runs from the workspace
+  folder and was handed paths relative to deacon's own working directory. The
+  same happened with `./s` (it only seemed to work when an earlier build had
+  already populated the build-result cache), on Compose configurations, and with
+  Features. `up` was not affected.
+- **`templates apply` reads a boolean template option whose `default` is a
+  string** (`"default": "true"`), the form the spec gives every Template option
+  and the published `ghcr.io/devcontainers/templates/*` use
+  ([#899](https://github.com/get2knowio/deacon/issues/899)). deacon refused such a
+  template with `invalid type: string "true", expected a boolean`.
+- **`run-user-commands --override-config` finds the dev container again.** It
+  looked the container up by the override's path instead of the workspace's own
+  configuration, so it always failed with `No running container found`. It now uses
+  the same identity as `up` and `exec`. Found while fixing
+  [#895](https://github.com/get2knowio/deacon/issues/895).
+- **A failing `postStartCommand` or `postAttachCommand` fails `run-user-commands`**,
+  as in the reference CLI: the run stops there and prints an `outcome: error`
+  document. It used to log the failure, run the next hook and exit 0. `up` is
+  unchanged.
+
+- **`down` with no configuration found honours `--all` and finds the container by
+  label** ([#854](https://github.com/get2knowio/deacon/issues/854)). With the
+  workspace's `devcontainer.json` gone, `down --all` used to remove only the
+  container the state cache recorded, and a plain `down` with no state found
+  nothing; both exited 0. They now sweep, or find the newest deacon container
+  labelled for the folder, as they do with a configuration.
 - **The trust refusal no longer gives advice that cannot work.** It told CI users
   to set `DEACON_NO_PROMPT=1` and pre-populate the trust store, but
   `DEACON_NO_PROMPT=1` never reads the store.
@@ -54,6 +897,157 @@ The 1.0 release is being assembled across a series of PRs tracked in
   deacon always used HTTPS.
 
 ### Security
+
+- **A Feature or template archive can no longer use an in-tree symlink to place a link that
+  resolves outside its extraction directory.** The containment check judged a symlink's target by
+  counting the components of the member's own name, which is only its physical depth when every
+  directory in that name is real. An archive that first created a directory link (`a/b/link ->
+  ../..`) and then a link beneath it (`a/b/link/x -> ../../outside`), a target that climbed with
+  `..` after passing through a link (`c/m -> ../a/b/l/../../outside`), or a hard link to a symlink
+  extracted a link to a host path. OCI layers, template layers, GitHub Releases tarballs and direct
+  tarballs (all of which share one extractor) now refuse, naming the member: any member created
+  beneath a symlink, a hard link to or through a symlink, any `..` in a hard-link target, and a
+  `..` after a named component of a symlink target — the rules the reference CLI's node-tar
+  applies. Independently, the copy that stages a Feature into the image build context now copies
+  a symlink as a symlink instead of copying the file it names (the reference's `ncp` does the
+  same), and `templates apply` refuses a symlink whose target is outside the template, copies an
+  in-tree file link as that file, and does not descend into a directory link.
+
+- **`updateRemoteUserUID` remaps to the real uid/gid of the deacon process; a previously
+  exported `UID`/`GID` no longer changes the remap target**
+  ([#1043](https://github.com/get2knowio/deacon/issues/1043)). deacon used to prefer the
+  `UID` and `GID` environment variables (`GID` falling back to `UID`) over `id -u`/`id -g`.
+  `UID` is a shell parameter that Compose-oriented profiles, CI and `sudo -E` commonly
+  export, and when it was set the remote user's home folder — and so everything the
+  container writes to the bind-mounted workspace — was re-owned to that uid rather than to
+  yours. The reference CLI reads `process.getuid()`/`process.getgid()`; deacon now does the
+  same, spawns no `id`, and has no replacement override of any kind.
+
+- **`up` no longer chowns the workspace; a UID remap re-owns only the remote user's home
+  folder, as in the reference CLI** ([#1014](https://github.com/get2knowio/deacon/issues/1014)).
+  For any non-root `remoteUser` — with or without `updateRemoteUserUID` — deacon ran
+  `chown <uid>:<gid>` on the container workspace folder (the authored `workspaceFolder`,
+  else `/workspaces/<folder name>`). That folder is normally a bind mount of your host
+  project, so the chown rewrote the owner of your own project directory **on the host**;
+  where the path did not exist (a git-root mount in a monorepo) every `up` logged
+  `WARN User mapping failed (non-fatal): … chown … failed`. The reference never touches
+  the workspace: its `scripts/updateUID.Dockerfile` runs only
+  `chown -R $NEW_UID:$NEW_GID $HOME_FOLDER`, and only when it actually remaps. deacon now
+  does the same, on both the single-container and the Compose path, and the home chown is
+  now the reference's recursive `chown -R uid:gid` of the home folder named in
+  `/etc/passwd` on every remap — before, the `usermod` route left home files with the
+  image's old group. A home folder that cannot be re-owned is reported (as a warning, like
+  every user-mapping failure) instead of being silently skipped. If an earlier `deacon up`
+  re-owned a project directory, `chown` it back to your account.
+
+- **`updateRemoteUserUID` remaps in a derived `-uid` image built before the container is
+  created, as in the reference CLI and the spec; `up` no longer edits the running
+  container** ([#1044](https://github.com/get2knowio/deacon/issues/1044)). deacon used to
+  `docker exec` `usermod`/`groupmod` (or `/etc/passwd` rewrites) and a `chown -R` of the
+  remote user's home folder into the container after creating it, with its mounts in
+  place. `chown -R` crosses mount points, so a host directory bind-mounted under the home
+  folder (`~/.ssh`, `~/.aws`, `~/.gitconfig` mounts) was re-owned **on the host** to the
+  container user's new uid. `up` now builds `vsc-<folder>-<hash>-uid` (the reference's
+  name; an image already named after the workspace keeps its name with `-uid` appended)
+  from the reference's own `updateUID.Dockerfile`, embedded unchanged, with `BASE_IMAGE`,
+  `REMOTE_USER`, `NEW_UID`, `NEW_GID` and `IMAGE_USER`, and creates the container — or, on
+  Compose, points the service at it — from that image. The edit sees only image content;
+  the entrypoint and the Compose service command now run with the remapped ids too. A
+  reattach builds nothing. If an earlier `deacon up` re-owned a directory you mount under
+  the container user's home, `chown` it back to your account. Behaviour that changes with
+  it, all matching the reference:
+  - **A missing `remoteUser` is no longer created**
+    ([#1040](https://github.com/get2knowio/deacon/issues/1040)). The build prints
+    `Remote user not found in /etc/passwd (<user>).` (as a warning) and changes nothing;
+    the user is never created, whether `updateRemoteUserUID` is on or off. A configuration
+    that relied on deacon's `useradd` now fails where it first runs something as that user.
+  - **A failed remap fails `up`** ([#1041](https://github.com/get2knowio/deacon/issues/1041)),
+    before any container exists, with `updateRemoteUserUID failed for '<user>'`. It used to
+    be a warning. The script's own refusals ("User with UID exists…", "Group with GID
+    exists…") are warnings, not failures.
+  - **A numeric `remoteUser` (`"1000"`, `"0"`) is never remapped**
+    ([#1042](https://github.com/get2knowio/deacon/issues/1042)).
+  - **The remap targets `remoteUser`, else the run user, else the image's `USER`**
+    ([#1045](https://github.com/get2knowio/deacon/issues/1045)): for a single container
+    the last `--user` in `runArgs`, else `containerUser`; for Compose the service's
+    `user:`. A `containerUser`-only configuration, or an image whose `USER` is non-root,
+    is now remapped where deacon left it alone.
+  - **`--update-remote-user-uid-default never` overrides `updateRemoteUserUID: true`**
+    ([#1046](https://github.com/get2knowio/deacon/issues/1046)); `on` (now the explicit
+    default) and `off` stay defaults that the configuration overrides. Only `never`, `on`
+    and `off` are accepted.
+  - **macOS and Windows hosts never remap**
+    ([#1047](https://github.com/get2knowio/deacon/issues/1047)), whatever the
+    configuration or the flag says.
+  - A Compose `build:` service is now built with `docker compose build` before
+    `compose up`, as the reference does, so the remap has an image to build on.
+  - **A root host user builds the `-uid` image too**, with `NEW_UID=0`, as the reference
+    does; deacon used to skip the remap when run as root. On a Debian-style image the
+    script refuses uid 0 ("User with UID exists (root=0)") and nothing changes. On an
+    Alpine-style `/etc/passwd` the reference script's uid lookup misfires and the remote
+    user is rewritten to uid 0, so **`up` run as root on such an image can make the
+    remote user root (uid 0) inside the container**. Set `"updateRemoteUserUID": false`
+    to keep it non-root.
+
+- **Short secrets are masked too, as `********`**
+  ([#1009](https://github.com/get2knowio/deacon/issues/1009)). deacon's redaction
+  skipped any registered secret shorter than 8 characters, so a short
+  `--secrets-file` value (or `build --secret`, or registry password) echoed by a
+  hook or written to a log was printed in the clear. Every non-empty value is now
+  masked whatever its length, longer values first so a secret that contains another
+  is masked whole, matching the reference CLI's `maskSecrets`. As in the reference, a
+  one-character secret masks that character everywhere in the output. The
+  placeholder changes from `****` to the reference's `********`, for every redaction
+  deacon performs, the `doctor` bundle's key-name sanitizer and the debug form of
+  registry credentials included; a script that matched on `****` must match on
+  `********`.
+- **Debug and trace logs no longer contain the developer's host environment**
+  ([#999](https://github.com/get2knowio/deacon/issues/999)). `run-user-commands`
+  recorded its variable-substitution context as a tracing span field, and that
+  context holds every host variable for `${localEnv:…}` — tokens and credentials
+  included. Because tracing repeats a span's fields on every event inside it, each
+  line of a `--log-level debug`/`trace` run carried a full copy of the environment:
+  one run of the reference suite's lifecycle fixture wrote 3.6 MB of stderr and
+  overflowed the reference test's 1 MiB exec buffer. The substitution context, a
+  container inspect and a Compose project now print environment variables by NAME
+  only whenever they are formatted with `{:?}`, the span no longer records the
+  context, and the same audit removed values from other spans and debug lines: whole
+  configurations, the `exec`/user-mapping/env-probe env maps, `build`'s `build_args`,
+  and the `Resolved variable '…'` and `Variable substitutions applied` debug lines,
+  which printed resolved `${localEnv:…}` values. Values deacon was told are secret
+  (`--secrets-file`) were already redacted; arbitrary host variables were not.
+- **`set-up` no longer writes `remoteEnv` into the container's world-readable
+  `/etc/environment`** ([#965](https://github.com/get2knowio/deacon/issues/965)).
+  `remoteEnv` is where `${localEnv:TOKEN}`-style secrets go, precisely because it is
+  not baked into the container, yet `set-up` persisted it — together with
+  `containerEnv` and `--remote-env` — in a file any user in the container can read.
+  `up` and `set-up` now write `/etc/environment` exactly as the reference CLI does:
+  once per container (marker `<container system data folder>/.patchEtcEnvironmentMarker`),
+  as root, they append the container's own `Config.Env` — what `docker inspect` and
+  `/proc/1/environ` already expose — as `KEY="VALUE"` lines after a blank line, and
+  nothing else. **What changes for users:** after `set-up`, `remoteEnv` and
+  `--remote-env` values are gone from `/etc/environment`; after `up` (which used to
+  write nothing) the container's environment, `PATH` included, is there, so an SSH or
+  `su -` session sees it. `set-up --skip-post-create` now applies this patch and the
+  `/etc/profile` one, as the reference does. A failed write after the marker was
+  created (a read-only `/etc` beside a writable system data folder) now fails the run,
+  as it does in the reference. `remoteEnv` still reaches lifecycle hooks and `exec`
+  as before. Containers already patched by an older deacon keep their file: the marker
+  is never rewritten.
+- **`templates apply` run as root gives the applied files the template archive's owner,
+  as the reference CLI does, and warns every time**
+  ([#969](https://github.com/get2knowio/deacon/issues/969)). The reference extracts a
+  template with `node-tar`, whose default when the process is root is to keep the
+  uid/gid each archive entry records; the published `devcontainers` templates record
+  `1001:1001`, so the target folder, `.devcontainer/` and every scaffolded file end up
+  owned by uid 1001. deacon now does the same by default, and prints one warning on
+  stderr naming the uid/gid it applied, saying that a host account with that uid can
+  edit `devcontainer.json` (whose `initializeCommand` runs on the host), and
+  recommending `--strict`. Under `--strict` / `DEACON_STRICT` deacon keeps its earlier
+  behavior: every file is written as the invoking user, nothing is chowned, nothing is
+  printed. Run as any other user, both CLIs write the invoking user's files and deacon
+  prints nothing. Template cache entries move to a new key (they now record the
+  archive's owners); entries written by earlier versions are no longer read.
 
 - **The installers require attestations by default**
   ([#871](https://github.com/get2knowio/deacon/issues/871)). `install.sh` and

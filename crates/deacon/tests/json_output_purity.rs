@@ -423,7 +423,7 @@ fn test_up_result_document_on_a_closed_stdout_does_not_panic() -> Result<()> {
     // The configuration error is still the exit status, not a panic's 101.
     assert_eq!(output.status.code(), Some(1), "stderr:\n{stderr}");
     assert!(
-        stderr.contains("No devcontainer.json found"),
+        stderr.contains("Dev container config ("),
         "the up failure must still be reported on stderr:\n{stderr}"
     );
     Ok(())

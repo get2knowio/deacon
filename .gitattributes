@@ -102,3 +102,16 @@ crates/core/tests/fixtures/feature_syntax_directive_oracle.json -text
 # autocrlf checkout rewrites LF to CRLF and the freshness assert fails on
 # bytes git introduced (#818). Same pin as every other regenerated artifact.
 docs/CLI_REFERENCE.md -text
+
+# The pinned spec documents (prose and JSON schemas) under `parity/spec/<pin>/` are
+# fingerprinted by `sha256` in their `manifest.json`, which
+# `scripts/parity/check-pinned-authorities.sh` compares against upstream and
+# `spec_manifest_fingerprints_match_the_vendored_files` verifies (#921). A CRLF
+# checkout would change every fingerprinted byte.
+parity/spec/** -text
+
+# The reference CLI's `scripts/updateUID.Dockerfile`, embedded unchanged as the
+# `updateRemoteUserUID` build (#1044) and pinned by `sha256` in `user_mapping`'s
+# tests. A CRLF checkout would change the pinned bytes and put `\r` into every
+# shell line the build runs.
+crates/core/assets/updateUID.Dockerfile -text

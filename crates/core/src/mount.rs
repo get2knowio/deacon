@@ -555,7 +555,7 @@ pub fn merge_mounts(
         // Config mounts are normally substituted upstream during config load.
         // But mounts contributed by the image's `devcontainer.metadata` LABEL
         // are merged in *after* that pass (see
-        // `merge_image_metadata_after_image_ready`), so they can still carry
+        // `merge_image_metadata_and_inspect`), so they can still carry
         // literal tokens like `${devcontainerId}`. Run them through the same
         // substitution context as feature mounts before parsing — substitution
         // is idempotent, so already-resolved config mounts are unaffected (#224).
@@ -1679,7 +1679,7 @@ mod merge_mounts_tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: mounts.into_iter().map(serde_json::Value::String).collect(),
             init: None,
@@ -1697,6 +1697,7 @@ mod merge_mounts_tests {
         };
 
         ResolvedFeature {
+            options_form: Default::default(),
             id: id.to_string(),
             source: format!("test://features/{}", id),
             options: HashMap::new(),

@@ -1,0 +1,987 @@
+{
+  "config": {
+    "samples": 10,
+    "runtime_samples": 5,
+    "warmup": 1,
+    "seed": 150214727
+  },
+  "environment": {
+    "date_utc": "2026-12-25T01:39:46Z",
+    "kernel": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cpus": 4,
+    "memory": "16473148 kB",
+    "python": "3.13.18",
+    "docker_server": "29.9.3",
+    "docker_client": "29.9.3",
+    "deacon_version": "deacon 0.6.0",
+    "deacon_binary": "/home/user/wt-025/target/release/deacon",
+    "deacon_commit": "3c6b1083265d02db70f7c0658e6448290a60090f",
+    "reference_version": "0.93.0",
+    "node_version": "v22.23.5",
+    "footprint": {
+      "deacon_binary_bytes": 14261432,
+      "reference_package_dir": "/opt/node22/lib/node_modules/@devcontainers/cli",
+      "reference_package_bytes": 2172971,
+      "node_binary": "/opt/node22/bin/node",
+      "node_binary_bytes": 123557432
+    }
+  },
+  "raw": {
+    "version": {
+      "deacon": [
+        {
+          "wall_s": 0.005399453999871184,
+          "exit": 0,
+          "main_peak_rss_kib": 7264,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.006067006999955993,
+          "exit": 0,
+          "main_peak_rss_kib": 6560,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005577628000082768,
+          "exit": 0,
+          "main_peak_rss_kib": 6508,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005888391999860687,
+          "exit": 0,
+          "main_peak_rss_kib": 6664,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005849607000072865,
+          "exit": 0,
+          "main_peak_rss_kib": 6260,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.006143690999806495,
+          "exit": 0,
+          "main_peak_rss_kib": 6200,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005706642999939504,
+          "exit": 0,
+          "main_peak_rss_kib": 6188,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005973036999876058,
+          "exit": 0,
+          "main_peak_rss_kib": 6764,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005905189000031896,
+          "exit": 0,
+          "main_peak_rss_kib": 8208,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005568919999859645,
+          "exit": 0,
+          "main_peak_rss_kib": 6528,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.14480211399995824,
+          "exit": 0,
+          "main_peak_rss_kib": 59260,
+          "tree_peak_rss_kib": 59012,
+          "error": null
+        },
+        {
+          "wall_s": 0.1164477170000282,
+          "exit": 0,
+          "main_peak_rss_kib": 59264,
+          "tree_peak_rss_kib": 59068,
+          "error": null
+        },
+        {
+          "wall_s": 0.12270611799999642,
+          "exit": 0,
+          "main_peak_rss_kib": 59252,
+          "tree_peak_rss_kib": 58936,
+          "error": null
+        },
+        {
+          "wall_s": 0.13417499399997723,
+          "exit": 0,
+          "main_peak_rss_kib": 59072,
+          "tree_peak_rss_kib": 58804,
+          "error": null
+        },
+        {
+          "wall_s": 0.13447959100017215,
+          "exit": 0,
+          "main_peak_rss_kib": 59312,
+          "tree_peak_rss_kib": 58944,
+          "error": null
+        },
+        {
+          "wall_s": 0.13774835699996402,
+          "exit": 0,
+          "main_peak_rss_kib": 59148,
+          "tree_peak_rss_kib": 58928,
+          "error": null
+        },
+        {
+          "wall_s": 0.1317388969998774,
+          "exit": 0,
+          "main_peak_rss_kib": 59160,
+          "tree_peak_rss_kib": 58736,
+          "error": null
+        },
+        {
+          "wall_s": 0.12699622800005272,
+          "exit": 0,
+          "main_peak_rss_kib": 59176,
+          "tree_peak_rss_kib": 58892,
+          "error": null
+        },
+        {
+          "wall_s": 0.1275194280001415,
+          "exit": 0,
+          "main_peak_rss_kib": 59124,
+          "tree_peak_rss_kib": 58984,
+          "error": null
+        },
+        {
+          "wall_s": 0.12878449100003309,
+          "exit": 0,
+          "main_peak_rss_kib": 59252,
+          "tree_peak_rss_kib": 59020,
+          "error": null
+        }
+      ]
+    },
+    "help": {
+      "deacon": [
+        {
+          "wall_s": 0.005511995000006209,
+          "exit": 0,
+          "main_peak_rss_kib": 8112,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005463185000053272,
+          "exit": 0,
+          "main_peak_rss_kib": 6828,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005820762999974249,
+          "exit": 0,
+          "main_peak_rss_kib": 8096,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005992461999994703,
+          "exit": 0,
+          "main_peak_rss_kib": 6388,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005360381999935271,
+          "exit": 0,
+          "main_peak_rss_kib": 8256,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005700182000055065,
+          "exit": 0,
+          "main_peak_rss_kib": 8304,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.006058729000187668,
+          "exit": 0,
+          "main_peak_rss_kib": 7952,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.006979428000022381,
+          "exit": 0,
+          "main_peak_rss_kib": 8092,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.005985521999946286,
+          "exit": 0,
+          "main_peak_rss_kib": 6676,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        },
+        {
+          "wall_s": 0.00576253799999904,
+          "exit": 0,
+          "main_peak_rss_kib": 6604,
+          "tree_peak_rss_kib": 17192,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.15361751000000368,
+          "exit": 0,
+          "main_peak_rss_kib": 64692,
+          "tree_peak_rss_kib": 64336,
+          "error": null
+        },
+        {
+          "wall_s": 0.13286328300000605,
+          "exit": 0,
+          "main_peak_rss_kib": 64796,
+          "tree_peak_rss_kib": 64472,
+          "error": null
+        },
+        {
+          "wall_s": 0.15719469300006494,
+          "exit": 0,
+          "main_peak_rss_kib": 64728,
+          "tree_peak_rss_kib": 64572,
+          "error": null
+        },
+        {
+          "wall_s": 0.1306806239999787,
+          "exit": 0,
+          "main_peak_rss_kib": 64900,
+          "tree_peak_rss_kib": 64612,
+          "error": null
+        },
+        {
+          "wall_s": 0.14665074399999867,
+          "exit": 0,
+          "main_peak_rss_kib": 64844,
+          "tree_peak_rss_kib": 64500,
+          "error": null
+        },
+        {
+          "wall_s": 0.13066722700000355,
+          "exit": 0,
+          "main_peak_rss_kib": 64680,
+          "tree_peak_rss_kib": 64348,
+          "error": null
+        },
+        {
+          "wall_s": 0.1426010159998441,
+          "exit": 0,
+          "main_peak_rss_kib": 64920,
+          "tree_peak_rss_kib": 64680,
+          "error": null
+        },
+        {
+          "wall_s": 0.15657751399999142,
+          "exit": 0,
+          "main_peak_rss_kib": 64768,
+          "tree_peak_rss_kib": 64624,
+          "error": null
+        },
+        {
+          "wall_s": 0.15731048699990424,
+          "exit": 0,
+          "main_peak_rss_kib": 64832,
+          "tree_peak_rss_kib": 64696,
+          "error": null
+        },
+        {
+          "wall_s": 0.13472972399995342,
+          "exit": 0,
+          "main_peak_rss_kib": 64556,
+          "tree_peak_rss_kib": 64044,
+          "error": null
+        }
+      ]
+    },
+    "read-config": {
+      "deacon": [
+        {
+          "wall_s": 0.03297164600007818,
+          "exit": 0,
+          "main_peak_rss_kib": 13640,
+          "tree_peak_rss_kib": 29856,
+          "error": null
+        },
+        {
+          "wall_s": 0.0302480430000287,
+          "exit": 0,
+          "main_peak_rss_kib": 13456,
+          "tree_peak_rss_kib": 30616,
+          "error": null
+        },
+        {
+          "wall_s": 0.030637058000138495,
+          "exit": 0,
+          "main_peak_rss_kib": 13468,
+          "tree_peak_rss_kib": 30352,
+          "error": null
+        },
+        {
+          "wall_s": 0.03493225700003677,
+          "exit": 0,
+          "main_peak_rss_kib": 13596,
+          "tree_peak_rss_kib": 29992,
+          "error": null
+        },
+        {
+          "wall_s": 0.03230413599999338,
+          "exit": 0,
+          "main_peak_rss_kib": 13284,
+          "tree_peak_rss_kib": 29264,
+          "error": null
+        },
+        {
+          "wall_s": 0.03590365000013662,
+          "exit": 0,
+          "main_peak_rss_kib": 12832,
+          "tree_peak_rss_kib": 29984,
+          "error": null
+        },
+        {
+          "wall_s": 0.031904580999935206,
+          "exit": 0,
+          "main_peak_rss_kib": 12976,
+          "tree_peak_rss_kib": 29628,
+          "error": null
+        },
+        {
+          "wall_s": 0.03378516599991599,
+          "exit": 0,
+          "main_peak_rss_kib": 13560,
+          "tree_peak_rss_kib": 29252,
+          "error": null
+        },
+        {
+          "wall_s": 0.04001966900000298,
+          "exit": 0,
+          "main_peak_rss_kib": 13012,
+          "tree_peak_rss_kib": 30180,
+          "error": null
+        },
+        {
+          "wall_s": 0.03699964800011912,
+          "exit": 0,
+          "main_peak_rss_kib": 13636,
+          "tree_peak_rss_kib": 30196,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.24058544100012114,
+          "exit": 0,
+          "main_peak_rss_kib": 66856,
+          "tree_peak_rss_kib": 66508,
+          "error": null
+        },
+        {
+          "wall_s": 0.20000342799994542,
+          "exit": 0,
+          "main_peak_rss_kib": 66848,
+          "tree_peak_rss_kib": 66716,
+          "error": null
+        },
+        {
+          "wall_s": 0.20883739400005652,
+          "exit": 0,
+          "main_peak_rss_kib": 66920,
+          "tree_peak_rss_kib": 66720,
+          "error": null
+        },
+        {
+          "wall_s": 0.21520557600001666,
+          "exit": 0,
+          "main_peak_rss_kib": 66792,
+          "tree_peak_rss_kib": 66472,
+          "error": null
+        },
+        {
+          "wall_s": 0.22296256399999947,
+          "exit": 0,
+          "main_peak_rss_kib": 66672,
+          "tree_peak_rss_kib": 66636,
+          "error": null
+        },
+        {
+          "wall_s": 0.23323852700013958,
+          "exit": 0,
+          "main_peak_rss_kib": 66796,
+          "tree_peak_rss_kib": 66284,
+          "error": null
+        },
+        {
+          "wall_s": 0.23992306100012684,
+          "exit": 0,
+          "main_peak_rss_kib": 66892,
+          "tree_peak_rss_kib": 66484,
+          "error": null
+        },
+        {
+          "wall_s": 0.22383271000012428,
+          "exit": 0,
+          "main_peak_rss_kib": 66848,
+          "tree_peak_rss_kib": 66848,
+          "error": null
+        },
+        {
+          "wall_s": 0.21756954900001801,
+          "exit": 0,
+          "main_peak_rss_kib": 66840,
+          "tree_peak_rss_kib": 66672,
+          "error": null
+        },
+        {
+          "wall_s": 0.23062347900008717,
+          "exit": 0,
+          "main_peak_rss_kib": 66836,
+          "tree_peak_rss_kib": 66496,
+          "error": null
+        }
+      ]
+    },
+    "up-cold": {
+      "deacon": [
+        {
+          "wall_s": 2.0938793759999044,
+          "exit": 0,
+          "main_peak_rss_kib": 13888,
+          "tree_peak_rss_kib": 46048,
+          "error": null
+        },
+        {
+          "wall_s": 2.279931232000081,
+          "exit": 0,
+          "main_peak_rss_kib": 13932,
+          "tree_peak_rss_kib": 45588,
+          "error": null
+        },
+        {
+          "wall_s": 2.3319573279998167,
+          "exit": 0,
+          "main_peak_rss_kib": 13928,
+          "tree_peak_rss_kib": 45008,
+          "error": null
+        },
+        {
+          "wall_s": 2.2625942760000726,
+          "exit": 0,
+          "main_peak_rss_kib": 13620,
+          "tree_peak_rss_kib": 43908,
+          "error": null
+        },
+        {
+          "wall_s": 2.224074906999931,
+          "exit": 0,
+          "main_peak_rss_kib": 14044,
+          "tree_peak_rss_kib": 44248,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.8282240730000012,
+          "exit": 0,
+          "main_peak_rss_kib": 70696,
+          "tree_peak_rss_kib": 70556,
+          "error": null
+        },
+        {
+          "wall_s": 1.0362148499998511,
+          "exit": 0,
+          "main_peak_rss_kib": 70752,
+          "tree_peak_rss_kib": 70552,
+          "error": null
+        },
+        {
+          "wall_s": 0.9244684830000551,
+          "exit": 0,
+          "main_peak_rss_kib": 70620,
+          "tree_peak_rss_kib": 70412,
+          "error": null
+        },
+        {
+          "wall_s": 0.919325100000151,
+          "exit": 0,
+          "main_peak_rss_kib": 70848,
+          "tree_peak_rss_kib": 70524,
+          "error": null
+        },
+        {
+          "wall_s": 0.9233317979999356,
+          "exit": 0,
+          "main_peak_rss_kib": 70816,
+          "tree_peak_rss_kib": 70460,
+          "error": null
+        }
+      ]
+    },
+    "up-warm": {
+      "deacon": [
+        {
+          "wall_s": 1.9470703699998921,
+          "exit": 0,
+          "main_peak_rss_kib": 13524,
+          "tree_peak_rss_kib": 45388,
+          "error": null
+        },
+        {
+          "wall_s": 1.8888486280000052,
+          "exit": 0,
+          "main_peak_rss_kib": 13356,
+          "tree_peak_rss_kib": 44900,
+          "error": null
+        },
+        {
+          "wall_s": 2.0006254449999687,
+          "exit": 0,
+          "main_peak_rss_kib": 13600,
+          "tree_peak_rss_kib": 45444,
+          "error": null
+        },
+        {
+          "wall_s": 1.9366440249998504,
+          "exit": 0,
+          "main_peak_rss_kib": 13504,
+          "tree_peak_rss_kib": 44036,
+          "error": null
+        },
+        {
+          "wall_s": 1.9151907680000022,
+          "exit": 0,
+          "main_peak_rss_kib": 13532,
+          "tree_peak_rss_kib": 45336,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.5928519110000252,
+          "exit": 0,
+          "main_peak_rss_kib": 70792,
+          "tree_peak_rss_kib": 70308,
+          "error": null
+        },
+        {
+          "wall_s": 0.6417625510000562,
+          "exit": 0,
+          "main_peak_rss_kib": 70724,
+          "tree_peak_rss_kib": 70332,
+          "error": null
+        },
+        {
+          "wall_s": 0.612425734999988,
+          "exit": 0,
+          "main_peak_rss_kib": 70812,
+          "tree_peak_rss_kib": 70404,
+          "error": null
+        },
+        {
+          "wall_s": 0.6628113799999937,
+          "exit": 0,
+          "main_peak_rss_kib": 70648,
+          "tree_peak_rss_kib": 70268,
+          "error": null
+        },
+        {
+          "wall_s": 0.611098093999999,
+          "exit": 0,
+          "main_peak_rss_kib": 70788,
+          "tree_peak_rss_kib": 70700,
+          "error": null
+        }
+      ]
+    },
+    "exec": {
+      "deacon": [
+        {
+          "wall_s": 0.835571931000004,
+          "exit": 0,
+          "main_peak_rss_kib": 12776,
+          "tree_peak_rss_kib": 32532,
+          "error": null
+        },
+        {
+          "wall_s": 0.8557985340000869,
+          "exit": 0,
+          "main_peak_rss_kib": 12692,
+          "tree_peak_rss_kib": 32816,
+          "error": null
+        },
+        {
+          "wall_s": 0.815003465000018,
+          "exit": 0,
+          "main_peak_rss_kib": 12912,
+          "tree_peak_rss_kib": 32144,
+          "error": null
+        },
+        {
+          "wall_s": 0.8324841889998424,
+          "exit": 0,
+          "main_peak_rss_kib": 13004,
+          "tree_peak_rss_kib": 32224,
+          "error": null
+        },
+        {
+          "wall_s": 0.8270043009999881,
+          "exit": 0,
+          "main_peak_rss_kib": 12872,
+          "tree_peak_rss_kib": 32516,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.7345097279999209,
+          "exit": 0,
+          "main_peak_rss_kib": 65044,
+          "tree_peak_rss_kib": 64676,
+          "error": null
+        },
+        {
+          "wall_s": 0.6871155910000653,
+          "exit": 0,
+          "main_peak_rss_kib": 64972,
+          "tree_peak_rss_kib": 64768,
+          "error": null
+        },
+        {
+          "wall_s": 0.6849324689999321,
+          "exit": 0,
+          "main_peak_rss_kib": 64916,
+          "tree_peak_rss_kib": 64880,
+          "error": null
+        },
+        {
+          "wall_s": 0.7211082520000218,
+          "exit": 0,
+          "main_peak_rss_kib": 65096,
+          "tree_peak_rss_kib": 64816,
+          "error": null
+        },
+        {
+          "wall_s": 0.6972943630000827,
+          "exit": 0,
+          "main_peak_rss_kib": 64872,
+          "tree_peak_rss_kib": 64484,
+          "error": null
+        }
+      ]
+    },
+    "build-cached": {
+      "deacon": [
+        {
+          "wall_s": 0.2056351280000399,
+          "exit": 0,
+          "main_peak_rss_kib": 12884,
+          "tree_peak_rss_kib": 45932,
+          "error": null
+        },
+        {
+          "wall_s": 0.24455712000008134,
+          "exit": 0,
+          "main_peak_rss_kib": 12904,
+          "tree_peak_rss_kib": 46332,
+          "error": null
+        },
+        {
+          "wall_s": 0.22228140700008225,
+          "exit": 0,
+          "main_peak_rss_kib": 12796,
+          "tree_peak_rss_kib": 46276,
+          "error": null
+        },
+        {
+          "wall_s": 0.21859312399988085,
+          "exit": 0,
+          "main_peak_rss_kib": 12772,
+          "tree_peak_rss_kib": 45884,
+          "error": null
+        },
+        {
+          "wall_s": 0.24672254000006433,
+          "exit": 0,
+          "main_peak_rss_kib": 12908,
+          "tree_peak_rss_kib": 46136,
+          "error": null
+        }
+      ],
+      "reference": [
+        {
+          "wall_s": 0.6633475659998567,
+          "exit": 0,
+          "main_peak_rss_kib": 67512,
+          "tree_peak_rss_kib": 67292,
+          "error": null
+        },
+        {
+          "wall_s": 0.6051016349999827,
+          "exit": 0,
+          "main_peak_rss_kib": 67736,
+          "tree_peak_rss_kib": 67240,
+          "error": null
+        },
+        {
+          "wall_s": 0.6461333960000957,
+          "exit": 0,
+          "main_peak_rss_kib": 67736,
+          "tree_peak_rss_kib": 67336,
+          "error": null
+        },
+        {
+          "wall_s": 0.6440232889999606,
+          "exit": 0,
+          "main_peak_rss_kib": 67616,
+          "tree_peak_rss_kib": 67180,
+          "error": null
+        },
+        {
+          "wall_s": 0.6754430729999967,
+          "exit": 0,
+          "main_peak_rss_kib": 67580,
+          "tree_peak_rss_kib": 67236,
+          "error": null
+        }
+      ]
+    }
+  },
+  "summary": {
+    "version": {
+      "deacon": {
+        "samples": 10,
+        "failed": 0,
+        "median_s": 0.005868999499966776,
+        "p25_s": 0.0055754510000269875,
+        "p75_s": 0.005996529499896042,
+        "min_s": 0.005399453999871184,
+        "max_s": 0.006143690999806495,
+        "stdev_s": 0.00023852872278995878,
+        "main_peak_rss_kib_max": 8208,
+        "main_peak_rss_kib_median": 6544.0,
+        "tree_peak_rss_kib_max": 17192,
+        "tree_peak_rss_kib_median": 17192.0
+      },
+      "reference": {
+        "samples": 10,
+        "failed": 0,
+        "median_s": 0.13026169399995524,
+        "p25_s": 0.12592370050003865,
+        "p75_s": 0.13529678250012012,
+        "min_s": 0.1164477170000282,
+        "max_s": 0.14480211399995824,
+        "stdev_s": 0.007960076444281969,
+        "main_peak_rss_kib_max": 59312,
+        "main_peak_rss_kib_median": 59214.0,
+        "tree_peak_rss_kib_max": 59068,
+        "tree_peak_rss_kib_median": 58940.0
+      }
+    },
+    "help": {
+      "deacon": {
+        "samples": 10,
+        "failed": 0,
+        "median_s": 0.005791650499986645,
+        "p25_s": 0.005499792500017975,
+        "p75_s": 0.006009028750042944,
+        "min_s": 0.005360381999935271,
+        "max_s": 0.006979428000022381,
+        "stdev_s": 0.00045832525545798814,
+        "main_peak_rss_kib_max": 8304,
+        "main_peak_rss_kib_median": 8022.0,
+        "tree_peak_rss_kib_max": 17192,
+        "tree_peak_rss_kib_median": 17192.0
+      },
+      "reference": {
+        "samples": 10,
+        "failed": 0,
+        "median_s": 0.14462587999992138,
+        "p25_s": 0.1323176182499992,
+        "p75_s": 0.1567318087500098,
+        "min_s": 0.13066722700000355,
+        "max_s": 0.15731048699990424,
+        "stdev_s": 0.011427253962878508,
+        "main_peak_rss_kib_max": 64920,
+        "main_peak_rss_kib_median": 64782.0,
+        "tree_peak_rss_kib_max": 64696,
+        "tree_peak_rss_kib_median": 64536.0
+      }
+    },
+    "read-config": {
+      "deacon": {
+        "samples": 10,
+        "failed": 0,
+        "median_s": 0.033378405999997085,
+        "p25_s": 0.03158770024998603,
+        "p75_s": 0.03617764950013225,
+        "min_s": 0.0302480430000287,
+        "max_s": 0.04001966900000298,
+        "stdev_s": 0.003045499385388375,
+        "main_peak_rss_kib_max": 13640,
+        "main_peak_rss_kib_median": 13462.0,
+        "tree_peak_rss_kib_max": 30616,
+        "tree_peak_rss_kib_median": 29988.0
+      },
+      "reference": {
+        "samples": 10,
+        "failed": 0,
+        "median_s": 0.22339763700006188,
+        "p25_s": 0.21361353050002663,
+        "p75_s": 0.2349096605001364,
+        "min_s": 0.20000342799994542,
+        "max_s": 0.24058544100012114,
+        "stdev_s": 0.013242054967133519,
+        "main_peak_rss_kib_max": 66920,
+        "main_peak_rss_kib_median": 66844.0,
+        "tree_peak_rss_kib_max": 66848,
+        "tree_peak_rss_kib_median": 66572.0
+      }
+    },
+    "up-cold": {
+      "deacon": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 2.2625942760000726,
+        "p25_s": 2.1589771414999177,
+        "p75_s": 2.3059442799999488,
+        "min_s": 2.0938793759999044,
+        "max_s": 2.3319573279998167,
+        "stdev_s": 0.08965846401945435,
+        "main_peak_rss_kib_max": 14044,
+        "main_peak_rss_kib_median": 13928,
+        "tree_peak_rss_kib_max": 46048,
+        "tree_peak_rss_kib_median": 45008
+      },
+      "reference": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 0.9233317979999356,
+        "p25_s": 0.8737745865000761,
+        "p75_s": 0.9803416664999531,
+        "min_s": 0.8282240730000012,
+        "max_s": 1.0362148499998511,
+        "stdev_s": 0.07375800768059043,
+        "main_peak_rss_kib_max": 70848,
+        "main_peak_rss_kib_median": 70752,
+        "tree_peak_rss_kib_max": 70556,
+        "tree_peak_rss_kib_median": 70524
+      }
+    },
+    "up-warm": {
+      "deacon": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 1.9366440249998504,
+        "p25_s": 1.9020196980000037,
+        "p75_s": 1.9738479074999304,
+        "min_s": 1.8888486280000052,
+        "max_s": 2.0006254449999687,
+        "stdev_s": 0.04165828159052759,
+        "main_peak_rss_kib_max": 13600,
+        "main_peak_rss_kib_median": 13524,
+        "tree_peak_rss_kib_max": 45444,
+        "tree_peak_rss_kib_median": 45336
+      },
+      "reference": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 0.612425734999988,
+        "p25_s": 0.6019750025000121,
+        "p75_s": 0.652286965500025,
+        "min_s": 0.5928519110000252,
+        "max_s": 0.6628113799999937,
+        "stdev_s": 0.027804124233670593,
+        "main_peak_rss_kib_max": 70812,
+        "main_peak_rss_kib_median": 70788,
+        "tree_peak_rss_kib_max": 70700,
+        "tree_peak_rss_kib_median": 70332
+      }
+    },
+    "exec": {
+      "deacon": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 0.8324841889998424,
+        "p25_s": 0.821003883000003,
+        "p75_s": 0.8456852325000455,
+        "min_s": 0.815003465000018,
+        "max_s": 0.8557985340000869,
+        "stdev_s": 0.014885638779229842,
+        "main_peak_rss_kib_max": 13004,
+        "main_peak_rss_kib_median": 12872,
+        "tree_peak_rss_kib_max": 32816,
+        "tree_peak_rss_kib_median": 32516
+      },
+      "reference": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 0.6972943630000827,
+        "p25_s": 0.6860240299999987,
+        "p75_s": 0.7278089899999713,
+        "min_s": 0.6849324689999321,
+        "max_s": 0.7345097279999209,
+        "stdev_s": 0.02186455032027395,
+        "main_peak_rss_kib_max": 65096,
+        "main_peak_rss_kib_median": 64972,
+        "tree_peak_rss_kib_max": 64880,
+        "tree_peak_rss_kib_median": 64768
+      }
+    },
+    "build-cached": {
+      "deacon": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 0.22228140700008225,
+        "p25_s": 0.21211412599996038,
+        "p75_s": 0.24563983000007283,
+        "min_s": 0.2056351280000399,
+        "max_s": 0.24672254000006433,
+        "stdev_s": 0.01764279899994192,
+        "main_peak_rss_kib_max": 12908,
+        "main_peak_rss_kib_median": 12884,
+        "tree_peak_rss_kib_max": 46332,
+        "tree_peak_rss_kib_median": 46136
+      },
+      "reference": {
+        "samples": 5,
+        "failed": 0,
+        "median_s": 0.6461333960000957,
+        "p25_s": 0.6245624619999717,
+        "p75_s": 0.6693953194999267,
+        "min_s": 0.6051016349999827,
+        "max_s": 0.6754430729999967,
+        "stdev_s": 0.026651243969799586,
+        "main_peak_rss_kib_max": 67736,
+        "main_peak_rss_kib_median": 67616,
+        "tree_peak_rss_kib_max": 67336,
+        "tree_peak_rss_kib_median": 67240
+      }
+    }
+  },
+  "failures": []
+}

@@ -1,0 +1,19 @@
+{
+	"id": "reference-flags",
+	"version": "1.0.0",
+	"name": "Reference Flags",
+	"description": "A template exercising the reference CLI's templates apply flags: a string option, a boolean option whose default is the spec's string form, an existing Feature, and a file to omit.",
+	"options": {
+		"imageVariant": {
+			"type": "string",
+			"proposals": ["3.19", "3.20"],
+			"default": "3.19",
+			"description": "Alpine tag to pin the scaffolded configuration to"
+		},
+		"installZsh": {
+			"type": "boolean",
+			"default": "true",
+			"description": "Passed through to the bundled Feature"
+		}
+	}
+}

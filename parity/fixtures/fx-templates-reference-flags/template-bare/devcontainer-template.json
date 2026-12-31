@@ -1,0 +1,14 @@
+{
+	"id": "reference-flags-bare",
+	"version": "1.0.0",
+	"name": "Reference Flags (no Features)",
+	"description": "A template whose configuration declares no features object, so --features has to create one.",
+	"options": {
+		"imageVariant": {
+			"type": "string",
+			"proposals": ["3.19", "3.20"],
+			"default": "3.19",
+			"description": "Alpine tag to pin the scaffolded configuration to"
+		}
+	}
+}

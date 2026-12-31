@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use super::auth_policy::OciAuthPolicy;
 use super::utils::registry_scheme;
 
 /// Hostnames Docker Hub answers distribution requests on.
@@ -42,21 +43,6 @@ const DOCKER_HUB_REGISTRY_HOSTS: &[&str] = &[
     "index.docker.io",
     "registry-1.docker.io",
     "registry.hub.docker.com",
-];
-
-/// Registry-to-token-service mappings hardening trusts without being told to.
-///
-/// Upstream's `defaultAllowedCrossOriginAuthHosts`, which it unions with
-/// `--allow-cross-origin-auth-host` before deciding whether a realm on another
-/// host would be blocked. Without them every Docker Hub pull — whose realm is
-/// `auth.docker.io` — would be recorded as blocked, which the reference never
-/// reports (oracle 0.92.0). deacon has no such flag, so these are the whole list.
-const DEFAULT_CROSS_ORIGIN_AUTH_HOSTS: &[(&str, &str)] = &[
-    ("registry-1.docker.io", "auth.docker.io"),
-    ("registry.docker.io", "auth.docker.io"),
-    ("docker.io", "auth.docker.io"),
-    ("index.docker.io", "auth.docker.io"),
-    ("registry.gitlab.com", "gitlab.com"),
 ];
 
 /// What kind of OCI lookup was in flight when a token realm would be blocked.
@@ -231,8 +217,11 @@ impl OciAuthDiagnostics {
     }
 
     /// The challenge named `realm` as its token service, for `registry`.
-    pub fn observe_token_service_realm(&self, registry: &str, realm: &str) {
-        if is_allowed_token_service_realm(realm, registry) {
+    /// `registry` is the authority the challenge came from, and `policy` supplies
+    /// the trusted cross-origin mappings (the built-in defaults plus
+    /// `--allow-cross-origin-auth-host`, which the reference unions here too).
+    pub fn observe_token_service_realm(&self, registry: &str, realm: &str, policy: &OciAuthPolicy) {
+        if is_allowed_token_service_realm(realm, registry, policy) {
             return;
         }
         let Some(reason) = blocked_realm_reason(registry, realm) else {
@@ -304,7 +293,7 @@ fn origin_of(url: &str) -> Option<String> {
 }
 
 /// Authority (`host[:port]`) of `url`, lowercased.
-fn host_of(url: &str) -> Option<String> {
+pub(crate) fn host_of(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url).ok()?;
     let host = parsed.host_str()?.to_ascii_lowercase();
     Some(match parsed.port() {
@@ -322,7 +311,7 @@ fn hostname_of(url: &str) -> Option<String> {
 /// Is `url` the registry's own origin — upstream's `isOCIRegistryOrigin`?
 ///
 /// Exact origin match, or both sides HTTPS Docker Hub authorities.
-fn is_oci_registry_origin(url: &str, registry: &str) -> bool {
+pub(crate) fn is_oci_registry_origin(url: &str, registry: &str) -> bool {
     let Some(url_origin) = origin_of(url) else {
         return false;
     };
@@ -345,13 +334,15 @@ fn is_oci_registry_origin(url: &str, registry: &str) -> bool {
 /// Would hardening permit contacting `realm` as `registry`'s token service?
 ///
 /// Upstream's `isAllowedTokenServiceRealmForPolicy` / `isSameAuthorityHttpOrHttps`:
-/// same host AND (HTTPS, or HTTP to localhost), or HTTPS to a trusted
-/// cross-origin host. deacon has no `--allow-cross-origin-auth-host`, so the
-/// trusted hosts are upstream's built-in defaults alone
-/// ([`DEFAULT_CROSS_ORIGIN_AUTH_HOSTS`]). An HTTP realm on a non-localhost same
-/// host is blocked (`httpRealm`) — matching the reference, not a lenient
-/// same-host-only check.
-fn is_allowed_token_service_realm(realm: &str, registry: &str) -> bool {
+/// same host AND (HTTPS, or HTTP to localhost), or HTTPS to a cross-origin host
+/// `policy` trusts (the built-in defaults plus `--allow-cross-origin-auth-host`).
+/// An HTTP realm on a non-localhost same host is blocked (`httpRealm`) — matching
+/// the reference, not a lenient same-host-only check.
+pub(crate) fn is_allowed_token_service_realm(
+    realm: &str,
+    registry: &str,
+    policy: &OciAuthPolicy,
+) -> bool {
     let Ok(realm_url) = reqwest::Url::parse(realm) else {
         return false;
     };
@@ -369,10 +360,7 @@ fn is_allowed_token_service_realm(realm: &str, registry: &str) -> bool {
                     .host_str()
                     .is_some_and(|h| h.eq_ignore_ascii_case("localhost")));
     }
-    realm_url.scheme() == "https"
-        && DEFAULT_CROSS_ORIGIN_AUTH_HOSTS
-            .iter()
-            .any(|(from, to)| registry_host == *from && realm_host == *to)
+    realm_url.scheme() == "https" && policy.trusts_cross_origin(&registry_host, &realm_host)
 }
 
 /// Classify why `realm` would be blocked for `registry` — upstream's reason order.
@@ -497,15 +485,21 @@ mod tests {
     fn a_same_authority_realm_is_allowed_and_a_cross_origin_one_is_not() {
         assert!(is_allowed_token_service_realm(
             "https://ghcr.io/token",
-            "ghcr.io"
+            "ghcr.io",
+            &OciAuthPolicy::default(),
         ));
         // deacon has no `--allow-cross-origin-auth-host`, so only upstream's
         // built-in mappings are trusted, and a realm outside them would be blocked.
         assert!(!is_allowed_token_service_realm(
             "https://auth.ghcr.io/token",
-            "ghcr.io"
+            "ghcr.io",
+            &OciAuthPolicy::default(),
         ));
-        assert!(!is_allowed_token_service_realm("not a url", "ghcr.io"));
+        assert!(!is_allowed_token_service_realm(
+            "not a url",
+            "ghcr.io",
+            &OciAuthPolicy::default()
+        ));
     }
 
     #[test]
@@ -520,25 +514,36 @@ mod tests {
             "index.docker.io",
         ] {
             assert!(
-                is_allowed_token_service_realm("https://auth.docker.io/token", registry),
+                is_allowed_token_service_realm(
+                    "https://auth.docker.io/token",
+                    registry,
+                    &OciAuthPolicy::default()
+                ),
                 "{registry} -> auth.docker.io"
             );
         }
         assert!(is_allowed_token_service_realm(
             "https://gitlab.com/jwt/auth",
-            "registry.gitlab.com"
+            "registry.gitlab.com",
+            &OciAuthPolicy::default(),
         ));
         // HTTPS only, and only in the listed direction.
         assert!(!is_allowed_token_service_realm(
             "http://auth.docker.io/token",
-            "registry-1.docker.io"
+            "registry-1.docker.io",
+            &OciAuthPolicy::default(),
         ));
         assert!(!is_allowed_token_service_realm(
             "https://auth.docker.io/token",
-            "ghcr.io"
+            "ghcr.io",
+            &OciAuthPolicy::default(),
         ));
         let d = OciAuthDiagnostics::default();
-        d.observe_token_service_realm("registry-1.docker.io", "https://auth.docker.io/token");
+        d.observe_token_service_realm(
+            "registry-1.docker.io",
+            "https://auth.docker.io/token",
+            &OciAuthPolicy::default(),
+        );
         assert_eq!(d.snapshot(), OciAuthDiagnosticsSnapshot::default());
     }
 
@@ -581,7 +586,8 @@ mod tests {
         ));
         assert!(is_allowed_token_service_realm(
             "http://localhost:5000/token",
-            "localhost:5000"
+            "localhost:5000",
+            &OciAuthPolicy::default(),
         ));
     }
 
@@ -597,7 +603,11 @@ mod tests {
     fn a_blocked_realm_populates_kinds_and_reasons() {
         let d = OciAuthDiagnostics::default();
         d.set_lookup_kind(OciAuthLookupKind::Feature);
-        d.observe_token_service_realm("ghcr.io", "https://auth.ghcr.io/token");
+        d.observe_token_service_realm(
+            "ghcr.io",
+            "https://auth.ghcr.io/token",
+            &OciAuthPolicy::default(),
+        );
         let snap = d.snapshot();
         assert!(snap.auth_lookup_would_be_blocked);
         assert_eq!(
@@ -610,7 +620,11 @@ mod tests {
         );
 
         // A second observation of the same kind/reason stays unique.
-        d.observe_token_service_realm("ghcr.io", "https://other.example/token");
+        d.observe_token_service_realm(
+            "ghcr.io",
+            "https://other.example/token",
+            &OciAuthPolicy::default(),
+        );
         let snap = d.snapshot();
         assert_eq!(
             snap.auth_lookup_blocked_kinds,
@@ -622,7 +636,11 @@ mod tests {
         );
 
         d.set_lookup_kind(OciAuthLookupKind::Template);
-        d.observe_token_service_realm("registry.example.com", "http://registry.example.com/token");
+        d.observe_token_service_realm(
+            "registry.example.com",
+            "http://registry.example.com/token",
+            &OciAuthPolicy::default(),
+        );
         let snap = d.snapshot();
         assert_eq!(
             snap.auth_lookup_blocked_kinds,
@@ -665,5 +683,31 @@ mod tests {
             blocked_realm_reason("ghcr.io", "https://auth.ghcr.io/token"),
             Some(OciAuthLookupBlockedReason::DifferentHost)
         );
+    }
+
+    /// `--allow-cross-origin-auth-host` extends the trusted mappings, for HTTPS
+    /// realms only, and the diagnostic honors it as the reference's does (#894).
+    #[test]
+    fn a_flagged_mapping_trusts_an_https_cross_origin_realm() {
+        let policy = OciAuthPolicy::from_flags(true, &["reg.example=auth.example".to_string()])
+            .expect("valid mapping");
+        assert!(is_allowed_token_service_realm(
+            "https://auth.example/token",
+            "reg.example",
+            &policy
+        ));
+        assert!(!is_allowed_token_service_realm(
+            "http://auth.example/token",
+            "reg.example",
+            &policy
+        ));
+        assert!(!is_allowed_token_service_realm(
+            "https://auth.example/token",
+            "reg.example",
+            &OciAuthPolicy::default()
+        ));
+        let d = OciAuthDiagnostics::default();
+        d.observe_token_service_realm("reg.example", "https://auth.example/token", &policy);
+        assert!(!d.snapshot().auth_lookup_would_be_blocked);
     }
 }

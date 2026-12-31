@@ -17,7 +17,8 @@
 //!   `ociAuthDiagnostics`.
 //!
 //! Measured against the reference CLI 0.92.0, run as a non-root host user, on
-//! the same shapes: it reports exactly these values.
+//! the same shapes: it reports exactly these values. On a root runner deacon is
+//! started as a non-root user (see [`up`]), so the measured substrate holds there too.
 //!
 //! Docker-gated: skips cleanly when Docker is unavailable.
 
@@ -61,7 +62,7 @@ impl Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = support::deacon_command()
+        let _ = support::deacon_as_remap_host()
             .arg("down")
             .arg("--workspace-folder")
             .arg(&self.workspace)
@@ -133,8 +134,17 @@ fn write(workspace: &Path, rel: &str, body: &str) {
     fs::write(path, body).unwrap();
 }
 
+/// `deacon up`, as a non-root host user even when the runner is root.
+///
+/// The expectations below were measured with a NON-ROOT host user. As root, deacon
+/// builds the `-uid` image with `NEW_UID=0`, as the reference does, and on this Alpine
+/// fixture the reference script then rewrites the metadata's `metauser` to uid 0, so
+/// `id -un` in the hook prints `root` on both CLIs. The host identity is deacon's own
+/// real uid (#1043), so a root runner starts deacon as a non-root user
+/// (`support::deacon_as_remap_host`), which keeps the measured substrate on every runner.
 fn up(workspace: &Path) -> Output {
-    support::deacon_command()
+    support::open_to_remap_host(workspace);
+    support::deacon_as_remap_host()
         .arg("up")
         .arg("--workspace-folder")
         .arg(workspace)
@@ -250,6 +260,12 @@ fn assert_compose_reports_metadata_user(workspace: &Path, cleanup: &mut Cleanup)
     let doc = document(&first);
     if let Some(id) = doc["containerId"].as_str() {
         cleanup.containers.push(id.to_string());
+        // The `-uid` image the remap built for the service.
+        if let Some(image) = docker_inspect(id, "{{.Config.Image}}")
+            && image.ends_with("-uid")
+        {
+            cleanup.images.push(image);
+        }
     }
     if let Some(project) = doc["composeProjectName"].as_str() {
         // What Compose names the image it builds for a `build:` service.
@@ -284,7 +300,15 @@ fn assert_compose_reports_metadata_user(workspace: &Path, cleanup: &mut Cleanup)
 
 /// #842, `build:` shape: Compose builds the service image during `up`, so its
 /// metadata could not be read beforehand. This is the `javascript-node-postgres`
-/// template's shape, where deacon reported `root` and ran the hook as root.
+/// template's shape, where deacon reported `root` and ran the hook as root: the
+/// metadata is on the BASE image the service's Dockerfile builds `FROM`.
+///
+/// On the base image, not in the service Dockerfile's own `LABEL` (#943): the service
+/// is built with a `devcontainer.metadata` of the base image's entries plus the
+/// configuration's, as the reference builds it, and that replaces a `LABEL` the
+/// Dockerfile itself writes whenever the configuration contributes an entry (this one's
+/// `postCreateCommand` does). Measured at oracle 0.93.0: with the `LABEL` in the
+/// service Dockerfile the reference reports `root`; on the base image, `metauser`.
 #[test]
 fn compose_build_service_reports_the_metadata_user_and_the_full_id() {
     if !is_docker_available() {
@@ -295,7 +319,20 @@ fn compose_build_service_reports_the_metadata_user_and_the_full_id() {
     let ws = temp.path();
     let mut cleanup = Cleanup::new(ws);
 
-    write(ws, ".devcontainer/Dockerfile", METADATA_USER_DOCKERFILE);
+    let tag = format!("{}:local", unique("deacon-test-842-base"));
+    cleanup.images.push(tag.clone());
+    write(ws, "image/Dockerfile", METADATA_USER_DOCKERFILE);
+    let build = Command::new("docker")
+        .args(["build", "-q", "-t", &tag])
+        .arg(ws.join("image"))
+        .output()
+        .expect("spawn docker build");
+    assert!(
+        build.status.success(),
+        "docker build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    write(ws, ".devcontainer/Dockerfile", &format!("FROM {tag}\n"));
     write(
         ws,
         ".devcontainer/docker-compose.yml",

@@ -57,9 +57,8 @@ use deacon_core::errors::DeaconError;
 use deacon_core::features::{FeatureMergeConfig, FeatureMerger};
 use deacon_core::host_ca::{CorporateCaSet, HOST_CA_BUNDLE_PATH, discover_corporate_set};
 use deacon_core::runtime::ContainerRuntimeImpl;
-use deacon_core::secrets::SecretsCollection;
 use deacon_core::state::StateManager;
-use tracing::{debug, info, instrument, warn};
+use tracing::{debug, info, instrument};
 
 // The cwd default and the reasoning for materializing it at the command boundary
 // live on `shared::workspace::resolve_workspace_folder` (#610, #615).
@@ -135,54 +134,16 @@ pub async fn execute_up(args: UpArgs) -> Result<UpContainerInfo> {
     let runtime = crate::commands::shared::resolve_runtime(
         args.runtime,
         &args.docker_path,
+        &args.docker_compose_path,
         &args.docker_args,
     )
     .await;
     debug!("Using container runtime: {}", runtime.runtime_name());
 
-    // Step 2: Resolve effective GPU mode if detect mode is requested
-    let effective_gpu_mode = if args.gpu_mode == deacon_core::gpu::GpuMode::Detect {
-        debug!("GPU mode is 'detect', probing for GPU capability");
-        // Asked of the resolved binary, not of a name: `runtime_name()` is the
-        // literal "docker", which on a `--docker-path` run probed whatever
-        // `docker` was on PATH instead of the runtime this `up` uses (#780).
-        let gpu_capability = runtime.cli_docker().detect_gpu_capability().await;
-
-        if gpu_capability.available {
-            info!(
-                "GPU runtime '{}' detected, proceeding with GPU acceleration",
-                gpu_capability.runtime_name.as_deref().unwrap_or("unknown")
-            );
-            deacon_core::gpu::GpuMode::All
-        } else {
-            // Emit warning once per invocation
-            if let Some(error) = gpu_capability.probe_error {
-                warn!(
-                    "GPU detection failed: {}. Proceeding without GPU acceleration.",
-                    error
-                );
-            } else {
-                // `detect` is best-effort by design ("use a GPU if one is
-                // present, otherwise proceed without"). Finding none is the
-                // expected outcome on a GPU-less host, not a problem the user
-                // must act on, so this is informational rather than a warning.
-                // (A probe *error* above stays at warn — that's an actual
-                // malfunction, not a clean negative result.)
-                info!(
-                    "GPU mode 'detect' specified but no GPU runtime found. Proceeding without GPU acceleration."
-                );
-            }
-            deacon_core::gpu::GpuMode::None
-        }
-    } else {
-        // Use the mode as-is for 'all' or 'none'
-        args.gpu_mode
-    };
-
-    // Replace the gpu_mode in args with the effective mode
-    let mut args = args;
-    args.gpu_mode = effective_gpu_mode;
-
+    // No GPU probe here. Whether to probe at all depends on the configuration's
+    // `hostRequirements.gpu`, and only a container about to be CREATED needs the answer, so
+    // `gpu::resolve_gpu_request` runs on the create paths (`container.rs`, `compose.rs`), as
+    // the reference's `GU`/`IU` do. `args.gpu_mode` stays as the user asked.
     execute_up_with_runtime(args, runtime).await
 }
 
@@ -212,8 +173,10 @@ pub(crate) async fn execute_up_with_runtime(
         workspace_folder,
         config_path,
         identity_config_path,
+        secrets: secrets_collection,
         ..
     } = load_config(ConfigLoadArgs {
+        strictness: args.strictness,
         workspace_folder: args.workspace_folder.as_deref(),
         config_path: args.config_path.as_deref(),
         settings_merge_paths: &args.settings_merge_paths,
@@ -245,6 +208,12 @@ pub(crate) async fn execute_up_with_runtime(
     // keep `${localWorkspaceFolder}` rather than bake in this machine's paths.
     let identity_config = config.clone();
 
+    // A Dockerfile configuration builds its Dockerfile even when `image` is also
+    // set, as the reference's `isDockerFileConfig` decides (#1033, #1034). The
+    // loader already warned (strict: refused). After the identity snapshot, so
+    // `exec` still reproduces the identity from the configuration as loaded.
+    config.drop_image_for_dockerfile();
+
     // Apply feature merging if CLI features are provided.
     //
     // This MUST precede the frozen-lockfile gate below (#569). The reference
@@ -271,6 +240,18 @@ pub(crate) async fn execute_up_with_runtime(
     //
     // It is also after the `identity_config` snapshot above, so the container
     // identity still hashes the as-loaded configuration.
+    // #916: a `features` that is not an object is iterated the way the reference
+    // iterates it (`Object.keys`), so a string fails here on the Feature id `"0"`
+    // exactly as it fails there. After the identity snapshot, which hashes the
+    // configuration as loaded.
+    if let Some(view) = config.features_as_reference_iterates() {
+        config.features = Some(view);
+    }
+    // #932: a `capAdd` / `securityOpt` / `runArgs` / `appPort` that did not type was
+    // set aside, and `up` used to create the container without it. Use it as the
+    // reference's `docker run` does, which for most such values means failing.
+    config.adopt_set_aside_container_properties()?;
+
     if args.additional_features.is_some() || args.feature_install_order.is_some() {
         // Say plainly that the overlay was dropped, so a caller passing both flags is
         // never left wondering where its Features went.
@@ -375,46 +356,28 @@ pub(crate) async fn execute_up_with_runtime(
             .insert(env.name.clone(), Some(env.value.clone()));
     }
 
-    // Secrets files populate remote env for lifecycle and are redacted downstream.
-    let secrets_collection = if !args.secrets_files.is_empty() {
-        Some(SecretsCollection::load_from_files(&args.secrets_files)?)
-    } else {
-        None
-    };
-    if let Some(secrets) = &secrets_collection {
-        // Publish into the process registry (shared with the logging writer).
-        // The collection's private registry is not what host logs scan.
-        // Gated on redaction being enabled so `--no-redact` still surfaces
-        // raw values for debugging.
-        if args.redaction_config.enabled {
-            secrets.register_into(&args.secret_registry);
-        }
-        for (key, value) in secrets.as_env_vars() {
-            cli_remote_env
-                .entry(key.clone())
-                .or_insert_with(|| value.clone());
-            config
-                .remote_env
-                .get_or_insert_default()
-                .entry(key.clone())
-                .or_insert_with(|| Some(value.clone()));
-        }
+    // `--secrets-file` values reach every lifecycle hook and WIN over `remoteEnv`
+    // and `--remote-env`, as the reference's `{ ...remoteEnv, ...secrets }` does
+    // (#1003). `config.remote_env` is the highest layer of the hook environment
+    // here, so overwriting it puts the secrets on top; the label is built from
+    // `raw_config`, so nothing written here is stamped on the container.
+    let lifecycle_secrets = crate::commands::shared::secrets::lifecycle_secrets(
+        secrets_collection.as_ref(),
+        &args.redaction_config,
+        &args.secret_registry,
+    );
+    crate::commands::shared::secrets::overlay_secrets(&mut cli_remote_env, &lifecycle_secrets);
+    for (key, value) in &lifecycle_secrets {
+        config
+            .remote_env
+            .get_or_insert_default()
+            .insert(key.clone(), Some(value.clone()));
     }
 
-    // Apply updateRemoteUserUID default when not specified in config
-    if config.update_remote_user_uid.is_none() {
-        if let Some(mode) = &args.update_remote_user_uid_default {
-            let normalized = mode.to_ascii_lowercase();
-            let value = match normalized.as_str() {
-                "on" => Some(true),
-                "off" | "never" => Some(false),
-                _ => None,
-            };
-            if let Some(v) = value {
-                config.update_remote_user_uid = Some(v);
-            }
-        }
-    }
+    // `--update-remote-user-uid-default` is NOT folded into the configuration here: it is a
+    // default under the MERGED configuration (devcontainer.json over the image's
+    // metadata), and `never` overrides both, so it is read where the remap is decided
+    // (`helpers::update_remote_user_uid`, #1046).
 
     // Apply data folders to config metadata
     if let Some(ref container_data) = args.container_data_folder {
@@ -471,16 +434,28 @@ pub(crate) async fn execute_up_with_runtime(
         debug!("Validating host requirements");
         let mut evaluator = deacon_core::host_requirements::HostRequirementsEvaluator::new();
 
-        let gpu_available = Some(args.gpu_mode == deacon_core::gpu::GpuMode::All);
+        // The GPU half is NOT evaluated here. Its availability needs a `docker info`
+        // probe, which the reference makes only for a container it is about to create and
+        // only when the configuration asks (`gpu::resolve_gpu_request`, on the create path,
+        // also emits the unmet-GPU warning). Only the value's shape is checked up front,
+        // once: a value the spec does not define warns and is treated as the reference
+        // treats it, and under `--strict` fails before anything else happens.
+        deacon_core::gpu::GpuRequirement::from_config(
+            host_requirements.gpu.as_ref(),
+            args.strictness,
+        )?;
+        let without_gpu = deacon_core::config::HostRequirements {
+            gpu: None,
+            ..host_requirements.clone()
+        };
 
         // hostRequirements are advisory per the containers.dev spec: the
         // evaluator warns when they are not met and proceeds (it never errors).
         // `--ignore-host-requirements` downgrades that warning to a debug log.
-        match evaluator.validate_requirements_with_gpu_availability(
-            host_requirements,
+        match evaluator.validate_requirements(
+            &without_gpu,
             Some(workspace_folder.as_path()),
             args.ignore_host_requirements,
-            gpu_available,
         ) {
             Ok(evaluation) => {
                 if evaluation.requirements_met {
@@ -510,7 +485,7 @@ pub(crate) async fn execute_up_with_runtime(
     // Feature stage onto the end of the user's own Dockerfile so both build in one
     // BuildKit invocation (#391/#595).
     let dockerfile_build = if config.image.is_none() && !config.uses_compose() {
-        extract_build_config_from_devcontainer(&config, &config_path)?
+        extract_build_config_from_devcontainer(&config, &config_path, args.strictness)?
     } else {
         None
     };

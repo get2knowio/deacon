@@ -1,6 +1,6 @@
 [package]
 name = "deacon"
-version = "0.6.0-rc.4"
+version = "0.6.0-rc.5"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -45,8 +45,15 @@ assert_cmd.workspace = true
 predicates = "3.1"
 zip.workspace = true
 serde_json.workspace = true
+# Builds a template archive whose entries record a chosen uid/gid (#969).
+tar.workspace = true
 testcontainers.workspace = true
 temp-env.workspace = true
 # Dev-only parity harness (publish = false). Consumed by the `parity_*` and
 # `consistency_*` test binaries; never linked into the shipped deacon binary.
 parity-harness = { path = "../parity-harness" }
+
+[target.'cfg(unix)'.dev-dependencies]
+# The `updateRemoteUserUID` tests read the test process's own uid/gid, which the
+# remap targets (#1043). Same workspace version as deacon-core, so no second copy.
+nix.workspace = true

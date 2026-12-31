@@ -113,7 +113,7 @@ mod tests {
 
         let out = String::from_utf8(sink).unwrap();
         assert!(!out.contains("hunter2hunter2"), "secret leaked: {out:?}");
-        assert!(out.contains("****"));
+        assert!(out.contains("********"));
     }
 
     #[test]

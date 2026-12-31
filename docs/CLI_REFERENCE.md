@@ -29,6 +29,7 @@ These flags apply to every command. clap `env=` precedence is flag, then the var
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## Top-level commands
 
@@ -39,6 +40,7 @@ These flags apply to every command. clap `env=` precedence is flag, then the var
 | `exec` | Execute a command inside a running container |
 | `read-configuration` | Read and display configuration |
 | `config` | Configuration management commands [deacon] |
+| `features` | Features commands (consumer-side inspection only) |
 | `templates` | Template management commands |
 | `upgrade` | Regenerate (or refresh) the devcontainer lockfile from the currently resolved Feature set. Use `--dry-run` to print the lockfile JSON to stdout instead of writing to disk |
 | `set-up` | Convert an already-running container into a DevContainer by applying configuration + image metadata, executing lifecycle hooks, and emitting a JSON snapshot of the resulting configuration |
@@ -65,6 +67,7 @@ Commands:
   exec                Execute a command inside a running container
   read-configuration  Read and display configuration
   config              Configuration management commands [deacon]
+  features            Features commands (consumer-side inspection only)
   templates           Template management commands
   upgrade             Regenerate (or refresh) the devcontainer lockfile from the currently resolved Feature set. Use `--dry-run` to print the lockfile JSON to stdout instead of writing to disk
   set-up              Convert an already-running container into a DevContainer by applying configuration + image metadata, executing lifecycle hooks, and emitting a JSON snapshot of the resulting configuration
@@ -103,7 +106,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -185,13 +188,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -260,6 +263,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -285,7 +301,7 @@ When dev container features are configured, the following behaviors apply during
   - Security options (privileged, init, capAdd, securityOpt) from features are automatically merged into the container configuration
   - Feature lifecycle commands (onCreateCommand, postCreateCommand, etc.) execute before the corresponding config-level commands
   - Feature mounts are merged with config mounts; config mounts take precedence on target path conflicts
-  - When multiple features define entrypoints, they are chained via a wrapper script to ensure all run in sequence
+  - Feature entrypoints run in sequence, one per line of the container's keep-alive script, before the container's own command
 
 Usage: deacon up [OPTIONS]
 
@@ -324,7 +340,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --prebuild
           Stop after updateContentCommand (prebuild mode)
@@ -451,7 +467,7 @@ Options:
           External cache destination (e.g. type=registry,ref=<image>)
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
@@ -464,7 +480,7 @@ Options:
           - never: Never use BuildKit, force legacy docker build
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -523,18 +539,12 @@ Options:
           
           [env: DEACON_WORKSPACE_TRUST=]
 
-      --dotfiles-repository <DOTFILES_REPOSITORY>
-          Dotfiles repository URL
-
       --trust-workspace
           Trust the current workspace for this invocation only.
           
           Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
           
           Conflicts with --trust-workspace-persist.
-
-      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
-          Dotfiles installation command
 
       --trust-workspace-persist
           Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
@@ -550,38 +560,60 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles repository URL
+
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles installation command
+
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
       --dotfiles-target-path <DOTFILES_TARGET_PATH>
           Dotfiles target path inside container
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
 
       --omit-config-remote-env-from-metadata
           Omit config remoteEnv from image metadata
 
-      --terminal-columns <TERMINAL_COLUMNS>
-          Terminal columns for output formatting (requires --terminal-rows)
-
       --include-configuration
           Include configuration in JSON output
 
-      --terminal-rows <TERMINAL_ROWS>
-          Terminal rows for output formatting (requires --terminal-columns)
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
 
       --include-merged-configuration
           Include merged configuration in JSON output
 
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
+
       --gpu-availability <GPU_MODE>
-          GPU availability handling for container operations
+          Availability of GPUs in case the configuration requires any
           
-          Controls how GPU resources are requested when creating containers.
+          GPU resources are requested only when the configuration's hostRequirements.gpu asks for one (true, "optional" or an object), and only for a container being created; an existing one keeps what it was created with. This flag answers whether a GPU is available:
           
-          Values: all    - Always request GPU resources (--gpus all) detect - Auto-detect GPU availability; warn once if absent none   - No GPU requests, no GPU-related output
+          Values: all    - A GPU is available: request it (--gpus all) without probing detect - Probe the host for a GPU and request it if found none   - No GPU is available: never probe and never request one
           
-          In detect mode, the system will probe for GPU capabilities and emit a single warning if no GPU runtime is found, then continue without GPU support.
+          A configuration without hostRequirements.gpu gets no GPU under any value, matching the reference CLI. When hostRequirements.gpu asks for a GPU (other than "optional") and none is available, `up` warns once and continues without one.
           
           [default: detect]
           [alias: --gpu-mode]
 
       --update-remote-user-uid-default <UPDATE_REMOTE_USER_UID_DEFAULT>
-          Update remote user UID default behavior (never, on, off)
+          Default for updating the remote user's UID and GID to the local user's one. `on`/`off` apply when the configuration sets no `updateRemoteUserUID`; `never` disables the update whatever the configuration says. Linux hosts only
+          
+          [default: on]
+          [possible values: never, on, off]
 
       --ports-events
           Emit machine-readable port events to stdout with PORT_EVENT prefix
@@ -637,6 +669,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `build`
 
@@ -680,7 +713,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --force
           Force rebuild even if cache is valid
@@ -691,13 +724,13 @@ Options:
           Convenience shortcut that lowers `--log-level` one step per `-q`.
 
       --output-format <OUTPUT_FORMAT>
-          Output format (text or json)
+          Output format. `json` (the default) prints one result document, `{"outcome":"success","imageName":[…]}`, as the reference CLI always does; `text` prints a human-readable summary instead
 
           Possible values:
           - text: Human-readable text format
           - json: JSON structured format
           
-          [default: text]
+          [default: json]
 
       --workspace-folder <PATH>
           Workspace folder path.
@@ -808,7 +841,7 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
@@ -817,7 +850,7 @@ Options:
           Override feature installation order (comma-separated list of IDs)
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -849,8 +882,11 @@ Options:
       --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
           Container-side session data folder for temporary session state
 
-      --push
-          Push image to registry after build (requires BuildKit)
+      --push [<BOOL>]
+          Push image to registry after build (requires BuildKit). Takes an optional value: `--push true` or `--push false`
+          
+          [default: false]
+          [possible values: true, false]
 
       --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
           Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
@@ -916,6 +952,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --docker-arg <VALUE>
           Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
@@ -949,6 +998,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `exec`
 
@@ -1004,7 +1054,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -1057,7 +1107,7 @@ Options:
           [env: DEACON_MERGE_CONFIG=]
 
       --mount-git-worktree-common-dir
-          No-op for `exec`, for the same reason as `--mount-workspace-git-root`: `exec` attaches to a container whose mounts are already fixed
+          Mount the Git worktree common dir for Git operations to work in the container. `exec` attaches to a container whose mounts are already fixed, so this only moves the derived working directory with the re-based mount, as `up` mounts it
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -1068,30 +1118,27 @@ Options:
           
           [env: DEACON_PROFILE=]
 
+      --secrets-file <PATH>
+          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+          
+          [env: DEACON_SECRETS_FILE=]
+
       --service <SERVICE>
           Target specific service in Docker Compose projects (defaults to the primary service)
 
       --env-file <ENV_FILE>
           Environment file(s) to pass to docker compose (can be repeated)
 
-      --secrets-file <PATH>
-          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+      --no-redact
+          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
           
-          [env: DEACON_SECRETS_FILE=]
+          [env: DEACON_NO_REDACT=]
 
       --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
           Default user environment probe mode when config omits `userEnvProbe`. Allowed values: `none`, `loginInteractiveShell`, `interactiveShell`, `loginShell`. Default: `loginInteractiveShell` (collects shell-initialized environment where possible)
           
           [default: loginInteractiveShell]
           [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
-
-      --no-redact
-          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
-          
-          [env: DEACON_NO_REDACT=]
-
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
@@ -1102,6 +1149,9 @@ Options:
           - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
           
           [default: auto]
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
@@ -1119,13 +1169,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1187,6 +1237,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -1216,6 +1279,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `read-configuration`
 
@@ -1259,7 +1323,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --id-label <ID_LABEL>
           Identify container by labels (KEY=VALUE format, can be specified multiple times). Used to locate the container if --container-id is not provided. If neither --container-id nor --id-label is set, one is inferred from --workspace-folder
@@ -1371,13 +1435,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1443,6 +1507,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
   -h, --help
           Print help (see a summary with '-h')
 ```
@@ -1467,6 +1544,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `config`
 
@@ -1505,7 +1583,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -1587,13 +1665,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1662,6 +1740,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -1692,6 +1783,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `config substitute`
 
@@ -1737,7 +1829,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --nested <NESTED>
           Enable multi-pass nested variable resolution
@@ -1834,13 +1926,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -1909,6 +2001,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -1939,6 +2044,485 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
+
+## `features`
+
+```text
+Features commands (consumer-side inspection only)
+
+Holds `resolve-dependencies`, which reads a configuration and prints its Feature dependency graph and install order. Feature authoring (`features test`, `info`, `package`, `publish`, `generate-docs`) is out of scope and not shipped.
+
+Usage: deacon features [OPTIONS] <COMMAND>
+
+Commands:
+  resolve-dependencies  Read and resolve dependency graph from a configuration
+  help                  Print this message or the help of the given subcommand(s)
+
+Options:
+      --log-format <LOG_FORMAT>
+          Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
+
+          Possible values:
+          - text: Human-readable text format
+          - json: JSON structured format
+          
+          [env: DEACON_LOG_FORMAT=]
+
+      --log-level <LOG_LEVEL>
+          Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
+
+          Possible values:
+          - error: Error messages only
+          - warn:  Warning and error messages
+          - info:  Informational messages and above
+          - debug: Debug messages and above
+          - trace: All messages including trace
+          
+          [env: DEACON_LOG_LEVEL=]
+          [default: warn]
+
+  -v, --verbose...
+          Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
+          
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
+
+  -q, --quiet...
+          Decrease log verbosity, repeatable: `-q`=error (silences warnings).
+          
+          Convenience shortcut that lowers `--log-level` one step per `-q`.
+
+      --workspace-folder <PATH>
+          Workspace folder path.
+          
+          Defaults to the current directory when omitted (#610, #615). On `read-configuration` the default applies only when no other selector is given: `--config` alone anchors the workspace at the config file's directory, and `--container-id` / `--id-label` alone read the container's own metadata.
+          
+          Also settable via the `DEACON_WORKSPACE_FOLDER` environment variable.
+          
+          [env: DEACON_WORKSPACE_FOLDER=]
+
+      --config <PATH>
+          Configuration file path. Also settable via the `DEACON_CONFIG` environment variable
+          
+          [env: DEACON_CONFIG=]
+
+      --override-config <PATH>
+          Replace the discovered/base configuration with this file.
+          
+          The file is resolved through its own `extends` chain and becomes the base config instead of the discovered `devcontainer.json` (reference parity, #285). Any `mergeConfig` layers and `--merge-config` fragments still overlay on top. To ADD a fragment onto the base instead of replacing it, use `--merge-config`.
+          
+          Also settable via the `DEACON_OVERRIDE_CONFIG` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_OVERRIDE_CONFIG=]
+
+      --merge-config <PATH>
+          Deep-overlay this configuration fragment onto the base config.
+          
+          Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
+          
+          [env: DEACON_MERGE_CONFIG=]
+
+      --profile <NAME>
+          Select a named profile from `settings.json` for this run.
+          
+          Honored by `up`, `read-configuration`, `build`, and `outdated` (the commands that resolve configuration). The selected profile's `mergeConfig` fragment(s) deep-overlay onto the resolved configuration and its scalar overrides (`browser`/`hostCa`) apply for the run. Selection precedence: `--profile` > `DEACON_PROFILE` > `defaultProfile` > none.
+          
+          Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_PROFILE=]
+
+      --secrets-file <PATH>
+          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+          
+          [env: DEACON_SECRETS_FILE=]
+
+      --no-redact
+          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
+          
+          [env: DEACON_NO_REDACT=]
+
+      --progress <PROGRESS>
+          Progress format (json|none|auto). Auto is silent unless --progress-file is set
+
+          Possible values:
+          - none: No progress output
+          - json: JSON structured progress events
+          - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
+          
+          [default: auto]
+
+      --progress-file <PATH>
+          Progress file path (for JSON output when using --progress auto or json)
+
+      --plugin <NAME>
+          Enable specific plugins
+
+      --runtime <RUNTIME>
+          Container runtime to use (docker or podman; can be set via DEACON_CONTAINER_RUNTIME env var)
+
+          Possible values:
+          - docker: Docker runtime
+          - podman: Podman runtime (rootless-aware: SELinux `label=disable` + `--userns=keep-id`)
+          
+          [env: DEACON_CONTAINER_RUNTIME=]
+
+      --docker-path <DOCKER_PATH>
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          
+          [env: DEACON_DOCKER_PATH=]
+          [default: docker]
+
+      --docker-compose-path <DOCKER_COMPOSE_PATH>
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          
+          [env: DEACON_DOCKER_COMPOSE_PATH=]
+          [default: docker-compose]
+
+      --container-data-folder <CONTAINER_DATA_FOLDER>
+          Container-side data folder for user state inside the container
+
+      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
+          Container-side system data folder inside the container
+
+      --user-data-folder <USER_DATA_FOLDER>
+          Host-side user data folder for persistent user state
+
+      --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
+          Container-side session data folder for temporary session state
+
+      --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
+          Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
+          
+          This flag only takes effect when --log-format json is active. It allows interactive commands in lifecycle hooks (onCreate, postCreate, etc.) to behave correctly while maintaining structured JSON logs on stderr and machine-readable output on stdout.
+          
+          Precedence: CLI flag > DEACON_FORCE_TTY_IF_JSON environment variable > default (no PTY).
+          
+          Environment variable: DEACON_FORCE_TTY_IF_JSON - Truthy values (case-insensitive): true, 1, yes - Falsey values or unset: false, 0, no, or absent
+          
+          When disabled (default), lifecycle commands run without PTY allocation. This is suitable for non-interactive scripts and automated environments.
+          
+          Parsing: the documented case-insensitive truthy/falsey vocabulary (`true`/`yes`/`on`/`1` vs `false`/`no`/`off`/`0`) is honored for BOTH the env var and an explicit `--force-tty-if-json=<value>` via clap's `BoolishValueParser` — clap's default `bool` parser accepts only exact lowercase `true`/`false`, which contradicted this flag's documented contract (e.g. `DEACON_FORCE_TTY_IF_JSON=False` was rejected). A bare `--force-tty-if-json` (no value) means `true` (`default_missing_value`); `require_equals` keeps the bare switch from greedily consuming a following subcommand.
+          
+          [env: DEACON_FORCE_TTY_IF_JSON=]
+          [default: false]
+          [possible values: true, false]
+
+      --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
+          Default user env probe mode (none|loginInteractiveShell|interactiveShell|loginShell). Also settable via the `DEACON_DEFAULT_USER_ENV_PROBE` environment variable
+          
+          [env: DEACON_DEFAULT_USER_ENV_PROBE=]
+          [default: loginInteractiveShell]
+          [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
+
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
+      --trust-workspace
+          Trust the current workspace for this invocation only.
+          
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace-persist.
+
+      --trust-workspace-persist
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace.
+
+      --control-manifest <URL|PATH>
+          Control manifest listing Features to refuse (`disallowedFeatures`) and warn about (`featureAdvisories`). Either an `http(s)://` URL or a local file path. Consulted by `up` and `build`.
+          
+          **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
+          
+          [env: DEACON_CONTROL_MANIFEST=]
+
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+Environment-backed flags on this command (clap `env=`, flag > env > default):
+
+| Flag | Environment |
+|---|---|
+| `--log-format` | `DEACON_LOG_FORMAT` |
+| `--log-level` | `DEACON_LOG_LEVEL` |
+| `--workspace-folder` | `DEACON_WORKSPACE_FOLDER` |
+| `--config` | `DEACON_CONFIG` |
+| `--override-config` | `DEACON_OVERRIDE_CONFIG` |
+| `--merge-config` | `DEACON_MERGE_CONFIG` |
+| `--profile` | `DEACON_PROFILE` |
+| `--secrets-file` | `DEACON_SECRETS_FILE` |
+| `--no-redact` | `DEACON_NO_REDACT` |
+| `--runtime` | `DEACON_CONTAINER_RUNTIME` |
+| `--docker-path` | `DEACON_DOCKER_PATH` |
+| `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
+| `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
+| `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
+| `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
+
+## `features resolve-dependencies`
+
+```text
+Read and resolve dependency graph from a configuration
+
+Prints a Mermaid flowchart of the Feature dependency graph, then a JSON document `{"installOrder": [{"id", "options"}, ...]}` on stdout. Reads the lockfile to pin OCI Features, as installation does, and never writes one. Exits 1 when the configuration is missing, declares no Features, or has no viable install order.
+
+Usage: deacon features resolve-dependencies [OPTIONS]
+
+Options:
+      --log-format <LOG_FORMAT>
+          Log format (text or json, defaults to text, can be set via DEACON_LOG_FORMAT env var)
+
+          Possible values:
+          - text: Human-readable text format
+          - json: JSON structured format
+          
+          [env: DEACON_LOG_FORMAT=]
+
+      --log-level <LOG_LEVEL>
+          Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
+
+          Possible values:
+          - error: Error messages only
+          - warn:  Warning and error messages
+          - info:  Informational messages and above
+          - debug: Debug messages and above
+          - trace: All messages including trace
+          
+          [env: DEACON_LOG_LEVEL=]
+          [default: warn]
+
+  -v, --verbose...
+          Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
+          
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
+
+  -q, --quiet...
+          Decrease log verbosity, repeatable: `-q`=error (silences warnings).
+          
+          Convenience shortcut that lowers `--log-level` one step per `-q`.
+
+      --workspace-folder <PATH>
+          Workspace folder path.
+          
+          Defaults to the current directory when omitted (#610, #615). On `read-configuration` the default applies only when no other selector is given: `--config` alone anchors the workspace at the config file's directory, and `--container-id` / `--id-label` alone read the container's own metadata.
+          
+          Also settable via the `DEACON_WORKSPACE_FOLDER` environment variable.
+          
+          [env: DEACON_WORKSPACE_FOLDER=]
+
+      --config <PATH>
+          Configuration file path. Also settable via the `DEACON_CONFIG` environment variable
+          
+          [env: DEACON_CONFIG=]
+
+      --override-config <PATH>
+          Replace the discovered/base configuration with this file.
+          
+          The file is resolved through its own `extends` chain and becomes the base config instead of the discovered `devcontainer.json` (reference parity, #285). Any `mergeConfig` layers and `--merge-config` fragments still overlay on top. To ADD a fragment onto the base instead of replacing it, use `--merge-config`.
+          
+          Also settable via the `DEACON_OVERRIDE_CONFIG` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_OVERRIDE_CONFIG=]
+
+      --merge-config <PATH>
+          Deep-overlay this configuration fragment onto the base config.
+          
+          Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
+          
+          [env: DEACON_MERGE_CONFIG=]
+
+      --profile <NAME>
+          Select a named profile from `settings.json` for this run.
+          
+          Honored by `up`, `read-configuration`, `build`, and `outdated` (the commands that resolve configuration). The selected profile's `mergeConfig` fragment(s) deep-overlay onto the resolved configuration and its scalar overrides (`browser`/`hostCa`) apply for the run. Selection precedence: `--profile` > `DEACON_PROFILE` > `defaultProfile` > none.
+          
+          Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
+          
+          [env: DEACON_PROFILE=]
+
+      --secrets-file <PATH>
+          Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
+          
+          [env: DEACON_SECRETS_FILE=]
+
+      --no-redact
+          Disable secret redaction in output (debugging only - WARNING: may expose secrets). Also settable via the `DEACON_NO_REDACT` environment variable
+          
+          [env: DEACON_NO_REDACT=]
+
+      --progress <PROGRESS>
+          Progress format (json|none|auto). Auto is silent unless --progress-file is set
+
+          Possible values:
+          - none: No progress output
+          - json: JSON structured progress events
+          - auto: Auto mode: silent unless --progress-file is set (future: TTY spinner)
+          
+          [default: auto]
+
+      --progress-file <PATH>
+          Progress file path (for JSON output when using --progress auto or json)
+
+      --plugin <NAME>
+          Enable specific plugins
+
+      --runtime <RUNTIME>
+          Container runtime to use (docker or podman; can be set via DEACON_CONTAINER_RUNTIME env var)
+
+          Possible values:
+          - docker: Docker runtime
+          - podman: Podman runtime (rootless-aware: SELinux `label=disable` + `--userns=keep-id`)
+          
+          [env: DEACON_CONTAINER_RUNTIME=]
+
+      --docker-path <DOCKER_PATH>
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          
+          [env: DEACON_DOCKER_PATH=]
+          [default: docker]
+
+      --docker-compose-path <DOCKER_COMPOSE_PATH>
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          
+          [env: DEACON_DOCKER_COMPOSE_PATH=]
+          [default: docker-compose]
+
+      --container-data-folder <CONTAINER_DATA_FOLDER>
+          Container-side data folder for user state inside the container
+
+      --container-system-data-folder <CONTAINER_SYSTEM_DATA_FOLDER>
+          Container-side system data folder inside the container
+
+      --user-data-folder <USER_DATA_FOLDER>
+          Host-side user data folder for persistent user state
+
+      --container-session-data-folder <CONTAINER_SESSION_DATA_FOLDER>
+          Container-side session data folder for temporary session state
+
+      --force-tty-if-json[=<FORCE_TTY_IF_JSON>]
+          Force PTY (pseudo-terminal) allocation for lifecycle exec commands when using JSON log format.
+          
+          This flag only takes effect when --log-format json is active. It allows interactive commands in lifecycle hooks (onCreate, postCreate, etc.) to behave correctly while maintaining structured JSON logs on stderr and machine-readable output on stdout.
+          
+          Precedence: CLI flag > DEACON_FORCE_TTY_IF_JSON environment variable > default (no PTY).
+          
+          Environment variable: DEACON_FORCE_TTY_IF_JSON - Truthy values (case-insensitive): true, 1, yes - Falsey values or unset: false, 0, no, or absent
+          
+          When disabled (default), lifecycle commands run without PTY allocation. This is suitable for non-interactive scripts and automated environments.
+          
+          Parsing: the documented case-insensitive truthy/falsey vocabulary (`true`/`yes`/`on`/`1` vs `false`/`no`/`off`/`0`) is honored for BOTH the env var and an explicit `--force-tty-if-json=<value>` via clap's `BoolishValueParser` — clap's default `bool` parser accepts only exact lowercase `true`/`false`, which contradicted this flag's documented contract (e.g. `DEACON_FORCE_TTY_IF_JSON=False` was rejected). A bare `--force-tty-if-json` (no value) means `true` (`default_missing_value`); `require_equals` keeps the bare switch from greedily consuming a following subcommand.
+          
+          [env: DEACON_FORCE_TTY_IF_JSON=]
+          [default: false]
+          [possible values: true, false]
+
+      --default-user-env-probe <DEFAULT_USER_ENV_PROBE>
+          Default user env probe mode (none|loginInteractiveShell|interactiveShell|loginShell). Also settable via the `DEACON_DEFAULT_USER_ENV_PROBE` environment variable
+          
+          [env: DEACON_DEFAULT_USER_ENV_PROBE=]
+          [default: loginInteractiveShell]
+          [possible values: none, loginInteractiveShell, interactiveShell, loginShell]
+
+      --workspace-trust <MODE>
+          Workspace-trust gate for the host-side `initializeCommand`: `off`, `allowlist` or `deny`.
+          
+          **Off by default**: `initializeCommand` runs on this machine, as it does in the reference CLI. `allowlist` runs it only for workspaces in `{user_data_folder}/trusted_workspaces.json` (add one with --trust-workspace-persist); `deny` never runs it. Below this flag and its env var come `DEACON_NO_PROMPT=1` (`deny`) and the `workspaceTrust` setting (`deacon settings set workspaceTrust allowlist`). --trust-workspace and --trust-workspace-persist beat every mode.
+          
+          [env: DEACON_WORKSPACE_TRUST=]
+
+      --trust-workspace
+          Trust the current workspace for this invocation only.
+          
+          Lets the host-side `initializeCommand` (it runs on this machine, outside any container) run when workspace trust is enabled (--workspace-trust allowlist or deny). With the gate off, the default, it has no effect. Dotfiles (`--dotfiles-*`) install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace-persist.
+
+      --trust-workspace-persist
+          Trust the current workspace for this invocation AND persist it to `{user_data_folder}/trusted_workspaces.json`. Future invocations against the same canonicalized workspace path pass the gate in `allowlist` mode (`deny` never reads the store). Records in every mode.
+          
+          The gate covers the host-side `initializeCommand` only; dotfiles install inside the container and are not gated.
+          
+          Conflicts with --trust-workspace.
+
+      --control-manifest <URL|PATH>
+          Control manifest listing Features to refuse (`disallowedFeatures`) and warn about (`featureAdvisories`). Either an `http(s)://` URL or a local file path. Consulted by `up` and `build`.
+          
+          **Unset by default, and then nothing is fetched or read.** The reference CLI hard-codes `https://containers.dev/static/devcontainer-control-manifest.json` and consults it on every run; deacon does not, because the capability was declined by the spec (devcontainers/spec#226) and that list is a single mutable OCI tag with no public source, review or history. Point this at that URL to reproduce the reference's behavior, or — more usefully — at your own organization's list.
+          
+          [env: DEACON_CONTROL_MANIFEST=]
+
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
+      --terminal-columns <TERMINAL_COLUMNS>
+          Terminal columns for output formatting (requires --terminal-rows)
+
+      --terminal-rows <TERMINAL_ROWS>
+          Terminal rows for output formatting (requires --terminal-columns)
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+Environment-backed flags on this command (clap `env=`, flag > env > default):
+
+| Flag | Environment |
+|---|---|
+| `--log-format` | `DEACON_LOG_FORMAT` |
+| `--log-level` | `DEACON_LOG_LEVEL` |
+| `--workspace-folder` | `DEACON_WORKSPACE_FOLDER` |
+| `--config` | `DEACON_CONFIG` |
+| `--override-config` | `DEACON_OVERRIDE_CONFIG` |
+| `--merge-config` | `DEACON_MERGE_CONFIG` |
+| `--profile` | `DEACON_PROFILE` |
+| `--secrets-file` | `DEACON_SECRETS_FILE` |
+| `--no-redact` | `DEACON_NO_REDACT` |
+| `--runtime` | `DEACON_CONTAINER_RUNTIME` |
+| `--docker-path` | `DEACON_DOCKER_PATH` |
+| `--docker-compose-path` | `DEACON_DOCKER_COMPOSE_PATH` |
+| `--force-tty-if-json` | `DEACON_FORCE_TTY_IF_JSON` |
+| `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
+| `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
+| `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `templates`
 
@@ -1978,7 +2562,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -2060,13 +2644,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2135,6 +2719,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2165,16 +2762,21 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `templates apply`
 
 ```text
 Apply template to current project
 
-Usage: deacon templates apply [OPTIONS] <TEMPLATE>
+Accepts the reference CLI's invocation as well as deacon's own: `--template-id`/`-t` for the positional TEMPLATE, `--workspace-folder`/`-w` for `--output`, and `--template-args`/`-a` beside `--option`. Giving both forms of one input is refused.
+
+File ownership matches the reference CLI: run as root, the applied files, the template's directories and the target folder get the uid/gid recorded in the template archive (for the published `devcontainers` templates, 1001:1001), and a warning on stderr names that owner — a host account with that uid can then edit `devcontainer.json`, whose `initializeCommand` runs on the host. `--strict` keeps every file owned by the invoking user. Run as any other user, nothing is chowned.
+
+Usage: deacon templates apply [OPTIONS] <TEMPLATE|--template-id <REF>>
 
 Arguments:
-  <TEMPLATE>
+  [TEMPLATE]
           Template path (local directory) or registry reference
 
 Options:
@@ -2187,8 +2789,8 @@ Options:
           
           [env: DEACON_LOG_FORMAT=]
 
-      --option <OPTION>
-          Template option in key=value format
+  -t, --template-id <REF>
+          Reference to the template: the reference CLI's spelling of the positional TEMPLATE (a registry reference, or a local template directory)
 
       --log-level <LOG_LEVEL>
           Log level (baseline verbosity). Shifted by repeated `-v`/`-q`. Also settable via the `DEACON_LOG_LEVEL` environment variable
@@ -2203,29 +2805,31 @@ Options:
           [env: DEACON_LOG_LEVEL=]
           [default: warn]
 
-      --output <OUTPUT>
-          Output directory for applied template (default: current directory)
+      --option <OPTION>
+          Template option in key=value format
 
-      --force
-          Force overwrite existing files
+  -a, --template-args <JSON>
+          Template options as a JSON object of string values, e.g. '{"imageVariant": "3.20"}'
+          
+          The reference CLI's form of `--option`. Both may be given; naming the same option in both is refused.
 
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
-      --dry-run
-          Dry run mode - preview operations without making changes
+  -f, --features <JSON>
+          Features to add to the applied `devcontainer.json`, as a JSON array, e.g. '[{"id": "ghcr.io/devcontainers/features/git:1", "options": {"version": "latest"}}]'
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
           
           Convenience shortcut that lowers `--log-level` one step per `-q`.
 
-      --omit-paths <JSON>
-          Paths inside the template to skip, as a JSON array.
+      --output <OUTPUT>
+          Output directory for applied template (default: current directory)
           
-          Same shape as the reference CLI: `[".github/*", "file.ts"]`. A trailing `/*` omits a directory; any other entry is an exact path.
+          Same input as the global `--workspace-folder` (`-w`), which is the reference CLI's spelling; give one of them.
 
       --workspace-folder <PATH>
           Workspace folder path.
@@ -2241,6 +2845,9 @@ Options:
           
           [env: DEACON_CONFIG=]
 
+  -w <PATH>
+          Short form of `--workspace-folder`: the target folder to apply the template to (the reference CLI's `-w`). `DEACON_WORKSPACE_FOLDER` does not set it
+
       --override-config <PATH>
           Replace the discovered/base configuration with this file.
           
@@ -2250,12 +2857,21 @@ Options:
           
           [env: DEACON_OVERRIDE_CONFIG=]
 
+      --tmp-dir <PATH>
+          Directory to download and extract a registry template into, instead of the shared cache. Has no effect on a local template directory
+
+      --force
+          Force overwrite existing files
+
       --merge-config <PATH>
           Deep-overlay this configuration fragment onto the base config.
           
           Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
           
           [env: DEACON_MERGE_CONFIG=]
+
+      --dry-run
+          Dry run mode - preview operations without making changes
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -2265,6 +2881,11 @@ Options:
           Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
           
           [env: DEACON_PROFILE=]
+
+      --omit-paths <JSON>
+          Paths inside the template to skip, as a JSON array.
+          
+          Same shape as the reference CLI: `[".github/*", "file.ts"]`. A trailing `/*` omits a directory; any other entry is an exact path.
 
       --secrets-file <PATH>
           Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
@@ -2302,13 +2923,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2377,6 +2998,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2407,6 +3041,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `templates pull`
 
@@ -2448,7 +3083,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -2530,13 +3165,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -2605,6 +3240,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2635,6 +3283,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `upgrade`
 
@@ -2681,11 +3330,6 @@ Options:
           
           [default: docker-compose]
 
-  -v, --verbose...
-          Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
-          
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
-
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
           
@@ -2704,6 +3348,9 @@ Options:
           Configuration file path. Also settable via the `DEACON_CONFIG` environment variable
           
           [env: DEACON_CONFIG=]
+
+      --verbose...
+          Increase log verbosity, repeatable: `--verbose`=info, twice=debug, three times=trace. On `upgrade` only the long form raises verbosity, because `-v` is `--target-version` here, as in the reference CLI
 
       --docker-arg <VALUE>
           Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
@@ -2832,6 +3479,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -2860,6 +3520,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `set-up`
 
@@ -2905,7 +3566,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -3012,13 +3673,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3081,6 +3742,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -3110,6 +3784,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `run-user-commands`
 
@@ -3153,7 +3828,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --prebuild
           Stop after updateContentCommand (prebuild mode)
@@ -3195,15 +3870,21 @@ Options:
           
           [env: DEACON_OVERRIDE_CONFIG=]
 
-      --docker-arg <VALUE>
-          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
-
       --merge-config <PATH>
           Deep-overlay this configuration fragment onto the base config.
           
           Repeatable; later `--merge-config` flags win on conflicting keys. This is the highest-precedence merge layer, above the settings/profile `mergeConfig` fragments. Unlike `--override-config` (which replaces the base), a merge fragment is layered on top. A single path is also settable via `DEACON_MERGE_CONFIG` (any `--merge-config` flag overrides the env var).
           
           [env: DEACON_MERGE_CONFIG=]
+
+      --remote-env <REMOTE_ENV>
+          Remote environment variable for the user commands (format: NAME=value, repeatable). A `remoteEnv` entry in the configuration for the same name takes precedence, as in the reference CLI
+
+      --mount-workspace-git-root <MOUNT_WORKSPACE_GIT_ROOT>
+          Mount the workspace using its Git root. Decides the container workspace folder (the hooks' working directory and `${containerWorkspaceFolder}`) when it is not read off the container's own workspace mount
+          
+          [default: true]
+          [possible values: true, false]
 
       --profile <NAME>
           Select a named profile from `settings.json` for this run.
@@ -3213,6 +3894,9 @@ Options:
           Also settable via the `DEACON_PROFILE` environment variable (the flag takes precedence over the env var).
           
           [env: DEACON_PROFILE=]
+
+      --mount-git-worktree-common-dir
+          Mount the Git worktree common dir for Git operations to work in the container. This requires the worktree to be created with relative paths (`git worktree add --relative-paths`). Moves the derived container workspace folder with the re-based mount, as `up` mounts it
 
       --secrets-file <PATH>
           Secrets file path (KEY=VALUE format, can be specified multiple times). Also settable via the `DEACON_SECRETS_FILE` environment variable (which supplies a single file; use repeated `--secrets-file` flags for several)
@@ -3224,6 +3908,9 @@ Options:
           
           [env: DEACON_NO_REDACT=]
 
+      --dotfiles-repository <DOTFILES_REPOSITORY>
+          Dotfiles git repository URL or `owner/repo` shorthand, installed after postCreateCommand and before postStartCommand
+
       --progress <PROGRESS>
           Progress format (json|none|auto). Auto is silent unless --progress-file is set
 
@@ -3234,11 +3921,20 @@ Options:
           
           [default: auto]
 
+      --dotfiles-install-command <DOTFILES_INSTALL_COMMAND>
+          Dotfiles install command (a file in the repository). When omitted, the first of `install.sh`, `install`, `bootstrap.sh`, `bootstrap`, `script/bootstrap`, `setup.sh`, `setup` and `script/setup` found runs
+
       --progress-file <PATH>
           Progress file path (for JSON output when using --progress auto or json)
 
+      --dotfiles-target-path <DOTFILES_TARGET_PATH>
+          Path to clone the dotfiles repository to (default: `~/dotfiles`)
+
       --plugin <NAME>
           Enable specific plugins
+
+      --docker-arg <VALUE>
+          Global argument for the Docker CLI, inserted before the subcommand of every Docker CLI invocation (including the Docker Compose plugin). Repeat --docker-arg=VALUE for each argument
 
       --runtime <RUNTIME>
           Container runtime to use (docker or podman; can be set via DEACON_CONTAINER_RUNTIME env var)
@@ -3250,13 +3946,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3325,6 +4021,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -3355,6 +4064,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `down`
 
@@ -3397,7 +4107,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --volumes
           Remove associated anonymous volumes
@@ -3501,13 +4211,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3576,6 +4286,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -3606,6 +4329,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust`
 
@@ -3648,7 +4372,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -3730,13 +4454,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -3805,6 +4529,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -3835,6 +4572,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust list`
 
@@ -3879,7 +4617,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -3961,13 +4699,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4036,6 +4774,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -4066,6 +4817,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust revoke`
 
@@ -4116,7 +4868,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -4198,13 +4950,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4273,6 +5025,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -4303,6 +5068,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `trust check`
 
@@ -4353,7 +5119,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -4435,13 +5201,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4510,6 +5276,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -4540,13 +5319,14 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings`
 
 ```text
 Read and write machine-owner settings (`{user_data_folder}/settings.json`).
 
-Never writes into the workspace. Valid keys: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust`. Nested `profiles.*` editing is deferred; `list` still shows profiles.
+Never writes into the workspace. Valid keys: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust`, `strict`. Nested `profiles.*` editing is deferred; `list` still shows profiles.
 
 Usage: deacon settings [OPTIONS] <COMMAND>
 
@@ -4583,7 +5363,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -4665,13 +5445,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4740,6 +5520,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -4770,6 +5563,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings list`
 
@@ -4814,7 +5608,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -4896,13 +5690,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -4971,6 +5765,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -5001,6 +5808,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings get`
 
@@ -5011,7 +5819,7 @@ Usage: deacon settings get [OPTIONS] <KEY>
 
 Arguments:
   <KEY>
-          Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`
+          Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust` or `strict`
 
 Options:
       --log-format <LOG_FORMAT>
@@ -5049,7 +5857,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5131,13 +5939,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5206,6 +6014,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -5236,6 +6057,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings set`
 
@@ -5246,10 +6068,10 @@ Usage: deacon settings set [OPTIONS] <KEY> <VALUE>
 
 Arguments:
   <KEY>
-          Key: `hostCa`, `browser`, `mergeConfig`, or `defaultProfile`
+          Key: `hostCa`, `browser`, `mergeConfig`, `defaultProfile`, `workspaceTrust` or `strict`
 
   <VALUE>
-          Value. `mergeConfig` accepts an absolute path or a JSON array of them
+          Value. `mergeConfig` accepts an absolute path or a JSON array of them; `strict` accepts `true` or `false`
 
 Options:
       --log-format <LOG_FORMAT>
@@ -5277,7 +6099,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5359,13 +6181,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5434,6 +6256,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -5464,6 +6299,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `settings reset`
 
@@ -5508,7 +6344,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -5590,13 +6426,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5665,6 +6501,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -5695,6 +6544,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `clean`
 
@@ -5742,7 +6592,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
       --lifecycle-markers
           Delete lifecycle markers for `--workspace-folder`
@@ -5840,13 +6690,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -5915,6 +6765,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -5945,6 +6808,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `doctor`
 
@@ -5987,7 +6851,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -6069,13 +6933,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -6144,6 +7008,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -6174,6 +7051,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## `outdated`
 
@@ -6230,7 +7108,7 @@ Options:
   -v, --verbose...
           Increase log verbosity, repeatable: `-v`=info, `-vv`=debug, `-vvv`=trace.
           
-          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this.
+          Convenience shortcut that raises `--log-level` one step per `-v`. An explicit `DEACON_LOG`/`RUST_LOG` still takes precedence over this. On `upgrade`, `-v` is `--target-version` (as in the reference CLI); use `--verbose` there, or put `-v` before the subcommand.
 
   -q, --quiet...
           Decrease log verbosity, repeatable: `-q`=error (silences warnings).
@@ -6303,13 +7181,13 @@ Options:
           [env: DEACON_CONTAINER_RUNTIME=]
 
       --docker-path <DOCKER_PATH>
-          Path to docker executable. Also settable via the `DEACON_DOCKER_PATH` environment variable
+          Path to docker executable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_PATH` environment variable
           
           [env: DEACON_DOCKER_PATH=]
           [default: docker]
 
       --docker-compose-path <DOCKER_COMPOSE_PATH>
-          Path to docker-compose executable. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
+          Path to docker-compose executable, used when `<docker> compose` is unavailable. A relative path is resolved against the current directory, not the workspace folder; a bare name is looked up on PATH. Also settable via the `DEACON_DOCKER_COMPOSE_PATH` environment variable
           
           [env: DEACON_DOCKER_COMPOSE_PATH=]
           [default: docker-compose]
@@ -6378,6 +7256,19 @@ Options:
           
           [env: DEACON_CONTROL_MANIFEST=]
 
+      --strict
+          Reject mistakes the reference CLI tolerates (#916).
+          
+          **Off by default**: deacon then matches the reference CLI — where the reference accepts or drops a mistake in `devcontainer.json` or its inputs, deacon does the same and prints one warning on stderr. With `--strict` each such warning is an error and the run exits non-zero. `--strict` also stops `templates apply`, run as root, from giving the applied files the uid/gid recorded in the template archive (#969): they stay the invoking user's. `--strict` also masks declared secrets in the result document on stdout (`up`, `build`, `read-configuration`), which by default carries them unmasked as the reference's does; logs on stderr are masked in both modes (#1009). `--strict` also refuses a deprecated GitHub Releases Feature id (`owner/repo/feature[@tag]`), which by default is downloaded from the repository's releases as the reference does, with a warning: its tarball has no digest and cannot be pinned (#1012). Below this flag and its env var comes the `strict` setting (`deacon settings set strict true`). Machine-owner controlled: nothing in the workspace can turn it on or off. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off` from the environment.
+          
+          [env: DEACON_STRICT=]
+
+      --oci-auth-hardening
+          Restrict OCI bearer authentication realms, registry credential forwarding, and token redirects: a registry's credentials go only to its own origin, a token service on another host is refused unless its mapping is trusted, and token requests do not follow redirects. Matches the reference CLI's flag
+
+      --allow-cross-origin-auth-host <REGISTRY_HOST=AUTH_HOST>
+          Allow an OCI registry to use a cross-origin HTTPS authentication host. Format: <registry-host>=<auth-host>. May be repeated. Requires --oci-auth-hardening (Docker Hub and GitLab mappings are trusted by default)
+
       --terminal-columns <TERMINAL_COLUMNS>
           Terminal columns for output formatting (requires --terminal-rows)
 
@@ -6407,6 +7298,7 @@ Environment-backed flags on this command (clap `env=`, flag > env > default):
 | `--default-user-env-probe` | `DEACON_DEFAULT_USER_ENV_PROBE` |
 | `--workspace-trust` | `DEACON_WORKSPACE_TRUST` |
 | `--control-manifest` | `DEACON_CONTROL_MANIFEST` |
+| `--strict` | `DEACON_STRICT` |
 
 ## Environment variables with no matching flag
 
@@ -6438,9 +7330,9 @@ This section does not re-derive the merge algorithm. See [docs/MIGRATION.md](MIG
 
 Deacon implements the consumer surface of the Development Containers CLI.
 
-In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`, `templates pull`, `config substitute`, `doctor`, `trust`, `settings`, `clean`.
+In scope: `up`, `down`, `exec`, `build`, `read-configuration`, `run-user-commands`, `set-up`, `upgrade`, `outdated`, `templates apply`, `templates pull`, `config substitute`, `features resolve-dependencies`, `doctor`, `trust`, `settings`, `clean`.
 
-Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
+Not in scope: feature authoring (`features test`, `info`, `plan`, `package`, `publish`, `generate-docs`) and template publishing. A README that tells you to run `deacon features plan` is describing a command this CLI does not ship.
 
 Commands the reference CLI does not have (marked `[deacon]` in `--help`): `config`, `templates pull`, `down`, `trust`, `settings`, `clean`, `doctor`. The children of a deacon-only group (`config substitute`, `trust list`, …) are deacon-only too.
 

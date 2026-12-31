@@ -1,6 +1,8 @@
 //! Integration tests validating environment probe caching behavior.
 
-use deacon_core::container_env_probe::{ContainerEnvironmentProber, ContainerProbeMode};
+use deacon_core::container_env_probe::{
+    ContainerEnvironmentProber, ContainerProbeMode, shell_detection_script,
+};
 use deacon_core::docker::mock::{MockContainer, MockDocker, MockExecResponse};
 use std::collections::HashMap;
 use tempfile::TempDir;
@@ -64,23 +66,11 @@ async fn test_cache_miss_creates_cache_file() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -222,23 +212,11 @@ async fn test_cache_hit() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -379,23 +357,11 @@ async fn test_no_caching_when_none() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -544,23 +510,11 @@ async fn test_cache_folder_creation() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -701,23 +655,11 @@ async fn test_per_user_cache_isolation() {
 
     // Mock response for $SHELL check (alice)
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -928,23 +870,11 @@ async fn test_root_user_handling_with_user_none() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(false)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -1118,23 +1048,11 @@ async fn test_cache_non_reuse_across_users() {
 
     // Mock response for $SHELL check (alice)
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -1341,23 +1259,11 @@ async fn test_container_id_invalidation_on_rebuild() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },
@@ -1632,23 +1538,11 @@ async fn test_corrupted_json_fallback() {
 
     // Mock response for $SHELL check
     docker.set_exec_response(
-        "sh -c echo $SHELL 2>/dev/null".to_string(),
+        format!("sh -c {}", shell_detection_script(true)),
         MockExecResponse {
             exit_code: 0,
             success: true,
             stdout: Some("/bin/bash\n".to_string()),
-            stderr: None,
-            delay: None,
-        },
-    );
-
-    // Mock response for shell existence check
-    docker.set_exec_response(
-        "sh -c test -x /bin/bash 2>/dev/null".to_string(),
-        MockExecResponse {
-            exit_code: 0,
-            success: true,
-            stdout: None,
             stderr: None,
             delay: None,
         },

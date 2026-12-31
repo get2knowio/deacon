@@ -9,6 +9,7 @@ use deacon_core::docker::mock::{MockContainer, MockDocker};
 
 fn make_args(container_id: Option<String>, id_label: Vec<String>) -> ExecArgs {
     ExecArgs {
+        strictness: deacon_core::strict::Strictness::Strict,
         user: None,
         no_tty: true,
         remote_env: vec![],
@@ -16,6 +17,7 @@ fn make_args(container_id: Option<String>, id_label: Vec<String>) -> ExecArgs {
         container_id,
         id_label,
         mount_workspace_git_root: true,
+        mount_git_worktree_common_dir: false,
         service: None,
         command: vec!["echo".to_string(), "hi".to_string()],
         workspace_folder: None,

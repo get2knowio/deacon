@@ -7,7 +7,7 @@
 //! - `extract_feature_metadata_from_config` - Extract feature metadata from config
 //! - `extract_feature_metadata_from_resolved` - Extract feature metadata from resolved features
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use deacon_core::config::DevContainerConfig;
 use deacon_core::docker::Docker;
 use deacon_core::dockerfile_generator::FeatureInstallEnv;
@@ -83,34 +83,30 @@ pub(crate) fn build_merged_configuration_with_options(
     Ok(serde_json::to_value(enriched)?)
 }
 
-/// Inspect container and image to collect labels for merged configuration enrichment.
+/// Collect the container's and the image's labels for merged configuration enrichment.
 ///
-/// This async helper consolidates the inspect logic used across multiple enrichment sites
+/// This async helper consolidates the logic used across multiple enrichment sites
 /// (compose reconnect, fresh compose, single container) to eliminate code duplication
 /// and ensure consistent use of the injected runtime abstraction.
 ///
 /// # Arguments
 /// * `docker` - Container runtime implementing the Docker trait
-/// * `container_id` - ID of the running container to inspect
+/// * `container` - The inspect of the container the caller already holds; its labels are
+///   fixed at create time, so it is read rather than inspected again
 /// * `image_ref` - Optional image reference to inspect for labels
 /// * `service_name` - Optional compose service name for service-aware provenance
 /// * `resolved_features` - Optional resolved features from installation plan
 pub(crate) async fn inspect_for_merged_configuration(
     docker: &impl Docker,
-    container_id: &str,
+    container: &deacon_core::docker::ContainerInfo,
     image_ref: Option<&str>,
     service_name: Option<String>,
     resolved_features: Option<Vec<deacon_core::features::ResolvedFeature>>,
 ) -> MergedConfigurationOptions {
-    // Inspect container to get labels
-    let container_labels = if let Ok(Some(info)) = docker.inspect_container(container_id).await {
-        if info.labels.is_empty() {
-            None
-        } else {
-            Some(info.labels)
-        }
-    } else {
+    let container_labels = if container.labels.is_empty() {
         None
+    } else {
+        Some(container.labels.clone())
     };
 
     // Inspect image to get labels
@@ -132,7 +128,7 @@ pub(crate) async fn inspect_for_merged_configuration(
         image_labels,
         image_ref: image_ref.map(String::from),
         container_labels,
-        container_id: Some(container_id.to_string()),
+        container_id: Some(container.id.clone()),
         service_name,
         resolved_features,
     }
@@ -206,7 +202,7 @@ pub(crate) fn extract_feature_metadata_from_resolved(
 ///
 /// This is the call-site invoked during configuration resolution, before the
 /// image is built or pulled. The image isn't locally available yet, so the
-/// real merge happens later in [`merge_image_metadata_after_image_ready`]
+/// real merge happens later in [`merge_image_metadata_and_inspect`]
 /// once the image has materialized. We keep this thin stub at the resolution
 /// stage so future enhancements (e.g. pre-pull) have a hook.
 pub(crate) async fn merge_image_metadata_into_config(
@@ -285,6 +281,66 @@ pub(crate) async fn inspect_or_pull_image(
         })
 }
 
+/// Obtain the image a build derives from, before the build, failing the run when
+/// it cannot be inspected (#929).
+///
+/// `image` is the base a Dockerfile's target stage resolves to
+/// ([`deacon_core::dockerfile_utils::resolve_base_image`]), a Compose service's
+/// `image:`, or an image-reference configuration's `image`. The reference reads
+/// its `devcontainer.metadata` and `USER` with `inspectDockerImage(…, true)`
+/// before it builds anything (`getImageBuildInfoFromDockerfile` /
+/// `getImageBuildInfoFromImage`) and fails the run when the inspect, the registry
+/// lookup and `docker pull` all fail — even where BuildKit could still build,
+/// e.g. a `FROM mybase` that a `--build-context mybase=docker-image://…` (or a
+/// Compose `additional_contexts:` entry) supplies. MEASURED at oracle 0.93.0:
+/// `build` and `up` exit 1 with `Command failed: docker pull mybase`, on
+/// Dockerfile and Compose configurations alike. deacon used to log the pull
+/// failure and build an image missing every entry the base would have
+/// contributed.
+///
+/// `scratch` fails first, without asking the engine
+/// ([`deacon_core::dockerfile_utils::ensure_inspectable_base_image`], #916), and
+/// `None` — an `ARG` that resolved to nothing — inspects nothing, as the
+/// reference's `baseImage && await inspectDockerImage(baseImage)` does. The
+/// reference's message is `Command failed: docker pull <image>`; deacon's names the
+/// image as the build's base and carries the runtime's diagnostic.
+pub(crate) async fn require_base_image(
+    docker: &impl Docker,
+    image: Option<&str>,
+) -> Result<Option<deacon_core::docker::ImageInfo>> {
+    deacon_core::dockerfile_utils::ensure_inspectable_base_image(image)?;
+    let Some(image) = image else {
+        return Ok(None);
+    };
+    // One sentence naming the image, with the runtime's own diagnostic, rather than
+    // the engine error it wraps: `up` reports a bare `DockerError` as "Docker CLI
+    // operation failed", which does not say that it was the BASE that is missing.
+    inspect_or_pull_image(docker, image)
+        .await
+        .map(Some)
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "The base image '{image}' the build derives from could not be inspected or \
+                 pulled: {}",
+                e.root_cause()
+            )
+        })
+}
+
+/// [`merge_image_metadata_and_inspect`] without the inspect; the tests' entry point.
+#[cfg(test)]
+pub(crate) async fn merge_image_metadata_after_image_ready(
+    docker: &impl Docker,
+    image_ref: &str,
+    user_config: DevContainerConfig,
+) -> Result<DevContainerConfig> {
+    Ok(
+        merge_image_metadata_and_inspect(docker, image_ref, user_config)
+            .await?
+            .0,
+    )
+}
+
 /// Merge the image's `devcontainer.metadata` LABEL into the user config.
 ///
 /// Per the upstream spec (`docs/specs/devcontainer-reference.md` § Image
@@ -312,18 +368,23 @@ pub(crate) async fn inspect_or_pull_image(
 ///   *lower-precedence* layer, so a broken label simply contributes nothing.
 /// - On success, each entry is folded into the resolved config via the
 ///   existing `ConfigMerger`, with the user's config winning on conflict.
-pub(crate) async fn merge_image_metadata_after_image_ready(
+///
+/// The image's inspect is handed back too, so a later step that needs it
+/// (`updateRemoteUserUID` reads the image's `USER` and platform) does not ask the engine
+/// again.
+pub(crate) async fn merge_image_metadata_and_inspect(
     docker: &impl Docker,
     image_ref: &str,
     user_config: DevContainerConfig,
-) -> Result<DevContainerConfig> {
+) -> Result<(DevContainerConfig, deacon_core::docker::ImageInfo)> {
     let info = inspect_or_pull_image(docker, image_ref).await?;
 
-    Ok(apply_metadata_label(
+    let config = apply_metadata_label(
         &format!("Image '{}'", image_ref),
         info.labels.get("devcontainer.metadata"),
         user_config,
-    ))
+    );
+    Ok((config, info))
 }
 
 /// Fold the `devcontainer.metadata` label a CREATED container carries into
@@ -331,30 +392,25 @@ pub(crate) async fn merge_image_metadata_after_image_ready(
 ///
 /// For a Compose `build:` service that declares no Features, the image the
 /// service runs does not exist until `docker compose up` has built it, so
-/// [`merge_image_metadata_after_image_ready`] has nothing to read beforehand.
+/// [`merge_image_metadata_and_inspect`] has nothing to read beforehand.
 /// The container inherits its image's labels, and the reference reads the
 /// metadata from the container at exactly this point (`getContainerProperties`
 /// after `startContainer`). Only call this where nothing was merged before the
 /// container was created: a label deacon stamped already includes the
 /// configuration's own entry, and folding it again would repeat every
 /// concatenated field.
-pub(crate) async fn merge_container_metadata(
-    docker: &(impl Docker + ?Sized),
-    container_id: &str,
+///
+/// `Config.Labels` is fixed at create time, so the inspect of the container the caller
+/// already holds is read rather than a new one.
+pub(crate) fn merge_inspected_container_metadata(
+    info: &deacon_core::docker::ContainerInfo,
     user_config: DevContainerConfig,
-) -> Result<DevContainerConfig> {
-    let info = docker
-        .inspect_container(container_id)
-        .await
-        .with_context(|| format!("Failed to inspect container '{container_id}' for its metadata"))?
-        .ok_or_else(|| {
-            anyhow::anyhow!("Container '{container_id}' disappeared before its metadata was read")
-        })?;
-    Ok(apply_metadata_label(
-        &format!("Container '{}'", container_id),
+) -> DevContainerConfig {
+    apply_metadata_label(
+        &format!("Container '{}'", info.id),
         info.labels.get("devcontainer.metadata"),
         user_config,
-    ))
+    )
 }
 
 /// Resolve the four spec-mandated feature-install env vars (`_REMOTE_USER`,
@@ -366,7 +422,7 @@ pub(crate) async fn merge_container_metadata(
 /// `remoteUser` frequently comes from the base image's `devcontainer.metadata`
 /// LABEL rather than the user's devcontainer.json — e.g.
 /// `mcr.microsoft.com/devcontainers/base` declares `{"remoteUser": "vscode"}` —
-/// and [`merge_image_metadata_after_image_ready`] only folds that in *after*
+/// and [`merge_image_metadata_and_inspect`] only folds that in *after*
 /// the build. Resolving from the user config alone therefore emitted
 /// `_REMOTE_USER=""`, which silently breaks any feature that does
 /// `su - "$_REMOTE_USER" -c ...`.
@@ -455,7 +511,7 @@ pub(crate) async fn resolve_feature_install_env(
 /// `image_user` is `None` when the image could not be inspected at all — in
 /// which case there is no metadata label either and resolution degrades to the
 /// user config alone.
-fn resolve_feature_install_env_from_image(
+pub(crate) fn resolve_feature_install_env_from_image(
     base_image: &str,
     label: Option<&String>,
     image_user: Option<&str>,
@@ -473,7 +529,7 @@ fn resolve_feature_install_env_from_image(
 }
 
 /// Pure helper: merge the given `devcontainer.metadata` label (raw JSON string)
-/// into `user_config`. Extracted from [`merge_image_metadata_after_image_ready`]
+/// into `user_config`. Extracted from [`merge_image_metadata_and_inspect`]
 /// so the parse + merge logic can be unit-tested without a Docker mock (#70).
 ///
 /// `source` is a human-readable descriptor of where the label came from (e.g.
@@ -665,9 +721,43 @@ fn pick_nonempty(record: &serde_json::Value, keys: &[&str]) -> serde_json::Map<S
 /// Recording the substituted value bakes the *building* machine's filesystem
 /// layout into a label that travels with the image, making it wrong for every
 /// consumer but the one that produced it.
-pub(crate) fn config_metadata_entry(config: &DevContainerConfig) -> serde_json::Value {
-    let full = serde_json::to_value(config).unwrap_or(serde_json::Value::Null);
-    serde_json::Value::Object(pick_nonempty(&full, CONFIG_PICK))
+///
+/// `omit` names config properties to leave out of the entry even when authored — the
+/// reference's `omitDevcontainerPropertyOverride`. See [`config_entry_omissions`].
+pub(crate) fn config_metadata_entry(
+    config: &DevContainerConfig,
+    omit: &[&str],
+) -> serde_json::Value {
+    let mut full = serde_json::to_value(config).unwrap_or(serde_json::Value::Null);
+    // The reference picks from the parsed document, so a `null` the author wrote inside
+    // a picked property (`containerEnv: {"CB": null}`, which deacon types as the string
+    // `"null"`) is recorded as `null` (#932). A top-level `null` is put back too, and
+    // then dropped by the pick like any other empty value.
+    config.insert_authored_nulls(&mut full, |_| false);
+    let keys: Vec<&str> = CONFIG_PICK
+        .iter()
+        .copied()
+        .filter(|k| !omit.contains(k))
+        .collect();
+    serde_json::Value::Object(pick_nonempty(&full, &keys))
+}
+
+/// The config properties `up` leaves out of the `devcontainer.metadata` config
+/// entry it stamps (#987): `remoteEnv` under `--omit-config-remote-env-from-metadata`,
+/// nothing otherwise. The reference's `getOmitDevcontainerPropertyOverride`
+/// (`containerFeatures.ts`), applied on every path that writes the label (image,
+/// Dockerfile, Compose).
+///
+/// Only the LABEL loses the property. The configuration `up` runs lifecycle hooks
+/// with, and the merged configuration it reports, still carry `remoteEnv` — the
+/// reference omits it from the label alone, so a secret-bearing `remoteEnv` is not
+/// persisted on the container while the hooks still see it.
+pub(crate) fn config_entry_omissions(omit_config_remote_env: bool) -> &'static [&'static str] {
+    if omit_config_remote_env {
+        &["remoteEnv"]
+    } else {
+        &[]
+    }
 }
 
 /// Serialize one installed Feature into its `devcontainer.metadata` entry
@@ -679,15 +769,39 @@ pub(crate) fn config_metadata_entry(config: &DevContainerConfig) -> serde_json::
 /// `sourceInformation.userFeatureId`, i.e. the key exactly as authored
 /// (`./features/conf-env`, `ghcr.io/owner/repo/feat:1`), not deacon's internal
 /// canonical id (`local:/abs/path`).
-pub(crate) fn feature_metadata_entry(feature: &ResolvedFeature) -> serde_json::Value {
+///
+/// The picked properties named in `omit` are left out — the reference's
+/// `omitPropertyOverride` for Feature entries (`getDevcontainerMetadata`,
+/// `imageMetadata.ts:291`), which `build --skip-persisting-customizations-from-features`
+/// sets to `['customizations']` (`containerFeatures.ts:251`). `id` is never omitted.
+pub(crate) fn feature_metadata_entry(
+    feature: &ResolvedFeature,
+    omit: &[&str],
+) -> serde_json::Value {
     let mut entry = serde_json::Map::new();
     entry.insert(
         "id".to_string(),
         serde_json::Value::String(feature.source.clone()),
     );
     let full = serde_json::to_value(&feature.metadata).unwrap_or(serde_json::Value::Null);
-    entry.extend(pick_nonempty(&full, FEATURE_PICK));
+    let keys: Vec<&str> = FEATURE_PICK
+        .iter()
+        .copied()
+        .filter(|k| !omit.contains(k))
+        .collect();
+    entry.extend(pick_nonempty(&full, &keys));
     serde_json::Value::Object(entry)
+}
+
+/// The Feature properties `build` leaves out of each Feature's `devcontainer.metadata`
+/// entry: `customizations` under `--skip-persisting-customizations-from-features`,
+/// nothing otherwise (`containerFeatures.ts`: `omitPropertyOverride`).
+pub(crate) fn feature_entry_omissions(skip_customizations: bool) -> &'static [&'static str] {
+    if skip_customizations {
+        &["customizations"]
+    } else {
+        &[]
+    }
 }
 
 /// The `devcontainer.metadata` entries for an image plus the config and Features
@@ -715,13 +829,27 @@ pub(crate) async fn container_metadata_entries(
     image_ref: Option<&str>,
     config: &DevContainerConfig,
     features: &[ResolvedFeature],
+    omit: &[&str],
+    feature_omit: &[&str],
 ) -> Vec<serde_json::Value> {
     let inspected = match image_ref {
-        Some(r) => docker.inspect_image(r).await,
-        None => Ok(None),
+        Some(r) => docker.inspect_image(r).await.ok().flatten(),
+        None => None,
     };
+    metadata_entries_for_image(inspected.as_ref(), config, features, omit, feature_omit)
+}
+
+/// [`container_metadata_entries`] over an inspect of the image the caller already
+/// holds (`None`: no image, or none could be inspected — nothing is inherited).
+pub(crate) fn metadata_entries_for_image(
+    inspected: Option<&deacon_core::docker::ImageInfo>,
+    config: &DevContainerConfig,
+    features: &[ResolvedFeature],
+    omit: &[&str],
+    feature_omit: &[&str],
+) -> Vec<serde_json::Value> {
     let mut entries: Vec<serde_json::Value> = match inspected {
-        Ok(Some(info)) => match info.labels.get("devcontainer.metadata") {
+        Some(info) => match info.labels.get("devcontainer.metadata") {
             Some(label) => match serde_json::from_str::<serde_json::Value>(label) {
                 Ok(serde_json::Value::Array(a)) => a,
                 Ok(other) => vec![other], // single-object legacy form
@@ -729,15 +857,19 @@ pub(crate) async fn container_metadata_entries(
             },
             None => Vec::new(),
         },
-        _ => Vec::new(),
+        None => Vec::new(),
     };
 
     // One entry per installed Feature, in installation order, between the image's
     // inherited entries and the config's (#373). Always non-empty (it carries at
     // least `id`), so no emptiness filter applies here.
-    entries.extend(features.iter().map(feature_metadata_entry));
+    entries.extend(
+        features
+            .iter()
+            .map(|f| feature_metadata_entry(f, feature_omit)),
+    );
 
-    let cfg_entry = config_metadata_entry(config);
+    let cfg_entry = config_metadata_entry(config, omit);
     let cfg_nonempty = cfg_entry
         .as_object()
         .map(|o| !o.is_empty())
@@ -761,13 +893,24 @@ pub(crate) async fn container_metadata_entries(
 /// exactly the one where no inherited label exists — the container ended up with no
 /// `devcontainer.metadata` label at all where the reference has `[]`. Measured against the
 /// pinned oracle 0.87.0 by the declarative `chan-container-state` differential (024).
+///
+/// `inspected` is an inspect of `image_ref` the caller already holds, taken since the
+/// image last changed; `None` inspects it here.
 pub(crate) async fn build_container_metadata_label(
     docker: &impl Docker,
     image_ref: &str,
+    inspected: Option<&deacon_core::docker::ImageInfo>,
     config: &DevContainerConfig,
     features: &[ResolvedFeature],
+    omit: &[&str],
 ) -> Option<String> {
-    let entries = container_metadata_entries(docker, Some(image_ref), config, features).await;
+    // `up` records every Feature property: the omission is a `build`-only flag.
+    let entries = match inspected {
+        Some(info) => metadata_entries_for_image(Some(info), config, features, omit, &[]),
+        None => {
+            container_metadata_entries(docker, Some(image_ref), config, features, omit, &[]).await
+        }
+    };
     serde_json::to_string(&serde_json::Value::Array(entries)).ok()
 }
 
@@ -797,7 +940,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let entry = config_metadata_entry(&config);
+        let entry = config_metadata_entry(&config, &[]);
         let obj = entry.as_object().unwrap();
         // picked:
         assert_eq!(obj.get("remoteUser").and_then(|v| v.as_str()), Some("root"));
@@ -831,7 +974,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let entry = config_metadata_entry(&config);
+        let entry = config_metadata_entry(&config, &[]);
         let obj = entry.as_object().unwrap();
         assert_eq!(
             obj["mounts"][0].as_str(),
@@ -872,7 +1015,7 @@ mod tests {
 
         let serialize_once = || {
             let config: DevContainerConfig = serde_json::from_str(document).unwrap();
-            serde_json::to_string(&config_metadata_entry(&config)).unwrap()
+            serde_json::to_string(&config_metadata_entry(&config, &[])).unwrap()
         };
 
         let first = serialize_once();
@@ -902,6 +1045,7 @@ mod tests {
             .container_env
             .insert("FEAT".to_string(), "1".to_string());
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             // deacon's internal canonical id for a local Feature; NOT what the
             // label records.
             id: "local:/abs/path/features/probe".to_string(),
@@ -910,7 +1054,7 @@ mod tests {
             metadata,
         };
 
-        let entry = feature_metadata_entry(&feature);
+        let entry = feature_metadata_entry(&feature, &[]);
         let obj = entry.as_object().unwrap();
         assert_eq!(obj["id"].as_str(), Some("./features/probe"));
         assert_eq!(obj["postCreateCommand"].as_str(), Some("echo from-feature"));
@@ -925,16 +1069,91 @@ mod tests {
         assert!(!obj.contains_key("entrypoint"));
     }
 
+    /// `build --skip-persisting-customizations-from-features` maps to omitting
+    /// exactly `customizations` from each Feature entry (`containerFeatures.ts:251`).
+    #[test]
+    fn feature_entry_omissions_name_customizations_only_under_the_flag() {
+        assert_eq!(feature_entry_omissions(true), ["customizations"]);
+        assert!(feature_entry_omissions(false).is_empty());
+    }
+
+    /// The omission drops a Feature's `customizations` and keeps everything else it
+    /// contributes, `id` included — what `imageMetadata.test.ts` asserts on the
+    /// produced image (`init` and `privileged` survive, `customizations` does not).
+    #[test]
+    fn feature_metadata_entry_omits_customizations_when_asked() {
+        let mut metadata = empty_metadata("a");
+        metadata.init = Some(true);
+        metadata.customizations = Some(serde_json::json!({
+            "vscode": { "extensions": ["one", "two"] }
+        }));
+        let feature = ResolvedFeature {
+            options_form: Default::default(),
+            id: "local:/abs/localFeatureA".to_string(),
+            source: "./localFeatureA".to_string(),
+            options: HashMap::new(),
+            metadata,
+        };
+
+        let kept = feature_metadata_entry(&feature, feature_entry_omissions(false));
+        assert_eq!(
+            kept["customizations"]["vscode"]["extensions"],
+            serde_json::json!(["one", "two"])
+        );
+
+        let omitted = feature_metadata_entry(&feature, feature_entry_omissions(true));
+        let obj = omitted.as_object().unwrap();
+        assert!(!obj.contains_key("customizations"));
+        assert_eq!(obj["id"].as_str(), Some("./localFeatureA"));
+        assert_eq!(obj["init"].as_bool(), Some(true));
+    }
+
     #[test]
     fn config_metadata_entry_empty_for_bare_config() {
         let config: DevContainerConfig =
             serde_json::from_str(r#"{ "name": "x", "image": "alpine:3.19" }"#).unwrap();
         assert!(
-            config_metadata_entry(&config)
+            config_metadata_entry(&config, &[])
                 .as_object()
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// #987: `--omit-config-remote-env-from-metadata` maps to omitting exactly
+    /// `remoteEnv`, as the reference's `getOmitDevcontainerPropertyOverride` does.
+    #[test]
+    fn config_entry_omissions_name_remote_env_only_under_the_flag() {
+        assert_eq!(config_entry_omissions(true), ["remoteEnv"]);
+        assert!(config_entry_omissions(false).is_empty());
+    }
+
+    /// #987: the omission drops `remoteEnv` from the config entry and nothing else;
+    /// without it the same config records `remoteEnv` as before.
+    #[test]
+    fn config_metadata_entry_omits_remote_env_when_asked() {
+        let config: DevContainerConfig = serde_json::from_str(
+            r#"{
+                "image": "alpine:3.19",
+                "remoteEnv": { "TEST": "ENV" },
+                "containerEnv": { "C": "1" },
+                "postCreateCommand": "echo hi"
+            }"#,
+        )
+        .unwrap();
+
+        let kept = config_metadata_entry(&config, config_entry_omissions(false));
+        assert_eq!(kept["remoteEnv"]["TEST"], "ENV");
+
+        let omitted = config_metadata_entry(&config, config_entry_omissions(true));
+        let obj = omitted.as_object().unwrap();
+        assert!(!obj.contains_key("remoteEnv"), "{omitted}");
+        assert_eq!(obj["containerEnv"]["C"], "1");
+        assert_eq!(obj["postCreateCommand"], "echo hi");
+        // Only `remoteEnv` goes: the rest is the unomitted entry, key for key.
+        let mut expected = kept.as_object().unwrap().clone();
+        expected.remove("remoteEnv");
+        assert_eq!(obj, &expected);
     }
 
     // ============================================================================
@@ -953,7 +1172,7 @@ mod tests {
             documentation_url: None,
             license_url: None,
             options: HashMap::new(),
-            container_env: HashMap::new(),
+            container_env: Default::default(),
             customizations: None,
             mounts: Vec::new(),
             init: None,
@@ -1035,6 +1254,7 @@ mod tests {
     fn test_extract_from_resolved_preserves_order() {
         let resolved_features = vec![
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "ghcr.io/devcontainers/features/python:1".to_string(),
                 source: "oci://ghcr.io/devcontainers/features/python:1.2.3".to_string(),
                 options: HashMap::new(),
@@ -1045,6 +1265,7 @@ mod tests {
                 },
             },
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "ghcr.io/devcontainers/features/node:1".to_string(),
                 source: "oci://ghcr.io/devcontainers/features/node:1.0.0".to_string(),
                 options: {
@@ -1059,6 +1280,7 @@ mod tests {
                 },
             },
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "ghcr.io/devcontainers/features/go:1".to_string(),
                 source: "oci://ghcr.io/devcontainers/features/go:1.0.0".to_string(),
                 options: HashMap::new(),
@@ -1097,6 +1319,7 @@ mod tests {
         let resolved_features = vec![
             // Feature with empty metadata
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "feature-z".to_string(),
                 source: "source-z".to_string(),
                 options: HashMap::new(),
@@ -1104,6 +1327,7 @@ mod tests {
             },
             // Feature with full metadata
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "feature-a".to_string(),
                 source: "source-a".to_string(),
                 options: HashMap::new(),
@@ -1113,7 +1337,7 @@ mod tests {
                     description: Some("A description".to_string()),
                     documentation_url: Some("https://example.com".to_string()),
                     container_env: {
-                        let mut env = HashMap::new();
+                        let mut env = deacon_core::IndexMap::new();
                         env.insert("KEY".to_string(), "value".to_string());
                         env
                     },
@@ -1122,6 +1346,7 @@ mod tests {
             },
             // Feature with partial metadata
             ResolvedFeature {
+                options_form: Default::default(),
                 id: "feature-m".to_string(),
                 source: "source-m".to_string(),
                 options: HashMap::new(),
@@ -1682,6 +1907,8 @@ mod cold_store_tests {
                 labels: HashMap::from([("devcontainer.metadata".to_string(), LABEL.to_string())]),
                 user: None,
                 env: HashMap::new(),
+                platform: None,
+                ..Default::default()
             }))
         }
 
@@ -1796,6 +2023,112 @@ mod cold_store_tests {
         assert_eq!(
             store.calls(),
             ["inspect img:1", "pull img:1", "inspect img:1"]
+        );
+    }
+
+    /// #929: a base image that is neither local nor pullable fails the build, even
+    /// though BuildKit might still have built it from a named build context.
+    #[tokio::test]
+    async fn unpullable_base_image_fails_the_build_naming_it() {
+        let store = ImageStore {
+            pull_error: Some("pull access denied for mybase"),
+            ..ImageStore::new(false)
+        };
+        let err = super::require_base_image(&store, Some("mybase"))
+            .await
+            .expect_err("an uninspectable base must fail the run (#929)");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("The base image 'mybase' the build derives from"),
+            "{msg}"
+        );
+        assert!(msg.contains("pull access denied for mybase"), "{msg}");
+        assert_eq!(store.calls(), ["inspect mybase", "pull mybase"]);
+    }
+
+    /// A local base is only inspected; `scratch` fails without asking the engine
+    /// (#916); no base (an `ARG` that resolved to nothing) inspects nothing.
+    #[tokio::test]
+    async fn base_image_requirement_inspects_only_what_the_reference_inspects() {
+        let local = ImageStore::new(true);
+        let info = super::require_base_image(&local, Some("alpine:3.19"))
+            .await
+            .unwrap();
+        assert!(info.is_some());
+        assert_eq!(local.calls(), ["inspect alpine:3.19"]);
+
+        let store = ImageStore::new(false);
+        assert!(
+            super::require_base_image(&store, Some("scratch"))
+                .await
+                .is_err()
+        );
+        assert!(
+            super::require_base_image(&store, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(store.calls().is_empty(), "{:?}", store.calls());
+    }
+
+    /// #987: the stamped label keeps the image's own entries and the config entry,
+    /// minus `remoteEnv`, under the omission.
+    #[tokio::test]
+    async fn container_label_omits_config_remote_env_under_the_flag() {
+        let store = ImageStore::new(true);
+        let config: DevContainerConfig = serde_json::from_str(
+            r#"{ "image": "img:1", "remoteEnv": { "TEST": "ENV" }, "postCreateCommand": "x" }"#,
+        )
+        .unwrap();
+
+        let with = super::build_container_metadata_label(&store, "img:1", None, &config, &[], &[])
+            .await
+            .expect("a label");
+        let with: serde_json::Value = serde_json::from_str(&with).unwrap();
+        assert_eq!(with[1]["remoteEnv"]["TEST"], "ENV", "{with}");
+
+        let without = super::build_container_metadata_label(
+            &store,
+            "img:1",
+            None,
+            &config,
+            &[],
+            super::config_entry_omissions(true),
+        )
+        .await
+        .expect("a label");
+        let without: serde_json::Value = serde_json::from_str(&without).unwrap();
+        let entries = without.as_array().unwrap();
+        assert_eq!(entries.len(), 2, "{without}");
+        assert_eq!(entries[0]["remoteUser"], "vscode", "image entry kept");
+        assert!(entries[1].get("remoteEnv").is_none(), "{without}");
+        assert_eq!(entries[1]["postCreateCommand"], "x");
+    }
+
+    /// #987: a config whose only picked property is `remoteEnv` leaves an empty
+    /// entry under the omission, and an empty entry is dropped — the reference's
+    /// `.filter(config => Object.keys(config).length)`.
+    #[tokio::test]
+    async fn config_entry_emptied_by_the_omission_is_dropped() {
+        let store = ImageStore::new(true);
+        let config: DevContainerConfig =
+            serde_json::from_str(r#"{ "image": "img:1", "remoteEnv": { "TEST": "ENV" } }"#)
+                .unwrap();
+        let label = super::build_container_metadata_label(
+            &store,
+            "img:1",
+            None,
+            &config,
+            &[],
+            super::config_entry_omissions(true),
+        )
+        .await
+        .expect("a label");
+        let label: serde_json::Value = serde_json::from_str(&label).unwrap();
+        assert_eq!(
+            label,
+            serde_json::from_str::<serde_json::Value>(LABEL).unwrap()
         );
     }
 }

@@ -558,6 +558,7 @@ mod tests {
         config.ports_attributes = Some(ports_attributes);
 
         let container_info = ContainerInfo {
+            env_list: Vec::new(),
             id: "test-container-123".to_string(),
             names: vec!["test-container".to_string()],
             image: "node:18".to_string(),
@@ -577,6 +578,9 @@ mod tests {
             labels: HashMap::new(),
             mounts: vec![],
             user: None,
+            created: None,
+            started_at: None,
+            image_id: None,
         };
 
         // This should generate a warning for port 9999 which is not configured

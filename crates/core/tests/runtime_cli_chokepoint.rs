@@ -38,7 +38,21 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "\"taskkill\"",
         "test helper signalling a shim",
     ),
-    ("crates/core/src/user_mapping.rs", "\"id\"", "host uid/gid"),
+    (
+        "crates/core/src/container_markers.rs",
+        "\"sh\"",
+        "unit tests running the marker scripts in a host shell",
+    ),
+    (
+        "crates/core/src/shell_session.rs",
+        "\"sh\"",
+        "unit test running the session protocol against a host shell",
+    ),
+    (
+        "crates/core/src/container_env_probe.rs",
+        "\"sh\"",
+        "unit test running the shell-detection + probe script in a host shell",
+    ),
     (
         "crates/core/src/oci/fetcher.rs",
         "\"bash\"",
@@ -108,6 +122,11 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "crates/deacon/src/commands/shared/etc_profile.rs",
         "\"/bin/sh\"",
         "unit tests run the /etc/profile patch script under the host's /bin/sh",
+    ),
+    (
+        "crates/deacon/src/commands/shared/etc_environment.rs",
+        "\"/bin/sh\"",
+        "unit tests run the /etc/environment + /etc/profile patch script under the host's /bin/sh",
     ),
 ];
 

@@ -1,0 +1,7 @@
+{
+	"name": "ConformanceOutdatedDigestEditedLockfile",
+	"image": "alpine:3.20",
+	"features": {
+		"ghcr.io/devcontainers/features/git@sha256:63c96e8ac33f5630300d8883e2ec3123278de70d318589af596ea1954846014d": {}
+	}
+}

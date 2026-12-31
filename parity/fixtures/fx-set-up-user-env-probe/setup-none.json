@@ -1,0 +1,5 @@
+{
+	"name": "ParitySetUpUserEnvProbeNone",
+	"userEnvProbe": "none",
+	"postCreateCommand": "printf 'rc=[%s] shell=[%s] flags=[%s]\\n' \"$FROMRC\" \"$(readlink /proc/$$/exe)\" \"$-\" > /work/setup-probe-none.txt"
+}

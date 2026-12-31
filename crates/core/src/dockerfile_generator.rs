@@ -465,6 +465,32 @@ impl DockerfileGenerator {
 
         let mut command = String::new();
 
+        // The Feature's `containerEnv` becomes `ENV` lines BEFORE its own install
+        // step, exactly where the reference CLI puts them (`getFeatureLayers`:
+        // `result += generateContainerEnvs(feature.containerEnv)` ahead of the
+        // `COPY`/`RUN`, on both its BuildKit and its COPY path) — #1013. Two things
+        // depend on that placement:
+        //
+        // - The Feature's OWN `install.sh` sees it. `dotnet` declares
+        //   `containerEnv.DOTNET_ROOT` and installs into `"$DOTNET_ROOT"`; emitted
+        //   after the `RUN`, the variable was unset and the install failed with
+        //   `mkdir: cannot create directory ''`.
+        // - Every LATER Feature's install `RUN` and the final image see it too —
+        //   `node` exposes `npm` only through `containerEnv.PATH`, and a later
+        //   Feature's `install.sh` needs it. The `export … &&` chain below is
+        //   scoped to one `RUN`; `ENV` crosses Feature boundaries.
+        //
+        // Values are emitted verbatim apart from `\`/`"` escaping (the reference's
+        // `generateContainerEnvs` without `escapeDollar`), so Docker's own `ENV`
+        // expansion resolves `${PATH}`-style self-references against the
+        // accumulated environment. Keys go out in DECLARATION order, as the
+        // reference's `Object.keys` does: `container_env` is an `IndexMap` and the
+        // metadata is parsed with serde_json's `preserve_order`, so a later key
+        // that refers to an earlier one (`PATH` using `DOTNET_ROOT`) resolves.
+        for (key, value) in &feature.metadata.container_env {
+            command.push_str(&format!("ENV {}\n", Self::format_env_var(key, value)));
+        }
+
         // Two ways to put the Feature's content where its `install.sh` can run, and
         // which one is available is a property of the BUILDER, not of the Feature.
         //
@@ -550,27 +576,6 @@ impl DockerfileGenerator {
             "    cd {} && chmod +x install.sh && ./install.sh\n",
             mount_target
         ));
-
-        // Persist the feature's `containerEnv` as Dockerfile `ENV` lines AFTER
-        // its install step, so it survives into every subsequent feature's
-        // install `RUN` and into the final image — matching the upstream
-        // devcontainer CLI. Without this, a feature like `node` (which installs
-        // Node via nvm and exposes it only through
-        // `containerEnv.PATH = "/usr/local/share/nvm/current/bin:${PATH}"`)
-        // leaves `npm`/`node` invisible to a later feature's `install.sh`,
-        // causing `npm: command not found`. The `export … &&` chain above is
-        // scoped to a single RUN and cannot cross feature boundaries; `ENV`
-        // does. Values are emitted verbatim (only `\`/`"` escaped) so Docker's
-        // own `ENV` expansion resolves `${PATH}`-style self-references against
-        // the accumulated environment. Deterministic order: sort by key.
-        if !feature.metadata.container_env.is_empty() {
-            let mut sorted: Vec<(&String, &String)> =
-                feature.metadata.container_env.iter().collect();
-            sorted.sort_by(|a, b| a.0.cmp(b.0));
-            for (key, value) in sorted {
-                command.push_str(&format!("ENV {}\n", Self::format_env_var(key, value)));
-            }
-        }
 
         command.push('\n');
 
@@ -662,6 +667,16 @@ impl DockerfileGenerator {
             let env_key = Self::sanitize_option_key(key);
             let env_value = Self::option_value_to_string(value);
             env_vars.insert(env_key, env_value);
+        }
+
+        // A bare `true`/`false`/string authored in place of an object sets the
+        // Feature's `version` option, when it declares one — the reference's
+        // `getFeatureValueObject` (#1006). `"x": false` is NOT a request to skip the
+        // Feature: the reference installs it, with `VERSION="false"`.
+        if let Some(main_value) = feature.options_form.main_value() {
+            if feature.metadata.options.contains_key("version") {
+                env_vars.insert(Self::sanitize_option_key("version"), main_value);
+            }
         }
 
         env_vars
@@ -901,7 +916,7 @@ mod tests {
                 documentation_url: None,
                 license_url: None,
                 options: HashMap::new(),
-                container_env: HashMap::new(),
+                container_env: Default::default(),
                 customizations: None,
                 mounts: Vec::new(),
                 entrypoint: None,
@@ -917,27 +932,72 @@ mod tests {
                 post_start_command: None,
                 post_attach_command: None,
             },
+            options_form: Default::default(),
         }
     }
 
     fn create_test_feature_with_env(
         id: &str,
         options: HashMap<String, OptionValue>,
-        container_env: HashMap<String, String>,
+        container_env: IndexMap<String, String>,
     ) -> ResolvedFeature {
         let mut feature = create_test_feature(id, options);
         feature.metadata.container_env = container_env;
         feature
     }
 
-    /// A feature's `containerEnv` must be emitted as `ENV` lines AFTER its own
-    /// install `RUN` and BEFORE any subsequent feature's `RUN`, so later
-    /// features (and the final image) inherit it. Regression test for the
-    /// `npm: command not found` failure when `ai-clis` installs after the
-    /// `node` feature, whose nvm PATH lives only in `containerEnv`.
+    /// #1006 — the reference's `getFeatureValueObject`: a bare `true`/`false`/string in
+    /// place of an options object sets the `version` option when the Feature declares
+    /// one, and is dropped (defaults only) when it does not. MEASURED at oracle 0.93.0:
+    /// `"./lib": false` installs with `VERSION="false"`, `true` with `VERSION="true"`,
+    /// `"1.2"` with `VERSION="1.2"`.
+    #[test]
+    fn a_bare_authored_value_sets_the_version_option_only_when_declared() {
+        use crate::features::{FeatureOption, OptionsForm};
+        let with_version = |form: OptionsForm| {
+            let mut f = create_test_feature("lib", HashMap::new());
+            let version: FeatureOption =
+                serde_json::from_value(serde_json::json!({ "type": "string", "default": "d" }))
+                    .expect("option definition");
+            f.metadata.options.insert("version".to_string(), version);
+            f.options_form = form;
+            DockerfileGenerator::build_environment_variables(&f)
+        };
+        for (form, expected) in [
+            (OptionsForm::Boolean(false), "false"),
+            (OptionsForm::Boolean(true), "true"),
+            (OptionsForm::String("1.2".to_string()), "1.2"),
+            (OptionsForm::Object, "d"),
+        ] {
+            assert_eq!(
+                with_version(form.clone())
+                    .get("VERSION")
+                    .map(String::as_str),
+                Some(expected),
+                "{form:?}"
+            );
+        }
+
+        let mut f = create_test_feature("app", HashMap::new());
+        f.options_form = OptionsForm::String("zzz".to_string());
+        assert!(
+            !DockerfileGenerator::build_environment_variables(&f).contains_key("VERSION"),
+            "no `version` option declared: the bare value sets nothing"
+        );
+    }
+
+    /// A feature's `containerEnv` must be emitted as `ENV` lines BEFORE its own
+    /// install step (#1013, the reference's `getFeatureLayers` placement), which
+    /// also puts it before every subsequent feature's `RUN`, so later features
+    /// (and the final image) inherit it. The later-feature half is the regression
+    /// test for the `npm: command not found` failure when `ai-clis` installs
+    /// after the `node` feature, whose nvm PATH lives only in `containerEnv`.
+    ///
+    /// This test used to assert "node's install RUN < node's ENV" — deacon's old
+    /// order, which hid a Feature's `containerEnv` from its own `install.sh`.
     #[test]
     fn test_container_env_emitted_as_env_between_features() {
-        let mut node_env = HashMap::new();
+        let mut node_env = IndexMap::new();
         node_env.insert(
             "PATH".to_string(),
             "/usr/local/share/nvm/current/bin:${PATH}".to_string(),
@@ -946,7 +1006,7 @@ mod tests {
 
         let node = create_test_feature_with_env("node", HashMap::new(), node_env);
         // A later feature with no containerEnv of its own.
-        let ai = create_test_feature_with_env("ai-clis", HashMap::new(), HashMap::new());
+        let ai = create_test_feature_with_env("ai-clis", HashMap::new(), IndexMap::new());
         let plan = InstallationPlan::new(vec![node, ai]);
 
         let config = DockerfileConfig {
@@ -964,20 +1024,87 @@ mod tests {
         );
         assert!(dockerfile.contains("ENV NVM_DIR=\"/usr/local/share/nvm\""));
 
-        // Ordering: node's install RUN < node's ENV < ai-clis's install RUN.
+        // Ordering: node's ENV < node's install RUN < ai-clis's install RUN.
         // The mount `source=` suffix is the INSTALL-ORDER index, so two features in
         // the same parallel level get `_0` and `_1` rather than colliding on `_0`.
-        let node_run = dockerfile.find("source=node_0").unwrap();
         let env_pos = dockerfile.find(env_line).unwrap();
+        let node_run = dockerfile.find("source=node_0").unwrap();
         let ai_run = dockerfile.find("source=ai-clis_1").unwrap();
         assert!(
-            node_run < env_pos && env_pos < ai_run,
-            "containerEnv ENV must sit after node's RUN and before ai-clis's RUN"
+            env_pos < node_run && node_run < ai_run,
+            "containerEnv ENV must sit before node's RUN (and so before ai-clis's RUN):\n{dockerfile}"
+        );
+
+        // Declaration order, not sorted: `PATH` was declared before `NVM_DIR`.
+        assert!(
+            env_pos < dockerfile.find("ENV NVM_DIR=").unwrap(),
+            "containerEnv keys must keep declaration order:\n{dockerfile}"
         );
 
         // A feature with an empty containerEnv emits no stray ENV line for it.
         // (Only the two node ENV lines exist in the whole file.)
         assert_eq!(dockerfile.matches("\nENV ").count(), 2);
+    }
+
+    /// #1013 — a Feature's `ENV` lines precede its OWN install step on every
+    /// entry point and both content paths (BuildKit bind-mount and the classic
+    /// builder's `COPY`), so its `install.sh` sees them: `dotnet` installs into
+    /// `"$DOTNET_ROOT"`, which only its `containerEnv` defines. On the `COPY`
+    /// path the `ENV` goes ahead of the `COPY`, where the reference puts it.
+    #[test]
+    fn feature_env_precedes_its_own_install_step() {
+        let mut dotnet_env = IndexMap::new();
+        dotnet_env.insert("DOTNET_ROOT".to_string(), "/usr/share/dotnet".to_string());
+        dotnet_env.insert(
+            "PATH".to_string(),
+            "$PATH:$DOTNET_ROOT:~/.dotnet/tools".to_string(),
+        );
+        let plan = InstallationPlan::new(vec![create_test_feature_with_env(
+            "dotnet",
+            HashMap::new(),
+            dotnet_env,
+        )]);
+
+        let env_line = "ENV DOTNET_ROOT=\"/usr/share/dotnet\"";
+        for (mode, config) in [
+            (
+                "build-context",
+                DockerfileConfig {
+                    base_image: "debian:bookworm-slim".to_string(),
+                    features_source_dir: "/tmp/features".to_string(),
+                    ..Default::default()
+                },
+            ),
+            ("image", image_mode_config("debian:bookworm-slim")),
+        ] {
+            let generator = DockerfileGenerator::new(config);
+            for (which, dockerfile) in [
+                ("generate", generator.generate(&plan).unwrap()),
+                (
+                    "generate_install_stage_from",
+                    generator
+                        .generate_install_stage_from(&plan, "base_stage")
+                        .unwrap(),
+                ),
+            ] {
+                let env_pos = dockerfile
+                    .find(env_line)
+                    .unwrap_or_else(|| panic!("{mode}/{which}: ENV missing:\n{dockerfile}"));
+                let path_pos = dockerfile
+                    .find("ENV PATH=\"$PATH:$DOTNET_ROOT:~/.dotnet/tools\"")
+                    .unwrap_or_else(|| panic!("{mode}/{which}: PATH missing:\n{dockerfile}"));
+                // The content verb (`RUN --mount` or `COPY`) names the staged dir.
+                let content = dockerfile.find("dotnet_0").unwrap_or_else(|| {
+                    panic!("{mode}/{which}: staging dir missing:\n{dockerfile}")
+                });
+                let install = dockerfile.find("./install.sh").unwrap();
+                assert!(
+                    env_pos < path_pos && path_pos < content && content < install,
+                    "{mode}/{which}: the Feature's ENV must precede its own install, \
+                     in declaration order:\n{dockerfile}"
+                );
+            }
+        }
     }
 
     /// #641 — the CONFIGURATION's `containerEnv` is emitted after every Feature's,
@@ -987,7 +1114,7 @@ mod tests {
     /// `image:` shape and the Compose path silently divergent.
     #[test]
     fn config_container_env_is_emitted_after_every_feature_env() {
-        let mut feature_env = HashMap::new();
+        let mut feature_env = IndexMap::new();
         feature_env.insert("FEATURE_VAR".to_string(), "from-feature".to_string());
         feature_env.insert("OVERRIDDEN_VAR".to_string(), "from-feature".to_string());
         let plan = InstallationPlan::new(vec![create_test_feature_with_env(
@@ -1714,6 +1841,7 @@ mod tests {
 
         let build_options = BuildOptions {
             no_cache: false,
+            pull: false,
             cache_from: vec![
                 "type=registry,ref=myrepo/cache:v1".to_string(),
                 "type=local,src=/tmp/cache".to_string(),

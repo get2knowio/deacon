@@ -285,7 +285,7 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
 
     // Configure different responses for lifecycle commands
     mock_docker.set_exec_response(
-        "sh -c npm install".to_string(),
+        "/bin/sh -c npm install".to_string(),
         MockExecResponse {
             exit_code: 0,
             success: true,
@@ -296,7 +296,7 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
     );
 
     mock_docker.set_exec_response(
-        "sh -c npm run build".to_string(),
+        "/bin/sh -c npm run build".to_string(),
         MockExecResponse {
             exit_code: 0,
             success: true,
@@ -308,7 +308,7 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
 
     // Add minimal delays for other commands so timing test works
     mock_docker.set_exec_response(
-        "sh -c echo 'container started'".to_string(),
+        "/bin/sh -c echo 'container started'".to_string(),
         MockExecResponse {
             exit_code: 0,
             success: true,
@@ -319,7 +319,7 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
     );
 
     mock_docker.set_exec_response(
-        "sh -c echo 'container attached'".to_string(),
+        "/bin/sh -c echo 'container attached'".to_string(),
         MockExecResponse {
             exit_code: 0,
             success: true,
@@ -331,6 +331,8 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
 
     // Create lifecycle configuration
     let config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "lifecycle-test-container".to_string(),
         user: Some("node".to_string()),
@@ -344,7 +346,6 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
         skip_post_create: false,
         skip_non_blocking_commands: false,
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -403,8 +404,8 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
 
     // Check specific commands were executed (blocking phases only)
     let command_strings: Vec<String> = history.iter().map(|h| h.command.join(" ")).collect();
-    assert!(command_strings.contains(&"sh -c npm install".to_string()));
-    assert!(command_strings.contains(&"sh -c npm run build".to_string()));
+    assert!(command_strings.contains(&"/bin/sh -c npm install".to_string()));
+    assert!(command_strings.contains(&"/bin/sh -c npm run build".to_string()));
 
     // Execute non-blocking phases synchronously to complete the test
     let final_result = result
@@ -423,10 +424,10 @@ async fn test_lifecycle_execution_with_mock_docker() -> Result<()> {
 
     let final_command_strings: Vec<String> =
         final_history.iter().map(|h| h.command.join(" ")).collect();
-    assert!(final_command_strings.contains(&"sh -c npm install".to_string()));
-    assert!(final_command_strings.contains(&"sh -c npm run build".to_string()));
-    assert!(final_command_strings.contains(&"sh -c echo 'container started'".to_string()));
-    assert!(final_command_strings.contains(&"sh -c echo 'container attached'".to_string()));
+    assert!(final_command_strings.contains(&"/bin/sh -c npm install".to_string()));
+    assert!(final_command_strings.contains(&"/bin/sh -c npm run build".to_string()));
+    assert!(final_command_strings.contains(&"/bin/sh -c echo 'container started'".to_string()));
+    assert!(final_command_strings.contains(&"/bin/sh -c echo 'container attached'".to_string()));
 
     Ok(())
 }
@@ -437,6 +438,8 @@ async fn test_lifecycle_execution_with_skip_flags() -> Result<()> {
 
     // Create lifecycle configuration with skip flags
     let config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "skip-test-container".to_string(),
         user: Some("root".to_string()),
@@ -446,7 +449,6 @@ async fn test_lifecycle_execution_with_skip_flags() -> Result<()> {
         skip_post_create: true,           // Skip postCreate
         skip_non_blocking_commands: true, // Skip postStart and postAttach
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -485,7 +487,10 @@ async fn test_lifecycle_execution_with_skip_flags() -> Result<()> {
     // Verify exec history - only onCreate command should be present
     let history = mock_docker.get_exec_history();
     assert_eq!(history.len(), 1);
-    assert_eq!(history[0].command, vec!["sh", "-c", "echo 'on create'"]);
+    assert_eq!(
+        history[0].command,
+        vec!["/bin/sh", "-c", "echo 'on create'"]
+    );
 
     Ok(())
 }
@@ -496,7 +501,7 @@ async fn test_lifecycle_execution_with_command_failure() -> Result<()> {
 
     // Configure failing command in postCreate
     mock_docker.set_exec_response(
-        "sh -c failing-command".to_string(),
+        "/bin/sh -c failing-command".to_string(),
         MockExecResponse {
             exit_code: 1,
             success: false,
@@ -508,6 +513,8 @@ async fn test_lifecycle_execution_with_command_failure() -> Result<()> {
 
     // Create lifecycle configuration
     let config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "failure-test-container".to_string(),
         user: Some("root".to_string()),
@@ -517,7 +524,6 @@ async fn test_lifecycle_execution_with_command_failure() -> Result<()> {
         skip_post_create: false,
         skip_non_blocking_commands: true, // Skip postStart/postAttach to focus on failure
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -619,6 +625,8 @@ async fn test_non_blocking_command_skip_behavior() -> Result<()> {
 
     // Create lifecycle configuration with non-blocking commands skipped
     let config = ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "non-blocking-test".to_string(),
         user: Some("root".to_string()),
@@ -628,7 +636,6 @@ async fn test_non_blocking_command_skip_behavior() -> Result<()> {
         skip_post_create: false,
         skip_non_blocking_commands: true, // This should skip postStart and postAttach
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -667,10 +674,10 @@ async fn test_non_blocking_command_skip_behavior() -> Result<()> {
     assert_eq!(history.len(), 2);
 
     let command_strings: Vec<String> = history.iter().map(|h| h.command.join(" ")).collect();
-    assert!(command_strings.contains(&"sh -c echo 'onCreate'".to_string()));
-    assert!(command_strings.contains(&"sh -c echo 'postCreate'".to_string()));
-    assert!(!command_strings.contains(&"sh -c echo 'postStart'".to_string()));
-    assert!(!command_strings.contains(&"sh -c echo 'postAttach'".to_string()));
+    assert!(command_strings.contains(&"/bin/sh -c echo 'onCreate'".to_string()));
+    assert!(command_strings.contains(&"/bin/sh -c echo 'postCreate'".to_string()));
+    assert!(!command_strings.contains(&"/bin/sh -c echo 'postStart'".to_string()));
+    assert!(!command_strings.contains(&"/bin/sh -c echo 'postAttach'".to_string()));
 
     Ok(())
 }
@@ -689,6 +696,8 @@ async fn test_substitution_workspace_folder_is_independent_of_exec_cwd() -> Resu
         .with_container_workspace_folder("/from-the-context".to_string());
 
     let base = |substitution_workspace_folder| ContainerLifecycleConfig {
+        prior_probe: None,
+        prior_inspect: None,
         capture_output: false,
         container_id: "seam-test-container".to_string(),
         user: None,
@@ -699,7 +708,6 @@ async fn test_substitution_workspace_folder_is_independent_of_exec_cwd() -> Resu
         skip_post_create: false,
         skip_non_blocking_commands: true,
         non_blocking_timeout: Duration::from_secs(300),
-        use_login_shell: false,
         user_env_probe: deacon_core::container_env_probe::ContainerProbeMode::None,
         cache_folder: None,
         user_data_folder: None,
@@ -726,7 +734,7 @@ async fn test_substitution_workspace_folder_is_independent_of_exec_cwd() -> Resu
     assert_eq!(literal.len(), 1);
     assert_eq!(
         literal[0].command,
-        vec!["sh", "-c", "echo ${containerWorkspaceFolder}"]
+        vec!["/bin/sh", "-c", "echo ${containerWorkspaceFolder}"]
     );
     assert_eq!(literal[0].config.working_dir, Some("/".to_string()));
 
@@ -741,7 +749,7 @@ async fn test_substitution_workspace_folder_is_independent_of_exec_cwd() -> Resu
     .await?;
     let resolved = resolved_docker.get_exec_history();
     assert_eq!(resolved.len(), 1);
-    assert_eq!(resolved[0].command, vec!["sh", "-c", "echo /work"]);
+    assert_eq!(resolved[0].command, vec!["/bin/sh", "-c", "echo /work"]);
     assert_eq!(resolved[0].config.working_dir, Some("/".to_string()));
 
     Ok(())

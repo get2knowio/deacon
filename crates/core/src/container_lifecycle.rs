@@ -3,6 +3,7 @@
 //! This module provides container-specific lifecycle command execution with full
 //! variable substitution including containerEnv & containerWorkspaceFolder.
 
+use crate::container_markers::ContainerMarkers;
 use crate::docker::{CliDocker, Docker, ExecConfig, ExecResult};
 use crate::errors::{ConfigError, DeaconError, Result};
 use crate::lifecycle::LifecyclePhase;
@@ -14,7 +15,7 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
-use tracing::{debug, error, info, instrument, warn};
+use tracing::{debug, error, info, instrument, trace, warn};
 
 /// Source attribution for a lifecycle command.
 ///
@@ -25,18 +26,38 @@ use tracing::{debug, error, info, instrument, warn};
 pub enum LifecycleCommandSource {
     /// Command from a lower-precedence metadata layer — the image's
     /// `devcontainer.metadata` label — carrying the layer's index within that
-    /// label for attribution (#467).
-    ImageMetadata { index: usize },
-    /// Command from a feature (includes feature ID for attribution)
+    /// label for attribution (#467), and the entry's `id` when it has one (a
+    /// Feature's entry records the Feature's id as authored; the configuration's
+    /// own entry has none).
+    ImageMetadata { index: usize, id: Option<String> },
+    /// Command from a feature, attributed by the Feature's id AS AUTHORED in
+    /// `devcontainer.json` (`./rabbit`, `ghcr.io/owner/repo/feat:1`) — the
+    /// reference's `userFeatureId`, not deacon's internal canonical id.
     Feature { id: String },
     /// Command from devcontainer.json config
     Config,
 }
 
+impl LifecycleCommandSource {
+    /// Where the reference says a hook came from, in its `Running the <hook> from
+    /// <origin>...` header: `devcontainer.json` for the configuration (and for a
+    /// metadata entry without an `id`), `Feature '<id>'` for a Feature
+    /// (`injectHeadless.ts` `runLifecycleCommands`, 0.93.0; the origin map is
+    /// `imageMetadata.ts` `lifecycleCommandOriginMapFromMetadata`).
+    pub fn header_origin(&self) -> String {
+        match self {
+            Self::Config | Self::ImageMetadata { id: None, .. } => "devcontainer.json".to_string(),
+            Self::ImageMetadata { id: Some(id), .. } | Self::Feature { id } => {
+                format!("Feature '{id}'")
+            }
+        }
+    }
+}
+
 impl std::fmt::Display for LifecycleCommandSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ImageMetadata { index } => write!(f, "image-metadata[{}]", index),
+            Self::ImageMetadata { index, .. } => write!(f, "image-metadata[{}]", index),
             Self::Feature { id } => write!(f, "feature:{}", id),
             Self::Config => write!(f, "config"),
         }
@@ -257,6 +278,24 @@ impl LifecycleCommandValue {
     }
 }
 
+impl LifecycleCommandValue {
+    /// The command as JSON, in the shape it was authored: a string, an array of
+    /// strings, or an object of named commands.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            LifecycleCommandValue::Shell(s) => serde_json::Value::String(s.clone()),
+            LifecycleCommandValue::Exec(args) => serde_json::Value::Array(
+                args.iter()
+                    .map(|a| serde_json::Value::String(a.clone()))
+                    .collect(),
+            ),
+            LifecycleCommandValue::Parallel(map) => serde_json::Value::Object(
+                map.iter().map(|(k, v)| (k.clone(), v.to_json())).collect(),
+            ),
+        }
+    }
+}
+
 /// Allow comparing `LifecycleCommandValue` with `serde_json::Value` in tests.
 ///
 /// This implementation converts the JSON value to a `LifecycleCommandValue` and
@@ -394,7 +433,10 @@ pub fn aggregate_lifecycle_commands(
                 if !parsed.is_empty() {
                     commands.push(AggregatedLifecycleCommand {
                         command: parsed,
-                        source: LifecycleCommandSource::ImageMetadata { index },
+                        source: LifecycleCommandSource::ImageMetadata {
+                            index,
+                            id: layer.origin.clone(),
+                        },
                     });
                 }
             }
@@ -419,7 +461,11 @@ pub fn aggregate_lifecycle_commands(
                     commands.push(AggregatedLifecycleCommand {
                         command: parsed,
                         source: LifecycleCommandSource::Feature {
-                            id: feature.id.clone(),
+                            id: if feature.source.is_empty() {
+                                feature.id.clone()
+                            } else {
+                                feature.source.clone()
+                            },
                         },
                     });
                 }
@@ -544,12 +590,20 @@ pub struct ContainerLifecycleConfig {
     pub skip_non_blocking_commands: bool,
     /// Timeout for non-blocking commands (default: 5 minutes)
     pub non_blocking_timeout: Duration,
-    /// Whether to use login shell for lifecycle commands (default: true)
-    pub use_login_shell: bool,
     /// User environment probe mode for lifecycle commands
     pub user_env_probe: crate::container_env_probe::ContainerProbeMode,
     /// Optional cache folder for env probe results
     pub cache_folder: Option<std::path::PathBuf>,
+    /// A probe the caller already ran in this invocation. When it ran as `user`
+    /// (and, for the environment, in `user_env_probe` mode), its shell and
+    /// environment are used instead of probing the container again.
+    pub prior_probe: Option<crate::container_env_probe::PriorProbe>,
+    /// An inspect of the container the caller already holds, taken AFTER its last
+    /// start, so the in-container completion markers are keyed without another
+    /// inspect. `None` inspects. A pre-start inspect must never be passed: its
+    /// `State.StartedAt` would make a restarted container's `postStartCommand` look
+    /// as if it had already run (see [`ContainerMarkers::resolve_with_inspect`]).
+    pub prior_inspect: Option<crate::docker::ContainerInfo>,
     /// Host user-data folder (global `--user-data-folder`); `None` → `~/.deacon`.
     /// Roots lifecycle phase markers so they live outside the project (#280).
     pub user_data_folder: Option<std::path::PathBuf>,
@@ -754,68 +808,59 @@ where
         "Starting container lifecycle execution in container: {}",
         config.container_id
     );
+    // The reference writes this before running any hook, and its own suite checks that a
+    // secret inside it comes out masked (`lifecycleHooks.test.ts`, #1071). It goes through
+    // tracing, so the same redaction as every other log line applies.
+    trace!("{}", commands.execution_map_line());
 
     let mut result = ContainerLifecycleResult::new();
 
-    // Detect shell early if using login shell mode
-    let detected_shell = if config.use_login_shell {
+    // Probe container environment if enabled
+    let prior_env = config
+        .prior_probe
+        .as_ref()
+        .and_then(|prior| prior.env_for(config.user.as_deref(), config.user_env_probe));
+    let probed_env = if let Some(env) = prior_env {
+        debug!(
+            "Reusing the environment this invocation already probed: {} variables",
+            env.len()
+        );
+        Some(env.clone())
+    } else if config.user_env_probe != crate::container_env_probe::ContainerProbeMode::None {
+        info!(
+            "Probing container environment with mode: {:?}",
+            config.user_env_probe
+        );
         let prober = crate::container_env_probe::ContainerEnvironmentProber::new();
-        let shell = prober
-            .detect_container_shell(docker, &config.container_id, config.user.as_deref())
+        match prober
+            .probe_container_environment(
+                docker,
+                &config.container_id,
+                config.user_env_probe,
+                config.user.as_deref(),
+                config.cache_folder.as_deref(),
+            )
             .await
-            .unwrap_or_else(|e| {
+        {
+            Ok(probe_result) => {
+                info!(
+                    "Container environment probe completed: {} variables captured using {}",
+                    probe_result.var_count, probe_result.shell_used
+                );
+                Some(probe_result.env_vars)
+            }
+            Err(e) => {
                 warn!(
-                    "Failed to detect container shell, falling back to 'sh': {}",
+                    "Container environment probe failed, continuing without probed env: {}",
                     e
                 );
-                "sh".to_string()
-            });
-        info!(
-            "Detected shell in container for lifecycle execution: {}",
-            shell
-        );
-        Some(shell)
+                None
+            }
+        }
     } else {
+        debug!("Container environment probing disabled");
         None
     };
-
-    // Probe container environment if enabled
-    let probed_env =
-        if config.user_env_probe != crate::container_env_probe::ContainerProbeMode::None {
-            info!(
-                "Probing container environment with mode: {:?}",
-                config.user_env_probe
-            );
-            let prober = crate::container_env_probe::ContainerEnvironmentProber::new();
-            match prober
-                .probe_container_environment(
-                    docker,
-                    &config.container_id,
-                    config.user_env_probe,
-                    config.user.as_deref(),
-                    config.cache_folder.as_deref(),
-                )
-                .await
-            {
-                Ok(probe_result) => {
-                    info!(
-                        "Container environment probe completed: {} variables captured using {}",
-                        probe_result.var_count, probe_result.shell_used
-                    );
-                    Some(probe_result.env_vars)
-                }
-                Err(e) => {
-                    warn!(
-                        "Container environment probe failed, continuing without probed env: {}",
-                        e
-                    );
-                    None
-                }
-            }
-        } else {
-            debug!("Container environment probing disabled");
-            None
-        };
 
     // Merge probed environment with container_env (probed env is lowest priority).
     // This is the environment *injected into* lifecycle command processes — the
@@ -877,15 +922,51 @@ where
     // Derive workspace folder from substitution context for marker persistence
     let workspace_folder = std::path::PathBuf::from(&container_context.local_workspace_folder);
 
+    // #895: the reference CLI's IN-CONTAINER completion markers. Every create-time
+    // hook, dotfiles and `postStartCommand` is gated on a record kept inside the
+    // container, so a second `up` / `set-up` / `run-user-commands` against the same
+    // container re-runs only what the container has not done — and deacon and the
+    // reference agree about a container whichever of them created it. Resolved only
+    // when there is something to gate, so a run with no such hooks costs no inspect.
+    let dotfiles_queued = config
+        .dotfiles
+        .as_ref()
+        .is_some_and(DotfilesConfig::is_configured);
+    let anything_gated = commands.on_create.is_some()
+        || commands.update_content.is_some()
+        || (!updated_config.skip_post_create
+            && (commands.post_create.is_some() || dotfiles_queued))
+        || (!updated_config.skip_non_blocking_commands && commands.post_start.is_some());
+    let markers = if anything_gated {
+        let empty = HashMap::new();
+        ContainerMarkers::resolve_with_inspect(
+            docker,
+            &config.container_id,
+            config.user.as_deref(),
+            probed_env.as_ref().unwrap_or(&empty),
+            config.prior_inspect.as_ref(),
+        )
+        .await?
+    } else {
+        None
+    };
+
     // Execute onCreate phase
-    if let Some(ref on_create_commands) = commands.on_create {
+    if let Some(on_create_commands) = gate_on_marker(
+        commands.on_create.as_ref(),
+        markers.as_ref(),
+        docker,
+        LifecyclePhase::OnCreate,
+        false,
+    )
+    .await?
+    {
         let phase_result = execute_lifecycle_phase_impl(
             LifecyclePhase::OnCreate,
             &on_create_commands.commands,
             &updated_config,
             docker,
             &container_context,
-            detected_shell.as_deref(),
             progress_callback.as_ref(),
         )
         .await?;
@@ -915,14 +996,23 @@ where
     }
 
     // Execute updateContent phase if provided
-    if let Some(ref update_content_commands) = commands.update_content {
+    // `--prebuild` re-runs updateContentCommand regardless of its marker — the
+    // reference's one `force` (it passes `!!prebuild` for this hook alone).
+    if let Some(update_content_commands) = gate_on_marker(
+        commands.update_content.as_ref(),
+        markers.as_ref(),
+        docker,
+        LifecyclePhase::UpdateContent,
+        updated_config.is_prebuild,
+    )
+    .await?
+    {
         let phase_result = execute_lifecycle_phase_impl(
             LifecyclePhase::UpdateContent,
             &update_content_commands.commands,
             &updated_config,
             docker,
             &container_context,
-            detected_shell.as_deref(),
             progress_callback.as_ref(),
         )
         .await?;
@@ -953,14 +1043,21 @@ where
 
     // Execute postCreate phase (if not skipped)
     if !updated_config.skip_post_create {
-        if let Some(ref post_create_commands) = commands.post_create {
+        if let Some(post_create_commands) = gate_on_marker(
+            commands.post_create.as_ref(),
+            markers.as_ref(),
+            docker,
+            LifecyclePhase::PostCreate,
+            false,
+        )
+        .await?
+        {
             let phase_result = execute_lifecycle_phase_impl(
                 LifecyclePhase::PostCreate,
                 &post_create_commands.commands,
                 &updated_config,
                 docker,
                 &container_context,
-                detected_shell.as_deref(),
                 progress_callback.as_ref(),
             )
             .await?;
@@ -1009,10 +1106,14 @@ where
                 // exist. The failure is not swallowed silently: the git or
                 // script output is already on stderr, and the phase is recorded
                 // as failed, which suppresses its completion marker below.
+                // The reference's `.dotfilesMarker` makes the install once per
+                // container: the script itself exits 0 when the marker exists.
+                let dotfiles_marker = markers.as_ref().map(ContainerMarkers::dotfiles_marker_path);
                 let phase_result = match execute_dotfiles_in_container(
                     dotfiles_config,
                     &updated_config,
                     docker,
+                    dotfiles_marker.as_deref(),
                     progress_callback.as_ref(),
                 )
                 .await
@@ -1065,14 +1166,23 @@ where
 
     // Execute postStart phase (if not skipped by non-blocking commands flag)
     if !updated_config.skip_non_blocking_commands {
-        if let Some(ref post_start_commands) = commands.post_start {
+        // Keyed on `State.StartedAt`, so it runs again after a restart and not on
+        // a second invocation against a container that has not restarted.
+        if let Some(post_start_commands) = gate_on_marker(
+            commands.post_start.as_ref(),
+            markers.as_ref(),
+            docker,
+            LifecyclePhase::PostStart,
+            false,
+        )
+        .await?
+        {
             result.non_blocking_phases.push(NonBlockingPhaseSpec {
                 phase: LifecyclePhase::PostStart,
                 commands: post_start_commands.commands.clone(),
                 config: updated_config.clone(),
                 context: container_context.clone(),
                 timeout: updated_config.non_blocking_timeout,
-                detected_shell: detected_shell.clone(),
                 workspace_folder: workspace_folder.clone(),
                 prebuild: updated_config.is_prebuild,
             });
@@ -1091,7 +1201,6 @@ where
                 config: updated_config.clone(),
                 context: container_context.clone(),
                 timeout: updated_config.non_blocking_timeout,
-                detected_shell: detected_shell.clone(),
                 workspace_folder: workspace_folder.clone(),
                 prebuild: updated_config.is_prebuild,
             });
@@ -1103,6 +1212,29 @@ where
 
     debug!("Completed container lifecycle execution");
     Ok(result)
+}
+
+/// `commands`, unless the container's completion marker says the hook already ran
+/// (#895). With no markers resolved (a runtime that reports no `Created`), the hook
+/// is never gated. See [`crate::container_markers`].
+async fn gate_on_marker<'a, D: Docker>(
+    commands: Option<&'a LifecycleCommandList>,
+    markers: Option<&ContainerMarkers>,
+    docker: &D,
+    phase: LifecyclePhase,
+    force: bool,
+) -> Result<Option<&'a LifecycleCommandList>> {
+    let Some(commands) = commands else {
+        return Ok(None);
+    };
+    match markers {
+        None => Ok(Some(commands)),
+        Some(markers) => Ok(markers
+            .check_and_set(docker, phase, force)
+            .await?
+            .runs()
+            .then_some(commands)),
+    }
 }
 
 /// Execute a lifecycle phase on the host system (not in container)
@@ -1501,6 +1633,28 @@ where
     Ok(phase_result)
 }
 
+/// The `devcontainer.json` property a container-side phase's hooks come from
+/// (`onCreateCommand`, …), which is how the reference names the hook in its
+/// output.
+fn hook_property_name(phase: LifecyclePhase) -> String {
+    format!("{}Command", phase.as_str())
+}
+
+/// Write one of the reference's lifecycle headers (`Running the postCreateCommand
+/// from devcontainer.json...`, `Running parallel1 of postCreateCommand from
+/// Feature './rabbit'...`) to stderr, where the hooks' own output goes
+/// (`injectHeadless.ts` 0.93.0, `runLifecycleCommand`, :524 and :544). The
+/// reference makes it bold; deacon does so only on a terminal, so a captured log
+/// carries no escape codes.
+fn write_hook_header(text: &str) {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() {
+        crate::io::write_stderr_line(&format!("\x1b[1m{text}\x1b[0m"));
+    } else {
+        crate::io::write_stderr_line(text);
+    }
+}
+
 /// Execute a single lifecycle phase with source-attributed commands.
 ///
 /// T027: This function supports fail-fast error handling with source attribution.
@@ -1514,7 +1668,6 @@ where
 /// * `config` - Container lifecycle configuration
 /// * `docker` - Docker client
 /// * `context` - Variable substitution context
-/// * `detected_shell` - Shell detected in the container
 /// * `progress_callback` - Optional callback for progress events
 pub async fn execute_lifecycle_phase_with_sources<D, F>(
     phase: LifecyclePhase,
@@ -1522,23 +1675,13 @@ pub async fn execute_lifecycle_phase_with_sources<D, F>(
     config: &ContainerLifecycleConfig,
     docker: &D,
     context: &SubstitutionContext,
-    detected_shell: Option<&str>,
     progress_callback: Option<&F>,
 ) -> Result<PhaseResult>
 where
     D: Docker,
     F: Fn(ProgressEvent) -> anyhow::Result<()>,
 {
-    execute_lifecycle_phase_impl(
-        phase,
-        commands,
-        config,
-        docker,
-        context,
-        detected_shell,
-        progress_callback,
-    )
-    .await
+    execute_lifecycle_phase_impl(phase, commands, config, docker, context, progress_callback).await
 }
 
 /// Execute a single lifecycle phase in the container (implementation detail)
@@ -1552,7 +1695,6 @@ async fn execute_lifecycle_phase_impl<D, F>(
     config: &ContainerLifecycleConfig,
     docker: &D,
     context: &SubstitutionContext,
-    detected_shell: Option<&str>,
     progress_callback: Option<&F>,
 ) -> Result<PhaseResult>
 where
@@ -1568,6 +1710,13 @@ where
     let mut phase_result = PhaseResult::new(phase);
 
     for (i, agg_cmd) in commands.iter().enumerate() {
+        if !agg_cmd.command.is_empty() {
+            write_hook_header(&format!(
+                "Running the {} from {}...",
+                hook_property_name(phase),
+                agg_cmd.source.header_origin()
+            ));
+        }
         // Dispatch based on command format
         match &agg_cmd.command {
             LifecycleCommandValue::Shell(command_template) => {
@@ -1620,30 +1769,11 @@ where
                     terminal_size: None,
                 };
 
-                // Detect shell and create appropriate command args
-                let command_args = if config.use_login_shell {
-                    // Use detected shell or fallback to sh. The login/interactive
-                    // flags follow `userEnvProbe` so the command sources exactly
-                    // the startup files the reference CLI would for that mode.
-                    let shell = detected_shell.unwrap_or("sh");
-                    debug!(
-                        "Using {:?} shell for lifecycle command: {}",
-                        config.user_env_probe, shell
-                    );
-                    crate::container_env_probe::get_shell_command_for_lifecycle(
-                        shell,
-                        &substituted_command,
-                        config.user_env_probe,
-                    )
-                } else {
-                    // Legacy mode: plain sh -c
-                    debug!("Using plain sh -c for lifecycle command (legacy mode)");
-                    vec![
-                        "sh".to_string(),
-                        "-c".to_string(),
-                        substituted_command.clone(),
-                    ]
-                };
+                // The reference's own invocation: `/bin/sh -c <command>`, never a
+                // login or interactive shell (#966). The probed environment arrives
+                // as `-e` flags; startup files are sourced only by the probe.
+                let command_args =
+                    crate::container_env_probe::lifecycle_hook_argv(&substituted_command);
 
                 let exec_result = docker
                     .exec(&config.container_id, &command_args, exec_config)
@@ -1960,16 +2090,7 @@ where
                         let key = key.clone();
                         let command_args = match value {
                             LifecycleCommandValue::Shell(cmd) => {
-                                if config.use_login_shell {
-                                    let shell = detected_shell.unwrap_or("sh");
-                                    crate::container_env_probe::get_shell_command_for_lifecycle(
-                                        shell,
-                                        cmd,
-                                        config.user_env_probe,
-                                    )
-                                } else {
-                                    vec!["sh".to_string(), "-c".to_string(), cmd.clone()]
-                                }
+                                crate::container_env_probe::lifecycle_hook_argv(cmd)
                             }
                             LifecycleCommandValue::Exec(args) => args.clone(),
                             LifecycleCommandValue::Parallel(_) => {
@@ -2051,6 +2172,15 @@ where
 
                 // Emit per-entry end events and collect results
                 for result in &results {
+                    // The reference names each entry once it has finished, ahead
+                    // of the entry's buffered output (`injectHeadless.ts:524`);
+                    // deacon has already streamed that output `[key]`-prefixed.
+                    write_hook_header(&format!(
+                        "Running {} of {} from {}...",
+                        result.key,
+                        hook_property_name(phase),
+                        agg_cmd.source.header_origin()
+                    ));
                     let command_id = format!("{}-{}", phase.as_str(), result.key);
                     if let Some(callback) = progress_callback {
                         let event = ProgressEvent::LifecycleCommandEnd {
@@ -2194,15 +2324,23 @@ fn build_dotfiles_script(
     repository: &str,
     target_path: &str,
     install_command: Option<&str>,
+    marker: Option<&str>,
 ) -> String {
     let target = shell_words::quote(target_path).into_owned();
     let repo = shell_words::quote(repository).into_owned();
+
+    // The reference's first line (#895): once the container's `.dotfilesMarker`
+    // exists, the install is skipped and the script exits 0. The marker is created
+    // BEFORE the clone, so a failed install is not retried either.
+    let guard = marker
+        .map(crate::container_markers::dotfiles_marker_guard)
+        .unwrap_or_default();
 
     // `[ -e <target> ] ||` is the reference's guard, and it is why an existing
     // dotfiles directory is left alone instead of being removed and re-cloned
     // (#649).
     let mut script = format!(
-        "command -v git >/dev/null 2>&1 || {{ echo 'git not found' >&2; exit 1; }}\n\
+        "{guard}command -v git >/dev/null 2>&1 || {{ echo 'git not found' >&2; exit 1; }}\n\
          [ -e {target} ] || git clone --depth 1 {repo} {target} || exit $?\n\
          cd {target} || exit $?\n"
     );
@@ -2296,6 +2434,7 @@ async fn execute_dotfiles_in_container<D, F>(
     dotfiles_config: &DotfilesConfig,
     lifecycle_config: &ContainerLifecycleConfig,
     docker: &D,
+    marker: Option<&str>,
     progress_callback: Option<&F>,
 ) -> Result<PhaseResult>
 where
@@ -2381,6 +2520,7 @@ where
         &repository,
         &target_path,
         dotfiles_config.install_command.as_deref(),
+        marker,
     );
     let command = vec!["sh".to_string(), "-c".to_string(), script];
 
@@ -2493,7 +2633,11 @@ fn substitute_shell_and_log(template: &str, context: &SubstitutionContext) -> St
         template, substituted
     );
     if report.has_substitutions() {
-        debug!("Variable substitutions applied: {:?}", report.replacements);
+        // Names only: the values are host or container variables (#999).
+        debug!(
+            "Variable substitutions applied: {:?}",
+            crate::redaction::env_var_names(report.replacements.keys())
+        );
         if !report.unknown_variables.is_empty() {
             debug!(
                 "Unknown variables left unchanged: {:?}",
@@ -2544,6 +2688,55 @@ pub struct ContainerLifecycleCommands {
 }
 
 impl ContainerLifecycleCommands {
+    /// The reference's `LifecycleCommandExecutionMap`: each hook, in the reference's key
+    /// order, mapped to the commands that will run for it, each as `{ origin, command }`
+    /// (`imageMetadata.ts` `lifecycleCommandOriginMapFromMetadata`, 0.93.0). `origin` is
+    /// a Feature's id as authored, or `devcontainer.json`.
+    pub fn execution_map(&self) -> serde_json::Value {
+        let hooks = [
+            ("onCreateCommand", &self.on_create),
+            ("updateContentCommand", &self.update_content),
+            ("postCreateCommand", &self.post_create),
+            ("postStartCommand", &self.post_start),
+            ("postAttachCommand", &self.post_attach),
+            ("initializeCommand", &self.initialize),
+        ];
+        let mut map = serde_json::Map::new();
+        for (name, list) in hooks {
+            let entries = list
+                .iter()
+                .flat_map(|list| list.commands.iter())
+                .map(|entry| {
+                    let origin = match &entry.source {
+                        LifecycleCommandSource::Feature { id }
+                        | LifecycleCommandSource::ImageMetadata { id: Some(id), .. } => id.clone(),
+                        LifecycleCommandSource::Config
+                        | LifecycleCommandSource::ImageMetadata { id: None, .. } => {
+                            "devcontainer.json".to_string()
+                        }
+                    };
+                    serde_json::json!({ "origin": origin, "command": entry.command.to_json() })
+                })
+                .collect();
+            map.insert(name.to_string(), serde_json::Value::Array(entries));
+        }
+        serde_json::Value::Object(map)
+    }
+
+    /// The reference's trace line naming every hook command before any runs
+    /// (`injectHeadless.ts` `runLifecycleHooks`, 0.93.0, :375): `LifecycleCommandExecutionMap: `
+    /// and the map as JSON indented by four spaces, as `JSON.stringify(map, undefined, 4)`.
+    pub fn execution_map_line(&self) -> String {
+        let mut out = Vec::new();
+        let formatter = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        let mut ser = serde_json::Serializer::with_formatter(&mut out, formatter);
+        let json = match serde::Serialize::serialize(&self.execution_map(), &mut ser) {
+            Ok(()) => String::from_utf8_lossy(&out).into_owned(),
+            Err(e) => format!("<unserializable: {e}>"),
+        };
+        format!("LifecycleCommandExecutionMap: {json}")
+    }
+
     /// Create new empty lifecycle commands
     pub fn new() -> Self {
         Self::default()
@@ -2673,8 +2866,6 @@ pub struct NonBlockingPhaseSpec {
     pub context: SubstitutionContext,
     /// Timeout for execution
     pub timeout: Duration,
-    /// Detected shell for lifecycle execution
-    pub detected_shell: Option<String>,
     /// Workspace folder path for marker persistence (derived from context)
     /// Used to write completion markers after runtime hook execution per FR-002.
     pub workspace_folder: std::path::PathBuf,
@@ -2831,7 +3022,6 @@ impl ContainerLifecycleResult {
                     &spec.config,
                     docker,
                     &spec.context,
-                    spec.detected_shell.as_deref(),
                     progress_callback.as_ref(),
                 ),
             )
@@ -2986,6 +3176,8 @@ mod tests {
     #[test]
     fn test_container_lifecycle_config_creation() {
         let config = ContainerLifecycleConfig {
+            prior_probe: None,
+            prior_inspect: None,
             capture_output: false,
             container_id: "test-container".to_string(),
             user: Some("root".to_string()),
@@ -2995,7 +3187,6 @@ mod tests {
             skip_post_create: false,
             skip_non_blocking_commands: false,
             non_blocking_timeout: Duration::from_secs(300), // 5 minutes default
-            use_login_shell: true,
             user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginShell,
             cache_folder: None,
             user_data_folder: None,
@@ -3011,7 +3202,6 @@ mod tests {
         assert!(!config.skip_post_create);
         assert!(!config.skip_non_blocking_commands);
         assert_eq!(config.non_blocking_timeout, Duration::from_secs(300));
-        assert!(config.use_login_shell);
         assert!(config.dotfiles.is_none());
         assert!(!config.is_prebuild);
     }
@@ -3086,7 +3276,7 @@ mod tests {
     /// no return trip to lose it on.
     #[test]
     fn dotfiles_script_without_an_install_command_searches_then_links() {
-        let script = build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None);
+        let script = build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None, None);
 
         // The reference's eight names, in the reference's order.
         assert!(
@@ -3121,8 +3311,12 @@ mod tests {
     /// found`, exit 127.
     #[test]
     fn dotfiles_script_resolves_a_custom_install_command_as_a_path() {
-        let script =
-            build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", Some("install.sh"));
+        let script = build_dotfiles_script(
+            "/dotsrc.git",
+            "/home/vscode/dotfiles",
+            Some("install.sh"),
+            None,
+        );
 
         assert!(
             script.contains("installCommand=install.sh"),
@@ -3180,6 +3374,8 @@ mod tests {
         });
 
         let lifecycle_config = ContainerLifecycleConfig {
+            prior_probe: None,
+            prior_inspect: None,
             capture_output: false,
             container_id: "test-container".to_string(),
             user: Some("vscode".to_string()),
@@ -3189,7 +3385,6 @@ mod tests {
             skip_post_create: false,
             skip_non_blocking_commands: false,
             non_blocking_timeout: Duration::from_secs(300),
-            use_login_shell: true,
             user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginShell,
             cache_folder: None,
             user_data_folder: None,
@@ -3208,6 +3403,7 @@ mod tests {
             &dotfiles,
             &lifecycle_config,
             &docker,
+            None,
             None::<&fn(ProgressEvent) -> anyhow::Result<()>>,
         )
         .await
@@ -3220,6 +3416,244 @@ mod tests {
         assert_eq!(phase.phase, LifecyclePhase::Dotfiles);
     }
 
+    /// #895: the executor consults the in-container completion markers before each
+    /// marked hook. A marker that is already current (the check-and-set exits 1
+    /// silently) skips its hook; a stale one runs it; postAttach is never checked.
+    #[tokio::test]
+    async fn executor_skips_hooks_whose_container_marker_is_current() {
+        use crate::container_markers::check_and_set_script;
+        use crate::docker::mock::{MockContainer, MockDocker, MockExecResponse};
+
+        const CREATED: &str = "2026-12-23T23:10:39.226471926Z";
+        const STARTED: &str = "2026-12-23T23:10:40.5Z";
+        let docker = MockDocker::new();
+        docker.add_container(
+            MockContainer::new("c".into(), "c".into(), "alpine:3.19".into())
+                .with_lifecycle_timestamps(CREATED, STARTED),
+        );
+        // onCreate and postStart already completed in this container.
+        let completed = MockExecResponse {
+            exit_code: 1,
+            success: false,
+            ..Default::default()
+        };
+        docker.update_config(|c| {
+            for (file, value) in [
+                ("/root/.devcontainer/.onCreateCommandMarker", CREATED),
+                ("/root/.devcontainer/.postStartCommandMarker", STARTED),
+            ] {
+                c.exec_responses.insert(
+                    format!("sh -c {}", check_and_set_script(file, value)),
+                    completed.clone(),
+                );
+            }
+        });
+
+        // Host-side phase markers land here, not in the developer's real `~/.deacon`.
+        let user_data = tempfile::TempDir::new().unwrap();
+        let config = ContainerLifecycleConfig {
+            prior_probe: None,
+            prior_inspect: None,
+            capture_output: false,
+            container_id: "c".to_string(),
+            user: None,
+            container_workspace_folder: "/workspace".to_string(),
+            substitution_workspace_folder: Some("/workspace".to_string()),
+            container_env: HashMap::new(),
+            skip_post_create: false,
+            skip_non_blocking_commands: false,
+            non_blocking_timeout: Duration::from_secs(30),
+            user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
+            cache_folder: None,
+            user_data_folder: Some(user_data.path().to_path_buf()),
+            force_pty: false,
+            dotfiles: None,
+            is_prebuild: false,
+            config_hash: None,
+        };
+        let commands = ContainerLifecycleCommands::new()
+            .with_on_create(make_shell_command_list(&["echo hook-onCreate"]))
+            .with_post_create(make_shell_command_list(&["echo hook-postCreate"]))
+            .with_post_start(make_shell_command_list(&["echo hook-postStart"]))
+            .with_post_attach(make_shell_command_list(&["echo hook-postAttach"]));
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let context = SubstitutionContext::new(temp_dir.path()).unwrap();
+
+        let result = execute_container_lifecycle_with_docker(&config, &commands, &context, &docker)
+            .await
+            .expect("lifecycle runs");
+
+        let ran: Vec<LifecyclePhase> = result
+            .phases
+            .iter()
+            .map(|p| p.phase)
+            .chain(result.non_blocking_phases.iter().map(|p| p.phase))
+            .collect();
+        assert_eq!(
+            ran,
+            vec![LifecyclePhase::PostCreate, LifecyclePhase::PostAttach],
+            "completed hooks are skipped; postAttach has no marker"
+        );
+        let checks: Vec<String> = docker
+            .get_exec_history()
+            .iter()
+            .filter(|call| {
+                call.command
+                    .get(2)
+                    .is_some_and(|c| c.contains("CommandMarker"))
+            })
+            .map(|call| call.command[2].clone())
+            .collect();
+        assert_eq!(
+            checks.len(),
+            3,
+            "onCreate, postCreate and postStart are checked: {checks:#?}"
+        );
+        assert!(checks[1].contains(".postCreateCommandMarker") && checks[1].contains(CREATED));
+        assert!(checks[2].contains(".postStartCommandMarker") && checks[2].contains(STARTED));
+    }
+
+    /// Runs one onCreate hook as `user` with probe settings that would `docker
+    /// exec` into the container, handing it `prior`. Returns the
+    /// mock's exec history.
+    async fn run_with_prior_probe(
+        user: Option<&str>,
+        prior: Option<crate::container_env_probe::PriorProbe>,
+    ) -> Vec<crate::docker::mock::MockExecCall> {
+        use crate::docker::mock::{MockContainer, MockDocker};
+
+        let docker = MockDocker::new();
+        docker.add_container(MockContainer::new(
+            "c".into(),
+            "c".into(),
+            "alpine:3.19".into(),
+        ));
+        let user_data = tempfile::TempDir::new().unwrap();
+        let config = ContainerLifecycleConfig {
+            prior_probe: prior,
+            prior_inspect: None,
+            capture_output: false,
+            container_id: "c".to_string(),
+            user: user.map(String::from),
+            container_workspace_folder: "/workspace".to_string(),
+            substitution_workspace_folder: Some("/workspace".to_string()),
+            container_env: HashMap::new(),
+            skip_post_create: true,
+            skip_non_blocking_commands: true,
+            non_blocking_timeout: Duration::from_secs(30),
+            user_env_probe: crate::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
+            cache_folder: None,
+            user_data_folder: Some(user_data.path().to_path_buf()),
+            force_pty: false,
+            dotfiles: None,
+            is_prebuild: false,
+            config_hash: None,
+        };
+        let commands = ContainerLifecycleCommands::new()
+            .with_on_create(make_shell_command_list(&["echo hook-onCreate"]));
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let context = SubstitutionContext::new(temp_dir.path()).unwrap();
+        execute_container_lifecycle_with_docker(&config, &commands, &context, &docker)
+            .await
+            .expect("lifecycle runs");
+        docker.get_exec_history()
+    }
+
+    fn is_shell_detection(call: &crate::docker::mock::MockExecCall) -> bool {
+        call.command
+            .get(2)
+            .is_some_and(|c| c.as_str() == crate::container_env_probe::shell_detection_script(true))
+    }
+
+    fn is_env_probe(call: &crate::docker::mock::MockExecCall) -> bool {
+        call.command
+            .get(2)
+            .is_some_and(|c| c.ends_with("'env 2>/dev/null'"))
+    }
+
+    fn dev_probe() -> crate::container_env_probe::PriorProbe {
+        crate::container_env_probe::PriorProbe {
+            user: Some("dev".to_string()),
+            mode: crate::container_env_probe::ContainerProbeMode::LoginInteractiveShell,
+            env_vars: HashMap::from([("PROBED_BY_UP".to_string(), "1".to_string())]),
+        }
+    }
+
+    /// `up` probes once and hands the result to the lifecycle runner, which must
+    /// not probe the environment again, and must still give the hook the probed
+    /// environment.
+    #[tokio::test]
+    async fn a_matching_prior_probe_is_reused_not_repeated() {
+        let history = run_with_prior_probe(Some("dev"), Some(dev_probe())).await;
+
+        assert!(
+            !history
+                .iter()
+                .any(|c| is_shell_detection(c) || is_env_probe(c)),
+            "no detection or second probe: {history:#?}"
+        );
+        let hook = history
+            .iter()
+            .find(|c| c.command.iter().any(|a| a.contains("hook-onCreate")))
+            .expect("the hook ran");
+        assert_eq!(
+            hook.config.env.get("PROBED_BY_UP").map(String::as_str),
+            Some("1"),
+            "hook gets the reused probed environment"
+        );
+    }
+
+    /// #966: a hook runs as `/bin/sh -c <command>`, the reference's invocation,
+    /// whatever the probe mode — never the probed user's login or interactive
+    /// shell. (The PROBE still finds the user's shell to source its startup files;
+    /// the hook does not use it.)
+    #[tokio::test]
+    async fn a_string_hook_runs_in_bin_sh_without_login_or_interactive_flags() {
+        for prior in [None, Some(dev_probe())] {
+            let history = run_with_prior_probe(Some("dev"), prior.clone()).await;
+            let hook = history
+                .iter()
+                .find(|c| c.command.iter().any(|a| a.contains("hook-onCreate")))
+                .expect("the hook ran");
+            assert_eq!(
+                hook.command,
+                vec!["/bin/sh", "-c", "echo hook-onCreate"],
+                "prior: {prior:?}"
+            );
+        }
+    }
+
+    /// A probe run as someone else (or with no prior probe at all) proves nothing
+    /// about this user's environment: the runner probes afresh.
+    #[tokio::test]
+    async fn a_prior_probe_for_another_user_is_not_reused() {
+        for prior in [None, Some(dev_probe())] {
+            let history = run_with_prior_probe(Some("other"), prior.clone()).await;
+            assert!(
+                history.iter().any(is_env_probe),
+                "probes the environment for `other` (prior: {prior:?})"
+            );
+        }
+    }
+
+    /// #895: with a container marker, the reference's `.dotfilesMarker` guard is the
+    /// FIRST line, so it runs before the clone and an installed container exits 0.
+    #[test]
+    fn dotfiles_script_starts_with_the_marker_guard_when_markers_are_armed() {
+        let marker = "/home/vscode/.devcontainer/.dotfilesMarker";
+        let script =
+            build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None, Some(marker));
+        assert!(
+            script.starts_with(&crate::container_markers::dotfiles_marker_guard(marker)),
+            "the marker guard must precede everything else: {script}"
+        );
+        assert!(
+            !build_dotfiles_script("/dotsrc.git", "/home/vscode/dotfiles", None, None)
+                .contains(".dotfilesMarker"),
+            "no marker, no guard"
+        );
+    }
+
     /// A path with a space (or a quote) must stay one token.
     #[test]
     fn dotfiles_script_quotes_its_interpolations() {
@@ -3227,6 +3661,7 @@ mod tests {
             "/src/my repo.git",
             "/home/vscode/my dotfiles",
             Some("my install.sh"),
+            None,
         );
         assert!(
             script.contains("git clone --depth 1 '/src/my repo.git' '/home/vscode/my dotfiles'"),
@@ -3337,6 +3772,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3346,7 +3783,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false, // Use plain sh for tests
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3357,7 +3793,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3404,6 +3839,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3413,7 +3850,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3424,7 +3860,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3485,6 +3920,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3494,7 +3931,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_millis(100), // Very short timeout
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3505,7 +3941,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_millis(100), // Very short timeout
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3553,6 +3988,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'test'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3562,7 +3999,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3573,7 +4009,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -3643,6 +4078,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'postStart'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3652,7 +4089,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3663,7 +4099,6 @@ mod tests {
             },
             context: substitution_context.clone(),
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -3671,6 +4106,8 @@ mod tests {
             phase: LifecyclePhase::PostAttach,
             commands: make_config_commands(&["echo 'postAttach'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3680,7 +4117,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3691,7 +4127,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -3751,6 +4186,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["exit 1"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3760,7 +4197,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3771,7 +4207,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -3837,6 +4272,8 @@ mod tests {
             phase: LifecyclePhase::PostStart,
             commands: make_config_commands(&["echo 'postStart'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3846,7 +4283,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3857,7 +4293,6 @@ mod tests {
             },
             context: substitution_context.clone(),
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder: workspace_folder.clone(),
             prebuild: false,
         });
@@ -3865,6 +4300,8 @@ mod tests {
             phase: LifecyclePhase::PostAttach,
             commands: make_config_commands(&["echo 'postAttach'"]),
             config: ContainerLifecycleConfig {
+                prior_probe: None,
+                prior_inspect: None,
                 capture_output: false,
                 container_id: "test".to_string(),
                 user: None,
@@ -3874,7 +4311,6 @@ mod tests {
                 skip_post_create: false,
                 skip_non_blocking_commands: false,
                 non_blocking_timeout: Duration::from_secs(30),
-                use_login_shell: false,
                 user_env_probe: crate::container_env_probe::ContainerProbeMode::None,
                 cache_folder: None,
                 user_data_folder: None,
@@ -3885,7 +4321,6 @@ mod tests {
             },
             context: substitution_context,
             timeout: Duration::from_secs(30),
-            detected_shell: None,
             workspace_folder,
             prebuild: false,
         });
@@ -4307,6 +4742,7 @@ mod tests {
 
         // Create two features in installation order
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4318,6 +4754,7 @@ mod tests {
         };
 
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "python".to_string(),
             source: "ghcr.io/devcontainers/features/python".to_string(),
             options: HashMap::new(),
@@ -4348,7 +4785,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "node".to_string()
+                id: "ghcr.io/devcontainers/features/node".to_string()
             }
         );
         assert_eq!(
@@ -4358,7 +4795,7 @@ mod tests {
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "python".to_string()
+                id: "ghcr.io/devcontainers/features/python".to_string()
             }
         );
         assert_eq!(commands[2].command, json!("echo ready"));
@@ -4375,6 +4812,7 @@ mod tests {
 
         // Feature with null onCreate command
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4387,6 +4825,7 @@ mod tests {
 
         // Feature with valid onCreate command
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "python".to_string(),
             source: "ghcr.io/devcontainers/features/python".to_string(),
             options: HashMap::new(),
@@ -4417,7 +4856,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "python".to_string()
+                id: "ghcr.io/devcontainers/features/python".to_string()
             }
         );
     }
@@ -4432,6 +4871,7 @@ mod tests {
 
         // Feature with null onCreate command
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4444,6 +4884,7 @@ mod tests {
 
         // Feature with empty array onCreate command
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "python".to_string(),
             source: "ghcr.io/devcontainers/features/python".to_string(),
             options: HashMap::new(),
@@ -4508,6 +4949,7 @@ mod tests {
 
         // Single feature with onCreate command
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4535,7 +4977,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "node".to_string()
+                id: "ghcr.io/devcontainers/features/node".to_string()
             }
         );
     }
@@ -4550,6 +4992,7 @@ mod tests {
 
         // Feature with object command (parallel commands)
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4589,7 +5032,7 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "node".to_string()
+                id: "ghcr.io/devcontainers/features/node".to_string()
             }
         );
         assert_eq!(commands[1].command, json!(["./setup.sh", "--verbose"]));
@@ -4606,6 +5049,7 @@ mod tests {
 
         // Feature with commands for all phases
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4696,6 +5140,7 @@ mod tests {
         use std::collections::HashMap;
 
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4741,11 +5186,11 @@ mod tests {
         // Source attribution carries the layer index.
         assert_eq!(
             on_create[0].source,
-            super::LifecycleCommandSource::ImageMetadata { index: 0 }
+            super::LifecycleCommandSource::ImageMetadata { index: 0, id: None }
         );
         assert_eq!(
             on_create[1].source,
-            super::LifecycleCommandSource::ImageMetadata { index: 1 }
+            super::LifecycleCommandSource::ImageMetadata { index: 1, id: None }
         );
 
         // A phase only a layer declares still runs, exactly once.
@@ -4765,6 +5210,68 @@ mod tests {
         );
     }
 
+    /// The origin a hook's header names is the reference's: `devcontainer.json`
+    /// for the configuration and for a metadata entry without an `id`, and
+    /// `Feature '<id as authored>'` for a Feature — whether it was installed by
+    /// this `up` or recorded in the container's metadata label
+    /// (`imageMetadata.ts` `lifecycleCommandOriginMapFromMetadata`).
+    #[test]
+    fn hook_headers_name_the_origin_the_reference_names() {
+        use crate::config::{DevContainerConfig, LifecycleHookLayer};
+        use crate::features::{FeatureMetadata, ResolvedFeature};
+        use serde_json::json;
+
+        let feature = ResolvedFeature {
+            options_form: Default::default(),
+            id: "local:/abs/.devcontainer/rabbit".to_string(),
+            source: "./rabbit".to_string(),
+            options: HashMap::new(),
+            metadata: FeatureMetadata {
+                id: "rabbit".to_string(),
+                post_create_command: Some(json!("feature-hook")),
+                ..Default::default()
+            },
+        };
+        let label_entry: DevContainerConfig = serde_json::from_value(json!({
+            "id": "./otter",
+            "postCreateCommand": "otter-hook"
+        }))
+        .unwrap();
+        let config_entry: DevContainerConfig =
+            serde_json::from_value(json!({ "postCreateCommand": "label-config-hook" })).unwrap();
+        let config = DevContainerConfig {
+            post_create_command: Some(json!("config-hook")),
+            metadata_lifecycle_layers: vec![
+                LifecycleHookLayer::from_config(&label_entry).unwrap(),
+                LifecycleHookLayer::from_config(&config_entry).unwrap(),
+            ],
+            ..DevContainerConfig::default()
+        };
+
+        let commands =
+            super::aggregate_lifecycle_commands(LifecyclePhase::PostCreate, &[feature], &config)
+                .unwrap()
+                .commands;
+        let origins: Vec<String> = commands.iter().map(|c| c.source.header_origin()).collect();
+        assert_eq!(
+            origins,
+            [
+                "Feature './otter'",
+                "devcontainer.json",
+                "Feature './rabbit'",
+                "devcontainer.json",
+            ]
+        );
+        assert_eq!(
+            super::hook_property_name(LifecyclePhase::PostCreate),
+            "postCreateCommand"
+        );
+        assert_eq!(
+            super::hook_property_name(LifecyclePhase::OnCreate),
+            "onCreateCommand"
+        );
+    }
+
     #[test]
     fn test_aggregate_lifecycle_commands_initialize_phase() {
         use crate::config::DevContainerConfig;
@@ -4775,6 +5282,7 @@ mod tests {
 
         // Feature (features don't have initialize commands)
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4818,6 +5326,7 @@ mod tests {
 
         // Feature with onCreate command
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -4856,6 +5365,7 @@ mod tests {
 
         // Create multiple features to test ordering
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "first".to_string(),
             source: "first-source".to_string(),
             options: HashMap::new(),
@@ -4867,6 +5377,7 @@ mod tests {
         };
 
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "second".to_string(),
             source: "second-source".to_string(),
             options: HashMap::new(),
@@ -4878,6 +5389,7 @@ mod tests {
         };
 
         let feature3 = ResolvedFeature {
+            options_form: Default::default(),
             id: "third".to_string(),
             source: "third-source".to_string(),
             options: HashMap::new(),
@@ -4907,21 +5419,21 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "first".to_string()
+                id: "first-source".to_string()
             }
         );
         assert_eq!(commands[1].command, json!("second-command"));
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "second".to_string()
+                id: "second-source".to_string()
             }
         );
         assert_eq!(commands[2].command, json!("third-command"));
         assert_eq!(
             commands[2].source,
             LifecycleCommandSource::Feature {
-                id: "third".to_string()
+                id: "third-source".to_string()
             }
         );
         assert_eq!(commands[3].command, json!("config-command"));
@@ -4938,6 +5450,7 @@ mod tests {
 
         // Feature 1 with valid command
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature1".to_string(),
             source: "source1".to_string(),
             options: HashMap::new(),
@@ -4950,6 +5463,7 @@ mod tests {
 
         // Feature 2 with null command
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature2".to_string(),
             source: "source2".to_string(),
             options: HashMap::new(),
@@ -4962,6 +5476,7 @@ mod tests {
 
         // Feature 3 with empty string
         let feature3 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature3".to_string(),
             source: "source3".to_string(),
             options: HashMap::new(),
@@ -4974,6 +5489,7 @@ mod tests {
 
         // Feature 4 with valid command
         let feature4 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature4".to_string(),
             source: "source4".to_string(),
             options: HashMap::new(),
@@ -4986,6 +5502,7 @@ mod tests {
 
         // Feature 5 with empty array
         let feature5 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature5".to_string(),
             source: "source5".to_string(),
             options: HashMap::new(),
@@ -5015,14 +5532,14 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "feature1".to_string()
+                id: "source1".to_string()
             }
         );
         assert_eq!(commands[1].command, json!("command4"));
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "feature4".to_string()
+                id: "source4".to_string()
             }
         );
         assert_eq!(commands[2].command, json!("config-command"));
@@ -5039,6 +5556,7 @@ mod tests {
 
         // Features with onCreate commands
         let feature1 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature1".to_string(),
             source: "source1".to_string(),
             options: HashMap::new(),
@@ -5050,6 +5568,7 @@ mod tests {
         };
 
         let feature2 = ResolvedFeature {
+            options_form: Default::default(),
             id: "feature2".to_string(),
             source: "source2".to_string(),
             options: HashMap::new(),
@@ -5077,14 +5596,14 @@ mod tests {
         assert_eq!(
             commands[0].source,
             LifecycleCommandSource::Feature {
-                id: "feature1".to_string()
+                id: "source1".to_string()
             }
         );
         assert_eq!(commands[1].command, json!("command2"));
         assert_eq!(
             commands[1].source,
             LifecycleCommandSource::Feature {
-                id: "feature2".to_string()
+                id: "source2".to_string()
             }
         );
     }
@@ -5099,6 +5618,7 @@ mod tests {
 
         // Feature with whitespace command (should NOT be filtered)
         let feature = ResolvedFeature {
+            options_form: Default::default(),
             id: "node".to_string(),
             source: "ghcr.io/devcontainers/features/node".to_string(),
             options: HashMap::new(),
@@ -5410,5 +5930,64 @@ mod tests {
             }
             _ => panic!("Expected Parallel variant from JSON object"),
         }
+    }
+
+    /// The trace line the reference writes before any hook runs (#1071): its key order,
+    /// `{ origin, command }` entries with the Feature id as authored, four-space JSON.
+    #[test]
+    fn execution_map_line_is_the_reference_shape() {
+        let feature = AggregatedLifecycleCommand {
+            command: LifecycleCommandValue::Shell("touch a".into()),
+            source: LifecycleCommandSource::Feature {
+                id: "./rabbit".into(),
+            },
+        };
+        let config = AggregatedLifecycleCommand {
+            command: LifecycleCommandValue::Exec(vec!["echo".into(), "b".into()]),
+            source: LifecycleCommandSource::Config,
+        };
+        let mut parallel = IndexMap::new();
+        parallel.insert("x".to_string(), LifecycleCommandValue::Shell("y".into()));
+        let metadata = AggregatedLifecycleCommand {
+            command: LifecycleCommandValue::Parallel(parallel),
+            source: LifecycleCommandSource::ImageMetadata { index: 0, id: None },
+        };
+        let commands = ContainerLifecycleCommands::new()
+            .with_on_create(LifecycleCommandList {
+                commands: vec![feature, config],
+            })
+            .with_post_start(LifecycleCommandList {
+                commands: vec![metadata],
+            });
+
+        let line = commands.execution_map_line();
+        let expected = r#"LifecycleCommandExecutionMap: {
+    "onCreateCommand": [
+        {
+            "origin": "./rabbit",
+            "command": "touch a"
+        },
+        {
+            "origin": "devcontainer.json",
+            "command": [
+                "echo",
+                "b"
+            ]
+        }
+    ],
+    "updateContentCommand": [],
+    "postCreateCommand": [],
+    "postStartCommand": [
+        {
+            "origin": "devcontainer.json",
+            "command": {
+                "x": "y"
+            }
+        }
+    ],
+    "postAttachCommand": [],
+    "initializeCommand": []
+}"#;
+        assert_eq!(line, expected);
     }
 }
