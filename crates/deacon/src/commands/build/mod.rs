@@ -2294,7 +2294,7 @@ async fn execute_compose_build(
             Some(SynthesizedServiceBuild {
                 image_name: &deterministic_tag,
                 context_dir: synth_dir.path(),
-                dockerfile: "Dockerfile",
+                dockerfile: Some("Dockerfile"),
             })
         }
         _ => None,

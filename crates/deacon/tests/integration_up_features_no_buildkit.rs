@@ -327,30 +327,28 @@ fn up_buildkit_never_installs_features_with_plain_docker_build() {
 /// buildx. Both shapes used to be refused with `BuildKit is required for feature
 /// installation`; the reference installs them.
 ///
-/// The `image:` service takes the single-container classic route. The `build:`
-/// service is built by Compose, which needs no buildx: its own BuildKit client
-/// serves the named build contexts, so no content image is staged.
+/// Both shapes are built by Compose, which needs no buildx: its own BuildKit
+/// client serves the named build contexts, so no content image is staged. The
+/// `image:` service used to take the single-container classic route instead; it
+/// is built through Compose as the reference builds it (#1082).
 #[test]
 fn up_compose_installs_features_when_the_docker_has_no_buildx() {
     if !is_docker_available() {
         eprintln!("Skipping: Docker not available");
         return;
     }
-    let fixture = Fixture::new(Shape::ComposeImage, true);
-    let mut cleanup = Cleanup::default();
-    let (image, recorded) = fixture.up(&[], &mut cleanup);
-    assert_built_classically(Shape::ComposeImage, &image, &recorded);
-
-    let fixture = Fixture::new(Shape::ComposeBuild, true);
-    let mut cleanup = Cleanup::default();
-    let (image, recorded) = fixture.up(&[], &mut cleanup);
-    assert_compose_feature_image(Shape::ComposeBuild, &image, &recorded);
-    assert!(
-        !recorded
-            .lines()
-            .any(|l| l.starts_with("build -t deacon-feature-content:")),
-        "Compose has BuildKit here; no content image is needed:\n{recorded}"
-    );
+    for shape in [Shape::ComposeImage, Shape::ComposeBuild] {
+        let fixture = Fixture::new(shape, true);
+        let mut cleanup = Cleanup::default();
+        let (image, recorded) = fixture.up(&[], &mut cleanup);
+        assert_compose_feature_image(shape, &image, &recorded);
+        assert!(
+            !recorded
+                .lines()
+                .any(|l| l.starts_with("build -t deacon-feature-content:")),
+            "{shape:?}: Compose has BuildKit here; no content image is needed:\n{recorded}"
+        );
+    }
 }
 
 /// `up --buildkit never` on a Compose configuration with Features is honoured:
@@ -363,35 +361,41 @@ fn up_compose_buildkit_never_installs_features_on_the_classic_builder() {
         eprintln!("Skipping: Docker not available");
         return;
     }
-    let fixture = Fixture::new(Shape::ComposeImage, false);
-    let mut cleanup = Cleanup::default();
-    let (image, recorded) = fixture.up(&["--buildkit", "never"], &mut cleanup);
-    assert_built_classically(Shape::ComposeImage, &image, &recorded);
-
-    let fixture = Fixture::new(Shape::ComposeBuild, false);
-    let mut cleanup = Cleanup::default();
-    let (image, recorded) = fixture.up(&["--buildkit", "never"], &mut cleanup);
-    assert_compose_feature_image(Shape::ComposeBuild, &image, &recorded);
-    assert!(
-        recorded
-            .lines()
-            .any(|l| l.starts_with("build -t deacon-feature-content:")),
-        "the classic builder needs the Feature content staged as an image:\n{recorded}"
-    );
+    // Both shapes are built by Compose (#1082 for `image:`).
+    for shape in [Shape::ComposeImage, Shape::ComposeBuild] {
+        let fixture = Fixture::new(shape, false);
+        let mut cleanup = Cleanup::default();
+        let (image, recorded) = fixture.up(&["--buildkit", "never"], &mut cleanup);
+        assert_compose_feature_image(shape, &image, &recorded);
+        assert!(
+            recorded
+                .lines()
+                .any(|l| l.starts_with("build -t deacon-feature-content:")),
+            "{shape:?}: the classic builder needs the Feature content staged as an \
+             image:\n{recorded}"
+        );
+    }
 }
 
-/// The Feature and the base Dockerfile's marker are in the image Compose built,
-/// and no build went through buildx.
+/// The Feature (and, for a `build:` service, the base Dockerfile's marker) is in
+/// the image Compose built, and no build went through buildx or ran outside
+/// Compose.
 fn assert_compose_feature_image(shape: Shape, image: &str, recorded: &str) {
     assert_eq!(
         cat_in_image(image, "/usr/local/share/marker-783"),
         "installed-783",
         "{shape:?}: the Feature is not in the produced image"
     );
-    assert_eq!(
-        cat_in_image(image, "/etc/base-marker"),
-        "base",
-        "{shape:?}: the Feature stage did not build on the service's Dockerfile"
+    if shape == Shape::ComposeBuild {
+        assert_eq!(
+            cat_in_image(image, "/etc/base-marker"),
+            "base",
+            "{shape:?}: the Feature stage did not build on the service's Dockerfile"
+        );
+    }
+    assert!(
+        !recorded.lines().any(|l| l.starts_with("build -f ")),
+        "{shape:?}: the service image was built outside Compose:\n{recorded}"
     );
     assert!(
         !recorded.lines().any(|l| l.starts_with("buildx build")),

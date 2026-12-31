@@ -44,6 +44,10 @@ const CACHE_FOLDER_PREFIX: &str = "devcontainercli";
 /// The subfolder of the persisted folder the override files live in.
 const COMPOSE_SUBFOLDER: &str = "docker-compose";
 
+/// The subfolder of the persisted folder an `image:` service's Feature build uses
+/// as its (empty) build context.
+const EMPTY_CONTEXT_SUBFOLDER: &str = "empty-folder";
+
 /// Where the override files of one invocation are persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverrideFolder {
@@ -73,6 +77,24 @@ impl OverrideFolder {
     /// `<persisted folder>/docker-compose`.
     pub fn compose_dir(&self) -> PathBuf {
         self.root.join(COMPOSE_SUBFOLDER)
+    }
+
+    /// The empty build context an `image:` service extended with Features is built
+    /// over: `<persisted folder>/empty-folder`, created if missing. The reference's
+    /// `getEmptyContextFolder` (`spec-node/utils.ts`), which its build override names
+    /// as `context:` when the service has no `build:` of its own (#1082).
+    pub async fn empty_context_dir(&self) -> Result<PathBuf> {
+        if self.shared_temp {
+            crate::state::ensure_private_temp_dir(&self.root)?;
+        }
+        let dir = self.root.join(EMPTY_CONTEXT_SUBFOLDER);
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|source| StateError::Io {
+                path: dir.clone(),
+                source,
+            })?;
+        Ok(dir)
     }
 
     /// Write a build override and return its path.
@@ -266,6 +288,20 @@ mod tests {
             "the variant bits are 10"
         );
         assert_ne!(uuid, random_uuid());
+    }
+
+    /// The reference's `getEmptyContextFolder`: `<persistedFolder>/empty-folder`,
+    /// beside (not inside) the `docker-compose` folder (#1082).
+    #[tokio::test]
+    async fn the_empty_context_is_the_references_empty_folder() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = OverrideFolder::for_user_data_folder(Some(data.path()));
+        let dir = folder.empty_context_dir().await.unwrap();
+        assert_eq!(dir, data.path().join("empty-folder"));
+        assert!(dir.is_dir());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // Idempotent: a second build reuses the folder.
+        assert_eq!(folder.empty_context_dir().await.unwrap(), dir);
     }
 
     #[test]

@@ -974,8 +974,12 @@ pub struct SynthesizedServiceBuild<'a> {
     /// Directory holding the synthesized Dockerfile — and nothing else, so the
     /// build context stays empty.
     pub context_dir: &'a Path,
-    /// Its filename within `context_dir`.
-    pub dockerfile: &'a str,
+    /// Its filename within `context_dir`, or `None` when the overlay's
+    /// [`FeatureBuildLayer`] names the document instead — an `image:` service
+    /// extended with Features builds the merged Feature document over an EMPTY
+    /// context, as the reference does (`dockerCompose.ts`,
+    /// `buildAndExtendDockerCompose`: `context: <persistedFolder>/empty-folder`).
+    pub dockerfile: Option<&'a str>,
 }
 
 /// The Feature-install document deacon builds INSTEAD of the service's own
@@ -994,10 +998,12 @@ pub struct FeatureBuildLayer<'a> {
     /// Absolute path to the merged base + Feature Dockerfile. Outside the build
     /// context on purpose; BuildKit reads it from the client either way.
     pub dockerfile: &'a Path,
-    /// The stage the Feature layer ends at. Named explicitly because the author
-    /// may have declared a `build.target` of their own, which would otherwise stop
-    /// the build before the Features are installed.
-    pub target: &'a str,
+    /// The stage the Feature layer ends at. Named explicitly for a `build:`
+    /// service because the author may have declared a `build.target` of their
+    /// own, which would otherwise stop the build before the Features are
+    /// installed. `None` for an `image:` service, whose merged document ends at
+    /// the Feature stage and which the reference builds with no `target:`.
+    pub target: Option<&'a str>,
     /// `name=path` build contexts the install stage's `RUN --mount`s resolve
     /// against, as `(name, path)` pairs.
     pub additional_contexts: &'a [(String, String)],
@@ -1052,25 +1058,35 @@ impl ComposeBuildOverlay<'_> {
         }
 
         yaml.push_str("    build:\n");
-        if let Some(synth) = &self.synthesized_build {
-            yaml.push_str(&format!(
+        let context_line = |synth: &SynthesizedServiceBuild<'_>| {
+            format!(
                 "      context: {}\n",
                 escape_compose_value(&synth.context_dir.display().to_string())
-            ));
-            yaml.push_str(&format!(
-                "      dockerfile: {}\n",
-                escape_compose_value(synth.dockerfile)
-            ));
+            )
+        };
+        if let (Some(synth), None) = (&self.synthesized_build, &self.feature_layer) {
+            yaml.push_str(&context_line(synth));
+            if let Some(dockerfile) = synth.dockerfile {
+                yaml.push_str(&format!(
+                    "      dockerfile: {}\n",
+                    escape_compose_value(dockerfile)
+                ));
+            }
         }
         if let Some(layer) = &self.feature_layer {
+            // The reference's key order (`dockerCompose.ts`,
+            // `buildAndExtendDockerCompose`): `dockerfile`, `target` when the
+            // service names one, then the `context` an `image:` service lacks.
             yaml.push_str(&format!(
                 "      dockerfile: {}\n",
                 escape_compose_value(&layer.dockerfile.display().to_string())
             ));
-            yaml.push_str(&format!(
-                "      target: {}\n",
-                escape_compose_value(layer.target)
-            ));
+            if let Some(target) = layer.target {
+                yaml.push_str(&format!("      target: {}\n", escape_compose_value(target)));
+            }
+            if let Some(synth) = &self.synthesized_build {
+                yaml.push_str(&context_line(synth));
+            }
             if !layer.additional_contexts.is_empty() {
                 yaml.push_str("      additional_contexts:\n");
                 for (name, path) in layer.additional_contexts {
@@ -1512,6 +1528,13 @@ impl ComposeManager {
                     .to_string(),
             })
         })
+    }
+
+    /// The empty build context an `image:` service extended with Features is built
+    /// over, in this manager's override folder (#1082); see
+    /// [`crate::compose_overrides::OverrideFolder::empty_context_dir`].
+    pub async fn empty_build_context_dir(&self) -> Result<PathBuf> {
+        self.override_folder()?.empty_context_dir().await
     }
 
     /// Whether [`Self::with_classic_builder`] selected the classic builder.
@@ -5491,7 +5514,7 @@ mod tests {
             synthesized_build: Some(SynthesizedServiceBuild {
                 image_name: "deacon-build:abc123def456",
                 context_dir: &dir,
-                dockerfile: "Dockerfile",
+                dockerfile: Some("Dockerfile"),
             }),
             feature_layer: None,
         };
@@ -5558,7 +5581,7 @@ mod tests {
             synthesized_build: None,
             feature_layer: Some(FeatureBuildLayer {
                 dockerfile: &dockerfile,
-                target: "dev_containers_target_stage",
+                target: Some("dev_containers_target_stage"),
                 additional_contexts: &contexts,
                 cache_from: &[],
                 cache_to: None,
@@ -5584,6 +5607,58 @@ mod tests {
         );
     }
 
+    /// #1082: an `image:` service extended with Features is built THROUGH
+    /// Compose, as the reference builds it (`dockerCompose.ts`,
+    /// `buildAndExtendDockerCompose`, the `!serviceInfo.build` branches): the
+    /// override names the image to tag (`image: vsc-…`, since the service's own
+    /// `image:` is the pulled base and must not be clobbered), the merged
+    /// `Dockerfile-with-features`, no `target:` (the service names none, and the
+    /// document ends at the Feature stage) and an EMPTY `context:`, then the
+    /// Feature contexts. The keys are in the reference's order; the reference's
+    /// `args:` (`BUILDKIT_INLINE_CACHE=1`) rides deacon's invocation instead, and
+    /// the `devcontainer.metadata` its Dockerfile `LABEL`s rides `build.labels`.
+    #[test]
+    fn build_overlay_builds_an_image_service_with_features_over_an_empty_context() {
+        let dockerfile = PathBuf::from("/tmp/deacon-features-abc/src/Dockerfile-with-features");
+        let empty = PathBuf::from("/home/u/.devcontainer-data/empty-folder");
+        let contexts = vec![(
+            "dev_containers_feature_content_source".to_string(),
+            "/tmp/deacon-features-abc/src".to_string(),
+        )];
+        let overlay = ComposeBuildOverlay {
+            service: "app",
+            metadata_label: Some(r#"[{"id":"./feat"}]"#),
+            synthesized_build: Some(SynthesizedServiceBuild {
+                image_name: "vsc-ws-0123abcd",
+                context_dir: &empty,
+                dockerfile: None,
+            }),
+            feature_layer: Some(FeatureBuildLayer {
+                dockerfile: &dockerfile,
+                target: None,
+                additional_contexts: &contexts,
+                cache_from: &[],
+                cache_to: None,
+                platform: None,
+            }),
+        };
+        assert_eq!(
+            overlay.to_yaml().expect("overlay says something"),
+            concat!(
+                "services:\n",
+                "  app:\n",
+                "    image: \"vsc-ws-0123abcd\"\n",
+                "    build:\n",
+                "      dockerfile: \"/tmp/deacon-features-abc/src/Dockerfile-with-features\"\n",
+                "      context: \"/home/u/.devcontainer-data/empty-folder\"\n",
+                "      additional_contexts:\n",
+                "        - \"dev_containers_feature_content_source=/tmp/deacon-features-abc/src\"\n",
+                "      labels:\n",
+                "        devcontainer.metadata: \"[{\\\"id\\\":\\\"./feat\\\"}]\"\n",
+            )
+        );
+    }
+
     /// The cache and platform settings ride the document because `docker compose
     /// build` has no flag for them — dropping them would silently disable
     /// `--cache-from` / `--cache-to` / `--platform` on this path alone.
@@ -5596,7 +5671,7 @@ mod tests {
             synthesized_build: None,
             feature_layer: Some(FeatureBuildLayer {
                 dockerfile: &dockerfile,
-                target: "stage",
+                target: Some("stage"),
                 additional_contexts: &[],
                 cache_from: &["type=registry,ref=example/cache".to_string()],
                 cache_to: Some("type=inline"),

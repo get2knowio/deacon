@@ -511,7 +511,7 @@ pub(crate) async fn resolve_feature_install_env(
 /// `image_user` is `None` when the image could not be inspected at all — in
 /// which case there is no metadata label either and resolution degrades to the
 /// user config alone.
-fn resolve_feature_install_env_from_image(
+pub(crate) fn resolve_feature_install_env_from_image(
     base_image: &str,
     label: Option<&String>,
     image_user: Option<&str>,

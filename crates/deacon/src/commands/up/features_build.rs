@@ -368,9 +368,6 @@ struct StagedFeatures {
 /// * `identity` - Container identity for deterministic naming
 /// * `_workspace_folder` - Workspace folder path (reserved for future use)
 /// * `build_options` - Optional build options for cache-from/cache-to/buildx settings
-/// * `image_name` - The name the produced image takes; `None` is `up`'s single-container
-///   `deacon-devcontainer-features:<hash>`. A Compose `image:` service passes the
-///   reference's `vsc-<folder>-<sha256>` (#265).
 ///
 /// When `build_options` is provided and not default, cache arguments are included
 /// in the generated build command. This enables cache-from/cache-to/no-cache/builder
@@ -389,13 +386,11 @@ pub(crate) async fn build_image_with_features(
     lockfile_policy: LockfilePolicy,
     metadata_raw_config: Option<MetadataLabelSource<'_>>,
     control_manifest: Option<&ControlManifestSource>,
-    image_name: Option<&str>,
 ) -> Result<FeatureBuildOutput> {
     info!(?builder, "Building extended image with features");
-    // The name the produced image takes: the caller's, else `up`'s single-container tag.
-    let extended_image_tag = image_name
-        .map(str::to_owned)
-        .unwrap_or_else(|| feature_image_tag(identity));
+    // `up`'s single-container tag. A Compose `image:` service is built through
+    // Compose instead (#1082), under the reference's `vsc-<folder>-<sha256>`.
+    let extended_image_tag = feature_image_tag(identity);
 
     // Get base image
     let base_image = config
@@ -780,9 +775,11 @@ pub(crate) async fn prepare_dockerfile_feature_build(
     );
     // The reference inspects this image before it builds, and fails the run on
     // `scratch` (#916) and on a base it cannot inspect or pull (#929).
-    let base_image_env = super::merged_config::require_base_image(cli, base_image_ref.as_deref())
-        .await?
-        .map(|info| info.env)
+    let base_image_info =
+        super::merged_config::require_base_image(cli, base_image_ref.as_deref()).await?;
+    let base_image_env = base_image_info
+        .as_ref()
+        .map(|info| info.env.clone())
         .unwrap_or_default();
 
     // `_REMOTE_USER` / `_CONTAINER_USER` for this shape. The "base" is a *stage
@@ -797,11 +794,32 @@ pub(crate) async fn prepare_dockerfile_feature_build(
         &global_buildx_args,
         target,
     );
-    let feature_install_env = FeatureInstallEnv::resolve(
-        config.remote_user.as_deref(),
-        config.container_user.as_deref(),
-        dockerfile_user.as_deref(),
-    );
+    //
+    // The fallback is the base image's: its `Config.User` (else `root`) and the
+    // `remoteUser` / `containerUser` its `devcontainer.metadata` records, folded
+    // under the configuration's — the reference's `dockerfileUser ||
+    // imageDetails.Config.User || 'root'` and `findContainerUsers`
+    // (`imageMetadata.ts`, `internalGetImageBuildInfoFromDockerfile`). It matters
+    // most for an `image:` Compose service, whose one-`FROM` document names no
+    // user at all (#1082).
+    let feature_install_env = match (base_image_ref.as_deref(), base_image_info.as_ref()) {
+        (Some(base_image), Some(info)) => {
+            let image_user = dockerfile_user
+                .as_deref()
+                .unwrap_or_else(|| info.user.as_deref().unwrap_or("root"));
+            super::merged_config::resolve_feature_install_env_from_image(
+                base_image,
+                info.labels.get("devcontainer.metadata"),
+                Some(image_user),
+                config,
+            )
+        }
+        _ => FeatureInstallEnv::resolve(
+            config.remote_user.as_deref(),
+            config.container_user.as_deref(),
+            dockerfile_user.as_deref(),
+        ),
+    };
 
     let prepared = prepare_feature_layer(
         config,
