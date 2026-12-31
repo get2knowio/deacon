@@ -2152,12 +2152,15 @@ fn should_use_buildkit(buildkit_option: Option<&BuildKitOption>) -> bool {
 /// that override, both of which have to be inputs to the build rather than
 /// operations on its output:
 ///
-/// - `build.labels: {devcontainer.metadata: …}`, because a label cannot be added
-///   by retagging and a second build `FROM` a daemon-local tag is what #595
-///   forbids;
+/// - `devcontainer.metadata`, because a label cannot be added by retagging and a
+///   second build `FROM` a daemon-local tag is what #595 forbids. It is a `LABEL`
+///   in the document the override names — the reference's label stage on top of a
+///   `build:` service's own Dockerfile (`write_label_stage_dockerfile`) — never a
+///   `build.labels` value, which `buildx bake` interpolates a second time and
+///   fails on a `$` in the configuration as authored;
 /// - for a service that declares only an `image:` — which Compose builds nothing
-///   for — a synthesized one-`FROM` build plus the `image:` naming its result, so
-///   there IS a build for the label to ride.
+///   for — a synthesized one-`FROM` build (carrying that `LABEL`) plus the
+///   `image:` naming its result, so there IS a build for the label to ride.
 ///
 /// Overriding rather than replacing is the whole point: `build.context`,
 /// `build.args`, `build.target` and everything else the author wrote keep applying,
@@ -2286,11 +2289,19 @@ async fn execute_compose_build(
         (None, Some(image)) => {
             let synth_dir =
                 synth_dir.insert(private_build_temp_dir("deacon-compose-build", short_hash).await?);
-            tokio::fs::write(
-                synth_dir.path().join("Dockerfile"),
-                format!("FROM {}\n", image).as_bytes(),
-            )
-            .await?;
+            // The label is a `LABEL` in the document, as in the reference's
+            // `Dockerfile-with-features`, not a `build.labels` value in the override:
+            // `buildx bake` interpolates the override's values a second time
+            // (see `ComposeBuildOverlay`).
+            let mut document = format!("FROM {}\n", image);
+            if let Some(instruction) = metadata_label
+                .as_deref()
+                .and_then(crate::commands::up::features_build::metadata_label_instruction)
+            {
+                document.push_str(&instruction);
+                document.push('\n');
+            }
+            tokio::fs::write(synth_dir.path().join("Dockerfile"), document.as_bytes()).await?;
             Some(SynthesizedServiceBuild {
                 image_name: &deterministic_tag,
                 context_dir: synth_dir.path(),
@@ -2300,12 +2311,35 @@ async fn execute_compose_build(
         _ => None,
     };
 
+    // A service that builds gets the reference's label stage on top of its own
+    // Dockerfile, in a private directory of its own for the reason above.
+    let mut label_dir = None;
+    let label_stage = match (&metadata_label, &plan.build) {
+        (Some(label), Some(build)) => {
+            let dir =
+                label_dir.insert(private_build_temp_dir("deacon-compose-label", short_hash).await?);
+            crate::commands::up::compose::write_label_stage_dockerfile(
+                &project,
+                build,
+                label,
+                dir.path(),
+            )
+            .await?
+        }
+        _ => None,
+    };
+
     let overlay = ComposeBuildOverlay {
         service,
-        metadata_label: metadata_label.as_deref(),
         synthesized_build: synthesized,
-        // Features route to `execute_compose_build_with_features` instead.
-        feature_layer: None,
+        // Features route to `execute_compose_build_with_features` instead; this is
+        // only the label stage.
+        feature_layer: match (&label_stage, &plan.build) {
+            (Some(dockerfile), Some(build)) => Some(
+                crate::commands::up::compose::label_stage_layer(dockerfile, build),
+            ),
+            _ => None,
+        },
     };
     let override_yaml = overlay.to_yaml();
     if let Some(yaml) = &override_yaml {

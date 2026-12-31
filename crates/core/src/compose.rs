@@ -613,9 +613,10 @@ impl ComposeCommand {
 
     /// [`Self::execute_streamed`] composed with deacon's override files.
     ///
-    /// `deacon build` needs both halves at once: the override carries the
-    /// `devcontainer.metadata` label the produced image must be built with, and
-    /// the sink renders BuildKit's progress like every other build path.
+    /// `deacon build` needs both halves at once: the override names the document
+    /// whose `LABEL` writes the `devcontainer.metadata` the produced image must be
+    /// built with, and the sink renders BuildKit's progress like every other build
+    /// path.
     #[instrument(skip(self, sink))]
     pub async fn execute_streamed_with_overrides(
         &self,
@@ -982,10 +983,13 @@ pub struct SynthesizedServiceBuild<'a> {
     pub dockerfile: Option<&'a str>,
 }
 
-/// The Feature-install document deacon builds INSTEAD of the service's own
-/// Dockerfile when the configuration declares Features.
+/// The generated document deacon builds INSTEAD of the service's own Dockerfile:
+/// the Feature-install document when the configuration declares Features, and
+/// otherwise the reference's Features-free one, whose only addition is the stage
+/// carrying the `devcontainer.metadata` `LABEL` (`containerFeatures.ts`,
+/// `getImageBuildOptions`).
 ///
-/// It is the author's Dockerfile with a Feature-install stage appended, written
+/// It is the author's Dockerfile with a stage appended, written
 /// outside the workspace and named by absolute path — so Compose keeps resolving
 /// the service's own `context`, `args`, `labels` and everything else the author
 /// wrote, and only the document being built changes. That is the reference CLI's
@@ -1018,17 +1022,24 @@ pub struct FeatureBuildLayer<'a> {
 
 /// What `deacon build` layers over a Compose project so the produced image carries
 /// what the reference's does.
+///
+/// There is deliberately no `labels:` key here. `devcontainer.metadata` reaches the
+/// image as a `LABEL` instruction in the Dockerfile the overlay names — the
+/// reference's own shape (`getDevcontainerMetadataLabel`, `imageMetadata.ts`) —
+/// because a value in the Compose document is interpolated TWICE: once by Compose
+/// reading the file, and again by `docker buildx bake`, to which Compose hands the
+/// build as a JSON document on stdin. A `$`-doubled `$${devcontainerId}` survives
+/// the first pass and fails the second (`-.json: Unknown variable; There is no
+/// variable named "devcontainerId"`), so a label riding `build.labels` cannot
+/// carry the configuration as authored.
 #[derive(Debug, Clone)]
 pub struct ComposeBuildOverlay<'a> {
     /// The service being built.
     pub service: &'a str,
-    /// `devcontainer.metadata` to build the image WITH, when there is anything to
-    /// record. Compose applies `build.labels` to the produced image, so the label
-    /// is an input to the build rather than a second pass over its output (#628).
-    pub metadata_label: Option<&'a str>,
     /// Set only for an `image:`-shaped service; see [`SynthesizedServiceBuild`].
     pub synthesized_build: Option<SynthesizedServiceBuild<'a>>,
-    /// Set when the configuration declares Features; see [`FeatureBuildLayer`].
+    /// Set when the configuration declares Features, or when a Features-free
+    /// `build:` service's label stage is built; see [`FeatureBuildLayer`].
     pub feature_layer: Option<FeatureBuildLayer<'a>>,
 }
 
@@ -1038,10 +1049,7 @@ impl ComposeBuildOverlay<'_> {
     /// pipe an empty override.
     #[must_use = "the rendered override should be passed to compose build"]
     pub fn to_yaml(&self) -> Option<String> {
-        if self.metadata_label.is_none()
-            && self.synthesized_build.is_none()
-            && self.feature_layer.is_none()
-        {
+        if self.synthesized_build.is_none() && self.feature_layer.is_none() {
             return None;
         }
 
@@ -1111,17 +1119,6 @@ impl ComposeBuildOverlay<'_> {
                 yaml.push_str(&format!("        - {}\n", escape_compose_value(platform)));
             }
         }
-        if let Some(label) = self.metadata_label {
-            yaml.push_str("      labels:\n");
-            // `$`-doubled like every other value Compose interpolates: the label
-            // records the configuration AS AUTHORED, so a `${localWorkspaceFolder}`
-            // inside it must reach Docker intact rather than expand to "" (#437).
-            yaml.push_str(&format!(
-                "        devcontainer.metadata: {}\n",
-                escape_compose_value(label)
-            ));
-        }
-
         Some(yaml)
     }
 }
@@ -2016,9 +2013,11 @@ impl ComposeManager {
     /// same file. `None` when there was no override to write.
     ///
     /// This is how `deacon build` gets a `devcontainer.metadata` label onto the
-    /// image a Compose build produces (#628). The label has to be an INPUT to the
-    /// build: a label cannot be added by retagging, and adding one afterwards
-    /// would mean a second build `FROM` a daemon-local tag, which #595 forbids.
+    /// image a Compose build produces (#628): the override names a Dockerfile whose
+    /// `LABEL` instruction writes it, never a `build.labels` value (see
+    /// [`ComposeBuildOverlay`]). The label has to be an INPUT to the build: a
+    /// label cannot be added by retagging, and adding one afterwards would mean a
+    /// second build `FROM` a daemon-local tag, which #595 forbids.
     ///
     /// Overriding rather than replacing is deliberate, and is the reference CLI's
     /// own shape: Compose still resolves the service, so its `build.context`,
@@ -5491,7 +5490,6 @@ mod tests {
         let dir = PathBuf::from("/tmp/deacon-compose-build-abc");
         let overlay = ComposeBuildOverlay {
             service: "app",
-            metadata_label: Some(r#"[{"remoteUser":"root"}]"#),
             synthesized_build: Some(SynthesizedServiceBuild {
                 image_name: "deacon-build:abc123def456",
                 context_dir: &dir,
@@ -5511,24 +5509,30 @@ mod tests {
                 "    build:\n",
                 "      context: \"/tmp/deacon-compose-build-abc\"\n",
                 "      dockerfile: \"Dockerfile\"\n",
-                "      labels:\n",
-                "        devcontainer.metadata: \"[{\\\"remoteUser\\\":\\\"root\\\"}]\"\n",
             )
         );
     }
 
-    /// A `build:` service already builds, so the overlay adds the label and
-    /// NOTHING else: naming `context`/`dockerfile`/`image` here would override the
-    /// author's own, which is exactly what must not happen — `build.args`,
-    /// `build.target` and the rest keep applying because Compose still resolves
-    /// the service.
+    /// A Features-free `build:` service whose image needs a `devcontainer.metadata`
+    /// label: the overlay names the reference's label-stage document and, when the
+    /// service declares a `target`, the stage that ends it — and NOTHING else.
+    /// Naming `context`/`image`/`args` here would override the author's own, which
+    /// is exactly what must not happen: `build.args` and the rest keep applying
+    /// because Compose still resolves the service.
     #[test]
-    fn build_overlay_adds_only_the_label_to_a_service_that_builds() {
+    fn build_overlay_names_only_the_label_stage_document_for_a_service_that_builds() {
+        let dockerfile = PathBuf::from("/tmp/deacon-label/Dockerfile-with-features");
         let overlay = ComposeBuildOverlay {
             service: "app",
-            metadata_label: Some(r#"[{"remoteUser":"root"}]"#),
             synthesized_build: None,
-            feature_layer: None,
+            feature_layer: Some(FeatureBuildLayer {
+                dockerfile: &dockerfile,
+                target: Some("dev_containers_target_stage"),
+                additional_contexts: &[],
+                cache_from: &[],
+                cache_to: None,
+                platform: None,
+            }),
         };
         // Pinned WHOLE for the same reason: what this test is about is the keys
         // that are ABSENT, and no `contains` assertion can check for those.
@@ -5538,8 +5542,8 @@ mod tests {
                 "services:\n",
                 "  app:\n",
                 "    build:\n",
-                "      labels:\n",
-                "        devcontainer.metadata: \"[{\\\"remoteUser\\\":\\\"root\\\"}]\"\n",
+                "      dockerfile: \"/tmp/deacon-label/Dockerfile-with-features\"\n",
+                "      target: \"dev_containers_target_stage\"\n",
             )
         );
     }
@@ -5558,7 +5562,6 @@ mod tests {
         )];
         let overlay = ComposeBuildOverlay {
             service: "app",
-            metadata_label: Some(r#"[{"id":"./feat"}]"#),
             synthesized_build: None,
             feature_layer: Some(FeatureBuildLayer {
                 dockerfile: &dockerfile,
@@ -5582,8 +5585,6 @@ mod tests {
                 "      target: \"dev_containers_target_stage\"\n",
                 "      additional_contexts:\n",
                 "        - \"dev_containers_feature_content_source=/tmp/deacon-features-abc/src\"\n",
-                "      labels:\n",
-                "        devcontainer.metadata: \"[{\\\"id\\\":\\\"./feat\\\"}]\"\n",
             )
         );
     }
@@ -5597,7 +5598,7 @@ mod tests {
     /// document ends at the Feature stage) and an EMPTY `context:`, then the
     /// Feature contexts. The keys are in the reference's order; the reference's
     /// `args:` (`BUILDKIT_INLINE_CACHE=1`) rides deacon's invocation instead, and
-    /// the `devcontainer.metadata` its Dockerfile `LABEL`s rides `build.labels`.
+    /// `devcontainer.metadata` is a `LABEL` in that Dockerfile, as there.
     #[test]
     fn build_overlay_builds_an_image_service_with_features_over_an_empty_context() {
         let dockerfile = PathBuf::from("/tmp/deacon-features-abc/src/Dockerfile-with-features");
@@ -5608,7 +5609,6 @@ mod tests {
         )];
         let overlay = ComposeBuildOverlay {
             service: "app",
-            metadata_label: Some(r#"[{"id":"./feat"}]"#),
             synthesized_build: Some(SynthesizedServiceBuild {
                 image_name: "vsc-ws-0123abcd",
                 context_dir: &empty,
@@ -5634,8 +5634,6 @@ mod tests {
                 "      context: \"/home/u/.devcontainer-data/empty-folder\"\n",
                 "      additional_contexts:\n",
                 "        - \"dev_containers_feature_content_source=/tmp/deacon-features-abc/src\"\n",
-                "      labels:\n",
-                "        devcontainer.metadata: \"[{\\\"id\\\":\\\"./feat\\\"}]\"\n",
             )
         );
     }
@@ -5648,7 +5646,6 @@ mod tests {
         let dockerfile = PathBuf::from("/tmp/df");
         let overlay = ComposeBuildOverlay {
             service: "app",
-            metadata_label: None,
             synthesized_build: None,
             feature_layer: Some(FeatureBuildLayer {
                 dockerfile: &dockerfile,
@@ -5705,34 +5702,51 @@ mod tests {
     fn build_overlay_with_nothing_to_say_renders_nothing() {
         let overlay = ComposeBuildOverlay {
             service: "app",
-            metadata_label: None,
             synthesized_build: None,
             feature_layer: None,
         };
         assert!(overlay.to_yaml().is_none());
     }
 
-    /// #437, on this path: the label records the configuration AS AUTHORED, so a
-    /// `${localWorkspaceFolder}` inside it must survive Compose's interpolation.
-    /// Un-doubled, Compose expands the unset variable to "" and the label reaching
-    /// the image is a different document than the one deacon computed.
+    /// The build override carries no `labels:` key, ever. Compose hands the build
+    /// to `docker buildx bake` as a JSON document, and bake interpolates every value
+    /// in it a second time, so a `$`-doubled `$${devcontainerId}` that survived
+    /// Compose's own pass failed bake's (`Unknown variable; There is no variable
+    /// named "devcontainerId"`) and the build with it. `devcontainer.metadata` is a
+    /// `LABEL` in the Dockerfile the overlay names instead, as in the reference.
     #[test]
-    fn build_overlay_doubles_dollars_in_the_label() {
-        let overlay = ComposeBuildOverlay {
-            service: "app",
-            metadata_label: Some(r#"[{"mounts":["source=${localWorkspaceFolder}/sib"]}]"#),
-            synthesized_build: None,
-            feature_layer: None,
-        };
-        let yaml = overlay.to_yaml().expect("overlay says something");
-        assert!(
-            yaml.contains("$${localWorkspaceFolder}"),
-            "the `$` must be doubled for Compose; got: {yaml}"
-        );
-        assert!(
-            !yaml.contains("=${localWorkspaceFolder}"),
-            "no un-doubled `$` may survive; got: {yaml}"
-        );
+    fn build_overlay_never_carries_labels() {
+        let dockerfile = PathBuf::from("/tmp/df");
+        let empty = PathBuf::from("/tmp/empty");
+        for overlay in [
+            ComposeBuildOverlay {
+                service: "app",
+                synthesized_build: Some(SynthesizedServiceBuild {
+                    image_name: "vsc-ws-0123abcd",
+                    context_dir: &empty,
+                    dockerfile: Some("Dockerfile"),
+                }),
+                feature_layer: None,
+            },
+            ComposeBuildOverlay {
+                service: "app",
+                synthesized_build: None,
+                feature_layer: Some(FeatureBuildLayer {
+                    dockerfile: &dockerfile,
+                    target: None,
+                    additional_contexts: &[],
+                    cache_from: &[],
+                    cache_to: None,
+                    platform: None,
+                }),
+            },
+        ] {
+            let yaml = overlay.to_yaml().expect("overlay says something");
+            assert!(
+                !yaml.contains("labels") && !yaml.contains("devcontainer.metadata"),
+                "the build override must not carry the label; got: {yaml}"
+            );
+        }
     }
 
     /// BEAD-14a-T05: missing service → NotFound (not an error).
