@@ -2323,6 +2323,7 @@ async fn execute_compose_build(
                 build,
                 label,
                 dir.path(),
+                buildkit_disabled(args.buildkit.as_ref()).is_some(),
             )
             .await?
         }
@@ -2335,9 +2336,9 @@ async fn execute_compose_build(
         // Features route to `execute_compose_build_with_features` instead; this is
         // only the label stage.
         feature_layer: match (&label_stage, &plan.build) {
-            (Some(dockerfile), Some(build)) => Some(
-                crate::commands::up::compose::label_stage_layer(dockerfile, build),
-            ),
+            (Some(stage), Some(build)) => Some(crate::commands::up::compose::label_stage_layer(
+                stage, build,
+            )),
             _ => None,
         },
     };

@@ -538,6 +538,7 @@ pub(crate) async fn execute_compose_up(
                             &crate::commands::shared::feature_resolver::feature_staging_dst_folder(
                                 &format!("{}-compose-{}", workspace_hash, project.service),
                             ),
+                            buildkit_off.is_some(),
                         )
                         .await?,
                         _ => None,
@@ -546,9 +547,7 @@ pub(crate) async fn execute_compose_up(
                     service: &project.service,
                     synthesized_build: None,
                     feature_layer: match (&label_stage, &plan.build) {
-                        (Some(dockerfile), Some(build)) => {
-                            Some(label_stage_layer(dockerfile, build))
-                        }
+                        (Some(stage), Some(build)) => Some(label_stage_layer(stage, build)),
                         _ => None,
                     },
                 };
@@ -1645,12 +1644,23 @@ const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
 /// `build.labels`: Compose hands the build to `docker buildx bake`, which
 /// interpolates the values a second time, and a `$` in the configuration as
 /// authored then fails the build (see [`ComposeBuildOverlay`]).
+///
+/// On BuildKit, `dir` is also declared as a named build context
+/// ([`LabelStage::contexts`]), for the reason #743 gave the Feature document one:
+/// a Compose `build.dockerfile:` outside every declared context is a local read
+/// `buildx bake` gates behind an `fs.read` entitlement, so Compose v2 (which hands
+/// the build to bake) refuses it with `additional privileges requested`. The
+/// reference declares nothing here and fails exactly so (#745); the context is
+/// what makes the same document build. The classic builder
+/// (`classic_builder`, `--buildkit never` / `DOCKER_BUILDKIT=0`) reads the file
+/// itself and rejects any additional context, so it gets none.
 pub(crate) async fn write_label_stage_dockerfile(
     project: &ComposeProject,
     build: &ServiceBuildSection,
     label_json: &str,
     dir: &Path,
-) -> Result<Option<PathBuf>> {
+    classic_builder: bool,
+) -> Result<Option<LabelStage>> {
     let Some(instruction) = super::features_build::metadata_label_instruction(label_json) else {
         return Ok(None);
     };
@@ -1691,7 +1701,32 @@ pub(crate) async fn write_label_stage_dockerfile(
         "Wrote the devcontainer.metadata label stage for compose service '{}'",
         project.service
     );
-    Ok(Some(path))
+    let contexts = if classic_builder {
+        Vec::new()
+    } else {
+        vec![(LABEL_STAGE_CONTEXT.to_string(), dir.display().to_string())]
+    };
+    Ok(Some(LabelStage {
+        dockerfile: path,
+        contexts,
+    }))
+}
+
+/// The named build context [`write_label_stage_dockerfile`] declares over the
+/// directory holding its document. It is the name the Feature build gives the
+/// same directory (`features_build::prepare_feature_layer`); the label stage
+/// itself mounts nothing from it — declaring it is what grants the read.
+const LABEL_STAGE_CONTEXT: &str = "dev_containers_feature_content_source";
+
+/// A document [`write_label_stage_dockerfile`] wrote, and the build contexts the
+/// override must declare for Compose to be allowed to read it.
+#[derive(Debug)]
+pub(crate) struct LabelStage {
+    /// The `Dockerfile-with-features` to build the service from.
+    pub dockerfile: PathBuf,
+    /// `(name, path)` contexts covering [`Self::dockerfile`]'s directory; empty on
+    /// the classic builder.
+    pub contexts: Vec<(String, String)>,
 }
 
 /// The build-override layer naming a document [`write_label_stage_dockerfile`]
@@ -1699,13 +1734,13 @@ pub(crate) async fn write_label_stage_dockerfile(
 /// reference does; otherwise the label stage is the document's last and the build
 /// ends there anyway.
 pub(crate) fn label_stage_layer<'a>(
-    dockerfile: &'a Path,
+    stage: &'a LabelStage,
     build: &ServiceBuildSection,
 ) -> FeatureBuildLayer<'a> {
     FeatureBuildLayer {
-        dockerfile,
+        dockerfile: &stage.dockerfile,
         target: build.target.is_some().then_some(FEATURE_TARGET_STAGE),
-        additional_contexts: &[],
+        additional_contexts: &stage.contexts,
         cache_from: &[],
         cache_to: None,
         platform: None,
@@ -2216,11 +2251,11 @@ mod tests {
         };
         let label = r#"[{"mounts":["source=dind-${devcontainerId},target=/var/lib/docker,type=volume"]},{"remoteEnv":{"T":"$TEST"}}]"#;
 
-        let dockerfile = write_label_stage_dockerfile(&project, &build, label, out.path())
+        let stage = write_label_stage_dockerfile(&project, &build, label, out.path(), false)
             .await
             .unwrap()
             .expect("a label to record writes a document");
-        let document = tokio::fs::read_to_string(&dockerfile).await.unwrap();
+        let document = tokio::fs::read_to_string(&stage.dockerfile).await.unwrap();
         assert!(
             document.ends_with(concat!(
                 "\nFROM desired AS dev_containers_target_stage\n",
@@ -2234,7 +2269,7 @@ mod tests {
         let overlay = ComposeBuildOverlay {
             service: "app",
             synthesized_build: None,
-            feature_layer: Some(label_stage_layer(&dockerfile, &build)),
+            feature_layer: Some(label_stage_layer(&stage, &build)),
         };
         let yaml = overlay.to_yaml().expect("the override names the document");
         assert!(
@@ -2259,19 +2294,112 @@ mod tests {
             &ServiceBuildSection::default(),
             "[]",
             ws.path(),
+            false,
         )
         .await
         .unwrap();
         assert!(written.is_none());
     }
 
+    /// The directory holding the label-stage document is declared as a named build
+    /// context, so Compose v2 — which hands the build to `docker buildx bake` — may
+    /// read a `build.dockerfile:` that lies outside the service's own context. Without
+    /// it bake refuses with `additional privileges requested: pass
+    /// "--allow=fs.read=…/Dockerfile-with-features"`, and every Features-free `build:`
+    /// service failed to build there (#1092 regression; the reference fails the same
+    /// way, #745). The Feature document has the same need and the same answer (#743).
+    #[tokio::test]
+    async fn the_label_stage_document_sits_inside_a_declared_build_context() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(ws.path().join("Dockerfile"), "FROM alpine:3.20\n")
+            .await
+            .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection {
+            context: Some(".".to_string()),
+            ..Default::default()
+        };
+        let stage = write_label_stage_dockerfile(
+            &project,
+            &build,
+            r#"[{"remoteUser":"u"}]"#,
+            out.path(),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("a label to record writes a document");
+
+        let parent = stage
+            .dockerfile
+            .parent()
+            .expect("the document has a directory")
+            .display()
+            .to_string();
+        assert_eq!(
+            stage.contexts,
+            vec![(LABEL_STAGE_CONTEXT.to_string(), parent.clone())],
+            "the document's own directory must be a declared context"
+        );
+
+        let yaml = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&stage, &build)),
+        }
+        .to_yaml()
+        .expect("the override names the document");
+        assert!(yaml.contains("additional_contexts:"), "{yaml}");
+        assert!(
+            yaml.contains(&format!("{LABEL_STAGE_CONTEXT}={parent}")),
+            "the override declares the document's directory: {yaml}"
+        );
+    }
+
+    /// The classic builder reads the Dockerfile itself and rejects any additional
+    /// context (`the classic builder doesn't support additional contexts`), so on
+    /// `--buildkit never` / `DOCKER_BUILDKIT=0` the label stage declares none.
+    #[tokio::test]
+    async fn the_label_stage_declares_no_context_on_the_classic_builder() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(ws.path().join("Dockerfile"), "FROM alpine:3.20\n")
+            .await
+            .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection::default();
+        let stage = write_label_stage_dockerfile(
+            &project,
+            &build,
+            r#"[{"remoteUser":"u"}]"#,
+            out.path(),
+            true,
+        )
+        .await
+        .unwrap()
+        .expect("a label to record writes a document");
+        assert!(stage.contexts.is_empty(), "{:?}", stage.contexts);
+        let yaml = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&stage, &build)),
+        }
+        .to_yaml()
+        .expect("the override names the document");
+        assert!(!yaml.contains("additional_contexts"), "{yaml}");
+    }
+
     /// A service with no `target` of its own gets none from the override either: the
     /// label stage is the document's last, and the reference names no `target:`.
     #[test]
     fn the_label_stage_names_a_target_only_for_a_service_that_has_one() {
-        let path = PathBuf::from("/tmp/d");
+        let stage = LabelStage {
+            dockerfile: PathBuf::from("/tmp/d"),
+            contexts: Vec::new(),
+        };
         assert_eq!(
-            label_stage_layer(&path, &ServiceBuildSection::default()).target,
+            label_stage_layer(&stage, &ServiceBuildSection::default()).target,
             None
         );
     }

@@ -1531,3 +1531,154 @@ fn build_compose_build_service_without_features_keeps_dollar_templates_in_the_la
         "the label records the configuration as authored, byte for byte"
     );
 }
+
+/// The build override `deacon build` persisted in `user_data_folder` (#1080), as text.
+fn persisted_build_override(user_data_folder: &std::path::Path) -> String {
+    let dir = user_data_folder.join("docker-compose");
+    let entry = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .filter_map(Result::ok)
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("docker-compose.devcontainer.build")
+        })
+        .unwrap_or_else(|| panic!("no build override persisted in {}", dir.display()));
+    fs::read_to_string(entry.path()).expect("read the build override")
+}
+
+/// The `dockerfile:` the override names and the `name=path` additional contexts it
+/// declares, read out of the YAML deacon renders (`ComposeBuildOverlay::to_yaml`).
+fn override_dockerfile_and_contexts(yaml: &str) -> (Option<String>, Vec<String>) {
+    let unquote = |v: &str| v.trim().trim_matches('"').to_string();
+    let mut dockerfile = None;
+    let mut contexts = Vec::new();
+    let mut in_contexts = false;
+    for line in yaml.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("dockerfile:") {
+            dockerfile = Some(unquote(v));
+        }
+        if trimmed == "additional_contexts:" {
+            in_contexts = true;
+            continue;
+        }
+        if in_contexts {
+            match trimmed.strip_prefix("- ") {
+                Some(entry) => contexts.push(unquote(entry)),
+                None => in_contexts = false,
+            }
+        }
+    }
+    (dockerfile, contexts)
+}
+
+/// A Features-free `build:` service builds from the reference's label stage
+/// (`Dockerfile-with-features`), which deacon writes outside the service's own build
+/// context. Compose v2 hands the build to `docker buildx bake`, which refuses to read
+/// a `build.dockerfile:` outside every declared context without an `fs.read`
+/// entitlement — `additional privileges requested: pass
+/// "--allow=fs.read=…/Dockerfile-with-features"` — so after #1092 every such build
+/// failed there (the reference suite's `compose-Dockerfile-alpine` and
+/// `compose-Dockerfile-without-features` cases on the GitHub runner). The document's
+/// directory is now a declared build context, as the Feature document's is (#743).
+///
+/// Compose v5 builds without that gate, so on a machine that has it a successful
+/// build proves nothing; the test also asserts the invariant itself, from the build
+/// override deacon persists in `--user-data-folder`, which fails on the pre-fix code
+/// whatever Compose is installed. The classic builder rejects any additional context,
+/// so `--buildkit never` must declare none and still build.
+#[test]
+fn build_compose_build_service_without_features_declares_the_label_documents_context() {
+    if !is_docker_available() {
+        eprintln!(
+            "Skipping build_compose_build_service_without_features_declares_the_label_documents_context: \
+             Docker not available"
+        );
+        return;
+    }
+
+    for (buildkit, tag) in [
+        (None, "deacon-test/compose-label-context:bk"),
+        (Some("never"), "deacon-test/compose-label-context:classic"),
+    ] {
+        let temp_dir = TempDir::new().expect("tempdir");
+        let workspace = temp_dir.path().join("ws");
+        let user_data = temp_dir.path().join("user-data");
+        let dc_dir = workspace.join(".devcontainer");
+        fs::create_dir_all(&dc_dir).expect("create .devcontainer");
+        fs::write(dc_dir.join("Dockerfile"), "FROM alpine:3.20\n").expect("write Dockerfile");
+        fs::write(
+            dc_dir.join("docker-compose.yml"),
+            "services:\n  app:\n    build: .\n    command: [\"sleep\", \"infinity\"]\n",
+        )
+        .expect("write compose");
+        fs::write(
+            dc_dir.join("devcontainer.json"),
+            r#"{ "dockerComposeFile": "docker-compose.yml", "service": "app", "remoteUser": "root" }"#,
+        )
+        .expect("write devcontainer.json");
+        let _ = StdCommand::new(runtime_bin())
+            .args(["rmi", "-f", tag])
+            .output();
+
+        let mut args = vec![
+            "build",
+            "--workspace-folder",
+            workspace.to_str().unwrap(),
+            "--user-data-folder",
+            user_data.to_str().unwrap(),
+            "--image-name",
+            tag,
+        ];
+        if let Some(mode) = buildkit {
+            args.extend(["--buildkit", mode]);
+        }
+        let out = support::deacon_command()
+            .current_dir(&workspace)
+            .args(&args)
+            .env("DEACON_LOG", "warn")
+            .output()
+            .expect("spawn deacon build");
+        let label = if out.status.success() {
+            image_label(tag, "devcontainer.metadata")
+        } else {
+            String::new()
+        };
+        remove_image_and_aliases(tag);
+
+        assert!(
+            out.status.success(),
+            "deacon build (Features-free compose build: service, buildkit {buildkit:?}) failed:\n\
+             STDOUT:\n{}\nSTDERR:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(label, r#"[{"remoteUser":"root"}]"#, "buildkit {buildkit:?}");
+
+        let yaml = persisted_build_override(&user_data);
+        let (dockerfile, contexts) = override_dockerfile_and_contexts(&yaml);
+        let dockerfile = dockerfile.unwrap_or_else(|| panic!("no dockerfile: in {yaml}"));
+        assert!(
+            dockerfile.ends_with("Dockerfile-with-features"),
+            "the override names the label stage: {yaml}"
+        );
+        let document_dir = std::path::Path::new(&dockerfile)
+            .parent()
+            .expect("the document has a directory");
+        if buildkit.is_none() {
+            assert!(
+                contexts.iter().any(|c| c
+                    .split_once('=')
+                    .is_some_and(|(_, path)| std::path::Path::new(path) == document_dir)),
+                "the label stage's directory must be a declared build context, or \
+                 `buildx bake` refuses to read it: {yaml}"
+            );
+        } else {
+            assert!(
+                contexts.is_empty(),
+                "the classic builder rejects additional contexts: {yaml}"
+            );
+        }
+    }
+}
