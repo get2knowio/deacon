@@ -2455,18 +2455,79 @@ fn log_cache_configuration(build_options: Option<&BuildOptions>) {
 }
 
 /// Recursively copy a directory
+///
+/// A symlink is copied as a symlink with its target verbatim, never followed:
+/// following it would put whatever the link names on the host — possibly a
+/// file outside the Feature — into the image build context. This is also what
+/// the reference CLI does (`ncp` without `dereference`). On platforms without
+/// unprivileged symlinks the copy fails, naming the link, rather than
+/// dereferencing it.
 pub(crate) fn copy_dir_all(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
     std::fs::create_dir_all(&dst)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        // `DirEntry::file_type` does not follow a symlink.
         let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(entry.path(), dst.as_ref().join(entry.file_name()))?;
+        let target = dst.as_ref().join(entry.file_name());
+        if ty.is_symlink() {
+            copy_symlink(&entry.path(), &target)?;
+        } else if ty.is_dir() {
+            copy_dir_all(entry.path(), target)?;
         } else {
-            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
+            std::fs::copy(entry.path(), target)?;
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn copy_symlink(link: &Path, dst: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(link)?, dst)
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(link: &Path, _dst: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!(
+            "cannot copy symbolic link {} into the Feature build context on this platform",
+            link.display()
+        ),
+    ))
+}
+
+#[cfg(all(test, unix))]
+mod copy_dir_all_tests {
+    use super::copy_dir_all;
+
+    /// A link to a host file outside the tree is copied as the link, not as
+    /// the host file's content, and a link back up the tree is not descended.
+    #[test]
+    fn symlinks_are_copied_as_links_not_followed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let outside = tmp.path().join("secret.txt");
+        std::fs::write(&outside, b"host secret").unwrap();
+        let src = tmp.path().join("feature");
+        std::fs::create_dir_all(src.join("lib")).unwrap();
+        std::fs::write(src.join("install.sh"), b"echo hi").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("leak")).unwrap();
+        std::os::unix::fs::symlink("..", src.join("lib/up")).unwrap();
+        std::os::unix::fs::symlink("../install.sh", src.join("lib/install")).unwrap();
+
+        let dst = tmp.path().join("copy");
+        copy_dir_all(&src, &dst).unwrap();
+
+        assert_eq!(std::fs::read(dst.join("install.sh")).unwrap(), b"echo hi");
+        for (name, target) in [
+            ("leak", outside.as_path()),
+            ("lib/up", std::path::Path::new("..")),
+            ("lib/install", std::path::Path::new("../install.sh")),
+        ] {
+            let meta = std::fs::symlink_metadata(dst.join(name)).unwrap();
+            assert!(meta.file_type().is_symlink(), "{name} must stay a link");
+            assert_eq!(std::fs::read_link(dst.join(name)).unwrap(), target);
+        }
+    }
 }
 
 #[cfg(test)]

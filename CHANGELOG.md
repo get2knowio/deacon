@@ -890,6 +890,21 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **A Feature or template archive can no longer use an in-tree symlink to place a link that
+  resolves outside its extraction directory.** The containment check judged a symlink's target by
+  counting the components of the member's own name, which is only its physical depth when every
+  directory in that name is real. An archive that first created a directory link (`a/b/link ->
+  ../..`) and then a link beneath it (`a/b/link/x -> ../../outside`), a target that climbed with
+  `..` after passing through a link (`c/m -> ../a/b/l/../../outside`), or a hard link to a symlink
+  extracted a link to a host path. OCI layers, template layers, GitHub Releases tarballs and direct
+  tarballs (all of which share one extractor) now refuse, naming the member: any member created
+  beneath a symlink, a hard link to or through a symlink, any `..` in a hard-link target, and a
+  `..` after a named component of a symlink target — the rules the reference CLI's node-tar
+  applies. Independently, the copy that stages a Feature into the image build context now copies
+  a symlink as a symlink instead of copying the file it names (the reference's `ncp` does the
+  same), and `templates apply` refuses a symlink whose target is outside the template, copies an
+  in-tree file link as that file, and does not descend into a directory link.
+
 - **`updateRemoteUserUID` remaps to the real uid/gid of the deacon process; a previously
   exported `UID`/`GID` no longer changes the remap target**
   ([#1043](https://github.com/get2knowio/deacon/issues/1043)). deacon used to prefer the
