@@ -24,13 +24,15 @@ use tempfile::TempDir;
 
 const CONTAINER_ID: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
 
-/// A runtime that logs each argv (one line per call) to `$SHIM_LOG` and answers the
+/// A runtime that logs each argv (one line per call, an argument's own line breaks folded to
+/// spaces — the keep-alive script `create` carries is several lines) to `$SHIM_LOG` and answers the
 /// handful of questions a cold `up` asks: no container exists, the image is a plain
 /// alpine, and the container it creates is running.
 fn write_shim(path: &Path) {
     let script = format!(
         r#"#!/bin/sh
-printf '%s\n' "$*" >> "$SHIM_LOG"
+(set -f; IFS='
+'; set -- $*; IFS=' '; printf '%s\n' "$*") >> "$SHIM_LOG"
 case "$1 $2" in
   "image inspect")
     echo '[{{"Id":"sha256:shimimage","Config":{{"User":"","Env":["PATH=/usr/bin:/bin"],"Labels":{{}}}},"Architecture":"amd64","Os":"linux"}}]'

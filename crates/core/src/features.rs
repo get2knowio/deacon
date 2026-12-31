@@ -2144,69 +2144,54 @@ fn node_label(features: &[ResolvedFeature], node: usize) -> String {
         .unwrap_or_else(|| format!("<node {}>", node))
 }
 
-/// Entrypoint configuration after chaining feature entrypoints
+/// The Feature entrypoints a single container's keep-alive script runs, in order.
 ///
-/// When multiple features define entrypoints, they must be chained via a wrapper
-/// script to ensure all initialization occurs in the correct order.
+/// The reference CLI does not chain them through a wrapper file: it writes each one as
+/// its own line of the keep-alive script, between the `trap` and `exec "$@"`
+/// (`singleContainer.ts` 0.93.0, `spawnDevContainer`, :384-390; the Compose override does
+/// the same, `dockerCompose.ts` :558-562). See [`crate::keepalive`].
 ///
 /// # Examples
 ///
 /// ```
 /// use deacon_core::features::EntrypointChain;
 ///
-/// // No entrypoint specified
-/// let none = EntrypointChain::None;
+/// let none = EntrypointChain::default();
+/// assert!(none.is_empty());
 ///
-/// // Single entrypoint (no wrapper needed)
-/// let single = EntrypointChain::Single("/usr/local/bin/init.sh".to_string());
-///
-/// // Multiple entrypoints requiring wrapper
-/// let chained = EntrypointChain::Chained {
-///     wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-///     entrypoints: vec![
-///         "/feature1/init.sh".to_string(),
-///         "/feature2/init.sh".to_string(),
-///     ],
-/// };
+/// let chain = EntrypointChain::new(vec![
+///     "/feature1/init.sh".to_string(),
+///     "/feature2/init.sh".to_string(),
+/// ]);
+/// assert_eq!(chain.entrypoints(), ["/feature1/init.sh", "/feature2/init.sh"]);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EntrypointChain {
-    /// No entrypoint specified by any source
-    None,
-    /// Single entrypoint (no wrapper needed)
-    Single(String),
-    /// Multiple entrypoints requiring wrapper
-    Chained {
-        /// Path to wrapper script in container
-        wrapper_path: String,
-        /// Original entrypoints in execution order
-        entrypoints: Vec<String>,
-    },
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntrypointChain {
+    entrypoints: Vec<String>,
 }
 
-/// Default wrapper script path inside the container.
-const DEFAULT_WRAPPER_PATH: &str = "/devcontainer/entrypoint-wrapper.sh";
+impl EntrypointChain {
+    /// A chain running `entrypoints`, in this order.
+    pub fn new(entrypoints: Vec<String>) -> Self {
+        Self { entrypoints }
+    }
+
+    /// The entrypoints, in execution order.
+    pub fn entrypoints(&self) -> &[String] {
+        &self.entrypoints
+    }
+
+    /// Whether there is no entrypoint to run.
+    pub fn is_empty(&self) -> bool {
+        self.entrypoints.is_empty()
+    }
+}
 
 /// Build entrypoint chain from features and config.
 ///
 /// Collects entrypoints from resolved features (in installation order) and an
 /// optional config entrypoint. Feature entrypoints come first, config entrypoint
-/// comes last.
-///
-/// # Arguments
-/// * `features` - Resolved features in installation order
-/// * `config_entrypoint` - Optional entrypoint from devcontainer config
-///
-/// # Returns
-/// An [`EntrypointChain`] describing how to set the container entrypoint.
-///
-/// # Rules
-/// 1. Feature entrypoints execute in installation order (features array order)
-/// 2. Features without entrypoints are skipped
-/// 3. Config entrypoint comes LAST (after all feature entrypoints)
-/// 4. Single total entrypoint → `EntrypointChain::Single`
-/// 5. Multiple → `EntrypointChain::Chained` with a default wrapper path
-/// 6. None → `EntrypointChain::None`
+/// comes last; features without an entrypoint are skipped.
 #[instrument(level = "debug", skip(features))]
 pub fn build_entrypoint_chain(
     features: &[ResolvedFeature],
@@ -2228,66 +2213,8 @@ pub fn build_entrypoint_chain(
         entrypoints.push(ep.to_string());
     }
 
-    match entrypoints.len() {
-        0 => {
-            debug!("No entrypoints found");
-            EntrypointChain::None
-        }
-        1 => {
-            // Safety: length is checked by match arm, but we avoid expect() per project conventions
-            if let Some(ep) = entrypoints.into_iter().next() {
-                debug!(entrypoint = %ep, "Single entrypoint, no wrapper needed");
-                EntrypointChain::Single(ep)
-            } else {
-                EntrypointChain::None
-            }
-        }
-        n => {
-            debug!(count = n, "Multiple entrypoints, wrapper required");
-            EntrypointChain::Chained {
-                wrapper_path: DEFAULT_WRAPPER_PATH.to_string(),
-                entrypoints,
-            }
-        }
-    }
-}
-
-/// Generate wrapper script content for chained entrypoints.
-///
-/// Produces a `/bin/sh` script that executes each entrypoint in order with
-/// fail-fast semantics (`|| exit $?`) and finishes with `exec "$@"` to pass
-/// through the user command.
-///
-/// # Arguments
-/// * `entrypoints` - List of entrypoint paths in execution order
-///
-/// # Returns
-/// Shell script content as a string.
-/// Shell-quote a string for safe embedding in a /bin/sh script.
-///
-/// Uses single-quote escaping to prevent shell injection: any single quote
-/// in the input is replaced with `'\''` (end quote, escaped quote, start quote).
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-#[instrument(level = "debug", skip(entrypoints))]
-pub fn generate_wrapper_script(entrypoints: &[String]) -> String {
-    let mut script = String::from("#!/bin/sh\n");
-    script.push_str("# Feature entrypoints\n");
-
-    for ep in entrypoints {
-        debug!(entrypoint = %ep, "Adding entrypoint to wrapper script");
-        let quoted = shell_quote(ep);
-        script.push_str(&quoted);
-        script.push_str(" || exit $?\n");
-    }
-
-    script.push_str("# Pass control to command\n");
-    script.push_str("exec \"$@\"\n");
-
-    debug!(lines = entrypoints.len() + 2, "Generated wrapper script");
-    script
+    debug!(count = entrypoints.len(), "Collected entrypoints");
+    EntrypointChain::new(entrypoints)
 }
 
 /// Configuration for feature merging behavior
@@ -5660,133 +5587,66 @@ mod entrypoint_tests {
 
     // ==================== T037: build_entrypoint_chain tests ====================
 
+    fn chain(eps: &[&str]) -> EntrypointChain {
+        EntrypointChain::new(eps.iter().map(|s| s.to_string()).collect())
+    }
+
     #[test]
     fn test_build_entrypoint_chain_no_entrypoints() {
-        // No features, no config entrypoint -> None
         let features: Vec<ResolvedFeature> = vec![];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(result, EntrypointChain::None);
+        assert_eq!(result, EntrypointChain::default());
+        assert!(result.is_empty());
     }
 
     #[test]
     fn test_build_entrypoint_chain_single_feature_entrypoint() {
-        // One feature with entrypoint, no config -> Single
         let features = vec![make_feature("node", Some("/usr/local/share/node-init.sh"))];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(
-            result,
-            EntrypointChain::Single("/usr/local/share/node-init.sh".to_string())
-        );
+        assert_eq!(result, chain(&["/usr/local/share/node-init.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_single_config_entrypoint() {
-        // No feature entrypoints, one config entrypoint -> Single
         let features: Vec<ResolvedFeature> = vec![];
         let result = build_entrypoint_chain(&features, Some("/docker-entrypoint.sh"));
-        assert_eq!(
-            result,
-            EntrypointChain::Single("/docker-entrypoint.sh".to_string())
-        );
+        assert_eq!(result, chain(&["/docker-entrypoint.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_multiple_feature_entrypoints() {
-        // Two features with entrypoints -> Chained, in order
         let features = vec![
             make_feature("feature-a", Some("/f-a/init.sh")),
             make_feature("feature-b", Some("/f-b/init.sh")),
         ];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(
-            result,
-            EntrypointChain::Chained {
-                wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-                entrypoints: vec!["/f-a/init.sh".to_string(), "/f-b/init.sh".to_string(),],
-            }
-        );
+        assert_eq!(result, chain(&["/f-a/init.sh", "/f-b/init.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_features_and_config() {
-        // One feature + config entrypoint -> Chained, feature first, config last
+        // Feature first, config last
         let features = vec![make_feature("git", Some("/git/init.sh"))];
         let result = build_entrypoint_chain(&features, Some("/config-entrypoint.sh"));
-        assert_eq!(
-            result,
-            EntrypointChain::Chained {
-                wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-                entrypoints: vec![
-                    "/git/init.sh".to_string(),
-                    "/config-entrypoint.sh".to_string(),
-                ],
-            }
-        );
+        assert_eq!(result, chain(&["/git/init.sh", "/config-entrypoint.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_skips_features_without_entrypoint() {
-        // Three features, middle one has no entrypoint -> only two in chain
         let features = vec![
             make_feature("first", Some("/first/init.sh")),
             make_feature("middle", None),
             make_feature("last", Some("/last/init.sh")),
         ];
         let result = build_entrypoint_chain(&features, None);
-        assert_eq!(
-            result,
-            EntrypointChain::Chained {
-                wrapper_path: "/devcontainer/entrypoint-wrapper.sh".to_string(),
-                entrypoints: vec!["/first/init.sh".to_string(), "/last/init.sh".to_string(),],
-            }
-        );
+        assert_eq!(result, chain(&["/first/init.sh", "/last/init.sh"]));
     }
 
     #[test]
     fn test_build_entrypoint_chain_all_features_no_entrypoints_with_config() {
-        // Features without entrypoints + config entrypoint -> Single(config)
         let features = vec![make_feature("no-ep-1", None), make_feature("no-ep-2", None)];
         let result = build_entrypoint_chain(&features, Some("/config-ep.sh"));
-        assert_eq!(result, EntrypointChain::Single("/config-ep.sh".to_string()));
-    }
-
-    // ==================== T038: generate_wrapper_script tests ====================
-
-    #[test]
-    fn test_generate_wrapper_script_single_entrypoint() {
-        let eps = vec!["/init.sh".to_string()];
-        let script = generate_wrapper_script(&eps);
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("# Feature entrypoints\n"));
-        assert!(script.contains("'/init.sh' || exit $?"));
-        assert!(script.contains("# Pass control to command\n"));
-        assert!(script.ends_with("exec \"$@\"\n"));
-    }
-
-    #[test]
-    fn test_generate_wrapper_script_multiple_entrypoints() {
-        let eps = vec!["/f1/init.sh".to_string(), "/f2/init.sh".to_string()];
-        let script = generate_wrapper_script(&eps);
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("# Feature entrypoints\n"));
-        assert!(script.contains("'/f1/init.sh' || exit $?"));
-        assert!(script.contains("'/f2/init.sh' || exit $?"));
-        // f1 must come before f2 in the script
-        let f1_pos = script.find("/f1/init.sh").expect("f1 entrypoint not found");
-        let f2_pos = script.find("/f2/init.sh").expect("f2 entrypoint not found");
-        assert!(f1_pos < f2_pos);
-        assert!(script.contains("# Pass control to command\n"));
-        assert!(script.ends_with("exec \"$@\"\n"));
-    }
-
-    #[test]
-    fn test_generate_wrapper_script_empty() {
-        let eps: Vec<String> = vec![];
-        let script = generate_wrapper_script(&eps);
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("# Feature entrypoints\n"));
-        assert!(script.contains("# Pass control to command\n"));
-        assert!(script.contains("exec \"$@\""));
+        assert_eq!(result, chain(&["/config-ep.sh"]));
     }
 }
 

@@ -121,22 +121,12 @@ impl OverrideFolder {
             crate::state::ensure_private_temp_dir(&self.root)?;
         }
         let dir = self.compose_dir();
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .map_err(|source| StateError::Io {
-                path: dir.clone(),
-                source,
-            })?;
+        create_private_dir(&dir).await?;
         let path = dir.join(file_name);
         // Written beside its final name and renamed into place, so Compose (or a
         // reattach reading it later) never sees a half-written document.
         let staging = dir.join(format!(".{file_name}.{}.tmp", fastrand::u64(..)));
-        tokio::fs::write(&staging, content)
-            .await
-            .map_err(|source| StateError::Io {
-                path: staging.clone(),
-                source,
-            })?;
+        write_private_file(&staging, content).await?;
         if let Err(source) = tokio::fs::rename(&staging, &path).await {
             let _ = tokio::fs::remove_file(&staging).await;
             return Err(StateError::Io {
@@ -148,6 +138,49 @@ impl OverrideFolder {
         debug!(path = %path.display(), "Wrote Compose override file");
         Ok(path)
     }
+}
+
+/// The start override carries the service's `environment:`, which can hold values
+/// resolved from the host (`${localEnv:GH_TOKEN}`), so the folder and its files are
+/// readable by their owner alone. The folder's NAME is the reference CLI's, and an
+/// existing one may have been left at 0755 by it, or sit under a `--user-data-folder`
+/// nothing else checks: the mode is set on the folder every time, not only on create.
+async fn create_private_dir(dir: &Path) -> Result<()> {
+    let io = |source| StateError::Io {
+        path: dir.to_path_buf(),
+        source,
+    };
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(dir).await.map_err(io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .await
+            .map_err(io)?;
+    }
+    Ok(())
+}
+
+/// A new file the owner alone can read (0600 on Unix), never one that existed.
+async fn write_private_file(path: &Path, content: &str) -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let io = |source| StateError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).await.map_err(io)?;
+    file.write_all(content.as_bytes()).await.map_err(io)?;
+    file.flush().await.map_err(io)?;
+    Ok(())
 }
 
 /// `<prefix>-<ms>.yml`, or `<prefix>-<ms>-<unique>.yml`: the reference names the
@@ -261,6 +294,27 @@ pub async fn persisted_overrides_for_reattach(config_files: Option<&str>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn override_files_and_their_folder_are_private_even_under_an_open_folder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        // What the reference CLI leaves behind: the same folder, at 0755.
+        let compose = tmp.path().join("docker-compose");
+        std::fs::create_dir(&compose).unwrap();
+        std::fs::set_permissions(&compose, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let folder = OverrideFolder::for_user_data_folder(Some(tmp.path()));
+        let start = folder.write_start_override("services: {}\n").await.unwrap();
+        let build = folder.write_build_override("services: {}\n").await.unwrap();
+
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&compose), 0o700);
+        assert_eq!(mode(&start), 0o600);
+        assert_eq!(mode(&build), 0o600);
+    }
 
     #[test]
     fn file_names_follow_the_reference() {

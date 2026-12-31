@@ -1838,6 +1838,12 @@ impl ComposeManager {
         {
             warn!("{message}");
         }
+        if !self.strictness.is_strict()
+            && let Some(message) =
+                crate::keepalive::compose_entrypoint_warning(&service_options.entrypoints)
+        {
+            warn!("{message}");
+        }
         let injection_override = project.generate_injection_override_with_options(
             service_entrypoint.as_deref(),
             gpu_mode == crate::gpu::GpuMode::All,
@@ -2311,80 +2317,44 @@ impl ComposeProject {
     /// in the original compose files remain intact, and missing external volumes
     /// will surface as compose errors (not silently replaced with bind mounts).
     ///
-    /// The `entrypoint:` line injected into the compose override: deacon's keep-alive
-    /// wrapper, followed by the service's own declared entrypoint (when it has one).
+    /// The `entrypoint:` line injected into the compose override: the reference's keep-alive
+    /// script ([`crate::keepalive::compose_entrypoint_line`]), followed by the service's own
+    /// declared entrypoint (when it has one).
     ///
     /// # Why the entrypoint and not the command
     ///
     /// A devcontainer must stay alive long enough for lifecycle hooks and `exec` to attach,
     /// AND — on the compose path, per `overrideCommand`'s default of `false` — must still run
     /// the service's declared command. Putting the keep-alive in `command` cannot do both:
-    /// it discards the command it replaces (T117).
-    ///
-    /// The wrapper resolves it, and this shape is the reference's, measured against pinned
-    /// oracle 0.87.0 rather than guessed:
+    /// it discards the command it replaces (T117). The reference's shape:
     ///
     /// ```text
-    /// entrypoint = [wrapper, "-"] ++ <declared entrypoint>
+    /// entrypoint = ["/bin/sh", "-c", <script>, "-"] ++ <declared entrypoint>
     /// command    = <declared command>          (or [] when overrideCommand: true)
     /// ```
     ///
-    /// Docker appends `Cmd` to `Entrypoint` as arguments, so inside the wrapper `"$@"` is
-    /// the declared entrypoint followed by the declared command. Three cases, all correct:
+    /// Docker appends `Cmd` to `Entrypoint` as arguments, so inside the script `"$@"` is
+    /// the declared entrypoint followed by the declared command:
     ///
-    /// - **declared command** → `exec "$@"` runs it, replacing the wrapper shell. The
-    ///   container lives exactly as long as the service's own process, which is what
-    ///   `overrideCommand: false` means.
+    /// - **declared command** → `exec "$@"` runs it, replacing the shell. The container
+    ///   lives exactly as long as the service's own process.
     /// - **nothing declared** → `"$@"` is empty, `exec` is a no-op, and the
-    ///   `while sleep 1 & wait $!` loop keeps the container alive.
+    ///   `while sleep 1 & wait $!` loop keeps the container alive; `trap "exit 0" 15` ends
+    ///   it promptly on `docker stop`.
     /// - **declared entrypoint** → it is prepended-to, never replaced, so a multi-stage
-    ///   entrypoint (tini, a wrapper script) still receives the command as its args. Verified
-    ///   against the reference, which concatenates identically: a fixture declaring both an
-    ///   entrypoint and a command runs BOTH.
+    ///   entrypoint (tini, a wrapper script) still receives the command as its args.
     ///
-    /// `"-"` occupies `$0` so the first real argument lands in `$1`; without it `exec "$@"`
-    /// would silently drop the declared entrypoint's own program name.
-    ///
-    /// The `trap` + background + `wait` shape must MATCH `docker.rs`'s single-container
-    /// keep-alive: without it a foreground `sleep` as PID 1 cannot service SIGTERM, so
-    /// `docker stop` / `compose down` waits the full 10s grace period and then SIGKILLs
-    /// (measured at 10,258 ms against the reference's 215 ms before that fix). `sleep
-    /// infinity` falls back to `tail -f /dev/null` for BusyBox/Alpine.
-    ///
-    /// `$` is doubled (`$$@`, `$$!`) because compose interpolates `$` in the override YAML.
+    /// `"-"` occupies `$0` so the first real argument lands in `$1`.
     fn keepalive_entrypoint(
         service_entrypoint: Option<&[String]>,
         feature_entrypoints: &[String],
+        strictness: Strictness,
     ) -> String {
-        // deacon's existing single-container keep-alive, with `exec "$@"` inserted ahead of
-        // it. When a command is declared `exec` replaces this shell and the keep-alive is
-        // never reached (correct: the service's own process owns the container's lifetime,
-        // and its own SIGTERM handling applies — the reference behaves identically). When
-        // nothing is declared `exec` no-ops and the trap + backgrounded sleep take over.
-        //
-        // The Features' entrypoints run first, one per line, after the trap and before
-        // `exec "$@"` — where the reference's wrapper runs its `customEntrypoints`
-        // (`dockerCompose.ts:558-561`). Their `$` is doubled with the rest of the script,
-        // so the shell sees what the Feature wrote rather than what Compose interpolates.
-        let mut script = String::from("trap \"exit 0\" TERM INT; ");
-        for ep in feature_entrypoints {
-            script.push_str(ep);
-            script.push('\n');
-        }
-        script.push_str("exec \"$@\"; (sleep infinity || tail -f /dev/null) & wait $!");
-        let mut parts = vec![
-            "\"/bin/sh\"".to_string(),
-            "\"-c\"".to_string(),
-            escape_compose_value(&script),
-            "\"-\"".to_string(),
-        ];
-        for arg in service_entrypoint.unwrap_or(&[]) {
-            parts.push(format!(
-                "\"{}\"",
-                arg.replace('\\', "\\\\").replace('"', "\\\"")
-            ));
-        }
-        format!("    entrypoint: [{}]\n", parts.join(", "))
+        crate::keepalive::compose_entrypoint_line(
+            feature_entrypoints,
+            service_entrypoint.unwrap_or(&[]),
+            strictness,
+        )
     }
 
     /// Returns None only when there is nothing at all to inject.
@@ -2477,6 +2447,7 @@ impl ComposeProject {
         yaml.push_str(&Self::keepalive_entrypoint(
             service_entrypoint,
             &options.entrypoints,
+            strictness,
         ));
 
         if override_cmd {
@@ -3947,15 +3918,23 @@ mod tests {
         ] {
             assert!(yaml.contains(line), "missing {line:?} in:\n{yaml}");
         }
-        // The entrypoints run after the trap and before `exec`, one per line (YAML
-        // `\n`), with `$` doubled for Compose like the rest of the script.
+        // The entrypoints run after the trap and before `exec`, one per line, inserted as
+        // the reference inserts them (`dockerCompose.ts:560`, `join('\\n\n')`): raw, so
+        // Compose interpolates the `$` exactly as it does for the reference.
         assert!(
             yaml.contains(
-                "\"trap \\\"exit 0\\\" TERM INT; /usr/local/share/docker-init.sh\\n\
-                 /opt/other/$$init.sh\\nexec \\\"$$@\\\"; \
-                 (sleep infinity || tail -f /dev/null) & wait $$!\""
+                "15\\n\n/usr/local/share/docker-init.sh\\n\n/opt/other/$init.sh\\n\nexec \\\"$$@\\\""
             ),
             "{yaml}"
+        );
+        // Under `--strict` the `$` is doubled so the shell receives what the Feature wrote,
+        // as the single-container path delivers it.
+        let strict = bare_project()
+            .generate_injection_override_with_options(None, false, &options, Strictness::Strict)
+            .unwrap();
+        assert!(
+            strict.contains("\\n\n/opt/other/$$init.sh\\n\n"),
+            "{strict}"
         );
     }
 
@@ -3975,10 +3954,11 @@ mod tests {
             assert!(!yaml.contains(key), "{key} in:\n{yaml}");
         }
         assert!(
-            yaml.contains(
-                "[\"/bin/sh\", \"-c\", \"trap \\\"exit 0\\\" TERM INT; exec \\\"$$@\\\"; \
-                 (sleep infinity || tail -f /dev/null) & wait $$!\", \"-\"]"
-            ),
+            yaml.contains(&crate::keepalive::compose_entrypoint_line(
+                &[],
+                &[],
+                Strictness::Reference
+            )),
             "{yaml}"
         );
         assert_eq!(
@@ -4445,11 +4425,11 @@ mod tests {
         // not a bare foreground `sleep`: without them PID 1 cannot service SIGTERM and
         // `docker stop` burns the full 10s grace period before SIGKILL (024).
         assert!(
-            override_yaml.contains("trap \\\"exit 0\\\" TERM INT;"),
+            override_yaml.contains("trap \\\"exit 0\\\" 15\\n"),
             "keep-alive must trap SIGTERM: {override_yaml}"
         );
         assert!(
-            override_yaml.contains("(sleep infinity || tail -f /dev/null) & wait $$!"),
+            override_yaml.contains("while sleep 1 & wait $$!; do :; done\""),
             "keep-alive must background the sleep and wait on it: {override_yaml}"
         );
         // The keep-alive is an `entrypoint:`, and it does NOT replace the command.
@@ -4472,7 +4452,8 @@ mod tests {
     #[test]
     fn keepalive_entrypoint_prepends_to_a_declared_entrypoint() {
         let declared = vec!["/usr/bin/tini".to_string(), "--".to_string()];
-        let line = ComposeProject::keepalive_entrypoint(Some(&declared), &[]);
+        let line =
+            ComposeProject::keepalive_entrypoint(Some(&declared), &[], Strictness::Reference);
         assert!(
             line.contains("\"/usr/bin/tini\", \"--\"]"),
             "the declared entrypoint must survive, appended after the wrapper: {line}"
@@ -4481,7 +4462,7 @@ mod tests {
         assert!(line.contains("\"-\", \"/usr/bin/tini\""), "{line}");
 
         // With nothing declared the wrapper stands alone and the keep-alive loop is reached.
-        let bare = ComposeProject::keepalive_entrypoint(None, &[]);
+        let bare = ComposeProject::keepalive_entrypoint(None, &[], Strictness::Reference);
         assert!(bare.trim_end().ends_with("\"-\"]"), "{bare}");
     }
 
@@ -4611,11 +4592,11 @@ mod tests {
         // not a bare foreground `sleep`: without them PID 1 cannot service SIGTERM and
         // `docker stop` burns the full 10s grace period before SIGKILL (024).
         assert!(
-            override_yaml.contains("trap \\\"exit 0\\\" TERM INT;"),
+            override_yaml.contains("trap \\\"exit 0\\\" 15\\n"),
             "keep-alive must trap SIGTERM: {override_yaml}"
         );
         assert!(
-            override_yaml.contains("(sleep infinity || tail -f /dev/null) & wait $$!"),
+            override_yaml.contains("while sleep 1 & wait $$!; do :; done\""),
             "keep-alive must background the sleep and wait on it: {override_yaml}"
         );
         assert!(override_yaml.contains("environment:"));

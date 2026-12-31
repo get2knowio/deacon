@@ -1908,6 +1908,7 @@ mod cold_store_tests {
                 user: None,
                 env: HashMap::new(),
                 platform: None,
+                ..Default::default()
             }))
         }
 

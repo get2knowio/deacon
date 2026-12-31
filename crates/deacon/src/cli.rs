@@ -270,7 +270,7 @@ pub enum Commands {
         - Security options (privileged, init, capAdd, securityOpt) from features are automatically merged into the container configuration\n  \
         - Feature lifecycle commands (onCreateCommand, postCreateCommand, etc.) execute before the corresponding config-level commands\n  \
         - Feature mounts are merged with config mounts; config mounts take precedence on target path conflicts\n  \
-        - When multiple features define entrypoints, they are chained via a wrapper script to ensure all run in sequence")]
+        - Feature entrypoints run in sequence, one per line of the container's keep-alive script, before the container's own command")]
     Up {
         // Container identity and discovery
         /// Container ID label(s) for identification (format: name=value, can be repeated)

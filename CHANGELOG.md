@@ -25,6 +25,28 @@ The 1.0 release is being assembled across a series of PRs tracked in
   Dockerfile-shaped Feature build whose Dockerfile names no `USER`, as the reference's do; they
   used to be left unset there, and the stage restored `root`.
 
+- **User-visible: containers start with the reference CLI's keep-alive script**
+  ([#1084](https://github.com/get2knowio/deacon/issues/1084)), on single containers and Compose
+  services alike: `echo Container started`, `trap "exit 0" 15`, one line per Feature entrypoint,
+  `exec "$@"`, then `while sleep 1 & wait $!; do :; done` (`/bin/sh -c … -`; in the Compose
+  override, with `$` doubled). `docker logs` now starts with `Container started`, and the
+  container's `Config.Entrypoint`/`Config.Cmd` are the reference's. `docker stop` still ends the
+  container in about 0.15 s with exit 0, on Alpine and Debian. Consequences:
+  - Feature entrypoints run as lines of that script, verbatim, and no longer through
+    `~/.deacon/entrypoints/<workspace hash>/entrypoint-wrapper.sh`, which is no longer written or
+    bind-mounted. A failing entrypoint no longer stops the ones after it, as in the reference.
+  - With `overrideCommand: false` a single container still gets `--entrypoint /bin/sh` and the
+    script, followed by the image's own Entrypoint and Cmd for `exec "$@"` to run, as in the
+    reference; deacon used to start the image's entrypoint directly.
+  - The script no longer prepends a standard `PATH`, so a `containerEnv` that removes `/bin` and
+    `/usr/bin` from `PATH` stops the container (`sleep: not found`), as it does under the reference.
+  - On Compose a Feature entrypoint is inserted as the reference inserts it, so Compose
+    interpolates a `$` in it, and deacon warns once when that changes one; `--strict` escapes it
+    so the shell receives the text as written, which is what the single-container path delivers.
+
+  This reverses the documented choice to keep deacon's own script (`sleep infinity || tail -f
+  /dev/null`, trapping `TERM INT`) because its measured behaviour was equal.
+
 - **User-visible: Compose overrides are files in the user-data folder, and a stopped project
   reuses them** ([#1080](https://github.com/get2knowio/deacon/issues/1080)), as in the reference
   CLI. `up` and `build` used to pipe each override they layer over a workspace's Compose files to
@@ -37,6 +59,9 @@ The 1.0 release is being assembled across a series of PRs tracked in
   project with `up -d --no-recreate` over them; otherwise it starts the existing containers as
   before. The files are not cleaned up, as the reference does not clean up its own. This reverses
   the choice recorded on 2026-08-03 to keep stdin delivery.
+  The `docker-compose/` folder is set to 0700 and each override file is created 0600, because
+  the start override carries the service's `environment:` (which can hold `${localEnv:…}` values)
+  and the folder may already exist at 0755 from the reference CLI.
 - **Faster `run-user-commands`, `set-up` and `up`: the lifecycle completion-marker checks share one
   shell in the container**, as the reference CLI's `shellServer` does, instead of one `docker exec`
   per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`
