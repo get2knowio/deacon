@@ -180,12 +180,37 @@ fn relative_target_escapes(mut depth: usize, target: &Path) -> bool {
     false
 }
 
+/// True when a `..` follows a named component of `target` (`x/../y`).
+///
+/// A named component can be a symlink, and the kernel then climbs from where
+/// that link POINTS, not from where its name sits, so no lexical count of the
+/// target can bound it. A leading run of `..` (`../../bin/tool`) is safe: it
+/// climbs real directories, because no member is ever created beneath a link.
+/// The reference CLI's node-tar refuses the same shape ("contains '..' after a
+/// path portion").
+fn climbs_after_a_name(target: &Path) -> bool {
+    let mut named = false;
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => named = true,
+            Component::ParentDir if named => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Symlink targets are resolved against the link's parent directory.
 ///
 /// `./bin/tool` and `lib/tool -> ../bin/tool` stay. `/etc/passwd`,
-/// `\Windows\System32`, and a `..` chain that climbs out of the archive do not.
+/// `\Windows\System32`, a `..` chain that climbs out of the archive, and a
+/// `..` after a named component (see [`climbs_after_a_name`]) do not.
+///
+/// Counting the link's own path as its depth is exact only because
+/// [`symlink_in_tree`] refuses every member created beneath a symlink: the
+/// directories a link's name passes through are then real directories.
 fn symlink_target_escapes(entry_path: &Path, target: &Path) -> bool {
-    if entry_path_escapes(entry_path) || path_is_rooted(target) {
+    if entry_path_escapes(entry_path) || path_is_rooted(target) || climbs_after_a_name(target) {
         return true;
     }
     let mut depth = 0usize;
@@ -203,9 +228,81 @@ fn symlink_target_escapes(entry_path: &Path, target: &Path) -> bool {
 }
 
 /// Hard-link targets are joined onto the archive root, matching `tar`'s
-/// `unpack_in`, not onto the link's directory.
+/// `unpack_in`, not onto the link's directory. Any `..` is refused, as the
+/// reference CLI's node-tar does: the target names an existing member, and a
+/// member's own name never holds `..`.
 fn hardlink_target_escapes(target: &Path) -> bool {
-    relative_target_escapes(0, target)
+    entry_path_escapes(target) || relative_target_escapes(0, target)
+}
+
+/// The first prefix of `relative` that is a symlink already in the tree under
+/// `dest`, without following any link. With `include_last` false the final
+/// component itself is not examined.
+///
+/// A member created beneath an in-tree directory link lands at a different
+/// physical depth than its name says, which is how `a/b/link -> ../..` followed
+/// by `a/b/link/x -> ../../etc` would put a link at the root whose `../..`
+/// climbs out of the destination. Refusing to extract through a symlink is what
+/// the reference CLI's node-tar does (`TAR_SYMLINK_ERROR`).
+fn symlink_in_tree(dest: &Path, relative: &Path, include_last: bool) -> Option<PathBuf> {
+    let names: Vec<_> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let examined = if include_last {
+        names.len()
+    } else {
+        names.len().saturating_sub(1)
+    };
+    let mut prefix = PathBuf::new();
+    for name in &names[..examined] {
+        prefix.push(name);
+        match std::fs::symlink_metadata(dest.join(&prefix)) {
+            Ok(meta) if meta.file_type().is_symlink() => return Some(prefix),
+            Ok(_) => {}
+            // Nothing beneath a missing component can exist yet.
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Refuse a member whose parent path, or (for a hard link) whose target,
+/// passes through a symlink the archive already created.
+fn refuse_links_in_path(
+    dest: &Path,
+    path: &Path,
+    kind: tar::EntryType,
+    link_target: Option<&Path>,
+) -> Result<()> {
+    if let Some(link) = symlink_in_tree(dest, path, false) {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "Refusing to extract OCI layer entry `{}`: its parent `{}` is a symbolic link in the archive",
+                path.display(),
+                link.display()
+            ),
+        }
+        .into());
+    }
+    if kind.is_hard_link()
+        && let Some(target) = link_target
+        && let Some(link) = symlink_in_tree(dest, target, true)
+    {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "Refusing to extract OCI layer hard link `{}` -> `{}`: `{}` is a symbolic link in the archive",
+                path.display(),
+                target.display(),
+                link.display()
+            ),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Unpack one already-checked archive member into `dest`.
@@ -237,8 +334,9 @@ fn unpack_member(entry: &mut tar::Entry<'_, impl std::io::Read>, dest: &Path) ->
 ///
 /// Covers feature and template layers (both go through [`FeatureFetcher::extract_layer`]).
 /// Symlink targets that are absolute, root-relative, or climb out of the archive
-/// with `..` are refused. A relative target that stays inside (`./bin/tool`,
-/// or `../bin/tool` from a nested directory) is kept.
+/// with `..` are refused, as is any member created beneath a symlink and any
+/// hard link to or through one. A relative target that stays inside
+/// (`./bin/tool`, or `../bin/tool` from a nested directory) is kept.
 ///
 /// Directory entries are buffered and unpacked after every other member,
 /// children before parents — the same order as `tar::Archive::unpack`. Applying
@@ -325,16 +423,18 @@ pub(crate) fn unpack_tar_filtered(
             }
         }
         if kind.is_dir() {
-            directories.push(entry);
+            directories.push((entry, path));
             continue;
         }
+        refuse_links_in_path(dest, &path, kind, link_target.as_deref())?;
         unpack_member(&mut entry, dest)?;
     }
 
     // Descending path order puts children before parents, matching tar-rs:
     // a parent mode of `0555` applied first would block creating the child.
-    directories.sort_by(|a, b| b.path_bytes().cmp(&a.path_bytes()));
-    for mut entry in directories {
+    directories.sort_by(|(a, _), (b, _)| b.path_bytes().cmp(&a.path_bytes()));
+    for (mut entry, path) in directories {
+        refuse_links_in_path(dest, &path, entry.header().entry_type(), None)?;
         unpack_member(&mut entry, dest)?;
     }
     Ok(())
@@ -2078,6 +2178,271 @@ mod cache_publish_tests {
         let mut out = header.to_vec();
         out.extend(std::iter::repeat_n(0, 1024));
         out
+    }
+
+    /// Archives that use an in-tree symlink to move a later member to a
+    /// different physical depth than its name says.
+    ///
+    /// Every case is judged the same way: extraction either refuses the layer,
+    /// or leaves a tree in which every symlink that resolves lands inside the
+    /// destination, and nothing outside the destination was created or changed.
+    #[cfg(unix)]
+    mod symlink_containment {
+        use super::*;
+
+        enum Member<'a> {
+            Dir(&'a str),
+            File(&'a str, &'a [u8]),
+            Symlink(&'a str, &'a str),
+            Hardlink(&'a str, &'a str),
+        }
+
+        fn archive(members: &[Member<'_>]) -> Vec<u8> {
+            let mut builder = tar::Builder::new(Vec::new());
+            for member in members {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(0);
+                match member {
+                    Member::Dir(path) => {
+                        header.set_entry_type(tar::EntryType::Directory);
+                        header.set_mode(0o755);
+                        header.set_cksum();
+                        builder
+                            .append_data(&mut header, path, std::io::empty())
+                            .unwrap();
+                    }
+                    Member::File(path, contents) => {
+                        header.set_mode(0o644);
+                        header.set_size(contents.len() as u64);
+                        header.set_cksum();
+                        builder.append_data(&mut header, path, *contents).unwrap();
+                    }
+                    Member::Symlink(path, target) => {
+                        header.set_entry_type(tar::EntryType::Symlink);
+                        header.set_mode(0o777);
+                        builder.append_link(&mut header, path, target).unwrap();
+                    }
+                    Member::Hardlink(path, target) => {
+                        header.set_entry_type(tar::EntryType::Link);
+                        header.set_mode(0o644);
+                        builder.append_link(&mut header, path, target).unwrap();
+                    }
+                }
+            }
+            builder.into_inner().unwrap()
+        }
+
+        /// `<tmp>/outside/secret.txt` is the host file an escape would reach;
+        /// the destination is `<tmp>/x/stage`, so `../..` from it is `<tmp>`.
+        struct Sandbox {
+            tmp: TempDir,
+            dest: PathBuf,
+        }
+
+        impl Sandbox {
+            fn new() -> Self {
+                let tmp = TempDir::new().unwrap();
+                std::fs::create_dir_all(tmp.path().join("outside")).unwrap();
+                std::fs::write(tmp.path().join("outside/secret.txt"), b"host secret").unwrap();
+                std::fs::create_dir_all(tmp.path().join("x")).unwrap();
+                let dest = tmp.path().join("x/stage");
+                Self { tmp, dest }
+            }
+
+            fn outside_listing(&self) -> Vec<PathBuf> {
+                let mut found = Vec::new();
+                let mut stack = vec![self.tmp.path().to_path_buf()];
+                while let Some(dir) = stack.pop() {
+                    for entry in std::fs::read_dir(&dir).unwrap() {
+                        let path = entry.unwrap().path();
+                        if path == self.dest {
+                            continue;
+                        }
+                        let meta = std::fs::symlink_metadata(&path).unwrap();
+                        if meta.is_dir() {
+                            stack.push(path.clone());
+                        }
+                        found.push(path);
+                    }
+                }
+                found.sort();
+                found
+            }
+
+            /// Extract, then return every symlink under `dest` whose resolved
+            /// target is outside it, with that resolved target.
+            fn extract(&self, members: &[Member<'_>]) -> (Result<()>, Vec<(PathBuf, PathBuf)>) {
+                let before = self.outside_listing();
+                let result = unpack_oci_layer(&archive(members), &self.dest);
+                assert_eq!(
+                    before,
+                    self.outside_listing(),
+                    "extraction created something outside the destination"
+                );
+                assert_eq!(
+                    std::fs::read(self.tmp.path().join("outside/secret.txt")).unwrap(),
+                    b"host secret"
+                );
+                let mut escapes = Vec::new();
+                if self.dest.exists() {
+                    let root = self.dest.canonicalize().unwrap();
+                    let mut stack = vec![self.dest.clone()];
+                    while let Some(dir) = stack.pop() {
+                        for entry in std::fs::read_dir(&dir).unwrap() {
+                            let path = entry.unwrap().path();
+                            let meta = std::fs::symlink_metadata(&path).unwrap();
+                            if meta.file_type().is_symlink() {
+                                if let Ok(resolved) = path.canonicalize()
+                                    && !resolved.starts_with(&root)
+                                {
+                                    escapes.push((path, resolved));
+                                }
+                            } else if meta.is_dir() {
+                                stack.push(path);
+                            }
+                        }
+                    }
+                }
+                (result, escapes)
+            }
+        }
+
+        fn assert_contained(members: &[Member<'_>]) -> Result<()> {
+            let sandbox = Sandbox::new();
+            let (result, escapes) = sandbox.extract(members);
+            assert!(
+                escapes.is_empty(),
+                "symlinks resolve outside the destination: {escapes:?} (extract result: {result:?})"
+            );
+            result
+        }
+
+        fn assert_refused(members: &[Member<'_>], member: &str) {
+            let err = assert_contained(members).expect_err("the layer must be refused");
+            let msg = err.to_string();
+            assert!(msg.contains(member), "error must name `{member}`: {msg}");
+        }
+
+        /// `a/b/link -> ../..` is the archive root, so `a/b/link/x` is created
+        /// at the root and its `../../outside` reaches the host, although the
+        /// name says it is three directories deep.
+        #[test]
+        fn a_link_created_beneath_an_in_tree_directory_link_is_refused() {
+            assert_refused(
+                &[
+                    Member::Dir("a/b"),
+                    Member::Symlink("a/b/link", "../.."),
+                    Member::Symlink("a/b/link/x", "../../outside/secret.txt"),
+                ],
+                "a/b/link/x",
+            );
+        }
+
+        /// A regular file named through a directory link: tar keeps it inside,
+        /// and deacon refuses it as the reference CLI's node-tar does.
+        #[test]
+        fn a_file_written_through_an_in_tree_directory_link_is_refused() {
+            assert_refused(
+                &[
+                    Member::Dir("sub/sub"),
+                    Member::Symlink("d", "sub/sub"),
+                    Member::File("d/f", b"through"),
+                ],
+                "d/f",
+            );
+        }
+
+        /// The target names a link and then climbs with `..`: the kernel
+        /// climbs from where the link points, not from where its name sits.
+        #[test]
+        fn a_target_that_climbs_after_passing_through_a_link_is_refused() {
+            assert_refused(
+                &[
+                    Member::Dir("a/b"),
+                    Member::Dir("c"),
+                    Member::Symlink("a/b/l", "../.."),
+                    Member::Symlink("c/m", "../a/b/l/../../outside/secret.txt"),
+                ],
+                "c/m",
+            );
+        }
+
+        /// Same chain with the link it climbs through listed AFTER it, so a
+        /// check that only inspects the tree as it stands at creation time is
+        /// not enough.
+        #[test]
+        fn a_climbing_target_is_refused_before_the_link_it_names_exists() {
+            assert_refused(
+                &[
+                    Member::Dir("a/b"),
+                    Member::Dir("c"),
+                    Member::Symlink("c/m", "../a/b/l/../../outside/secret.txt"),
+                    Member::Symlink("a/b/l", "../.."),
+                ],
+                "c/m",
+            );
+        }
+
+        /// A chain of links that each stay inside extracts and resolves inside.
+        #[test]
+        fn an_in_tree_symlink_chain_extracts() {
+            assert_contained(&[
+                Member::File("bin/tool", b"tool"),
+                Member::Dir("lib/x"),
+                Member::Symlink("lib/x/one", "../../bin/tool"),
+                Member::Symlink("lib/two", "x/one"),
+                Member::Symlink("three", "lib/two"),
+                Member::Symlink("lib/x/up", "../.."),
+            ])
+            .unwrap();
+        }
+
+        #[test]
+        fn an_absolute_target_is_refused() {
+            assert_refused(&[Member::Symlink("etc", "/etc")], "etc");
+        }
+
+        /// A hard link to a symlink is a second name for the LINK, whose
+        /// relative target then resolves from the hard link's own directory.
+        #[test]
+        fn a_hard_link_to_a_symlink_is_refused() {
+            assert_refused(
+                &[
+                    Member::File("a/outside/secret.txt", b"decoy"),
+                    Member::Dir("a/b/c"),
+                    Member::Symlink("a/b/c/s", "../../outside/secret.txt"),
+                    Member::Hardlink("h", "a/b/c/s"),
+                ],
+                "`h`",
+            );
+        }
+
+        /// A hard link whose target is named through a directory link.
+        #[test]
+        fn a_hard_link_through_a_symlinked_parent_is_refused() {
+            assert_refused(
+                &[
+                    Member::File("f", b"data"),
+                    Member::Dir("a/b"),
+                    Member::Symlink("a/b/link", "../.."),
+                    Member::Hardlink("h", "a/b/link/f"),
+                ],
+                "`h`",
+            );
+        }
+
+        /// The ordinary shapes still extract.
+        #[test]
+        fn ordinary_links_still_extract() {
+            assert_contained(&[
+                Member::File("bin/tool", b"tool"),
+                Member::Symlink("lib/tool", "../bin/tool"),
+                Member::Symlink("tool", "./bin/tool"),
+                Member::Hardlink("tool-copy", "bin/tool"),
+                Member::Symlink("dangling", "missing/file"),
+            ])
+            .unwrap();
+        }
     }
 }
 
