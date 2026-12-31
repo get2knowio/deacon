@@ -488,7 +488,25 @@ fn plan_template_application(
 
         let dest_path = dest_workspace.join(relative_path);
 
-        if src_path.is_dir() {
+        // `DirEntry::file_type` does not follow a link. A symlink is judged by
+        // where it resolves, and a directory link is never descended into, so a
+        // link back up the tree (`loop -> .`) cannot multiply the walk.
+        let file_type = entry.file_type().map_err(TemplateError::Io)?;
+        if file_type.is_symlink() {
+            match symlink_in_template(&src_path, src_root)? {
+                SymlinkKind::File => {}
+                SymlinkKind::Directory | SymlinkKind::Dangling => {
+                    warn!(
+                        "Not applying template symlink {}: it does not name a file in the template",
+                        relative_path.display()
+                    );
+                    *files_skipped += 1;
+                    continue;
+                }
+            }
+        }
+
+        if file_type.is_dir() {
             // `dir/*` covers the whole tree — skip recursion and do not create
             // an empty destination directory. An exact omit of the directory
             // name alone does NOT prune children (upstream per-member filter).
@@ -550,6 +568,42 @@ fn plan_template_application(
     }
 
     Ok(())
+}
+
+/// What a symlink in a template tree resolves to.
+enum SymlinkKind {
+    File,
+    Directory,
+    Dangling,
+}
+
+/// Resolve a template symlink, refusing one whose target leaves the template.
+///
+/// Extraction already refuses an archive whose links could escape, so this is
+/// a second, independent check at the point where a link would be followed:
+/// a template must never make deacon read a host file into the workspace. An
+/// in-tree file link is applied as a copy of the file it names (the reference
+/// CLI's node-tar would write the link itself).
+fn symlink_in_template(link: &Path, src_root: &Path) -> Result<SymlinkKind> {
+    let Ok(resolved) = fs::canonicalize(link) else {
+        return Ok(SymlinkKind::Dangling);
+    };
+    let root = fs::canonicalize(src_root).map_err(TemplateError::Io)?;
+    if !resolved.starts_with(&root) {
+        return Err(TemplateError::Validation {
+            message: format!(
+                "Refusing to apply template symlink {}: its target is outside the template",
+                link.display()
+            ),
+        }
+        .into());
+    }
+    let meta = fs::metadata(&resolved).map_err(TemplateError::Io)?;
+    Ok(if meta.is_dir() {
+        SymlinkKind::Directory
+    } else {
+        SymlinkKind::File
+    })
 }
 
 /// Execute planned actions
@@ -1259,6 +1313,38 @@ mod tests {
             "docs for hello"
         );
 
+        Ok(())
+    }
+
+    /// A template symlink whose target is outside the template is refused and
+    /// the host file is not copied; an in-tree file link is applied as the file,
+    /// and a directory link (here a loop back to the root) is not descended.
+    #[cfg(unix)]
+    #[test]
+    fn template_symlinks_never_read_outside_the_template() -> anyhow::Result<()> {
+        let temp_dir = TempDir::new()?;
+        let secret = temp_dir.path().join("secret.txt");
+        fs::write(&secret, "host secret")?;
+        let src_dir = temp_dir.path().join("template");
+        let dest_dir = temp_dir.path().join("workspace");
+        fs::create_dir_all(src_dir.join("lib"))?;
+        fs::create_dir_all(&dest_dir)?;
+        fs::write(src_dir.join("lib/real.txt"), "in tree")?;
+        std::os::unix::fs::symlink("lib/real.txt", src_dir.join("alias.txt"))?;
+        std::os::unix::fs::symlink("..", src_dir.join("lib/loop"))?;
+
+        let result = apply_template(&src_dir, &dest_dir, &ApplyOptions::default())?;
+        assert_eq!(result.files_processed, 2);
+        assert_eq!(result.files_skipped, 1);
+        assert_eq!(fs::read_to_string(dest_dir.join("alias.txt"))?, "in tree");
+        assert!(!dest_dir.join("lib/loop").exists());
+
+        std::os::unix::fs::symlink(&secret, src_dir.join("leak.txt"))?;
+        let other = temp_dir.path().join("workspace2");
+        fs::create_dir_all(&other)?;
+        let err = apply_template(&src_dir, &other, &ApplyOptions::default()).unwrap_err();
+        assert!(err.to_string().contains("leak.txt"), "{err}");
+        assert!(!other.join("leak.txt").exists());
         Ok(())
     }
 
