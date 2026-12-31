@@ -1549,7 +1549,9 @@ pub(crate) async fn resolve_compose_feature_image(
             .into());
         }
     };
-    let output = build_compose_service_with_features(
+    // Boxed: inlining this future into `up`/`build` dispatch overflows the
+    // compiler query depth on the MSRV toolchain.
+    let output = Box::pin(build_compose_service_with_features(
         config,
         compose_manager,
         project,
@@ -1565,7 +1567,7 @@ pub(crate) async fn resolve_compose_feature_image(
         lockfile_policy,
         metadata_raw_config,
         control_manifest,
-    )
+    ))
     .await?;
 
     info!(
