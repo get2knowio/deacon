@@ -1024,6 +1024,7 @@ mod id_label_pick_tests {
             running: true,
             compose_project: None,
             compose_service: None,
+            compose_config_files: None,
         }
     }
 

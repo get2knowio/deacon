@@ -1960,6 +1960,9 @@ pub struct IdLabelMatch {
     pub compose_project: Option<String>,
     /// Its `com.docker.compose.service` label, when Compose created it (#883).
     pub compose_service: Option<String>,
+    /// Its `com.docker.compose.project.config_files` label: the files Compose composed
+    /// it from, comma-separated (#1080).
+    pub compose_config_files: Option<String>,
 }
 
 /// The RUNNING containers this identity's id labels name: `devcontainer.local_folder` and
@@ -1996,6 +1999,10 @@ pub struct ComposeProjectMatch {
     pub running: bool,
     /// Its `devcontainer.configHash` label, when it carries one.
     pub config_hash: Option<String>,
+    /// Its `com.docker.compose.project.config_files` label, which names the override
+    /// files it was created with (#1080); see
+    /// [`crate::compose_overrides::persisted_overrides_for_reattach`].
+    pub config_files: Option<String>,
 }
 
 /// Find this identity's dev container in the Compose project `project`, by the id labels
@@ -2058,6 +2065,7 @@ pub fn pick_compose_project(
                 container_id: m.id,
                 running: m.running,
                 config_hash: m.config_hash,
+                config_files: m.compose_config_files,
             })
         })
 }
@@ -2166,6 +2174,10 @@ where
             config_hash: inspected.labels.get(LABEL_CONFIG_HASH).cloned(),
             compose_project: inspected.labels.get(LABEL_COMPOSE_PROJECT).cloned(),
             compose_service: inspected.labels.get(LABEL_COMPOSE_SERVICE).cloned(),
+            compose_config_files: inspected
+                .labels
+                .get(crate::compose_overrides::LABEL_COMPOSE_CONFIG_FILES)
+                .cloned(),
         });
         inspected_candidates.insert(candidate.id.clone(), inspected);
     }
@@ -2555,6 +2567,7 @@ mod supersede_tests {
             running,
             compose_project: project.map(str::to_string),
             compose_service: service.map(str::to_string),
+            compose_config_files: None,
         }
     }
 
@@ -2661,6 +2674,7 @@ mod supersede_tests {
                     running: false,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
                 IdLabelMatch {
                     id: "live".to_string(),
@@ -2668,6 +2682,7 @@ mod supersede_tests {
                     running: true,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
             ]
         );
@@ -2719,6 +2734,7 @@ mod supersede_tests {
                     running: true,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
                 IdLabelMatch {
                     id: "reference-made".to_string(),
@@ -2726,6 +2742,7 @@ mod supersede_tests {
                     running: true,
                     compose_project: None,
                     compose_service: None,
+                    compose_config_files: None,
                 },
             ]
         );

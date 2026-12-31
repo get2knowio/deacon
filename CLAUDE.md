@@ -741,8 +741,8 @@ The shape now, which is the reference CLI's own:
 - **Never build a Compose service outside Compose** (#628, #629). A `build:` service's own
   `build:` keys — `args`, `labels`, `target`, and whatever is added next — apply only if
   Compose renders the service, so both the Features-free and the Features-declaring build run
-  `docker compose build` and layer ONE inline override (`ComposeBuildOverlay::to_yaml`, piped
-  through `-f -`) naming ONLY what deacon adds: the merged Dockerfile, `target`,
+  `docker compose build` and layer ONE inline override (`ComposeBuildOverlay::to_yaml`, written
+  to `<user-data-folder>/docker-compose/` and passed with `-f <path>`, #1080) naming ONLY what deacon adds: the merged Dockerfile, `target`,
   `additional_contexts`, and the `devcontainer.metadata` label. This is the reference CLI's
   own shape. Forwarding the keys instead is what dropped `build.args` for a year with
   `outcome: success` on both sides — enumerate nothing, override narrowly. Settings Compose

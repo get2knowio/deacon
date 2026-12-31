@@ -11,6 +11,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: Compose overrides are files in the user-data folder, and a stopped project
+  reuses them** ([#1080](https://github.com/get2knowio/deacon/issues/1080)), as in the reference
+  CLI. `up` and `build` used to pipe each override they layer over a workspace's Compose files to
+  Compose on stdin (`-f -`). They now write them to `<--user-data-folder>/docker-compose/` (without
+  the flag, `<temp dir>/devcontainercli-<user>/docker-compose/`) as
+  `docker-compose.devcontainer.build-<ms>.yml` and
+  `docker-compose.devcontainer.containerFeatures-<ms>-<uuid>.yml`, and pass them with `-f <path>`,
+  so the container's `com.docker.compose.project.config_files` label names them. An `up` that
+  finds the project stopped reads that label and, when the files it names still exist, starts the
+  project with `up -d --no-recreate` over them; otherwise it starts the existing containers as
+  before. The files are not cleaned up, as the reference does not clean up its own. This reverses
+  the choice recorded on 2026-08-03 to keep stdin delivery.
 - **Faster `run-user-commands`, `set-up` and `up`: the lifecycle completion-marker checks share one
   shell in the container**, as the reference CLI's `shellServer` does, instead of one `docker exec`
   per hook (about 80 ms each on a local engine). With four marker-gated hooks, `run-user-commands`

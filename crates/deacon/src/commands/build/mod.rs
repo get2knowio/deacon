@@ -2147,8 +2147,8 @@ fn should_use_buildkit(buildkit_option: Option<&BuildKitOption>) -> bool {
 
 /// Execute a Compose build for a configuration that declares no Features.
 ///
-/// Compose drives the build, and deacon layers ONE inline override over the
-/// project's own files (#628) — the reference CLI's own shape. Two things ride
+/// Compose drives the build, and deacon layers ONE override over the
+/// project's own files (#628), persisted as a build override file (#1080) — the reference CLI's own shape. Two things ride
 /// that override, both of which have to be inputs to the build rather than
 /// operations on its output:
 ///
@@ -2177,6 +2177,7 @@ async fn execute_compose_build(
     config_hash: &str,
 ) -> Result<BuildResult> {
     use deacon_core::compose::{ComposeBuildOverlay, ComposeManager, SynthesizedServiceBuild};
+    use deacon_core::compose_overrides::OverrideFolder;
     use std::time::Instant;
 
     let service = config
@@ -2206,8 +2207,15 @@ async fn execute_compose_build(
     //
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0` on the invocation
     // (`with_classic_builder`); it used to be parsed and then ignored here.
+    //
+    // The build override is persisted in `--user-data-folder` (else the reference's
+    // temp cache folder) as `docker-compose.devcontainer.build-<ms>.yml`, as the
+    // reference's `build` persists it (#1080).
     let compose_manager = ComposeManager::for_runtime(cli)
-        .with_classic_builder(buildkit_disabled(args.buildkit.as_ref()).is_some());
+        .with_classic_builder(buildkit_disabled(args.buildkit.as_ref()).is_some())
+        .with_override_folder(OverrideFolder::for_user_data_folder(
+            args.user_data_folder.as_deref(),
+        ));
     let config_dir = config_path.parent().unwrap_or(workspace_folder);
     let project = compose_manager
         .create_project(config, workspace_folder, config_dir, &args.env_file)
@@ -2334,7 +2342,7 @@ async fn execute_compose_build(
     if let Some(r) = &renderer {
         r.finish(build_result.is_ok());
     }
-    let _build_output = build_result?;
+    build_result?;
 
     let build_duration = build_start.elapsed().as_secs_f64();
 
@@ -2531,6 +2539,7 @@ async fn execute_compose_build_with_features(
 ) -> Result<BuildResult> {
     use crate::commands::up::compose::resolve_compose_feature_image;
     use deacon_core::compose::ComposeManager;
+    use deacon_core::compose_overrides::OverrideFolder;
     use deacon_core::container::ContainerIdentity;
 
     let service = config
@@ -2547,8 +2556,11 @@ async fn execute_compose_build_with_features(
     // `--buildkit never` reaches Compose as `DOCKER_BUILDKIT=0`, and the Feature
     // layer is then staged for the classic builder (`resolve_compose_feature_image`).
     let buildkit_off = buildkit_disabled(args.buildkit.as_ref());
-    let compose_manager =
-        ComposeManager::for_runtime(cli).with_classic_builder(buildkit_off.is_some());
+    let compose_manager = ComposeManager::for_runtime(cli)
+        .with_classic_builder(buildkit_off.is_some())
+        .with_override_folder(OverrideFolder::for_user_data_folder(
+            args.user_data_folder.as_deref(),
+        ));
     // Compose files resolve relative to the config dir (spec parity). `--env-file` is
     // threaded for the same reason as `execute_compose_build` above: it participates in
     // resolving an authored `name: ${VAR}`, so ignoring it here would put `build` on a

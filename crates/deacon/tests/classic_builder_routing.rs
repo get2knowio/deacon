@@ -33,7 +33,8 @@ use assert_cmd::Command;
 use tempfile::TempDir;
 
 /// A recording docker. Each argv is logged as `BK=<DOCKER_BUILDKIT> <argv>`, and
-/// a Compose override read from stdin (`-f -`) is appended to `$SHIM_LOG.stdin`.
+/// every override file deacon passes to Compose (`-f …/docker-compose.devcontainer.*`,
+/// #1080) is appended to `$SHIM_LOG.overrides`.
 /// `BUILDX_RC` is what `buildx version` exits with; every other `buildx`
 /// subcommand fails as it does on an engine without the plugin.
 fn write_shim(path: &Path, buildx_rc: i32) {
@@ -41,10 +42,12 @@ fn write_shim(path: &Path, buildx_rc: i32) {
         r#"#!/bin/sh
 printf 'BK=%s %s\n' "${{DOCKER_BUILDKIT-unset}}" "$*" >> "$SHIM_LOG"
 prev=""
-stdin_override=0
+overrides=""
 for a in "$@"; do
   [ "$prev" = "--iidfile" ] && printf 'sha256:shim' > "$a"
-  [ "$prev" = "-f" ] && [ "$a" = "-" ] && stdin_override=1
+  if [ "$prev" = "-f" ]; then
+    case "$a" in */docker-compose.devcontainer.*) overrides="$overrides $a" ;; esac
+  fi
   prev="$a"
 done
 case "$*" in
@@ -68,7 +71,7 @@ case "$1" in
     fi
     exit 0 ;;
   compose)
-    [ $stdin_override -eq 1 ] && /bin/cat >> "$SHIM_LOG.stdin"
+    for o in $overrides; do /bin/cat "$o" >> "$SHIM_LOG.overrides"; done
     for a in "$@"; do
       [ "$a" = --services ] && echo app && exit 0
     done
@@ -192,6 +195,9 @@ impl Host {
             .env_remove("DEACON_CONTAINER_RUNTIME")
             .env_remove("DOCKER_BUILDKIT")
             .env_remove("DEACON_STRICT")
+            // The persisted Compose overrides (#1080) land in the temp dir when no
+            // `--user-data-folder` is given; keep them inside this test's root.
+            .env("TMPDIR", self._root.path())
             .env("SHIM_LOG", &self.log)
             .env("SHIM_COMPOSE_JSON", &self.compose_json);
         if sub == "up" {
@@ -200,12 +206,12 @@ impl Host {
         let output = cmd.output().unwrap();
         let mut said = String::from_utf8_lossy(&output.stderr).into_owned();
         said.push_str(&String::from_utf8_lossy(&output.stdout));
-        let stdin_log = PathBuf::from(format!("{}.stdin", self.log.display()));
+        let overrides_log = PathBuf::from(format!("{}.overrides", self.log.display()));
         (
             output.status.success(),
             said,
             fs::read_to_string(&self.log).unwrap_or_default(),
-            fs::read_to_string(stdin_log).unwrap_or_default(),
+            fs::read_to_string(overrides_log).unwrap_or_default(),
         )
     }
 }
