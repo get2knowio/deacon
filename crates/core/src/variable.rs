@@ -42,10 +42,18 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::env;
 use std::path::Path;
+use std::sync::LazyLock;
 use tracing::{debug, instrument};
 
 /// Regular expression pattern for variable substitution tokens
 const VARIABLE_PATTERN: &str = r"\$\{([^}]+)\}";
+
+/// [`VARIABLE_PATTERN`], compiled once. Substitution runs for every string of a
+/// configuration, in both passes and recursively through object-shaped fields, so
+/// compiling the pattern per call dominated its cost (#1088).
+static VARIABLE_REGEX: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(VARIABLE_PATTERN).expect("Variable substitution regex should be valid")
+});
 
 /// Maximum recursion depth for nested variable substitution
 const MAX_SUBSTITUTION_DEPTH: usize = 5;
@@ -605,10 +613,7 @@ impl VariableSubstitution {
         context: &SubstitutionContext,
         report: &mut SubstitutionReport,
     ) -> String {
-        let regex = regex::Regex::new(VARIABLE_PATTERN)
-            .expect("Variable substitution regex should be valid");
-
-        let result = regex.replace_all(input, |caps: &regex::Captures| {
+        let result = VARIABLE_REGEX.replace_all(input, |caps: &regex::Captures| {
             let variable_expr = &caps[1];
 
             debug!("Processing variable: {}", variable_expr);
@@ -653,16 +658,12 @@ impl VariableSubstitution {
 
     /// Check if a string contains unresolved variable tokens
     fn has_unresolved_variables(input: &str) -> bool {
-        let regex = regex::Regex::new(VARIABLE_PATTERN)
-            .expect("Variable substitution regex should be valid");
-        regex.is_match(input)
+        VARIABLE_REGEX.is_match(input)
     }
 
     /// Extract unresolved variable names from a string
     fn extract_unresolved_variables(input: &str) -> Vec<String> {
-        let regex = regex::Regex::new(VARIABLE_PATTERN)
-            .expect("Variable substitution regex should be valid");
-        regex
+        VARIABLE_REGEX
             .captures_iter(input)
             .map(|caps| caps[1].to_string())
             .collect()

@@ -1454,10 +1454,12 @@ impl ContainerSelector {
         labels: &[String],
     ) -> std::result::Result<Vec<(String, String)>, ContainerSelectorError> {
         use regex::Regex;
-        let regex = Regex::new(r"^.+=.+$").expect("Valid regex pattern");
+        use std::sync::LazyLock;
+        static LABEL: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^.+=.+$").expect("Valid regex pattern"));
         let mut result = Vec::new();
         for label in labels {
-            if !regex.is_match(label) {
+            if !LABEL.is_match(label) {
                 return Err(ContainerSelectorError::InvalidLabelFormat);
             }
             let parts: Vec<&str> = label.splitn(2, '=').collect();

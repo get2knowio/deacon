@@ -660,14 +660,14 @@ fn parse_resource_string(s: &str) -> Result<u64> {
     }
 
     // Extract number and unit
-    let re = regex::Regex::new(r"^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)$").map_err(|e| {
-        ConfigError::Validation {
-            message: format!("Invalid regex pattern: {}", e),
-        }
-    })?;
-    let captures = re.captures(s).ok_or_else(|| ConfigError::Validation {
-        message: format!("Invalid resource format: {}", s),
-    })?;
+    static RESOURCE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^(\d+(?:\.\d+)?)\s*([a-zA-Z]+)$").expect("static regex")
+    });
+    let captures = RESOURCE
+        .captures(s)
+        .ok_or_else(|| ConfigError::Validation {
+            message: format!("Invalid resource format: {}", s),
+        })?;
 
     let number: f64 = captures[1].parse().map_err(|e| ConfigError::Validation {
         message: format!("Invalid number in resource specification '{}': {}", s, e),

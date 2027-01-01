@@ -494,6 +494,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
   top-level `"unevaluatedProperties": false` (spec `c95ffeed`, now vendored under
   `parity/spec/c95ffeed/`). `customizations` and every nested value stay free-form.
 
+- **Variable substitution compiles its pattern once**
+  ([#1088](https://github.com/get2knowio/deacon/issues/1088)). The `${…}` regex used to be
+  compiled for every string substituted, in both passes and through `customizations`, `mounts`
+  and `build`; one call took about 200 µs and now takes under 1 µs. `read-configuration` on a
+  configuration with a few hundred substitutable strings went from about 170 ms to about 100 ms.
+  Output is unchanged.
+
 ### Added
 
 - **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and
