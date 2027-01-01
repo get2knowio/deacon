@@ -294,7 +294,7 @@ async fn an_error_path_case_records_the_failing_stage_and_each_sides_outcome() {
     }
 }
 
-/// T098 (US4 scenario 3, FR-045): every container, network, volume and temp directory is
+/// T098 (US4 scenario 3, FR-045): every container, network, volume, image and temp directory is
 /// reclaimed — on success AND on the failing runs the tier is made of.
 ///
 /// An error-path case fails partway BY CONSTRUCTION, which is exactly the run where cleanup
@@ -376,6 +376,77 @@ async fn the_error_path_tier_reclaims_every_resource_it_creates() {
          `devcontainer.local_folder`), and they accumulate until the daemon answers a compose \
          `up` with \"all predefined address pools have been fully subnetted\" — a leak that \
          surfaces as a flake in an unrelated case",
+        after.compose
+    );
+
+    assert!(
+        after.images.is_empty(),
+        "the tier left image(s) behind, each named for one of its own isolated workspaces: \
+         {:?}. Both CLIs name what they build for the WORKSPACE (`vsc-<folder>-<sha256>…`, \
+         Compose's `<project>-<service>`), so nothing but the harness can reclaim them",
+        after.images
+    );
+}
+
+/// The cases [`image_building_cases_reclaim_every_image_either_side_builds`] drives: one per
+/// way a CLI names an image it builds for a workspace. The error-path tier above builds
+/// almost nothing (its cases fail before a build, or run a pulled image as root), so its
+/// image assertion alone would pass whether or not images were reclaimed.
+const IMAGE_BUILDING_CASES: &[&str] = &[
+    // A Dockerfile config whose non-root user is remapped: `vsc-<folder>-<sha256>-uid`.
+    "case-up-upstream-remote-user-uid-remap",
+    // An image config with a local Feature: the reference's `vsc-…-features` and deacon's
+    // `deacon-devcontainer-features:<workspaceHash>`.
+    "case-up-feature-single-differential",
+    // A Compose `build:` service: `<project>-<service>`, and the remap on top of it.
+    "case-up-compose-image-metadata-differential",
+    // `build` with Features over a Dockerfile.
+    "case-build-dockerfile-feature-differential",
+];
+
+/// Every image either side builds for a case's workspace is reclaimed with the workspace.
+///
+/// Measured before this guard existed: one development daemon held ~540 reference-built
+/// `vsc-deacon-conf-…` images and ~100 Compose-built `deacon-conf-…_devcontainer-<service>`
+/// images, about 10 GB, every one named for a workspace that no longer existed — because
+/// the harness reclaimed each case's containers, networks and volumes, and the images only
+/// when the case itself had named the tag. Attributed the same way as the error-path tier's
+/// guard (by this test's OWN workspaces), so a sibling test building concurrently is neither
+/// blamed nor able to hide a leak. Verdicts are not this test's subject.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn image_building_cases_reclaim_every_image_either_side_builds() {
+    let reports = tempfile::tempdir().expect("tempdir");
+    let cfg = tier_config(reports.path()).await;
+    let registry = Registry::load(&parity_root())
+        .unwrap_or_else(|e| panic!("the parity case set must load: {e}"));
+
+    let first_workspace = parity_harness::workspace::workspaces_created().len();
+    for id in IMAGE_BUILDING_CASES {
+        let case = registry
+            .cases
+            .iter()
+            .find(|c| c.id == *id)
+            .unwrap_or_else(|| panic!("image-building case `{id}` is not in the registry"));
+        let _ = ff(parity_harness::runner::run_case(case, &cfg.run_config()).await);
+    }
+    let own =
+        TierWorkspaces::new(&parity_harness::workspace::workspaces_created()[first_workspace..]);
+    assert!(
+        !own.basenames.is_empty(),
+        "the image-building cases created no isolated workspace, so this guard would pass \
+         vacuously"
+    );
+
+    let after = residual_snapshot(&own);
+    assert!(
+        after.images.is_empty(),
+        "image(s) built for this test's own workspaces survived their cases: {:?}",
+        after.images
+    );
+    assert!(
+        after.containers.is_empty() && after.compose.is_empty(),
+        "the image-building cases left containers {:?} / Compose resources {:?} behind",
+        after.containers,
         after.compose
     );
 }
@@ -481,6 +552,20 @@ impl TierWorkspaces {
         name.split_once('_')
             .is_some_and(|(head, _)| self.basenames.contains(&head.to_ascii_lowercase()))
     }
+
+    /// Whether an image repository is named for one of these workspaces: the reference's
+    /// `vsc-<basename>-<sha256>…` and Compose's `<basename>_devcontainer-<service>` both
+    /// carry the basename as a whole `-`/`_`-delimited run of segments.
+    fn owns_image(&self, repository: &str) -> bool {
+        let repository = repository.to_ascii_lowercase();
+        let segments: Vec<&str> = repository.split(['-', '_', '/']).collect();
+        self.basenames.iter().any(|basename| {
+            let wanted: Vec<&str> = basename.split(['-', '_']).collect();
+            segments
+                .windows(wanted.len())
+                .any(|w| w == wanted.as_slice())
+        })
+    }
 }
 
 /// What the daemon holds that is attributable to ONE tier's workspaces, for T098.
@@ -492,6 +577,8 @@ struct Residual {
     /// to the container sweep (only containers carry `devcontainer.local_folder`), which is
     /// how 28 of them accumulated before anything noticed.
     compose: std::collections::BTreeSet<String>,
+    /// Images named for one of the tier's workspaces — what either CLI built for it.
+    images: std::collections::BTreeSet<String>,
 }
 
 /// The prefix `DockerWorkspace::resource_name` gives every network/volume it names, for THIS
@@ -524,9 +611,19 @@ fn residual_snapshot(own: &TierWorkspaces) -> Residual {
         }
     }
 
+    let images = docker_lines(&["images", "-a", "--format", "{{.Repository}}:{{.Tag}}"])
+        .into_iter()
+        .filter(|reference| {
+            reference
+                .rsplit_once(':')
+                .is_some_and(|(repository, _)| own.owns_image(repository))
+        })
+        .collect();
+
     Residual {
         containers,
         compose,
+        images,
     }
 }
 
