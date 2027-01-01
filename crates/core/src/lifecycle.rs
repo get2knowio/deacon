@@ -142,7 +142,7 @@ pub fn wait_for_phase(wait_for: Option<&str>) -> Result<LifecyclePhase> {
         "postAttachCommand" => Ok(LifecyclePhase::PostAttach),
         value => Err(ConfigError::Validation {
             message: format!(
-                "Invalid waitFor value '{}'. Expected one of initializeCommand, onCreateCommand, updateContentCommand, postCreateCommand, postStartCommand, postAttachCommand.",
+                "Invalid waitFor value '{}'. Expected one of initializeCommand, onCreateCommand, updateContentCommand, postCreateCommand, postStartCommand.",
                 value
             ),
         }
@@ -157,10 +157,29 @@ pub fn wait_for_phase(wait_for: Option<&str>) -> Result<LifecyclePhase> {
 /// lifecycle command runs — with `--skip-non-blocking-commands` too (#916). By
 /// default deacon warns once and treats it as `postAttachCommand`, the last
 /// phase, which runs the same commands. Strict mode keeps the error.
+///
+/// `postAttachCommand` is a phase deacon can wait for, but not a member of the
+/// schema's `waitFor` enum (`parity/spec/c95ffeed/devContainer.base.schema.json:412-421`,
+/// #1019): default mode warns once and runs every lifecycle command, as the
+/// reference does (it matches no phase there); strict mode rejects
+/// it. The configuration loader refuses both under `--strict` before any container
+/// work (`config_schema::check_substituted`).
 pub fn wait_for_phase_with(
     wait_for: Option<&str>,
     strictness: crate::strict::Strictness,
 ) -> Result<LifecyclePhase> {
+    if wait_for == Some("postAttachCommand") {
+        let problem = format!(
+            "`waitFor`: \"postAttachCommand\" is not one of {}",
+            crate::config_schema::WAIT_FOR_VALUES.join(", ")
+        );
+        strictness
+            .tolerate(format!(
+                "{problem} (every lifecycle command runs, as the reference CLI does)"
+            ))
+            .map_err(|_| ConfigError::Validation { message: problem })?;
+        return Ok(LifecyclePhase::PostAttach);
+    }
     match wait_for_phase(wait_for) {
         Ok(phase) => Ok(phase),
         Err(error) => {
@@ -1603,7 +1622,10 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Invalid waitFor value"));
-        assert!(err.contains("postAttachCommand"));
+        // The allowed set is the schema's enum, which has no `postAttachCommand`
+        // (#1019), although deacon can still wait for that phase.
+        assert!(err.contains("postStartCommand."), "{err}");
+        assert!(!err.contains("postAttachCommand"), "{err}");
     }
 
     #[test]

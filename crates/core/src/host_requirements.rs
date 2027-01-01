@@ -396,6 +396,8 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
             .as_ref()
             .filter(|_| system_available)
             .map(|req| {
+                // An unparseable `cpus` was reported when the configuration was
+                // loaded (`config_schema`, #1020); it requires nothing here.
                 let required = req.parse_cpu_cores().unwrap_or(0.0);
                 let available = host_info.cpu_cores;
                 let met = available >= required;
@@ -431,7 +433,9 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
                     })
                 }
                 Err(e) => {
-                    warn!("Failed to parse memory requirement: {}", e);
+                    // Reported once when the configuration is loaded (warned, or under
+                    // `--strict` refused: `config_schema`, #1020), so not again here.
+                    debug!("Failed to parse memory requirement: {}", e);
                     None
                 }
             });
@@ -456,7 +460,9 @@ impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
                         })
                     }
                     Err(e) => {
-                        warn!("Failed to parse storage requirement: {}", e);
+                        // Reported once when the configuration is loaded (warned, or under
+                        // `--strict` refused: `config_schema`, #1020), so not again here.
+                        debug!("Failed to parse storage requirement: {}", e);
                         None
                     }
                 });

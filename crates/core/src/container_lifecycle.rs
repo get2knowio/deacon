@@ -181,8 +181,12 @@ impl LifecycleCommandValue {
                 let mut parsed_map = IndexMap::with_capacity(map.len());
                 for (key, val) in map {
                     match val {
+                        // A `null`, a number, a boolean or a nested object is skipped. The
+                        // configuration loader and the Feature reader reported it once (and
+                        // refused it under `--strict`: `config_schema`, #1025), so only a
+                        // debug line here.
                         serde_json::Value::Null => {
-                            warn!(
+                            debug!(
                                 key = %key,
                                 "Skipping null value in lifecycle command object"
                             );
@@ -214,7 +218,7 @@ impl LifecycleCommandValue {
                             }
                         }
                         other => {
-                            warn!(
+                            debug!(
                                 key = %key,
                                 value_type = %json_type_name(other),
                                 "Skipping lifecycle command object entry with invalid value type"

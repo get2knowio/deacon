@@ -22,8 +22,8 @@ use crate::commands::shared::lockfile::LockfilePolicy;
 use anyhow::{Context, Result};
 use deacon_core::IndexMap;
 use deacon_core::compose::{
-    ComposeBuildOverlay, ComposeCommand, ComposeManager, ComposeProject, FeatureBuildLayer,
-    ServiceBuildPlan, ServiceBuildSection, ServiceShape, SynthesizedServiceBuild,
+    ComposeBuildOverlay, ComposeManager, ComposeProject, FeatureBuildLayer, ServiceBuildPlan,
+    ServiceBuildSection, ServiceShape, SynthesizedServiceBuild,
 };
 use deacon_core::compose_overrides::OverrideFolder;
 use deacon_core::config::DevContainerConfig;
@@ -853,9 +853,9 @@ pub(crate) async fn execute_compose_up(
             project.additional_mounts = dedupe_compose_mounts_by_target(additional_mounts);
         }
 
-        // Start the compose project
-        // First, warn about configuration Compose mode ignores (`runArgs`).
-        ComposeCommand::warn_ignored_options_for_compose(config);
+        // Start the compose project. Properties Compose mode ignores (`runArgs`,
+        // `appPort`, `workspaceMount`) were reported when the configuration was read
+        // (`config_schema`, #1023).
 
         // What the merged configuration asks of the primary service's container —
         // `privileged`, `init`, `capAdd`, `securityOpt` from the configuration and every

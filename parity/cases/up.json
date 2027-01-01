@@ -8589,6 +8589,186 @@
         "tempdir": true
       },
       "notes": "Fixes [#1006](https://github.com/get2knowio/deacon/issues/1006), the install half of `case-features-resolve-dependencies-false-and-empty-object`. A `false` Feature value is NOT a request to skip the Feature: the reference installs it, and its `getFeatureValueObject` overlays a bare value onto the declared defaults as the `version` option when the Feature declares one (`getFeatureMainProperty`), so the `false` instance runs `install.sh` with `VERSION=false`. The `{}` instance `app` depends on installs too, with the declared default `d`. `lib`'s `install.sh` appends `$VERSION` to a marker, so the file records how many times it ran, with what, and in which order. MEASURED 2026-12-30 at oracle 0.93.0 on this fixture: `devcontainer up` then `devcontainer exec cat` prints `false\\nd\\n`; deacon prints the same after the fix and printed `d\\n` before it (one install, defaults only). A spec-expectation over deacon's own answer, on `case-exec-feature-path-ordering`'s precedent, so the claim runs wherever a daemon does rather than only on the nightly. PERTURBED: with `OptionsForm::main_value` returning `None` (both instances then install with the default) the case diverges on `chan-stdout`; without the authored-type key the marker is `d\\n`, the pre-fix measurement above."
+    },
+    {
+      "id": "case-up-host-requirements-memory-uppercase-strict-rejected",
+      "behaviors": [
+        "bhv-config-host-requirements-schema-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-host-requirements-memory-uppercase"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`hostRequirements.memory`: \"4GB\" does not match ^\\d+([tgmk]b)?$"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1020: `up` refuses the schema-invalid `hostRequirements.memory` when the configuration is read, before any Docker call, so the case needs no daemon. Schema `parity/spec/c95ffeed/devContainer.base.schema.json:444`."
+    },
+    {
+      "id": "case-up-build-dockerfile-casing-strict-rejected",
+      "behaviors": [
+        "bhv-config-build-object-schema-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-build-dockerfile-casing"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`build.dockerFile`: unknown property; did you mean `build.dockerfile`? (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1021: as `case-build-build-dockerfile-casing-strict-rejected`, for `up`: refused when the configuration is read, before any Docker call. Schema `parity/spec/c95ffeed/devContainer.base.schema.json:549-573`."
+    },
+    {
+      "id": "case-up-image-beside-build-dockerfile-strict-rejected",
+      "behaviors": [
+        "bhv-config-mixed-configuration-types-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-build-dockerfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`image` and `build.dockerfile` are both set; a configuration is either an image or a Dockerfile configuration (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1023: `up` refuses a document that is both an image and a Dockerfile configuration when the configuration is read, before any Docker call. The schema's root `oneOf [dockerfileContainer, imageContainer]` (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no document matching both. Default mode builds the Dockerfile, as the reference does (#1034)."
+    },
+    {
+      "id": "case-up-lifecycle-object-null-entry-strict-rejected",
+      "behaviors": [
+        "bhv-config-lifecycle-object-entry-shape-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-lifecycle-object-null-entry"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`postCreateCommand.b`: expected a string or an array of strings, found null (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1025: each entry of a lifecycle command's object form is `{\"type\": [\"string\", \"array\"], \"items\": {\"type\": \"string\"}}` (`parity/spec/c95ffeed/devContainer.base.schema.json:312-331`; `devcontainer-reference.md:267`). Strict mode refuses the configuration when it is read, before any container exists, so neither command can run and no phase is left half-run; the case needs no daemon. Default mode skips the entry with one warning and runs `a`."
     }
   ]
 }

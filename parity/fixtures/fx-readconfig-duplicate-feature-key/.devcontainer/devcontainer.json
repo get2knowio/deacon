@@ -1,0 +1,7 @@
+{
+  "image": "alpine:3.20",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "18" },
+    "ghcr.io/devcontainers/features/node:1": { "nodeGypDependencies": false }
+  }
+}
