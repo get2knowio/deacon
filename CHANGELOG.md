@@ -528,6 +528,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: `hostRequirements` values and unknown keys in the schema's closed nested
+  objects** ([#1020](https://github.com/get2knowio/deacon/issues/1020),
+  [#1022](https://github.com/get2knowio/deacon/issues/1022)). A `hostRequirements.cpus` that is
+  not an integer of at least 1, a `memory`, `storage` or `gpu.memory` that does not match
+  `^\d+([tgmk]b)?$` (an uppercase `"8GB"`, `"4 gb"`, `"1GiB"`, a bare number), a `gpu.cores`
+  below 1, an unknown key in `hostRequirements` (such as `cpu`), its `gpu` object,
+  `otherPortsAttributes`, a `secrets` entry or an object-form `mounts` entry (`readonly`,
+  `consistency`: use the mount string form), and a `secrets` name that is not an
+  environment-variable name each print one warning and change nothing deacon reads, builds or
+  outputs. `--strict` / `DEACON_STRICT` rejects each when the configuration is read, before any
+  Docker call. The `Failed to parse memory/storage requirement` warnings `up` printed at
+  evaluation are gone: the value is reported once, at load.
+
 - **Strict mode: closed enums and patterns the typing step did not check**
   ([#1019](https://github.com/get2knowio/deacon/issues/1019)). A `portsAttributes.<port>.protocol`
   or `otherPortsAttributes.protocol` other than `http`/`https`, `otherPortsAttributes.onAutoForward:

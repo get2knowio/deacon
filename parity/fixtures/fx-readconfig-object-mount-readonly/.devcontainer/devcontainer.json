@@ -1,0 +1,12 @@
+{
+  "image": "alpine:3.20",
+  "mounts": [
+    "type=bind,source=/tmp,target=/ok,readonly",
+    {
+      "type": "volume",
+      "source": "v",
+      "target": "/v",
+      "readonly": true
+    }
+  ]
+}

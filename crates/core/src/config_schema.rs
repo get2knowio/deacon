@@ -92,6 +92,8 @@ fn is_host_port(value: &str) -> bool {
 /// The pre-substitution pass over one raw configuration document.
 pub(crate) fn check_document(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
     check_ports(obj, findings)?;
+    check_host_requirements(obj, findings)?;
+    check_closed_objects(obj, findings)?;
     Ok(())
 }
 
@@ -163,6 +165,205 @@ fn check_protocol(at: &str, entry: &Map<String, Value>, findings: Findings<'_>) 
         }
     }
     Ok(())
+}
+
+/// What default mode does with a key inside a closed object that a typed struct
+/// does not model.
+const IGNORED: &str = "ignored; the reference CLI does not check it either";
+
+/// Report each key of `object` at `at` that `allowed` does not name (#1022).
+fn check_keys(
+    at: &str,
+    object: &Map<String, Value>,
+    allowed: &[&str],
+    suffix: &str,
+    default_effect: &str,
+    findings: Findings<'_>,
+) -> Result<()> {
+    for key in object.keys() {
+        if !allowed.contains(&key.as_str()) {
+            findings.report(
+                format!("unknown property `{at}.{key}`; {suffix}"),
+                default_effect,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The schema's size pattern for `memory`, `storage` and `gpu.memory`,
+/// `^\d+([tgmk]b)?$` (`devContainer.base.schema.json:444`, `:449`, `:476`).
+fn is_size(value: &str) -> bool {
+    let digits = value
+        .strip_suffix("tb")
+        .or_else(|| value.strip_suffix("gb"))
+        .or_else(|| value.strip_suffix("mb"))
+        .or_else(|| value.strip_suffix("kb"))
+        .unwrap_or(value);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// An `integer` with `minimum: 1` (`cpus`, `gpu.cores`).
+fn check_count(at: &str, value: &Value, findings: Findings<'_>) -> Result<()> {
+    match value {
+        Value::Number(n) if n.as_u64().is_some_and(|n| n >= 1) => Ok(()),
+        Value::String(text) if is_template(text) => Ok(()),
+        Value::Number(_) | Value::String(_) => findings.report(
+            format!("`{at}`: {} is not an integer of at least 1", shown(value)),
+            KEPT,
+        ),
+        // Any other type is a typing error, reported by the typing step.
+        _ => Ok(()),
+    }
+}
+
+/// A string matching the size pattern (`memory`, `storage`, `gpu.memory`).
+fn check_size(at: &str, value: &Value, findings: Findings<'_>) -> Result<()> {
+    match value {
+        Value::String(text) if is_template(text) || is_size(text) => Ok(()),
+        Value::String(_) => findings.report(
+            format!(
+                "`{at}`: {} does not match ^\\d+([tgmk]b)?$ (use a lowercase tb/gb/mb/kb \
+                 suffix)",
+                shown(value)
+            ),
+            KEPT,
+        ),
+        Value::Number(_) => findings.report(
+            format!(
+                "`{at}`: {} is a number; the schema wants a string matching \
+                 ^\\d+([tgmk]b)?$, such as \"{}\"",
+                shown(value),
+                shown(value)
+            ),
+            KEPT,
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// `hostRequirements` values (#1020) and its closed keys (#1022):
+/// `devContainer.base.schema.json:434-487` — `cpus` `integer`, `minimum: 1`;
+/// `memory`/`storage` the size pattern; the `gpu` object's `cores` and `memory`
+/// the same, `"additionalProperties": false` (`:481`); `hostRequirements` itself
+/// `"unevaluatedProperties": false` (`:486`). Prose:
+/// `devcontainerjson-reference.md:89-91`, `gpu-host-requirement.md:28`. The
+/// `gpu` value's own shape (boolean, `"optional"` or object) is checked where it
+/// is read (`GpuRequirement::from_config`). deacon does not substitute
+/// `hostRequirements`, so a `${…}` value is not judged.
+fn check_host_requirements(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
+    let Some(Value::Object(requirements)) = obj.get("hostRequirements") else {
+        return Ok(());
+    };
+    const SCHEMA: &str = "the dev container schema does not allow it";
+    check_keys(
+        "hostRequirements",
+        requirements,
+        &["cpus", "memory", "storage", "gpu"],
+        SCHEMA,
+        IGNORED,
+        findings,
+    )?;
+    if let Some(cpus) = requirements.get("cpus") {
+        check_count("hostRequirements.cpus", cpus, findings)?;
+    }
+    for key in ["memory", "storage"] {
+        if let Some(size) = requirements.get(key) {
+            check_size(&format!("hostRequirements.{key}"), size, findings)?;
+        }
+    }
+    if let Some(Value::Object(gpu)) = requirements.get("gpu") {
+        check_keys(
+            "hostRequirements.gpu",
+            gpu,
+            &["cores", "memory"],
+            SCHEMA,
+            IGNORED,
+            findings,
+        )?;
+        if let Some(cores) = gpu.get("cores") {
+            check_count("hostRequirements.gpu.cores", cores, findings)?;
+        }
+        if let Some(memory) = gpu.get("memory") {
+            check_size("hostRequirements.gpu.memory", memory, findings)?;
+        }
+    }
+    Ok(())
+}
+
+/// Unknown keys inside the other objects the schema closes (#1022):
+/// `otherPortsAttributes` (`devContainer.base.schema.json:219`), each `secrets`
+/// entry (`:71`) and the secret names themselves (`patternProperties`
+/// `^[a-zA-Z_][a-zA-Z0-9_]*$`, `:56`, `:75`; `declarative-secrets.md:29`), and the
+/// object form of a `mounts` entry (`Mount`, `:705-729`). `portsAttributes`
+/// entries are NOT closed by the schema (`:93-163`) and stay free-form. Key names
+/// are never substituted, so this runs on the raw documents.
+fn check_closed_objects(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
+    const SCHEMA: &str = "the dev container schema does not allow it";
+    if let Some(Value::Object(other)) = obj.get("otherPortsAttributes") {
+        check_keys(
+            "otherPortsAttributes",
+            other,
+            &[
+                "onAutoForward",
+                "elevateIfNeeded",
+                "label",
+                "requireLocalPort",
+                "protocol",
+            ],
+            SCHEMA,
+            IGNORED,
+            findings,
+        )?;
+    }
+    if let Some(Value::Object(secrets)) = obj.get("secrets") {
+        for (name, entry) in secrets {
+            if !is_env_var_name(name) {
+                findings.report(
+                    format!(
+                        "`secrets`: {} is not a valid environment variable name \
+                         (^[a-zA-Z_][a-zA-Z0-9_]*$)",
+                        shown(&Value::String(name.clone()))
+                    ),
+                    KEPT,
+                )?;
+            }
+            if let Value::Object(entry) = entry {
+                check_keys(
+                    &format!("secrets.{name}"),
+                    entry,
+                    &["description", "documentationUrl"],
+                    SCHEMA,
+                    IGNORED,
+                    findings,
+                )?;
+            }
+        }
+    }
+    if let Some(Value::Array(mounts)) = obj.get("mounts") {
+        for (index, mount) in mounts.iter().enumerate() {
+            if let Value::Object(mount) = mount {
+                check_keys(
+                    &format!("mounts[{index}]"),
+                    mount,
+                    &["type", "source", "target"],
+                    "the object form allows only type, source and target",
+                    "passed to Docker as a mount option; the reference CLI drops it",
+                    findings,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `^[a-zA-Z_][a-zA-Z0-9_]*$`.
+fn is_env_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The object form of a `mounts` entry is the schema's `Mount`, whose `type` is
@@ -424,6 +625,135 @@ pub(crate) mod tests {
         // Unset: substitutes to "", which is not a mount type. The `protocol`
         // template is not substituted by deacon, so it is not judged.
         one_warning_then_rejected(&text, "`mounts[0].type`: \"\"");
+    }
+
+    #[test]
+    fn host_requirements_values_are_checked_against_the_schema() {
+        // #1020: a table of values. Schema-invalid ones warn once by default and are
+        // rejected when strict; the value is kept as written.
+        for (property, value, needle) in [
+            (
+                "cpus",
+                "\"2\"",
+                "`hostRequirements.cpus`: \"2\" is not an integer of at least 1",
+            ),
+            (
+                "cpus",
+                "\"two\"",
+                "`hostRequirements.cpus`: \"two\" is not an integer",
+            ),
+            (
+                "cpus",
+                "0",
+                "`hostRequirements.cpus`: 0 is not an integer of at least 1",
+            ),
+            (
+                "cpus",
+                "2.5",
+                "`hostRequirements.cpus`: 2.5 is not an integer",
+            ),
+            (
+                "memory",
+                "\"4GB\"",
+                "`hostRequirements.memory`: \"4GB\" does not match ^\\d+([tgmk]b)?$ (use a lowercase tb/gb/mb/kb suffix)",
+            ),
+            (
+                "memory",
+                "\"4 gb\"",
+                "`hostRequirements.memory`: \"4 gb\" does not match",
+            ),
+            (
+                "memory",
+                "\"1GiB\"",
+                "`hostRequirements.memory`: \"1GiB\" does not match",
+            ),
+            (
+                "storage",
+                "\"32GB\"",
+                "`hostRequirements.storage`: \"32GB\" does not match",
+            ),
+            (
+                "memory",
+                "4096",
+                "`hostRequirements.memory`: 4096 is a number",
+            ),
+            (
+                "gpu",
+                r#"{"cores": 0}"#,
+                "`hostRequirements.gpu.cores`: 0 is not an integer of at least 1",
+            ),
+            (
+                "gpu",
+                r#"{"memory": "8GB"}"#,
+                "`hostRequirements.gpu.memory`: \"8GB\" does not match",
+            ),
+        ] {
+            let text =
+                format!(r#"{{"image": "a", "hostRequirements": {{"{property}": {value}}}}}"#);
+            let config = one_warning_then_rejected(&text, needle);
+            assert!(config.host_requirements.is_some(), "{text}");
+        }
+        // Schema-valid values pass in both modes.
+        accepted_silently(
+            r#"{"image": "a", "hostRequirements": {"cpus": 2, "memory": "4gb", "storage": "32gb",
+                "gpu": {"cores": 1, "memory": "8gb"}}}"#,
+        );
+        accepted_silently(
+            r#"{"image": "a", "hostRequirements": {"memory": "1024", "gpu": "optional"}}"#,
+        );
+        // A template is not judged: deacon does not substitute `hostRequirements`.
+        accepted_silently(r#"{"image": "a", "hostRequirements": {"memory": "${localEnv:MEM}"}}"#);
+    }
+
+    #[test]
+    fn unknown_keys_in_closed_nested_objects_warn_by_default_and_are_rejected_when_strict() {
+        // #1022, one row at a time.
+        let config = one_warning_then_rejected(
+            r#"{"image": "a", "hostRequirements": {"cpu": 4}}"#,
+            "unknown property `hostRequirements.cpu`; the dev container schema does not allow it",
+        );
+        assert!(config.host_requirements.is_some());
+        one_warning_then_rejected(
+            r#"{"image": "a", "hostRequirements": {"gpu": {"core": 2}}}"#,
+            "unknown property `hostRequirements.gpu.core`",
+        );
+        one_warning_then_rejected(
+            r#"{"image": "a", "otherPortsAttributes": {"onAutoFoward": "silent"}}"#,
+            "unknown property `otherPortsAttributes.onAutoFoward`",
+        );
+        one_warning_then_rejected(
+            r#"{"image": "a", "secrets": {"TOKEN": {"docUrl": "https://x"}}}"#,
+            "unknown property `secrets.TOKEN.docUrl`",
+        );
+        let config = one_warning_then_rejected(
+            r#"{"image": "a", "secrets": {"my-token": {}}}"#,
+            "`secrets`: \"my-token\" is not a valid environment variable name (^[a-zA-Z_][a-zA-Z0-9_]*$)",
+        );
+        assert!(
+            config
+                .secrets
+                .as_ref()
+                .is_some_and(|s| s.contains_key("my-token"))
+        );
+        let config = one_warning_then_rejected(
+            r#"{"image": "a", "mounts": [{"type": "bind", "source": "/a", "target": "/b", "readonly": true}]}"#,
+            "unknown property `mounts[0].readonly`; the object form allows only type, source and target",
+        );
+        // Nothing dropped or changed by default.
+        assert_eq!(
+            config.mounts.as_ref().unwrap()[0]["readonly"],
+            serde_json::json!(true)
+        );
+        // Control arms: `portsAttributes` entries are not closed by the schema, and
+        // the string form of a mount keeps Docker's vocabulary.
+        accepted_silently(
+            r#"{"image": "a", "forwardPorts": [3000],
+                "portsAttributes": {"3000": {"somethingNew": 1, "label": "x"}},
+                "otherPortsAttributes": {"onAutoForward": "silent", "label": "l",
+                    "elevateIfNeeded": false, "requireLocalPort": true, "protocol": "https"},
+                "secrets": {"_TOKEN_1": {"description": "d", "documentationUrl": "https://x"}},
+                "mounts": ["type=bind,source=/a,target=/b,readonly,consistency=cached"]}"#,
+        );
     }
 
     #[test]

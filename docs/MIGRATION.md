@@ -169,6 +169,8 @@ Where the reference itself fails on a mistake, the default fails too. An object 
 Strict mode also holds `devcontainer.json` to the pinned schema's closed enums, patterns and closed objects where the reference reads whatever it finds; each of these is one warning by default and an error under strict mode, naming the property:
 
 - A `protocol` other than `http`/`https` in `portsAttributes` or `otherPortsAttributes`, `otherPortsAttributes.onAutoForward: "openBrowserOnce"`, an object-form `mounts` entry whose `type` is not `bind` or `volume` (write a `tmpfs` mount as a string), a `forwardPorts` string that is not `host:port` (write `3000` as a number), and `waitFor: "postAttachCommand"` ([#1019](https://github.com/get2knowio/deacon/issues/1019)).
+- `hostRequirements` values outside the schema: a `cpus` that is not an integer of at least 1, and a `memory`, `storage` or `gpu.memory` that does not match `^\d+([tgmk]b)?$` — write `"8gb"`, not `"8GB"` ([#1020](https://github.com/get2knowio/deacon/issues/1020)).
+- An unknown key inside an object the schema closes: `hostRequirements` (`"cpu"` for `cpus`), its `gpu` object, `otherPortsAttributes`, a `secrets` entry, and the object form of a `mounts` entry, which allows only `type`, `source` and `target` (write a `readonly` mount as a string); and a `secrets` name that is not an environment-variable name ([#1022](https://github.com/get2knowio/deacon/issues/1022)).
 
 ## Intentional differences
 

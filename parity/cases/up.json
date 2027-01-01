@@ -8589,6 +8589,51 @@
         "tempdir": true
       },
       "notes": "Fixes [#1006](https://github.com/get2knowio/deacon/issues/1006), the install half of `case-features-resolve-dependencies-false-and-empty-object`. A `false` Feature value is NOT a request to skip the Feature: the reference installs it, and its `getFeatureValueObject` overlays a bare value onto the declared defaults as the `version` option when the Feature declares one (`getFeatureMainProperty`), so the `false` instance runs `install.sh` with `VERSION=false`. The `{}` instance `app` depends on installs too, with the declared default `d`. `lib`'s `install.sh` appends `$VERSION` to a marker, so the file records how many times it ran, with what, and in which order. MEASURED 2026-12-30 at oracle 0.93.0 on this fixture: `devcontainer up` then `devcontainer exec cat` prints `false\\nd\\n`; deacon prints the same after the fix and printed `d\\n` before it (one install, defaults only). A spec-expectation over deacon's own answer, on `case-exec-feature-path-ordering`'s precedent, so the claim runs wherever a daemon does rather than only on the nightly. PERTURBED: with `OptionsForm::main_value` returning `None` (both instances then install with the default) the case diverges on `chan-stdout`; without the authored-type key the marker is `d\\n`, the pre-fix measurement above."
+    },
+    {
+      "id": "case-up-host-requirements-memory-uppercase-strict-rejected",
+      "behaviors": [
+        "bhv-config-host-requirements-schema-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-host-requirements-memory-uppercase"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`hostRequirements.memory`: \"4GB\" does not match ^\\d+([tgmk]b)?$"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1020: `up` refuses the schema-invalid `hostRequirements.memory` when the configuration is read, before any Docker call, so the case needs no daemon. Schema `parity/spec/c95ffeed/devContainer.base.schema.json:444`."
     }
   ]
 }

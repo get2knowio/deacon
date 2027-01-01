@@ -7032,6 +7032,182 @@
         "tempdir": true
       },
       "notes": "#1019: a `forwardPorts` string must match `^([a-z0-9-]+):(\\d{1,5})$` (`parity/spec/c95ffeed/devContainer.base.schema.json:77-92`; `devcontainerjson-reference.md:12`). Indices 0 and 1 are schema-valid."
+    },
+    {
+      "id": "case-readconfig-host-requirements-memory-uppercase-strict-rejected",
+      "behaviors": [
+        "bhv-config-host-requirements-schema-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-host-requirements-memory-uppercase"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`hostRequirements.memory`: \"4GB\" does not match ^\\d+([tgmk]b)?$ (use a lowercase tb/gb/mb/kb suffix) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1020: `parity/spec/c95ffeed/devContainer.base.schema.json:444` gives `hostRequirements.memory` the pattern `^\\d+([tgmk]b)?$` (`devcontainerjson-reference.md:89-91`: a `tb`, `gb`, `mb` or `kb` suffix). Default mode keeps the value with one warning, as the reference, which never validates it, does."
+    },
+    {
+      "id": "case-readconfig-host-requirements-unknown-key-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-nested-object-unknown-key-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-host-requirements-cpu-typo"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "unknown property `hostRequirements.cpu`; the dev container schema does not allow it (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1022: `hostRequirements` is `\"unevaluatedProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json:486`); `cpu` is a typo for `cpus`. Default mode warns once; the key is ignored, as typed `HostRequirements` has always ignored it."
+    },
+    {
+      "id": "case-readconfig-object-mount-extra-key-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-nested-object-unknown-key-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-object-mount-readonly"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "unknown property `mounts[1].readonly`; the object form allows only type, source and target (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1022: the schema's `Mount` is `\"additionalProperties\": false` with `type`, `source` and `target` (`parity/spec/c95ffeed/devContainer.base.schema.json:705-729`). The string form at index 0 keeps Docker's `--mount` vocabulary in both modes."
+    },
+    {
+      "id": "case-readconfig-secret-name-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-nested-object-unknown-key-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-secret-name-not-env-var"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`secrets`: \"my-token\" is not a valid environment variable name (^[a-zA-Z_][a-zA-Z0-9_]*$) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1022: `secrets` names follow `patternProperties` `^[a-zA-Z_][a-zA-Z0-9_]*$` with `\"additionalProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json:53-76`); `declarative-secrets.md:29`: \"Keys should be valid Linux environment variable names\"."
     }
   ]
 }
