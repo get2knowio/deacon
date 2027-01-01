@@ -346,6 +346,25 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
     unpack_tar_filtered(layer_data, dest, |_| false)
 }
 
+/// Refuse a layer whose manifest declares it larger than deacon will download.
+///
+/// The download itself is bounded by the same limit
+/// ([`super::client::MAX_RESPONSE_BODY_BYTES`]); checking the declared size first
+/// fails before any byte is fetched, naming the layer.
+fn check_declared_layer_size(layer: &super::types::Layer) -> std::result::Result<(), FeatureError> {
+    if layer.size > super::client::MAX_RESPONSE_BODY_BYTES {
+        return Err(FeatureError::Download {
+            message: format!(
+                "Layer {} declares {} bytes, more than the {}-byte download limit",
+                layer.digest,
+                layer.size,
+                super::client::MAX_RESPONSE_BODY_BYTES
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// [`unpack_oci_layer`] with a filter: a member whose RAW archive path (as
 /// written in the header, `./` prefix and all) makes `skip` return `true` is
 /// left out. Every member that is kept gets the same escape checks.
@@ -767,6 +786,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
 
             let layer = &manifest.layers[0];
             debug!("Using layer: digest={}, size={}", layer.digest, layer.size);
+            check_declared_layer_size(layer)?;
 
             // Check cache first
             let cache_key = self.get_cache_key(&layer.digest);
@@ -1041,6 +1061,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
 
         let layer = &manifest.layers[0];
         debug!("Using layer: digest={}, size={}", layer.digest, layer.size);
+        check_declared_layer_size(layer)?;
 
         // Check cache first. A template entry is laid out as `<key>/template/` (the
         // extracted tree) beside `<key>/ownership.json` (the owners its archive records,
@@ -2952,6 +2973,35 @@ mod tests {
         assert!(
             text.contains("No mock response"),
             "the registry's answer should follow: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod declared_layer_size_tests {
+    use super::*;
+
+    fn layer(size: u64) -> super::super::types::Layer {
+        super::super::types::Layer {
+            media_type: "application/vnd.devcontainers.layer.v1+tar".to_string(),
+            size,
+            digest: "sha256:00".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_layer_declared_over_the_download_limit_is_refused() {
+        let err =
+            check_declared_layer_size(&layer(super::super::client::MAX_RESPONSE_BODY_BYTES + 1))
+                .unwrap_err();
+        assert!(err.to_string().contains("download limit"), "{err}");
+    }
+
+    #[test]
+    fn a_layer_at_the_limit_is_accepted() {
+        assert!(
+            check_declared_layer_size(&layer(super::super::client::MAX_RESPONSE_BODY_BYTES))
+                .is_ok()
         );
     }
 }

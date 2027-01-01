@@ -208,6 +208,50 @@ fn registry_authority(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
+/// The largest response body deacon reads from a registry or a release host, in
+/// bytes (1 GiB).
+///
+/// A body is held in memory whole (it is hashed before it is unpacked), so an
+/// unbounded one is a way to exhaust memory. Feature and template archives are
+/// kilobytes to a few megabytes; nothing a real artifact ships comes near this.
+pub(crate) const MAX_RESPONSE_BODY_BYTES: u64 = 1 << 30;
+
+/// Read a response body, refusing one larger than `limit` bytes.
+///
+/// A declared `Content-Length` over the limit is refused before anything is read;
+/// a body without one (chunked) is refused as soon as it passes the limit, so at
+/// most `limit` bytes are ever buffered.
+pub(crate) async fn read_body_capped(
+    mut response: reqwest::Response,
+    limit: u64,
+) -> std::result::Result<Bytes, String> {
+    let url = response.url().to_string();
+    let too_large = |size: String| {
+        format!("Response from {url} is larger than the {limit}-byte limit ({size})")
+    };
+    if let Some(declared) = response.content_length() {
+        if declared > limit {
+            return Err(too_large(format!("Content-Length {declared}")));
+        }
+    }
+    let capacity = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0);
+    let mut body = bytes::BytesMut::with_capacity(capacity);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read response body from {url}: {e}"))?
+    {
+        if body.len() as u64 + chunk.len() as u64 > limit {
+            return Err(too_large("body exceeded it while streaming".to_string()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
 /// The token-service URL for a `Bearer` challenge: the realm with `service` and
 /// `scope` set as query parameters.
 ///
@@ -944,7 +988,7 @@ impl HttpClient for ReqwestClient {
         headers: HashMap<String, String>,
     ) -> std::result::Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
         let response = self.get_checked(url, &headers).await?;
-        Ok(response.bytes().await?)
+        Ok(read_body_capped(response, MAX_RESPONSE_BODY_BYTES).await?)
     }
 
     async fn get_with_headers_and_response(
@@ -960,7 +1004,7 @@ impl HttpClient for ReqwestClient {
                 response_headers.insert(key.to_string(), value_str.to_string());
             }
         }
-        let body = response.bytes().await?;
+        let body = read_body_capped(response, MAX_RESPONSE_BODY_BYTES).await?;
         Ok(HttpResponse {
             status,
             headers: response_headers,
@@ -1076,6 +1120,40 @@ impl HttpClient for MockHttpClient {
             .get(url)
             .copied()
             .ok_or_else(|| format!("No mock HEAD response for URL: {}", url).into())
+    }
+}
+
+#[cfg(test)]
+mod body_limit_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn serve(body: Vec<u8>) -> (MockServer, String) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/blob"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        let url = format!("{}/blob", server.uri());
+        (server, url)
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_is_refused() {
+        let (_server, url) = serve(vec![7u8; 4096]).await;
+        let response = reqwest::get(&url).await.unwrap();
+        let err = read_body_capped(response, 1024).await.unwrap_err();
+        assert!(err.contains("larger than the 1024-byte limit"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_body_within_the_limit_is_read_whole() {
+        let (_server, url) = serve(vec![7u8; 4096]).await;
+        let response = reqwest::get(&url).await.unwrap();
+        let body = read_body_capped(response, 4096).await.unwrap();
+        assert_eq!(body.len(), 4096);
     }
 }
 

@@ -903,6 +903,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **Registry and release downloads, and GitHub Releases decompression, are bounded**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A response body was read whole
+  with no limit, and a gzip-compressed GitHub Releases Feature was decompressed whole, so a large
+  body or a small gzip bomb could exhaust memory. A body over 1 GiB (by `Content-Length`, or
+  while streaming one without it), an OCI layer whose manifest declares more than that, and a
+  release archive that decompresses to more than 1 GiB now fail the pull with an error naming the
+  limit. No real Feature or template comes near it.
+
 - **The registry token request encodes the challenge's `service` and `scope`**
   ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They were appended to the realm
   unencoded, so a `&`, `#` or space in either could add a query parameter or cut the query short,
