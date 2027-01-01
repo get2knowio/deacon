@@ -425,7 +425,7 @@ let env_user = resolve_env_and_user(
 ```
 
 **Cache behavior:**
-- Location: `{cache_folder}/env_probe_{container_id}_{user}.json`
+- Location: `{cache_folder}/env_probe_{container_id}_{user}_{mode}.json` (container and user percent-encoded; written atomically)
 - Performance: 10-50x speedup on cache hit (90-98% latency reduction)
 - Invalidation: Automatic on container ID change
 - Error handling: Best-effort with graceful fallback
