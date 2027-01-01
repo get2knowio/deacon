@@ -6,7 +6,7 @@
 //! - security option warnings for compose
 //! - port events across multiple services
 
-use deacon_core::compose::{ComposeCommand, ComposeManager, ComposeProject};
+use deacon_core::compose::{ComposeManager, ComposeProject};
 use deacon_core::config::{ConfigLoader, DevContainerConfig};
 use serde_json::json;
 use std::path::PathBuf;
@@ -58,13 +58,6 @@ fn test_compose_security_options_detection() {
     assert!(config_with_security.privileged.unwrap_or(false));
     assert!(!config_with_security.cap_add().is_empty());
     assert!(!config_with_security.security_opt().is_empty());
-
-    // Test that the warning function exists and doesn't panic
-    ComposeCommand::warn_ignored_options_for_compose(&config_with_security);
-
-    // Test config without security options
-    let config_without_security = DevContainerConfig::default();
-    ComposeCommand::warn_ignored_options_for_compose(&config_without_security);
 }
 
 #[tokio::test]

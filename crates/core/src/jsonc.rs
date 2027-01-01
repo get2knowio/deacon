@@ -40,6 +40,76 @@ pub fn parse(text: &str) -> Result<Value> {
     }
 }
 
+/// A key that one object of a JSONC document names more than once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateKey {
+    /// The keys leading to the object, outermost first; an array element is
+    /// `[<index>]`. Empty for the top-level object.
+    pub path: Vec<String>,
+    /// The repeated key.
+    pub key: String,
+    /// How many times the object names it (at least 2).
+    pub count: usize,
+}
+
+/// Every key that appears more than once in one object of `text`, in document
+/// order (#1024).
+///
+/// [`parse`] keeps the LAST occurrence of a repeated key, as the reference
+/// CLI's parser does, so the earlier ones are gone by the time a `Value` exists;
+/// this reads the syntax tree instead, which still has every property. A
+/// document that does not parse has no answer here (empty).
+pub fn duplicate_keys(text: &str) -> Vec<DuplicateKey> {
+    use jsonc_parser::ast::Value as Ast;
+
+    fn walk(value: &Ast<'_>, path: &mut Vec<String>, out: &mut Vec<DuplicateKey>) {
+        match value {
+            Ast::Object(object) => {
+                let mut counts: indexmap::IndexMap<&str, usize> = indexmap::IndexMap::new();
+                for property in &object.properties {
+                    *counts.entry(property.name.as_str()).or_default() += 1;
+                }
+                out.extend(
+                    counts
+                        .iter()
+                        .filter(|(_, count)| **count > 1)
+                        .map(|(key, count)| DuplicateKey {
+                            path: path.clone(),
+                            key: (*key).to_string(),
+                            count: *count,
+                        }),
+                );
+                for property in &object.properties {
+                    path.push(property.name.as_str().to_string());
+                    walk(&property.value, path, out);
+                    path.pop();
+                }
+            }
+            Ast::Array(array) => {
+                for (index, element) in array.elements.iter().enumerate() {
+                    path.push(format!("[{index}]"));
+                    walk(element, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Ok(parsed) = jsonc_parser::parse_to_ast(
+        text,
+        &jsonc_parser::CollectOptions::default(),
+        &ParseOptions::default(),
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(value) = &parsed.value {
+        walk(value, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
 fn convert(value: JsonValue<'_>) -> Result<Value> {
     Ok(match value {
         JsonValue::Null => Value::Null,
@@ -123,6 +193,32 @@ fn number_error(raw: &str) -> DeaconError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_keys_are_found_at_every_depth_with_their_path() {
+        let text = r#"{"a": 1, "a": 2, "b": {"c": [{"d": 1, "d": 2, "d": 3}]},
+            // a comment
+            "e": {"f": 1, "g": 2,},}"#;
+        let found = duplicate_keys(text);
+        assert_eq!(
+            found,
+            vec![
+                DuplicateKey {
+                    path: vec![],
+                    key: "a".into(),
+                    count: 2
+                },
+                DuplicateKey {
+                    path: vec!["b".into(), "c".into(), "[0]".into()],
+                    key: "d".into(),
+                    count: 3
+                },
+            ]
+        );
+        // The parsed value keeps the last occurrence.
+        assert_eq!(parse(text).unwrap()["a"], serde_json::json!(2));
+        assert!(duplicate_keys("{\"a\": ").is_empty());
+    }
 
     #[test]
     fn parses_basic_json() {

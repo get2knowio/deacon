@@ -1,0 +1,8 @@
+{
+  "image": "alpine:3.20",
+  "secrets": {
+    "my-token": {
+      "description": "a token"
+    }
+  }
+}

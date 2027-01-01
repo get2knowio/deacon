@@ -1,0 +1,10 @@
+{
+  "image": "alpine:3.20",
+  "mounts": [
+    "type=tmpfs,target=/ok",
+    {
+      "type": "tmpfs",
+      "target": "/t"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "image": "alpine:3.20",
+  "postStartCommand": {
+    "svc": {
+      "inner": "echo hi"
+    }
+  }
+}

@@ -561,6 +561,75 @@ The 1.0 release is being assembled across a series of PRs tracked in
   in the reference CLI, which takes the id from the folder name; a missing `install.sh` still
   fails the build as before. Under `--strict` / `DEACON_STRICT` each is refused at resolution,
   before anything is built. The comparison is exact (case included).
+- **Strict mode: `${devcontainerId}` in properties that build the image**
+  ([#1030](https://github.com/get2knowio/deacon/issues/1030)). The spec allows
+  `${devcontainerId}` only in a closed list of properties that are not used to build the image
+  (`name`, `runArgs`, the lifecycle commands, `workspaceFolder`, `workspaceMount`, `mounts`,
+  `containerEnv`, `remoteEnv`, `containerUser`, `remoteUser`, `customizations`; in a Feature's
+  metadata `entrypoint`, `mounts`, `customizations`), because an image keyed to one dev
+  container's id can never be prebuilt. Elsewhere — `build.args`, `image`, `build.target`, a
+  Feature option, `dockerComposeFile` — it is still substituted, as in the reference CLI, with
+  one warning per property. `--strict` / `DEACON_STRICT` rejects it.
+
+- **Strict mode: object-form lifecycle command entries that are not commands**
+  ([#1025](https://github.com/get2knowio/deacon/issues/1025)). An entry of a lifecycle
+  command's object form that is `null`, a number, a boolean or a nested object is still skipped,
+  and the other entries still run, but the warning now names it (`postCreateCommand.x: expected
+  a string or an array of strings, found null`) and is given once, when the configuration or
+  the Feature's `devcontainer-feature.json` is read. `--strict` / `DEACON_STRICT` refuses it
+  there, before any hook runs, so a strict failure never leaves a phase half-run.
+
+- **Strict mode: duplicate keys where the spec requires unique ones**
+  ([#1024](https://github.com/get2knowio/deacon/issues/1024)). A Feature key repeated in
+  `features`, or a command name repeated in the object form of a lifecycle command (in
+  `devcontainer.json` or a Feature's `devcontainer-feature.json`), now prints one warning; the
+  last occurrence is still the one used, as in the reference CLI, so the earlier Feature options
+  or command are still dropped. `--strict` / `DEACON_STRICT` rejects it. A repeated key anywhere
+  else (the top level, `customizations`) stays a silent last-wins in both modes.
+
+- **Strict mode: a configuration that mixes configuration types**
+  ([#1023](https://github.com/get2knowio/deacon/issues/1023)). A Docker Compose configuration
+  that also sets `runArgs`, `appPort` or `workspaceMount` (which only image and Dockerfile
+  configurations use) and a `shutdownAction` of the other type (`stopCompose` without Compose,
+  `stopContainer` with it) now print one warning each when the configuration is read, on every
+  subcommand; the values are ignored or kept exactly as before. This replaces `up`'s `runArgs
+  (…) are ignored in Docker Compose mode` line. `--strict` / `DEACON_STRICT` rejects each, as
+  it already rejected `image` beside a Dockerfile.
+
+- **Strict mode: the `build` object is checked against the schema**
+  ([#1021](https://github.com/get2knowio/deacon/issues/1021)). An unknown key inside `build` —
+  most often `build.dockerFile`, the legacy top-level casing, which left the configuration with
+  no Dockerfile and a confusing "no image" error — now prints one warning (with a "did you mean
+  `build.dockerfile`?" hint), as does a non-string `dockerfile`, `context` or `target`, a
+  non-object `args` or non-string `args` value (still passed stringified), and a `cacheFrom`
+  that is not a string or an array of strings. Nothing deacon reads or builds changes.
+  `--strict` / `DEACON_STRICT` rejects each when the configuration is read.
+
+- **Strict mode: `hostRequirements` values and unknown keys in the schema's closed nested
+  objects** ([#1020](https://github.com/get2knowio/deacon/issues/1020),
+  [#1022](https://github.com/get2knowio/deacon/issues/1022)). A `hostRequirements.cpus` that is
+  not an integer of at least 1, a `memory`, `storage` or `gpu.memory` that does not match
+  `^\d+([tgmk]b)?$` (an uppercase `"8GB"`, `"4 gb"`, `"1GiB"`, a bare number), a `gpu.cores`
+  below 1, an unknown key in `hostRequirements` (such as `cpu`), its `gpu` object,
+  `otherPortsAttributes`, a `secrets` entry or an object-form `mounts` entry (`readonly`,
+  `consistency`: use the mount string form), and a `secrets` name that is not an
+  environment-variable name each print one warning and change nothing deacon reads, builds or
+  outputs. `--strict` / `DEACON_STRICT` rejects each when the configuration is read, before any
+  Docker call. The `Failed to parse memory/storage requirement` warnings `up` printed at
+  evaluation are gone: the value is reported once, at load.
+
+- **Strict mode: closed enums and patterns the typing step did not check**
+  ([#1019](https://github.com/get2knowio/deacon/issues/1019)). A `portsAttributes.<port>.protocol`
+  or `otherPortsAttributes.protocol` other than `http`/`https`, `otherPortsAttributes.onAutoForward:
+  "openBrowserOnce"` (valid only in `portsAttributes`), an object-form `mounts` entry whose `type`
+  is not `bind`/`volume`, and a `forwardPorts` string that is not `host:port` (such as `"3000"`)
+  each print one warning and are kept as written, as the reference CLI keeps them. `--strict` /
+  `DEACON_STRICT` rejects each, naming the property, per the pinned schema. `waitFor:
+  "postAttachCommand"`, which is not in the schema's `waitFor` enum, warns once where `up` and
+  `run-user-commands` read it and still runs every lifecycle command; under `--strict` it, and
+  any other `waitFor` outside the enum, is now refused when the configuration is loaded, before
+  any container work. A mount `type` is judged after substitution. An invalid `shutdownAction`
+  is now warned about once, not twice.
 
 - **An `overrideFeatureInstallOrder` that contradicts the dependency graph is reported, and
   `--strict` fails it** ([#1028](https://github.com/get2knowio/deacon/issues/1028)). When the
