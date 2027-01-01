@@ -1650,6 +1650,15 @@ async fn resolve_and_stage_features(
                     ))
                 })?;
 
+            // #1027: the folder name must match the id, and the folder must hold
+            // install.sh.
+            deacon_core::feature_strict::check_local_feature_layout(
+                feature_id,
+                &canonical_path,
+                &metadata,
+                fetcher.strictness(),
+            )?;
+
             // Canonical id for local features: the absolute resolved path.
             // Stable across re-runs from the same config, and uniquely
             // distinguishes "./foo" from any OCI ref.
@@ -1854,6 +1863,12 @@ async fn resolve_and_stage_features(
                                 e
                             ))
                         })?;
+                    deacon_core::feature_strict::check_local_feature_layout(
+                        &dep_key,
+                        &canonical_path,
+                        &metadata,
+                        fetcher.strictness(),
+                    )?;
                     let digest = dep_canonical.clone();
                     downloaded_features.insert(
                         dep_canonical.clone(),
@@ -3262,6 +3277,38 @@ mod local_feature_resolution_tests {
                 "nightly".to_string()
             ))
         );
+    }
+
+    /// #1027: in default mode a local Feature whose folder name disagrees with
+    /// its `id` still stages (one warning; the message is asserted in
+    /// `deacon_core::feature_strict`), as the reference stages it.
+    #[tokio::test]
+    async fn staging_tolerates_a_local_feature_id_mismatch_by_default() {
+        let temp = build_local_feature_workspace();
+        let example = temp.path().join(".devcontainer").join("example");
+        std::fs::write(
+            example
+                .join("feature-alpha")
+                .join("devcontainer-feature.json"),
+            r#"{ "id": "alpha", "version": "1.0.0", "name": "Alpha" }"#,
+        )
+        .unwrap();
+        let config_path = example.join("devcontainer.json");
+        let config: DevContainerConfig =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let identity = ContainerIdentity::new(temp.path(), &config);
+
+        let staged = resolve_and_stage_features(
+            &config,
+            &identity,
+            &config_path,
+            LockfilePolicy::Write,
+            None,
+        )
+        .await
+        .expect("default mode tolerates the id mismatch");
+        assert_eq!(staged.plan.features.len(), 1);
+        assert_eq!(staged.plan.features[0].metadata.id, "alpha");
     }
 
     #[tokio::test]

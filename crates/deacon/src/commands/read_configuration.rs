@@ -637,6 +637,14 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
                                 e
                             )
                         })?;
+                    // #1027: the folder name must match the id, and the folder must
+                    // hold install.sh.
+                    deacon_core::feature_strict::check_local_feature_layout(
+                        feature_id,
+                        &canonical_path,
+                        &metadata,
+                        fetcher.strictness(),
+                    )?;
                     let canonical_id = format!("local:{}", canonical_path.display());
                     (canonical_id, feature_id.clone(), metadata, Recorded::Nothing)
                 } else if let deacon_core::feature_ref::RemoteFeatureSource::DirectTarball(tarball) =

@@ -409,6 +409,180 @@
         "tempdir": true
       },
       "notes": "#1026 control. Under `DEACON_STRICT=1`, values that match their options resolve: a boolean for a `boolean` option, an `enum` member, and a free-form value for an option that declares only `proposals` (\"Free-form values **are** allowed\", `devcontainer-features.md:98`). PERTURBED: with `channel` set to `\"nightly\"` the run exits 1."
+    },
+    {
+      "id": "case-features-local-id-mismatch-warns",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-local-id-mismatch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Local Feature './my-tool': its folder is named 'my-tool' but devcontainer-feature.json declares id 'mytool'; the folder name must match the id (devcontainer-features-distribution.md, Locally Referenced Features)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, default mode. `./my-tool/devcontainer-feature.json` declares `\"id\": \"mytool\"`. The reference takes the id from the folder name (`path.basename(userFeatureId)`, `containerFeaturesConfiguration.ts:838`) and never compares it, so deacon resolves and exits 0 as it does, with ONE stderr warning. Hermetic. PERTURBED at the input: with the id set to `my-tool` the warning is absent and the stderr assertion fails."
+    },
+    {
+      "id": "case-features-local-id-mismatch-strict",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-local-id-mismatch"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Local Feature './my-tool': its folder is named 'my-tool' but devcontainer-feature.json declares id 'mytool'; the folder name must match the id (devcontainer-features-distribution.md, Locally Referenced Features) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, strict mode: \"The sub-folder name **must** match the Feature's `id` field.\" (`devcontainer-features-distribution.md:181`). Deacon-only, so a spec-expectation. PERTURBED: without `DEACON_STRICT` the run exits 0 (the case above)."
+    },
+    {
+      "id": "case-features-local-no-install-sh-warns",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-local-no-install-sh"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Local Feature './my-tool': the folder has no install.sh; a local Feature must contain devcontainer-feature.json and an install.sh entrypoint script (devcontainer-features-distribution.md, Locally Referenced Features)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, default mode. The local Feature's folder has `devcontainer-feature.json` and no `install.sh`. The reference does not check for it before the build, and `read-configuration` never needs it, so deacon exits 0 as it does, with ONE stderr warning; `up`/`build` still fail later, inside the build, as before. PERTURBED at the input: with an `install.sh` added the warning is absent."
+    },
+    {
+      "id": "case-features-local-no-install-sh-strict-resolve-dependencies",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-local-no-install-sh"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "Local Feature './my-tool': the folder has no install.sh; a local Feature must contain devcontainer-feature.json and an install.sh entrypoint script (devcontainer-features-distribution.md, Locally Referenced Features) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, strict mode on the shared resolver (`features resolve-dependencies`, `run-user-commands`): \"The local Feature's sub-folder **must** contain at least a `devcontainer-feature.json` file and `install.sh` entrypoint script\" (`devcontainer-features-distribution.md:185`). The same check runs in `read-configuration`'s resolver and in `up`/`build` staging (for a declared Feature and a local `dependsOn` target), so they agree. PERTURBED: without `DEACON_STRICT` the run exits 0."
     }
   ]
 }

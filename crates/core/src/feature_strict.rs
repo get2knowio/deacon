@@ -8,6 +8,10 @@
 //!
 //! - [`check_feature_options`] (#1026): a user's option values against the
 //!   options the Feature declares.
+//! - [`check_local_feature_layout`] (#1027): a local Feature's folder name
+//!   against its `id`, and the folder's `install.sh`.
+
+use std::path::Path;
 
 use crate::features::{FeatureMetadata, OptionValue, OptionsForm, ResolvedFeature};
 use crate::strict::{StrictViolation, Strictness};
@@ -109,6 +113,56 @@ pub fn check_feature_options(
              Feature's install.sh as given",
             declared_options(metadata)
         );
+    }
+    Ok(())
+}
+
+/// Check a local Feature's folder against the spec's rules for locally
+/// referenced Features (#1027), once its `devcontainer-feature.json` is parsed.
+///
+/// `parity/spec/c95ffeed/devcontainer-features-distribution.md`, §Locally
+/// Referenced Features:
+///
+/// - "The sub-folder name **must** match the Feature's `id` field." Compared
+///   exactly: the spec asks for a lowercase id (`devcontainer-features.md`,
+///   `id`) but does not make the comparison case-insensitive. The folder name is
+///   the last component of the path AS WRITTEN (`feature_id`), the name the
+///   reference takes the Feature's id from (`path.basename(userFeatureId)`).
+/// - "The local Feature's sub-folder **must** contain at least a
+///   `devcontainer-feature.json` file and `install.sh` entrypoint script".
+///   (The metadata file is already required in both modes.)
+///
+/// Each is tolerated through [`Strictness::tolerate`]. In default mode a missing
+/// `install.sh` still fails later, inside the build, exactly as before.
+pub fn check_local_feature_layout(
+    feature_id: &str,
+    feature_dir: &Path,
+    metadata: &FeatureMetadata,
+    strictness: Strictness,
+) -> Result<(), StrictViolation> {
+    let folder = Path::new(feature_id)
+        .file_name()
+        .or_else(|| feature_dir.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if folder != metadata.id {
+        let declared = if metadata.id.is_empty() {
+            "declares no id".to_string()
+        } else {
+            format!("declares id '{}'", metadata.id)
+        };
+        strictness.tolerate(format_args!(
+            "Local Feature '{feature_id}': its folder is named '{folder}' but \
+             devcontainer-feature.json {declared}; the folder name must match the id \
+             (devcontainer-features-distribution.md, Locally Referenced Features)"
+        ))?;
+    }
+    if !feature_dir.join("install.sh").is_file() {
+        strictness.tolerate(format_args!(
+            "Local Feature '{feature_id}': the folder has no install.sh; a local Feature \
+             must contain devcontainer-feature.json and an install.sh entrypoint script \
+             (devcontainer-features-distribution.md, Locally Referenced Features)"
+        ))?;
     }
     Ok(())
 }
@@ -311,5 +365,73 @@ mod tests {
         let before = f.options.clone();
         let _ = warnings(|| check_feature_options(&f, Strictness::Reference));
         assert_eq!(f.options, before);
+    }
+
+    fn local_feature(dir: &Path, id: &str, install: bool) -> FeatureMetadata {
+        std::fs::create_dir_all(dir).unwrap();
+        if install {
+            std::fs::write(dir.join("install.sh"), "#!/bin/sh\n").unwrap();
+        }
+        serde_json::from_value(serde_json::json!({"id": id})).unwrap()
+    }
+
+    #[test]
+    fn a_conforming_local_feature_passes_in_both_modes() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let dir = ws.path().join("my-tool");
+        let metadata = local_feature(&dir, "my-tool", true);
+        for mode in [Strictness::Reference, Strictness::Strict] {
+            let (result, lines) =
+                warnings(|| check_local_feature_layout("./my-tool", &dir, &metadata, mode));
+            assert!(result.is_ok());
+            assert!(lines.is_empty(), "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_named_otherwise_than_the_id_warns_or_is_rejected() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let dir = ws.path().join("my-tool");
+        let metadata = local_feature(&dir, "mytool", true);
+        let (result, lines) = warnings(|| {
+            check_local_feature_layout("./my-tool", &dir, &metadata, Strictness::Reference)
+        });
+        assert!(result.is_ok());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let err = check_local_feature_layout("./my-tool", &dir, &metadata, Strictness::Strict)
+            .unwrap_err();
+        assert!(err.message.starts_with(
+            "Local Feature './my-tool': its folder is named 'my-tool' but devcontainer-feature.json \
+             declares id 'mytool'; the folder name must match the id"
+        ));
+
+        // Exact comparison: case differs, still a finding.
+        let upper = local_feature(&dir, "My-Tool", true);
+        assert!(check_local_feature_layout("./my-tool", &dir, &upper, Strictness::Strict).is_err());
+    }
+
+    #[test]
+    fn a_folder_without_install_sh_warns_or_is_rejected() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let dir = ws.path().join("my-tool");
+        let metadata = local_feature(&dir, "my-tool", false);
+        let (result, lines) = warnings(|| {
+            check_local_feature_layout("./my-tool/", &dir, &metadata, Strictness::Reference)
+        });
+        assert!(result.is_ok());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("the folder has no install.sh"));
+        let err = check_local_feature_layout("./my-tool/", &dir, &metadata, Strictness::Strict)
+            .unwrap_err();
+        assert!(
+            err.message
+                .starts_with("Local Feature './my-tool/': the folder has no install.sh")
+        );
+
+        // A directory named install.sh is not the entrypoint script.
+        std::fs::create_dir(dir.join("install.sh")).unwrap();
+        assert!(
+            check_local_feature_layout("./my-tool", &dir, &metadata, Strictness::Strict).is_err()
+        );
     }
 }

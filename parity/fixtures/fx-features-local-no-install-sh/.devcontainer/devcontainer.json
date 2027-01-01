@@ -1,0 +1,7 @@
+{
+  // #1027: the local Feature's folder has no install.sh.
+  "image": "debian:bookworm-slim",
+  "features": {
+    "./my-tool": {}
+  }
+}

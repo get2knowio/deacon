@@ -102,6 +102,13 @@ pub(crate) async fn resolve_one_feature<C: HttpClient>(
                 e
             )
         })?;
+        // #1027: the folder name must match the id, and the folder must hold install.sh.
+        deacon_core::feature_strict::check_local_feature_layout(
+            feature_id,
+            &canonical_path,
+            &metadata,
+            fetcher.strictness(),
+        )?;
         let canonical_id = format!("local:{}", canonical_path.display());
         (canonical_id, feature_id.to_string(), metadata)
     } else if let RemoteFeatureSource::DirectTarball(tarball) =
@@ -589,6 +596,76 @@ mod tests {
             err.to_string(),
             "Feature './base': option `channel`: \"nightly\" is not one of \"stable\" \
              (rejected because strict mode is on: --strict / DEACON_STRICT)"
+        );
+    }
+
+    /// #1027: a local Feature whose folder is named otherwise than its `id`, or
+    /// that has no `install.sh`, resolves in default mode and is refused under
+    /// strict mode — for a declared Feature and for a local `dependsOn` target.
+    #[tokio::test]
+    async fn local_feature_layout_is_checked_for_declared_and_dependency_features() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = config_dir_of(dir.path()).join("my-tool");
+        let base = config_dir_of(dir.path()).join("base");
+        std::fs::create_dir_all(&tool).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(tool.join("install.sh"), "#!/bin/sh\ntrue\n").unwrap();
+        std::fs::write(
+            tool.join("devcontainer-feature.json"),
+            r#"{ "id": "my-tool", "version": "1.0.0", "name": "Tool",
+                 "dependsOn": { "./base": {} } }"#,
+        )
+        .unwrap();
+        // The dependency has no install.sh.
+        std::fs::write(
+            base.join("devcontainer-feature.json"),
+            r#"{ "id": "base", "version": "1.0.0", "name": "Base" }"#,
+        )
+        .unwrap();
+        let config: DevContainerConfig =
+            serde_json::from_value(serde_json::json!({ "features": { "./my-tool": {} } })).unwrap();
+
+        let reference = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Reference);
+        let strict = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Strict);
+        let resolved =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &reference)
+                .await
+                .expect("default mode tolerates the missing install.sh");
+        assert_eq!(resolved.len(), 2);
+        let err =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &strict)
+                .await
+                .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("Local Feature './base': the folder has no install.sh"),
+            "{err}"
+        );
+
+        // A declared Feature whose id disagrees with its folder.
+        std::fs::write(base.join("install.sh"), "#!/bin/sh\ntrue\n").unwrap();
+        std::fs::write(
+            tool.join("devcontainer-feature.json"),
+            r#"{ "id": "mytool", "version": "1.0.0", "name": "Tool" }"#,
+        )
+        .unwrap();
+        resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &reference)
+            .await
+            .expect("default mode tolerates the id mismatch");
+        let err =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &strict)
+                .await
+                .unwrap_err();
+        assert!(
+            err.to_string().starts_with(
+                "Local Feature './my-tool': its folder is named 'my-tool' but \
+                 devcontainer-feature.json declares id 'mytool'"
+            ),
+            "{err}"
         );
     }
 
