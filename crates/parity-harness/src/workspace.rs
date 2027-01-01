@@ -6,8 +6,9 @@
 //! `devcontainer.local_folder` label) from the workspace path, a unique temp workspace
 //! yields non-colliding container/network/volume names for free — two concurrent cases
 //! never collide (FR-037). [`DockerWorkspace`] is an RAII cleanup GUARD: its `Drop`
-//! reclaims every resource — `deacon down`, a container sweep by the workspace label, and
-//! any tracked images/networks/volumes — on success AND on unwind (panic / early return),
+//! reclaims every resource — `deacon down`, a container sweep by the workspace label, any
+//! tracked images/networks/volumes, and the images either side built for the workspace —
+//! on success AND on unwind (panic / early return),
 //! then the temp dir removes itself (FR-039). Cleanup is synchronous + best-effort (Drop
 //! cannot be async and must never itself panic).
 //!
@@ -265,13 +266,23 @@ impl DockerWorkspace {
 
     /// Best-effort synchronous resource reclamation (never panics). Order: `deacon down`
     /// (removes deacon's container + its network/volumes for this workspace), then a
-    /// label sweep for any straggler containers, then tracked images/networks/volumes.
+    /// label sweep for any straggler containers, then tracked images/networks/volumes, then
+    /// the images either side built for this workspace.
     fn reclaim(&mut self) {
         if self.reclaimed {
             return;
         }
         self.reclaimed = true;
         let ws = self.workspace.to_string_lossy().into_owned();
+
+        // Read BEFORE `deacon down` removes the containers that carry it: the one handle on
+        // deacon's `deacon-devcontainer-features:<workspaceHash>` image, whose name does not
+        // carry the workspace basename (see `sweep_workspace_images`).
+        let deacon_workspace_hashes = if self.reclaim_docker {
+            self.deacon_workspace_hashes(&ws)
+        } else {
+            Vec::new()
+        };
 
         if let Some(deacon) = &self.deacon_path {
             let _ = std::process::Command::new(deacon)
@@ -346,6 +357,148 @@ impl DockerWorkspace {
         }
         for volume in &self.volumes {
             remove_docker_resource_with_retry("volume", volume, true);
+        }
+
+        // Last, once nothing of this workspace's can still be running from them.
+        self.sweep_workspace_images(&deacon_workspace_hashes);
+    }
+
+    /// The `devcontainer.workspaceHash` labels on deacon's containers for this workspace.
+    fn deacon_workspace_hashes(&self, ws: &str) -> Vec<String> {
+        let list = std::process::Command::new("docker")
+            .args([
+                "ps",
+                "-a",
+                "--filter",
+                &format!("label=devcontainer.local_folder={ws}"),
+                "--format",
+                "{{.Label \"devcontainer.workspaceHash\"}}",
+            ])
+            .output();
+        let Ok(out) = list else { return Vec::new() };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let mut hashes: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.contains(char::is_whitespace))
+            .map(str::to_string)
+            .collect();
+        hashes.sort();
+        hashes.dedup();
+        hashes
+    }
+
+    /// Remove the images BOTH sides built for this workspace.
+    ///
+    /// Containers, networks and volumes were reclaimed per case long before images were,
+    /// and the images accumulated instead: ~540 reference-built `vsc-deacon-conf-…` images
+    /// and ~100 Compose-built `deacon-conf-…_devcontainer-<service>` images were measured on
+    /// one development daemon, about 10 GB between them, every one named for a workspace
+    /// that no longer existed. Each CLI names what it builds for the WORKSPACE, not for the
+    /// case, so only the harness — which owns the workspace — can reclaim them:
+    ///
+    /// - `vsc-<basename>-<sha256>[-features|-uid]` — the reference's `getFolderImageName`,
+    ///   which deacon shares for its Compose Feature image and its `updateRemoteUserUID`
+    ///   image (#265, #1044, #1082);
+    /// - `<basename>_devcontainer-<service>` — what Compose names a `build:` service's image
+    ///   in the project both CLIs derive from the workspace (#997), plus any image, dangling
+    ///   or not, carrying that project's `com.docker.compose.project` label (an image a later
+    ///   build re-tagged away from is still this workspace's);
+    /// - `deacon-devcontainer-features:<workspaceHash>` — deacon's single-container Feature
+    ///   image, keyed on a hash of the workspace path, found through the label on deacon's
+    ///   container.
+    ///
+    /// **Scoped to THIS workspace, never a prune** (#442): sibling cases run concurrently,
+    /// and every name above is unique to a workspace by construction. Base images a fixture
+    /// pulls (`alpine:3.19`, `debian:…`) carry no workspace name and are never selected.
+    ///
+    /// **`deacon-build:<hash>` is NOT removed, and still leaks** (measured: two new tags per
+    /// run of `image_building_cases_reclaim_every_image_either_side_builds`). Its name is
+    /// keyed on the configuration hash or on the built image's own ID, never on the
+    /// workspace, and the image carries no workspace label — so nothing here can tell this
+    /// case's tag from a concurrent sibling's. On the classic image store two identical
+    /// builds share one ID and therefore one tag, and removing it at one case's end would
+    /// pull the image out from under the other between its build and its `docker create`.
+    /// Reclaiming it needs a per-workspace handle from deacon (a label on what it builds).
+    fn sweep_workspace_images(&self, deacon_workspace_hashes: &[String]) {
+        let Some(marker) = self
+            .workspace
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+        else {
+            return;
+        };
+        let mut refs: Vec<String> = Vec::new();
+
+        let list = std::process::Command::new("docker")
+            .args([
+                "images",
+                "-a",
+                "--no-trunc",
+                "--format",
+                "{{.Repository}}:{{.Tag}}\t{{.ID}}",
+            ])
+            .output();
+        if let Ok(out) = list {
+            if out.status.success() {
+                refs.extend(workspace_image_refs(
+                    &String::from_utf8_lossy(&out.stdout),
+                    &marker,
+                    deacon_workspace_hashes,
+                ));
+            }
+        }
+
+        let project = marker.to_ascii_lowercase();
+        for project in [format!("{project}_devcontainer"), project] {
+            let list = std::process::Command::new("docker")
+                .args([
+                    "images",
+                    "-a",
+                    "-q",
+                    "--no-trunc",
+                    "--filter",
+                    &format!("label=com.docker.compose.project={project}"),
+                ])
+                .output();
+            let Ok(out) = list else { continue };
+            if out.status.success() {
+                refs.extend(
+                    String::from_utf8_lossy(&out.stdout)
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        }
+
+        let mut seen = std::collections::BTreeSet::new();
+        refs.retain(|r| seen.insert(r.clone()));
+        if refs.is_empty() {
+            return;
+        }
+        // Two passes: on the legacy builder an image cannot be removed by ID while a child
+        // image still exists, and the listing gives no parent-first order. A tag removal never
+        // has that dependency, and the second pass picks up whatever the first could not.
+        for _ in 0..2 {
+            let _ = std::process::Command::new("docker")
+                .arg("rmi")
+                .arg("-f")
+                .args(&refs)
+                .output();
+            refs.retain(|r| {
+                std::process::Command::new("docker")
+                    .args(["image", "inspect", r])
+                    .output()
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+            });
+            if refs.is_empty() {
+                return;
+            }
         }
     }
 
@@ -475,6 +628,57 @@ fn compose_leftovers<'a>(listing: &'a str, marker: &str) -> Vec<&'a str> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && l.to_ascii_lowercase().contains(&marker))
         .collect()
+}
+
+/// The image references in a `docker images --format '{{.Repository}}:{{.Tag}}\t{{.ID}}'`
+/// listing that the workspace whose directory basename is `marker` built (see
+/// `DockerWorkspace::sweep_workspace_images`).
+///
+/// Split out, like [`compose_leftovers`], so the SELECTION is testable without a daemon:
+/// too wide deletes a concurrent case's image or a fixture's pulled base, too narrow is the
+/// leak. A repository matches when it contains the basename as a whole segment —
+/// case-insensitively, for Compose's lowercased project (#442), and followed by an end or a
+/// non-alphanumeric character, so workspace `…-1` never claims workspace `…-12`'s image.
+/// A `<none>` tag is referenced by image ID, since `repo:<none>` names nothing.
+fn workspace_image_refs(
+    listing: &str,
+    marker: &str,
+    deacon_workspace_hashes: &[String],
+) -> Vec<String> {
+    let marker = marker.to_ascii_lowercase();
+    let features: Vec<String> = deacon_workspace_hashes
+        .iter()
+        .map(|h| format!("deacon-devcontainer-features:{h}"))
+        .collect();
+    listing
+        .lines()
+        .filter_map(|line| {
+            let (reference, id) = line.trim().split_once('\t')?;
+            let (repo, tag) = reference.rsplit_once(':')?;
+            let ours = names_workspace(&repo.to_ascii_lowercase(), &marker)
+                || features.iter().any(|f| f == reference);
+            ours.then(|| {
+                if tag == "<none>" {
+                    id.trim().to_string()
+                } else {
+                    reference.to_string()
+                }
+            })
+        })
+        .collect()
+}
+
+/// Whether `name` contains `marker` followed by an end or a non-alphanumeric character.
+fn names_workspace(name: &str, marker: &str) -> bool {
+    if marker.is_empty() {
+        return false;
+    }
+    name.match_indices(marker).any(|(at, m)| {
+        name[at + m.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric())
+    })
 }
 
 impl Drop for DockerWorkspace {
@@ -637,6 +841,38 @@ host
             compose_leftovers(listing, "deacon-conf-AAAAAA").len(),
             2,
             "the project name is lowercased; the workspace basename is not"
+        );
+    }
+
+    #[test]
+    fn workspace_image_refs_select_this_workspaces_built_images_only() {
+        let listing = "\
+vsc-deacon-conf-ab12cd-3-0f1e2d-uid:latest\tsha256:01
+vsc-deacon-conf-ab12cd-3-0f1e2d-features:latest\tsha256:02
+vsc-deacon-conf-ab12cd-3-0f1e2d:latest\tsha256:03
+deacon-conf-ab12cd-3_devcontainer-app:latest\tsha256:04
+vsc-deacon-conf-ab12cd-3-0f1e2d:<none>\tsha256:05
+vsc-deacon-conf-ab12cd-31-99aa-uid:latest\tsha256:06
+vsc-deacon-conf-zz99yy-3-0f1e2d-uid:latest\tsha256:07
+deacon-devcontainer-features:1a2b3c4d\tsha256:08
+deacon-devcontainer-features:ffffffff\tsha256:09
+deacon-build:0123456789ab\tsha256:10
+alpine:3.19\tsha256:11
+<none>:<none>\tsha256:12
+";
+        let refs = workspace_image_refs(listing, "deacon-conf-AB12cd-3", &["1a2b3c4d".into()]);
+        assert_eq!(
+            refs,
+            [
+                "vsc-deacon-conf-ab12cd-3-0f1e2d-uid:latest",
+                "vsc-deacon-conf-ab12cd-3-0f1e2d-features:latest",
+                "vsc-deacon-conf-ab12cd-3-0f1e2d:latest",
+                "deacon-conf-ab12cd-3_devcontainer-app:latest",
+                "sha256:05",
+                "deacon-devcontainer-features:1a2b3c4d",
+            ],
+            "a sibling workspace (`-31`, `zz99yy`), another workspace's Feature image, the \
+             content-keyed `deacon-build` tag and a pulled base must all be left alone"
         );
     }
 
