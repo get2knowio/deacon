@@ -34,12 +34,13 @@ use deacon_core::config::ConfigLoader;
 use deacon_core::errors::{ConfigError, DeaconError};
 use deacon_core::feature_ref::canonicalize_user_feature_id;
 use deacon_core::features::{OptionSetKey, ResolvedFeature, canonical_feature_id};
-use deacon_core::lockfile::{LockfilePins, get_lockfile_path, read_lockfile_pins};
+use deacon_core::lockfile::{LockfilePins, get_lockfile_path};
 use deacon_core::oci::{FeatureFetcher, FeatureRef, HttpClient};
 use deacon_core::registry_parser::parse_registry_reference;
 
 use crate::cli::FeaturesCommands;
 use crate::commands::shared::feature_resolver::resolve_features_ordered;
+use crate::commands::shared::lockfile::check_lockfile_shape;
 use crate::commands::shared::stdout_document::write_stdout_text;
 
 /// Inputs to the `features` group, resolved at the CLI tier.
@@ -122,19 +123,22 @@ async fn resolve_dependencies(
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_else(|| workspace.clone());
+    // READ the lockfile for its pins, as the reference's `readLockfile` does; never write it.
+    // Read before anything is fetched, and held to the spec's shape the way `up`,
+    // `build` and `outdated` hold it (#1029): one warning by default, exit 1 under
+    // `--strict`, the pins unchanged either way.
+    let lockfile_path = get_lockfile_path(&config_path);
+    let pins = check_lockfile_shape(
+        &lockfile_path,
+        strictness,
+        &format!("Failed to read lockfile at '{}'", lockfile_path.display()),
+    )
+    .await?;
+
     let fetcher =
         deacon_core::oci::default_fetcher().context("Failed to initialize OCI feature fetcher")?;
     let resolved = resolve_features_ordered(&config, &config_dir, &workspace, &fetcher).await?;
 
-    // READ the lockfile for its pins, as the reference's `readLockfile` does; never write it.
-    let pins = read_lockfile_pins(&get_lockfile_path(&config_path))
-        .await
-        .with_context(|| {
-            format!(
-                "Failed to read lockfile at '{}'",
-                get_lockfile_path(&config_path).display()
-            )
-        })?;
     let ids = install_order_ids(&resolved, &pins, &fetcher).await?;
 
     let graph = Graph::new(

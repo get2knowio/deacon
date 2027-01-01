@@ -4375,6 +4375,58 @@
         "tempdir": true
       },
       "notes": "#1021: inside `build` the schema names `dockerfile`, lowercase; `build` is `\"unevaluatedProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json:549-573`, `devcontainerjson-reference.md:41`). The legacy top-level spelling `dockerFile` inside `build` is the commonest typo; `build` refuses it when the configuration is read, before any Docker call. Default mode warns once and reads the document as today (no Dockerfile)."
+    },
+    {
+      "id": "case-build-lockfile-unpinned-entry-strict",
+      "behaviors": [
+        "bhv-lockfile-pin-read-spec-shape"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-lockfile-entry-without-integrity"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "entry 'ghcr.io/devcontainers/features/git:1' has no `integrity`"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "rejected because strict mode is on"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1029. `build` under `DEACON_STRICT=1` refuses a lockfile with an entry that records no `integrity`, from the same pre-build gate (`ensure_lockfile_usable`) that `up` shares, before any daemon or registry is touched. The exit code alone would prove nothing here — a hermetic `build` exits 1 anyway, for want of a daemon — so the two stderr sentences are the subject: only the strict refusal produces them. `spec-expectation` necessarily: a `DEACON_`-prefixed variable is refused on a live differential, because the reference cannot honour one. PERTURBED at the input: without `DEACON_STRICT` the stderr carries the default-mode warning instead and both `contains` assertions on the refusal fail. `fs-heavy` so a `build` never runs against the committed fixture."
     }
   ]
 }

@@ -1308,7 +1308,13 @@ async fn execute_build_inner(
     // and leaves the workspace clean; measured at oracle 0.87.0: exit 1,
     // `{"outcome":"error","message":"Lockfile does not exist."}`, no lockfile
     // written.
-    ensure_lockfile_usable(lockfile_policy, &config_path, config.features()).await?;
+    ensure_lockfile_usable(
+        lockfile_policy,
+        &config_path,
+        config.features(),
+        args.strictness,
+    )
+    .await?;
 
     // Check cache if not forced (skip cache if pushing or exporting).
     // Feature builds stay uncached. `config_hash` now includes
