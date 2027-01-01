@@ -4330,6 +4330,51 @@
         "tempdir": true
       },
       "notes": "#1020: `build` refuses the schema-invalid `hostRequirements.memory` when the configuration is read, before any Docker call, so the case needs no daemon. Schema `parity/spec/c95ffeed/devContainer.base.schema.json:444`."
+    },
+    {
+      "id": "case-build-build-dockerfile-casing-strict-rejected",
+      "behaviors": [
+        "bhv-config-build-object-schema-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-build-dockerfile-casing"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`build.dockerFile`: unknown property; did you mean `build.dockerfile`? (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1021: inside `build` the schema names `dockerfile`, lowercase; `build` is `\"unevaluatedProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json:549-573`, `devcontainerjson-reference.md:41`). The legacy top-level spelling `dockerFile` inside `build` is the commonest typo; `build` refuses it when the configuration is read, before any Docker call. Default mode warns once and reads the document as today (no Dockerfile)."
     }
   ]
 }

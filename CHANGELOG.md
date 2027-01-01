@@ -528,6 +528,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: the `build` object is checked against the schema**
+  ([#1021](https://github.com/get2knowio/deacon/issues/1021)). An unknown key inside `build` —
+  most often `build.dockerFile`, the legacy top-level casing, which left the configuration with
+  no Dockerfile and a confusing "no image" error — now prints one warning (with a "did you mean
+  `build.dockerfile`?" hint), as does a non-string `dockerfile`, `context` or `target`, a
+  non-object `args` or non-string `args` value (still passed stringified), and a `cacheFrom`
+  that is not a string or an array of strings. Nothing deacon reads or builds changes.
+  `--strict` / `DEACON_STRICT` rejects each when the configuration is read.
+
 - **Strict mode: `hostRequirements` values and unknown keys in the schema's closed nested
   objects** ([#1020](https://github.com/get2knowio/deacon/issues/1020),
   [#1022](https://github.com/get2knowio/deacon/issues/1022)). A `hostRequirements.cpus` that is

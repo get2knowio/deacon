@@ -94,6 +94,7 @@ pub(crate) fn check_document(obj: &Map<String, Value>, findings: Findings<'_>) -
     check_ports(obj, findings)?;
     check_host_requirements(obj, findings)?;
     check_closed_objects(obj, findings)?;
+    check_build(obj, findings)?;
     Ok(())
 }
 
@@ -352,6 +353,89 @@ fn check_closed_objects(obj: &Map<String, Value>, findings: Findings<'_>) -> Res
                     findings,
                 )?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// The `build` object (#1021): `devContainer.base.schema.json:549-573` (`dockerfile`
+/// and `context` strings, `"unevaluatedProperties": false`) with `buildOptions`
+/// (`:611-640`: `target` string, `args` an object of strings, `cacheFrom` a string
+/// or an array of strings, `options` an array of strings); prose
+/// `devcontainerjson-reference.md:41-46`. `build` is raw JSON, so the typing step
+/// never looked inside it, and `build_resolution` silently ignores a sub-key of the
+/// wrong type. `build.options` is not checked here: a wrong shape is already an
+/// error in both modes (#492, #1037). Types do not change on substitution, so this
+/// runs on the raw documents.
+fn check_build(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
+    let Some(Value::Object(build)) = obj.get("build") else {
+        return Ok(());
+    };
+    const KEYS: &[&str] = &[
+        "dockerfile",
+        "context",
+        "target",
+        "args",
+        "cacheFrom",
+        "options",
+    ];
+    for (key, value) in build {
+        if !KEYS.contains(&key.as_str()) {
+            let hint = KEYS
+                .iter()
+                .find(|known| known.eq_ignore_ascii_case(key))
+                .map(|known| format!("did you mean `build.{known}`?"))
+                .unwrap_or_else(|| "the dev container schema does not allow it".to_string());
+            findings.report(
+                format!("`build.{key}`: unknown property; {hint}"),
+                "ignored, as the reference CLI ignores it",
+            )?;
+            continue;
+        }
+        match key.as_str() {
+            "dockerfile" | "context" | "target" if !value.is_string() => findings.report(
+                format!("`build.{key}`: expected a string, found {}", shown(value)),
+                "ignored",
+            )?,
+            "args" => match value {
+                Value::Object(args) => {
+                    for (name, arg) in args {
+                        if !arg.is_string() {
+                            findings.report(
+                                format!(
+                                    "`build.args.{name}`: expected a string, found {}",
+                                    shown(arg)
+                                ),
+                                "passed to the build as written",
+                            )?;
+                        }
+                    }
+                }
+                other => findings.report(
+                    format!(
+                        "`build.args`: expected an object of strings, found {}",
+                        shown(other)
+                    ),
+                    "ignored",
+                )?,
+            },
+            "cacheFrom" => {
+                let valid = match value {
+                    Value::String(_) => true,
+                    Value::Array(entries) => entries.iter().all(Value::is_string),
+                    _ => false,
+                };
+                if !valid {
+                    findings.report(
+                        format!(
+                            "`build.cacheFrom`: expected a string or an array of strings, found {}",
+                            shown(value)
+                        ),
+                        "what is not a string is ignored",
+                    )?;
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -754,6 +838,60 @@ pub(crate) mod tests {
                 "secrets": {"_TOKEN_1": {"description": "d", "documentationUrl": "https://x"}},
                 "mounts": ["type=bind,source=/a,target=/b,readonly,consistency=cached"]}"#,
         );
+    }
+
+    #[test]
+    fn the_build_object_is_checked_against_the_schema() {
+        // #1021.
+        let config = one_warning_then_rejected(
+            r#"{"build": {"dockerFile": "Dockerfile"}}"#,
+            "`build.dockerFile`: unknown property; did you mean `build.dockerfile`?",
+        );
+        // Kept as written: still no Dockerfile, as today.
+        assert!(!config.is_dockerfile_config());
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "cacheTo": "x"}}"#,
+            "`build.cacheTo`: unknown property; the dev container schema does not allow it",
+        );
+        let config = one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "args": {"A": 1, "B": "b"}}}"#,
+            "`build.args.A`: expected a string, found 1",
+        );
+        assert_eq!(
+            config.build.as_ref().unwrap()["args"]["A"],
+            serde_json::json!(1)
+        );
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "args": ["A=1"]}}"#,
+            "`build.args`: expected an object of strings, found [\"A=1\"]",
+        );
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "context": ["..", "x"]}}"#,
+            "`build.context`: expected a string, found [\"..\",\"x\"]",
+        );
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "context": 3}}"#,
+            "`build.context`: expected a string, found 3",
+        );
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "target": true}}"#,
+            "`build.target`: expected a string, found true",
+        );
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": 7}}"#,
+            "`build.dockerfile`: expected a string, found 7",
+        );
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D", "cacheFrom": ["a", 1]}}"#,
+            "`build.cacheFrom`: expected a string or an array of strings, found [\"a\",1]",
+        );
+        // Schema-valid: every key, templates included.
+        accepted_silently(
+            r#"{"build": {"dockerfile": "D", "context": "..", "target": "dev",
+                "args": {"A": "1", "W": "${localWorkspaceFolderBasename}"},
+                "cacheFrom": ["a", "b"], "options": ["--network=host"]}}"#,
+        );
+        accepted_silently(r#"{"build": {"dockerfile": "D", "cacheFrom": "a"}}"#);
     }
 
     #[test]

@@ -7208,6 +7208,50 @@
         "tempdir": true
       },
       "notes": "#1022: `secrets` names follow `patternProperties` `^[a-zA-Z_][a-zA-Z0-9_]*$` with `\"additionalProperties\": false` (`parity/spec/c95ffeed/devContainer.base.schema.json:53-76`); `declarative-secrets.md:29`: \"Keys should be valid Linux environment variable names\"."
+    },
+    {
+      "id": "case-readconfig-build-args-number-strict-rejected",
+      "behaviors": [
+        "bhv-config-build-object-schema-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-build-args-number"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`build.args.NODE_VERSION`: expected a string, found 18 (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1021: `buildOptions.args` is `additionalProperties: {\"type\": [\"string\"]}` (`parity/spec/c95ffeed/devContainer.base.schema.json:618-626`; `devcontainerjson-reference.md:43`). Default mode warns once and passes `NODE_VERSION=18` to the build, as before."
     }
   ]
 }
