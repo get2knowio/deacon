@@ -559,15 +559,28 @@ pub(crate) async fn execute_compose_up(
                 } else {
                     Vec::new()
                 };
-                build_override = compose_manager
+                // Stream Compose's build output to stderr (#1094): the reference sends
+                // it to its log at Info level (`print: 'continuous'`), so the builder's
+                // own failing-step lines appear ahead of the generic "An error occurred
+                // building the Docker Compose images." Capturing it without a sink
+                // discarded the cause. stdout stays the single result document.
+                let _pause =
+                    crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
+                let renderer = crate::ui::build_render::BuildRenderer::for_captured_mode(
+                    build_options.output_mode,
+                    Vec::<&str>::new(),
+                );
+                let build_result = compose_manager
                     .build_service_with_override(
                         &project,
                         &project.service,
                         override_yaml.as_deref(),
                         &no_cache,
-                        None,
+                        Some(&renderer),
                     )
-                    .await
+                    .await;
+                renderer.finish(build_result.is_ok());
+                build_override = build_result
                     .with_context(|| {
                         format!("Failed to build Compose service '{}'", project.service)
                     })
@@ -2027,7 +2040,7 @@ async fn build_compose_service_with_features(
         extra_args.push(builder.clone());
     }
 
-    let renderer = crate::ui::build_render::BuildRenderer::for_mode(
+    let renderer = crate::ui::build_render::BuildRenderer::for_captured_mode(
         options.output_mode,
         prepared_build
             .prepared
@@ -2035,21 +2048,16 @@ async fn build_compose_service_with_features(
             .iter()
             .map(|f| f.id.as_str()),
     );
-    let sink = renderer
-        .as_ref()
-        .map(|r| r as &dyn deacon_core::docker_retry::BuildLineSink);
     let build_result = compose_manager
         .build_service_with_override(
             project,
             &project.service,
             override_yaml.as_deref(),
             &extra_args,
-            sink,
+            Some(&renderer),
         )
         .await;
-    if let Some(r) = &renderer {
-        r.finish(build_result.is_ok());
-    }
+    renderer.finish(build_result.is_ok());
     // Before the `?` below, so a FAILED compose build reclaims its staged content
     // image too — that is the path the leak would otherwise hide on (#719).
     crate::commands::up::features_build::drop_feature_content_image(
