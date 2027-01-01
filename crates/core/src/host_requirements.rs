@@ -281,6 +281,37 @@ impl HostRequirementsEvaluator {
     }
 }
 
+/// [`HostRequirementsEvaluator::validate_requirements`] with a fresh evaluator,
+/// on a blocking thread.
+///
+/// Both halves block: building the evaluator reads the system's memory and CPU
+/// counts, and a `storage` requirement runs `df` (PowerShell on Windows). `up`
+/// and `build` evaluate from async code, so this keeps that work off the
+/// runtime's worker threads (#1088). The caller's span is carried over, so the
+/// advisory warning is logged as it was.
+pub async fn validate_requirements_blocking(
+    requirements: HostRequirements,
+    workspace_path: Option<std::path::PathBuf>,
+    suppress_warning: bool,
+) -> Result<HostRequirementsEvaluation> {
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || {
+        span.in_scope(|| {
+            HostRequirementsEvaluator::new().validate_requirements(
+                &requirements,
+                workspace_path.as_deref(),
+                suppress_warning,
+            )
+        })
+    })
+    .await
+    .map_err(|e| {
+        crate::errors::DeaconError::Internal(crate::errors::InternalError::Generic {
+            message: format!("Host requirements evaluation did not complete: {e}"),
+        })
+    })?
+}
+
 impl<F: FilesystemProvider> HostRequirementsEvaluator<F> {
     /// Create a new evaluator with a custom filesystem provider (for testing).
     pub fn with_filesystem_provider<P: FilesystemProvider>(

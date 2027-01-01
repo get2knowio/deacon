@@ -729,7 +729,6 @@ dependencies = [
  "libc",
  "linked-hash-map",
  "nix 0.32.0",
- "num_cpus",
  "once_cell",
  "postcard",
  "process-wrap",
@@ -2120,7 +2119,6 @@ dependencies = [
  "time",
  "tokio",
  "toml",
- "tracing",
 ]
 
 [[package]]

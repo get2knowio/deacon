@@ -10,6 +10,7 @@
 //! hooks).
 
 use anyhow::{Context, Result};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use std::path::{Path, PathBuf};
 
 use deacon_core::config::DevContainerConfig;
@@ -24,6 +25,45 @@ use deacon_core::features::{
 use deacon_core::oci::{FeatureFetcher, FeatureRef, HttpClient};
 use deacon_core::registry_parser::parse_registry_reference;
 use tracing::debug;
+
+/// How many Feature fetches run at once. Fetches are network-bound (a manifest
+/// GET and a layer GET each), so overlapping them is where the time goes; the
+/// bound keeps a configuration with dozens of Features from opening dozens of
+/// registry connections at once. Shared by `up`/`build` staging and by every
+/// resolution pass here and in `read-configuration`.
+pub(crate) const FEATURE_FETCH_CONCURRENCY: usize = 8;
+
+/// Resolve several `(id, value)` Feature references with [`resolve_one_feature`],
+/// at most [`FEATURE_FETCH_CONCURRENCY`] at a time, returning them in INPUT order.
+///
+/// Concurrency changes only when the network work happens, never the result:
+/// the outcomes come back in input order and the first error in that order is
+/// the one returned, which is the error the one-at-a-time loop reported. The
+/// fetcher is safe to share (see `up`'s `fetch_features_concurrently`).
+pub(crate) async fn resolve_features_concurrently<'a, C, I>(
+    entries: I,
+    config_dir: &Path,
+    workspace_root: &Path,
+    fetcher: &FeatureFetcher<C>,
+) -> Result<Vec<ResolvedFeature>>
+where
+    C: HttpClient,
+    I: IntoIterator<Item = (&'a str, &'a serde_json::Value)>,
+{
+    stream::iter(entries)
+        .map(|(feature_id, feature_value)| {
+            resolve_one_feature(
+                feature_id,
+                feature_value,
+                config_dir,
+                workspace_root,
+                fetcher,
+            )
+        })
+        .buffered(FEATURE_FETCH_CONCURRENCY)
+        .try_collect()
+        .await
+}
 
 /// Resolve a single feature reference (local `./`, `../`, or OCI) plus its
 /// option value into a `ResolvedFeature`. Shared by the declared-feature loop
@@ -328,20 +368,13 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
         _ => return Ok(Vec::new()),
     };
 
-    let mut resolved_features = Vec::with_capacity(features_map.len());
-
-    for (feature_id, feature_value) in features_map {
-        resolved_features.push(
-            resolve_one_feature(
-                feature_id,
-                feature_value,
-                config_dir,
-                workspace_root,
-                fetcher,
-            )
-            .await?,
-        );
-    }
+    let mut resolved_features = resolve_features_concurrently(
+        features_map.iter().map(|(id, value)| (id.as_str(), value)),
+        config_dir,
+        workspace_root,
+        fetcher,
+    )
+    .await?;
 
     // Auto-install transitive `dependsOn` (hard) dependencies — parity with the
     // reference CLI and with the `up`/`build` install path, so a feature that
@@ -359,10 +392,16 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         deps.sort_by(|a, b| a.0.cmp(&b.0)); // deterministic despite the unordered map
-        for (dep_key, dep_value) in deps {
-            let dep =
-                resolve_one_feature(&dep_key, &dep_value, config_dir, workspace_root, fetcher)
-                    .await?;
+        // Every dependency is resolved whether or not it dedups, so fetching them
+        // together changes nothing but when the fetches happen.
+        let resolved_deps = resolve_features_concurrently(
+            deps.iter().map(|(key, value)| (key.as_str(), value)),
+            config_dir,
+            workspace_root,
+            fetcher,
+        )
+        .await?;
+        for ((dep_key, _), dep) in deps.iter().zip(resolved_deps) {
             if !same_feature_already_resolved(&resolved_features, &dep) {
                 debug!(dependency = %dep_key, "Auto-installing transitive dependsOn feature");
                 resolved_features.push(dep);

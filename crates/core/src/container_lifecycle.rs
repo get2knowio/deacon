@@ -1268,19 +1268,20 @@ where
 
                 let start_time = Instant::now();
 
-                let output = tokio::task::spawn_blocking(move || {
-                    std::process::Command::new("sh")
-                        .args(["-c", &substituted_command])
-                        .current_dir(&working_dir)
-                        .envs(&env_vars)
-                        .output()
-                })
-                .await;
+                // `kill_on_drop`: a cancelled `up` takes the command down with it
+                // instead of leaving it running on a blocking thread (#1088).
+                let output = tokio::process::Command::new("sh")
+                    .args(["-c", &substituted_command])
+                    .current_dir(&working_dir)
+                    .envs(&env_vars)
+                    .kill_on_drop(true)
+                    .output()
+                    .await;
 
                 let duration = start_time.elapsed();
 
                 match output {
-                    Ok(Ok(output)) => {
+                    Ok(output) => {
                         let exit_code = output.status.code().unwrap_or(-1);
                         let command_result = CommandResult {
                             command: display_cmd.clone(),
@@ -1306,7 +1307,7 @@ where
                         }
                         phase_result.commands.push(command_result);
                     }
-                    Ok(Err(e)) => {
+                    Err(e) => {
                         let error_msg = format!(
                             "Failed to execute host shell command in phase {}: {}",
                             phase.as_str(),
@@ -1325,16 +1326,6 @@ where
                         phase_result.total_duration = phase_start.elapsed();
                         emit_phase_end_event(progress_callback, &phase_result);
                         return Err(DeaconError::Lifecycle(error_msg));
-                    }
-                    Err(e) => {
-                        error!("Failed to spawn host shell command: {}", e);
-                        phase_result.success = false;
-                        phase_result.total_duration = phase_start.elapsed();
-                        emit_phase_end_event(progress_callback, &phase_result);
-                        return Err(DeaconError::Lifecycle(format!(
-                            "Failed to spawn host shell command: {}",
-                            e
-                        )));
                     }
                 }
             }
@@ -1365,19 +1356,18 @@ where
                 let working_dir = context.local_workspace_folder.clone();
                 let env_vars = context.local_env.clone();
 
-                let output = tokio::task::spawn_blocking(move || {
-                    std::process::Command::new(&program)
-                        .args(&cmd_args)
-                        .current_dir(&working_dir)
-                        .envs(&env_vars)
-                        .output()
-                })
-                .await;
+                let output = tokio::process::Command::new(&program)
+                    .args(&cmd_args)
+                    .current_dir(&working_dir)
+                    .envs(&env_vars)
+                    .kill_on_drop(true)
+                    .output()
+                    .await;
 
                 let duration = start_time.elapsed();
 
                 match output {
-                    Ok(Ok(output)) => {
+                    Ok(output) => {
                         let exit_code = output.status.code().unwrap_or(-1);
                         let command_result = CommandResult {
                             command: display_cmd.clone(),
@@ -1403,7 +1393,7 @@ where
                         }
                         phase_result.commands.push(command_result);
                     }
-                    Ok(Err(e)) => {
+                    Err(e) => {
                         let error_msg = format!(
                             "Failed to execute host exec-style command in phase {}: {}",
                             phase.as_str(),
@@ -1422,16 +1412,6 @@ where
                         phase_result.total_duration = phase_start.elapsed();
                         emit_phase_end_event(progress_callback, &phase_result);
                         return Err(DeaconError::Lifecycle(error_msg));
-                    }
-                    Err(e) => {
-                        error!("Failed to spawn host exec-style command: {}", e);
-                        phase_result.success = false;
-                        phase_result.total_duration = phase_start.elapsed();
-                        emit_phase_end_event(progress_callback, &phase_result);
-                        return Err(DeaconError::Lifecycle(format!(
-                            "Failed to spawn host exec-style command: {}",
-                            e
-                        )));
                     }
                 }
             }
@@ -1489,25 +1469,31 @@ where
                     display_map.insert(key.clone(), display);
                 }
 
-                // Spawn all entries concurrently using JoinSet with spawn_blocking
+                // Spawn all entries concurrently on a JoinSet; dropping it kills them
                 let mut join_set = tokio::task::JoinSet::new();
                 for (key, value) in substituted_entries.into_iter() {
                     let working_dir = context.local_workspace_folder.clone();
                     let env_vars = context.local_env.clone();
-                    join_set.spawn_blocking(move || {
+                    join_set.spawn(async move {
                         let start = Instant::now();
                         let output = match &value {
-                            LifecycleCommandValue::Shell(cmd) => std::process::Command::new("sh")
-                                .args(["-c", cmd])
-                                .current_dir(&working_dir)
-                                .envs(&env_vars)
-                                .output(),
+                            LifecycleCommandValue::Shell(cmd) => {
+                                tokio::process::Command::new("sh")
+                                    .args(["-c", cmd])
+                                    .current_dir(&working_dir)
+                                    .envs(&env_vars)
+                                    .kill_on_drop(true)
+                                    .output()
+                                    .await
+                            }
                             LifecycleCommandValue::Exec(args) if !args.is_empty() => {
-                                std::process::Command::new(&args[0])
+                                tokio::process::Command::new(&args[0])
                                     .args(&args[1..])
                                     .current_dir(&working_dir)
                                     .envs(&env_vars)
+                                    .kill_on_drop(true)
                                     .output()
+                                    .await
                             }
                             LifecycleCommandValue::Exec(_) => {
                                 debug!("Skipping empty parallel exec-style host command '{}'", key);
