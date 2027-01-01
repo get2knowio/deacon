@@ -91,7 +91,8 @@ static INVOCATION: std::sync::OnceLock<Strictness> = std::sync::OnceLock::new();
 impl Strictness {
     /// Make this the mode that deep, shared machinery reads when the value was
     /// not threaded to it — today the Feature fetcher, which every
-    /// Feature-resolving command builds (#1012). Set once, by the CLI, right
+    /// Feature-resolving command builds (#1012), and the OCI registry client
+    /// (#1087). Set once, by the CLI, right
     /// after it resolves the mode; a second call is ignored. The same pattern as
     /// `OciAuthPolicy::install_for_invocation`.
     pub fn install_for_invocation(self) {

@@ -399,6 +399,13 @@ opt-in flags — don't reformat at higher layers.
 4. If the trust source is workspace-resident, set the appropriate
    `HostTrustSource` on the consumer struct (see `DotfilesPhaseConfig`).
 
+**No `deacon-core` API runs host shell around the gate** (#1087). The host-side Feature
+installer (`FeatureFetcher::install_feature`) is gone — Features install in the image
+build, through `DockerfileGenerator` — the synchronous host `lifecycle::run_phase` exists
+only under `cfg(any(test, feature = "test-support"))`, and `dotfiles::apply_dotfiles` is
+`pub(crate)`, reachable only through the gated `execute_dotfiles_phase`. Keep it that way:
+a new public function that execs host shell is a new host-side exec site.
+
 **This gate is deacon-specific.** The upstream containers.dev spec does
 not mandate it. See `SECURITY.md` for the threat model and end-user
 documentation. Every new host-side exec site MUST consult the policy, so

@@ -7,6 +7,7 @@ use super::auth_diagnostics::{
     is_allowed_token_service_realm, is_oci_registry_origin,
 };
 use super::auth_policy::OciAuthPolicy;
+use crate::strict::{StrictViolation, Strictness};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -173,6 +174,10 @@ pub struct ReqwestClient {
     /// `--oci-auth-hardening` and its trusted cross-origin mappings; the
     /// invocation's policy unless [`Self::with_auth_policy`] set one.
     auth_policy: OciAuthPolicy,
+    /// `--strict` / `DEACON_STRICT`; the invocation's mode unless
+    /// [`Self::with_strictness`] set one. Strict refuses to send Basic credentials
+    /// to a plain-`http://` token realm named by an HTTPS registry.
+    strictness: Strictness,
 }
 
 /// Default total request timeout for OCI HTTP operations.
@@ -254,6 +259,11 @@ pub(crate) async fn read_body_capped(
 /// The token-service URL for a `Bearer` challenge: the realm with `service` and
 /// `scope` set as query parameters.
 ///
+/// `scope` is always set, empty when the challenge named none: the reference reads
+/// `scope: scopeGroup ? scopeGroup[1] : ''` and then always calls
+/// `url.searchParams.set('scope', scope)`, so its request carries `scope=`
+/// (`src/spec-configuration/httpOCIRegistry.ts:299` and `:548`, 0.93.0).
+///
 /// Built the way the reference builds it (`fetchRegistryBearerToken`, 0.93.0:
 /// `new URL(realm)` then `searchParams.set`): the values are form-encoded, so a
 /// `&`, `#` or space in a challenge value cannot add a parameter or cut the query
@@ -263,17 +273,14 @@ pub(crate) async fn read_body_capped(
 fn token_request_url(
     realm: &str,
     service: Option<&str>,
-    scope: Option<&str>,
+    scope: &str,
 ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let mut url = reqwest::Url::parse(realm)
         .map_err(|e| format!("Invalid realm '{realm}' in WWW-Authenticate header: {e}"))?;
-    let replaced: Vec<(&str, Option<&str>)> = [("service", service), ("scope", scope)]
+    let replaced: Vec<(&str, &str)> = [("service", service), ("scope", Some(scope))]
         .into_iter()
-        .filter(|(_, value)| value.is_some())
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
         .collect();
-    if replaced.is_empty() {
-        return Ok(url.into());
-    }
     let kept: Vec<(String, String)> = url
         .query_pairs()
         .filter(|(key, _)| !replaced.iter().any(|(name, _)| key == name))
@@ -284,12 +291,36 @@ fn token_request_url(
         query.clear();
         query.extend_pairs(kept);
         for (name, value) in replaced {
-            if let Some(value) = value {
-                query.append_pair(name, value);
-            }
+            query.append_pair(name, value);
         }
     }
     Ok(url.into())
+}
+
+/// Why `registry`'s Basic credentials must not be sent to `realm`, or `None` when
+/// they may be.
+///
+/// Refused only in strict mode, only when the registry's challenge came over HTTPS,
+/// and only for a plain-`http://` realm: that is a downgrade of a reusable password
+/// to cleartext. The default mode sends them, as the reference CLI does. A registry
+/// that is itself plain HTTP (`localhost`) already sends everything in the clear, so
+/// refusing there would protect nothing.
+fn strict_basic_realm_refusal(
+    strictness: Strictness,
+    challenge_is_https: bool,
+    realm: &str,
+    registry: &str,
+) -> Option<String> {
+    if !strictness.is_strict() || !challenge_is_https {
+        return None;
+    }
+    let url = reqwest::Url::parse(realm).ok()?;
+    (url.scheme() == "http").then(|| {
+        format!(
+            "Refusing to send the Basic credentials for HTTPS registry '{registry}' to the \
+             plain-HTTP token realm '{realm}'"
+        )
+    })
 }
 
 impl ReqwestClient {
@@ -327,6 +358,7 @@ impl ReqwestClient {
         www_authenticate: &str,
         registry: &str,
         challenge_authority: &str,
+        challenge_is_https: bool,
         credentials: &RegistryCredentials,
     ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
         // Parse Bearer challenge: Bearer realm="...",service="...",scope="..."
@@ -380,7 +412,11 @@ impl ReqwestClient {
             return Err(message.into());
         }
 
-        let token_url = token_request_url(&realm, service.as_deref(), scope.as_deref())?;
+        // A challenge with no `scope` still sends one, empty, as the reference does
+        // (see `token_request_url`); the refresh-token form below appends the same
+        // empty value (`src/spec-configuration/httpOCIRegistry.ts:571`, 0.93.0).
+        let scope = scope.unwrap_or_default();
+        let token_url = token_request_url(&realm, service.as_deref(), &scope)?;
 
         // An identity token is a refresh token: the reference POSTs it to the realm
         // as an OAuth2 `refresh_token` grant (no query string, the parameters in a
@@ -400,7 +436,7 @@ impl ReqwestClient {
                 ("client_id", "devcontainer"),
                 ("grant_type", "refresh_token"),
                 ("service", service.as_deref().unwrap_or("")),
-                ("scope", scope.as_deref().unwrap_or("")),
+                ("scope", scope.as_str()),
                 ("refresh_token", token.as_str()),
             ];
             let response = self
@@ -456,6 +492,18 @@ impl ReqwestClient {
             | RegistryCredentials::Bearer { .. }
             | RegistryCredentials::IdentityToken { .. } => None,
         };
+
+        // Basic credentials are a reusable password. The reference sends them to
+        // whatever realm the challenge names, `http://` included, and so does the
+        // default mode. Strict mode refuses to downgrade them to plain HTTP when the
+        // registry itself was reached over HTTPS (#1087).
+        if basic_auth.is_some() {
+            if let Some(message) =
+                strict_basic_realm_refusal(self.strictness, challenge_is_https, &realm, registry)
+            {
+                return Err(Box::new(StrictViolation { message }));
+            }
+        }
 
         let response = match basic_auth {
             Some(authorization) => {
@@ -601,6 +649,7 @@ impl ReqwestClient {
             resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
             auth_policy: OciAuthPolicy::invocation(),
+            strictness: Strictness::invocation(),
         })
     }
 
@@ -621,6 +670,7 @@ impl ReqwestClient {
             resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
             auth_policy: OciAuthPolicy::invocation(),
+            strictness: Strictness::invocation(),
         })
     }
 
@@ -650,6 +700,12 @@ impl ReqwestClient {
     /// Apply `policy` instead of the invocation's (see [`OciAuthPolicy`]).
     pub fn with_auth_policy(mut self, policy: OciAuthPolicy) -> Self {
         self.auth_policy = policy;
+        self
+    }
+
+    /// Apply `strictness` instead of the invocation's (see [`Strictness`]).
+    pub fn with_strictness(mut self, strictness: Strictness) -> Self {
+        self.strictness = strictness;
         self
     }
 
@@ -831,6 +887,7 @@ impl ReqwestClient {
         // went to the registry's own origin AND the challenge came from there too
         // (the reference's `requestCanUseCredentials && challengeFromRegistry`).
         let challenge_authority = registry_authority(response.url().as_str());
+        let challenge_is_https = response.url().scheme() == "https";
         let forward_credentials = !self.auth_policy.hardening()
             || (is_oci_registry_origin(url, &registry)
                 && is_oci_registry_origin(response.url().as_str(), &registry));
@@ -911,7 +968,13 @@ impl ReqwestClient {
             status.as_u16()
         );
         match self
-            .exchange_token(&challenge, &registry, &challenge_authority, &credentials)
+            .exchange_token(
+                &challenge,
+                &registry,
+                &challenge_authority,
+                challenge_is_https,
+                &credentials,
+            )
             .await
         {
             Ok(token) => {
@@ -925,6 +988,9 @@ impl ReqwestClient {
                 );
                 Ok((retry, true))
             }
+            // A strict-mode refusal is the user's answer, not a failed exchange to
+            // fall through: surface it instead of the registry's 401.
+            Err(e) if e.downcast_ref::<StrictViolation>().is_some() => Err(e),
             Err(e) => {
                 debug!("Failed to fetch a bearer token for '{}': {}", registry, e);
                 Ok((response, true))
@@ -1169,7 +1235,7 @@ mod token_request_url_tests {
         let url = token_request_url(
             "https://auth.example.test/token",
             Some("registry.example.test"),
-            Some("repository:acme/app:pull,push"),
+            "repository:acme/app:pull,push",
         )
         .unwrap();
         assert_eq!(
@@ -1185,7 +1251,7 @@ mod token_request_url_tests {
         let url = token_request_url(
             "https://auth.example.test/token",
             Some("svc&account=admin"),
-            Some("repo#frag x"),
+            "repo#frag x",
         )
         .unwrap();
         let parsed = reqwest::Url::parse(&url).unwrap();
@@ -1205,28 +1271,40 @@ mod token_request_url_tests {
     #[test]
     fn the_realm_query_is_kept_and_challenge_keys_replaced() {
         let url = token_request_url(
-            "https://auth.example.test/token?client=x&service=stale",
+            "https://auth.example.test/token?client=x&service=stale&scope=stale",
             Some("fresh"),
-            None,
+            "repository:acme/app:pull",
         )
         .unwrap();
         assert_eq!(
             url,
-            "https://auth.example.test/token?client=x&service=fresh"
+            "https://auth.example.test/token?client=x&service=fresh&scope=repository%3Aacme%2Fapp%3Apull"
         );
     }
 
+    /// #1087: a challenge with no `scope` still sends `scope=` (empty), as the
+    /// reference's `url.searchParams.set('scope', '')` does — it used to send none.
+    /// A `scope` the realm already carries is replaced by the empty value too.
     #[test]
-    fn without_service_or_scope_the_realm_is_used_as_is() {
+    fn without_a_challenge_scope_an_empty_scope_is_sent() {
         assert_eq!(
-            token_request_url("https://auth.example.test/token?a=1", None, None).unwrap(),
-            "https://auth.example.test/token?a=1"
+            token_request_url("https://auth.example.test/token?a=1", None, "").unwrap(),
+            "https://auth.example.test/token?a=1&scope="
+        );
+        assert_eq!(
+            token_request_url(
+                "https://auth.example.test/token?scope=stale",
+                Some("registry"),
+                ""
+            )
+            .unwrap(),
+            "https://auth.example.test/token?service=registry&scope="
         );
     }
 
     #[test]
     fn a_realm_that_is_not_a_url_is_an_error() {
-        let err = token_request_url("not a url", Some("s"), None).unwrap_err();
+        let err = token_request_url("not a url", Some("s"), "").unwrap_err();
         assert!(err.to_string().contains("Invalid realm"), "{err}");
     }
 }
@@ -2471,5 +2549,181 @@ mod bearer_token_exchange_tests {
             .await
             .expect("anonymous pull despite a malformed config.json");
         assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    // ---- `--strict`: Basic credentials and a plain-HTTP realm (#1087) ----------
+    //
+    // A registry reached over HTTPS that names an `http://` token realm would have
+    // its Basic credentials sent in cleartext. The default sends them, as the
+    // reference does; strict refuses. Wiremock serves plain HTTP only, so the
+    // exchange is driven directly with `challenge_is_https` set, the value
+    // `send_authenticated` derives from the challenge response's URL.
+
+    async fn token_service(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok"}"#))
+            .mount(server)
+            .await;
+    }
+
+    fn plain_http_challenge(server: &MockServer) -> String {
+        format!(
+            r#"Bearer realm="http://localhost:{}/token",service="registry.example.test",scope="repository:acme/private:pull""#,
+            server.address().port()
+        )
+    }
+
+    #[tokio::test]
+    async fn strict_refuses_basic_credentials_to_a_plain_http_realm_of_an_https_registry() {
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            let tokens = MockServer::start().await;
+            token_service(&tokens).await;
+            let client = client_with(alice(), false).with_strictness(strictness);
+            let result = client
+                .exchange_token(
+                    &plain_http_challenge(&tokens),
+                    "registry.example.test",
+                    "registry.example.test",
+                    true,
+                    &alice(),
+                )
+                .await;
+            let token_requests = token_request_auth(&tokens).await;
+            match strictness {
+                Strictness::Reference => {
+                    assert_eq!(result.expect("default mode exchanges"), "tok");
+                    assert_eq!(
+                        token_requests,
+                        vec![Some(basic("alice", "s3cret"))],
+                        "the default sends the credentials, as the reference does"
+                    );
+                }
+                Strictness::Strict => {
+                    let err = result.expect_err("strict must refuse");
+                    assert!(
+                        err.downcast_ref::<StrictViolation>().is_some(),
+                        "a strict refusal must stay a StrictViolation so \
+                         send_authenticated surfaces it: {err:?}"
+                    );
+                    let message = err.to_string();
+                    let realm = format!("http://localhost:{}/token", tokens.address().port());
+                    for needle in [realm.as_str(), "registry.example.test", "--strict"] {
+                        assert!(message.contains(needle), "{needle:?} not in {message:?}");
+                    }
+                    assert!(
+                        token_requests.is_empty(),
+                        "strict contacted the realm: {token_requests:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Strict leaves a plain-HTTP REGISTRY alone (`localhost`): everything already
+    /// travels in the clear there. Driven end to end through `get`.
+    #[tokio::test]
+    async fn strict_still_sends_basic_credentials_when_the_registry_is_plain_http() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok").await;
+        token_service(&server).await;
+        let client = client_with(alice(), true).with_strictness(Strictness::Strict);
+        let body = client.get(&manifest_url(&server)).await.expect("pull");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(
+            token_request_auth(&server).await,
+            vec![Some(basic("alice", "s3cret"))]
+        );
+    }
+
+    /// Strict without Basic credentials: an anonymous exchange carries no secret,
+    /// so a plain-HTTP realm is contacted as before.
+    #[tokio::test]
+    async fn strict_allows_an_anonymous_exchange_with_a_plain_http_realm() {
+        let tokens = MockServer::start().await;
+        token_service(&tokens).await;
+        let client =
+            client_with(RegistryCredentials::None, false).with_strictness(Strictness::Strict);
+        let token = client
+            .exchange_token(
+                &plain_http_challenge(&tokens),
+                "registry.example.test",
+                "registry.example.test",
+                true,
+                &RegistryCredentials::None,
+            )
+            .await
+            .expect("anonymous exchange");
+        assert_eq!(token, "tok");
+        assert_eq!(token_request_auth(&tokens).await, vec![None]);
+    }
+
+    #[test]
+    fn the_strict_realm_rule_covers_exactly_https_registry_to_http_realm() {
+        let refuse = |strictness, https, realm| {
+            strict_basic_realm_refusal(strictness, https, realm, "registry.example.test")
+        };
+        assert!(refuse(Strictness::Strict, true, "http://auth.example.test/token").is_some());
+        assert!(
+            refuse(
+                Strictness::Reference,
+                true,
+                "http://auth.example.test/token"
+            )
+            .is_none()
+        );
+        assert!(refuse(Strictness::Strict, false, "http://auth.example.test/token").is_none());
+        assert!(refuse(Strictness::Strict, true, "https://auth.example.test/token").is_none());
+    }
+
+    // ---- a challenge without `scope` (#1087) -----------------------------------
+
+    /// The token request carries `scope=` (empty) when the challenge names none, as
+    /// the reference's does (`httpOCIRegistry.ts:299`, `:548`); deacon used to omit
+    /// the parameter.
+    #[tokio::test]
+    async fn a_challenge_without_a_scope_sends_an_empty_scope() {
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .and(header("authorization", "Bearer tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("private-manifest"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .respond_with(
+                ResponseTemplate::new(401).insert_header(
+                    "www-authenticate",
+                    format!(r#"Bearer realm="http://localhost:{port}/token",service="localhost""#)
+                        .as_str(),
+                ),
+            )
+            .with_priority(5)
+            .mount(&server)
+            .await;
+        token_service(&server).await;
+
+        let client = client_with(RegistryCredentials::None, false);
+        let body = client.get(&manifest_url(&server)).await.expect("pull");
+        assert_eq!(body.as_ref(), b"private-manifest");
+
+        let queries: Vec<Vec<(String, String)>> = server
+            .received_requests()
+            .await
+            .expect("request recording is on")
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .map(|r| r.url.query_pairs().into_owned().collect())
+            .collect();
+        assert_eq!(
+            queries,
+            vec![vec![
+                ("service".to_string(), "localhost".to_string()),
+                ("scope".to_string(), String::new()),
+            ]]
+        );
     }
 }

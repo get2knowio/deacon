@@ -1670,6 +1670,9 @@ pub struct Cli {
     /// (`owner/repo/feature[@tag]`), which by default is downloaded from the
     /// repository's releases as the reference does, with a warning: its tarball
     /// has no digest and cannot be pinned (#1012).
+    /// `--strict` also refuses to send Basic registry credentials to a
+    /// plain-`http://` token realm named by an HTTPS registry; by default they
+    /// are sent there, as the reference sends them (#1087).
     /// Below this flag and its env var comes the `strict` setting
     /// (`deacon settings set strict true`). Machine-owner controlled: nothing
     /// in the workspace can turn it on or off. Accepts `true`/`false`,

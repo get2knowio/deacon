@@ -235,8 +235,12 @@ async fn execute_install_script(target: &Path, script_name: &str) -> Result<()> 
 /// - Git is not installed or not accessible
 /// - Repository cloning fails
 /// - Install script execution fails
+///
+/// Crate-private (#1087): this runs the repository's install script on whatever
+/// machine calls it, with no workspace-trust check. Callers outside the crate go
+/// through [`execute_dotfiles_phase`], which applies the trust gate first.
 #[instrument]
-pub async fn apply_dotfiles(
+pub(crate) async fn apply_dotfiles(
     repo_url: &str,
     target: &Path,
     options: &DotfilesOptions,
