@@ -1237,6 +1237,145 @@ async fn gate_on_marker<'a, D: Docker>(
     }
 }
 
+/// Where a host hook's output goes while the command runs.
+#[derive(Clone, Copy)]
+enum HostHookOutput {
+    /// Each line to deacon's stderr as it arrives: the string and array forms
+    /// (the reference's `print: 'continuous'`).
+    Continuous,
+    /// Held, in arrival order across both streams, and written in one piece
+    /// when the command ends: each named entry of the object form (the
+    /// reference's `print: 'end'`, so parallel entries never interleave).
+    End,
+}
+
+/// Run one host hook command the way the reference's `runInitializeCommand`
+/// does (`spec-node/utils.ts` 0.93.0): its stdout and stderr both reach deacon's
+/// **stderr**, redacted line by line, either live or as one block (see
+/// [`HostHookOutput`]). stdout is never written to: it carries the `up` result
+/// document alone.
+///
+/// Both streams are also captured, unredacted, into the returned
+/// [`std::process::Output`], exactly what `Command::output()` would have given
+/// the caller. `kill_on_drop` takes the command down with a cancelled `up`
+/// instead of leaving it running (#1088).
+///
+/// In [`HostHookOutput::End`] mode, `header` is written ahead of the held
+/// output, in the same write.
+async fn run_host_hook_command(
+    mut command: tokio::process::Command,
+    mode: HostHookOutput,
+    header: Option<String>,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let header = header.unwrap_or_default();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            // The reference names the entry before it runs it, so a command
+            // that cannot start is still named.
+            if matches!(mode, HostHookOutput::End) && !header.is_empty() {
+                crate::io::write_stderr_text(&header);
+            }
+            return Err(e);
+        }
+    };
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let held = std::sync::Mutex::new(header);
+    let (stdout, stderr, status) = tokio::join!(
+        forward_host_stream(stdout, mode, &held),
+        forward_host_stream(stderr, mode, &held),
+        child.wait()
+    );
+    if matches!(mode, HostHookOutput::End) {
+        let block = held.into_inner().unwrap_or_else(|p| p.into_inner());
+        if !block.is_empty() {
+            crate::io::write_stderr_text(&block);
+        }
+    }
+    Ok(std::process::Output {
+        status: status?,
+        stdout,
+        stderr,
+    })
+}
+
+/// Copy `reader` a redacted line at a time, as the lines arrive, either to
+/// deacon's stderr or onto `held` (see [`HostHookOutput`]), returning the
+/// unredacted bytes read. A read error ends the copy; a failed write to
+/// deacon's stderr drops only that line, so the pipe keeps draining and the
+/// child never blocks on a full pipe.
+async fn forward_host_stream<R>(
+    reader: Option<R>,
+    mode: HostHookOutput,
+    held: &std::sync::Mutex<String>,
+) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut captured = Vec::new();
+    let Some(reader) = reader else {
+        return captured;
+    };
+    let cfg = RedactionConfig::default();
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                captured.extend_from_slice(&line);
+                let mut text = redact_if_enabled(&String::from_utf8_lossy(&line), &cfg);
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                match mode {
+                    HostHookOutput::Continuous => crate::io::write_stderr_text(&text),
+                    HostHookOutput::End => held
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push_str(&text),
+                }
+            }
+        }
+    }
+    captured
+}
+
+/// The reference's header for one named entry of a host hook's object form,
+/// `Running '<name>' from initializeCommand...` (`runInitializeCommand`,
+/// `spec-node/utils.ts` 0.93.0), bold on a terminal like [`write_hook_header`],
+/// newline-terminated so it can lead the entry's held output.
+fn host_parallel_entry_header(phase: LifecyclePhase, key: &str) -> String {
+    use std::io::IsTerminal;
+    let header = format!("Running '{key}' from {}...", hook_property_name(phase));
+    if std::io::stderr().is_terminal() {
+        format!("\x1b[1m{header}\x1b[0m\n")
+    } else {
+        format!("{header}\n")
+    }
+}
+
+/// The reference's header for the string and array forms of a host hook,
+/// `Running the initializeCommand from devcontainer.json...`, written to
+/// stderr ahead of the command's streamed output (`runInitializeCommand`,
+/// `spec-node/utils.ts` 0.93.0). The reference names `devcontainer.json`
+/// outright: a host hook comes from the configuration alone.
+fn write_host_hook_header(phase: LifecyclePhase) {
+    write_hook_header(&format!(
+        "Running the {} from devcontainer.json...",
+        hook_property_name(phase)
+    ));
+}
+
 /// Execute a lifecycle phase on the host system (not in container)
 #[instrument(skip(commands, context, progress_callback))]
 async fn execute_host_lifecycle_phase<F>(
@@ -1268,15 +1407,18 @@ where
 
                 let start_time = Instant::now();
 
-                // `kill_on_drop`: a cancelled `up` takes the command down with it
-                // instead of leaving it running on a blocking thread (#1088).
-                let output = tokio::process::Command::new("sh")
+                if !agg_cmd.command.is_empty() {
+                    write_host_hook_header(phase);
+                }
+                // Streamed live to deacon's stderr; `kill_on_drop` (set by the
+                // helper) takes the command down with a cancelled `up` (#1088).
+                let mut host_command = tokio::process::Command::new("sh");
+                host_command
                     .args(["-c", &substituted_command])
                     .current_dir(&working_dir)
-                    .envs(&env_vars)
-                    .kill_on_drop(true)
-                    .output()
-                    .await;
+                    .envs(&env_vars);
+                let output =
+                    run_host_hook_command(host_command, HostHookOutput::Continuous, None).await;
 
                 let duration = start_time.elapsed();
 
@@ -1356,13 +1498,14 @@ where
                 let working_dir = context.local_workspace_folder.clone();
                 let env_vars = context.local_env.clone();
 
-                let output = tokio::process::Command::new(&program)
+                write_host_hook_header(phase);
+                let mut host_command = tokio::process::Command::new(&program);
+                host_command
                     .args(&cmd_args)
                     .current_dir(&working_dir)
-                    .envs(&env_vars)
-                    .kill_on_drop(true)
-                    .output()
-                    .await;
+                    .envs(&env_vars);
+                let output =
+                    run_host_hook_command(host_command, HostHookOutput::Continuous, None).await;
 
                 let duration = start_time.elapsed();
 
@@ -1474,25 +1617,29 @@ where
                 for (key, value) in substituted_entries.into_iter() {
                     let working_dir = context.local_workspace_folder.clone();
                     let env_vars = context.local_env.clone();
+                    // The entry's header leads its output, held until it ends
+                    // (the reference's `print: 'end'`); an entry with nothing to
+                    // run gets neither, as in the reference.
+                    let header = host_parallel_entry_header(phase, &key);
                     join_set.spawn(async move {
                         let start = Instant::now();
                         let output = match &value {
                             LifecycleCommandValue::Shell(cmd) => {
-                                tokio::process::Command::new("sh")
+                                let mut host_command = tokio::process::Command::new("sh");
+                                host_command
                                     .args(["-c", cmd])
                                     .current_dir(&working_dir)
-                                    .envs(&env_vars)
-                                    .kill_on_drop(true)
-                                    .output()
+                                    .envs(&env_vars);
+                                run_host_hook_command(host_command, HostHookOutput::End, Some(header))
                                     .await
                             }
                             LifecycleCommandValue::Exec(args) if !args.is_empty() => {
-                                tokio::process::Command::new(&args[0])
+                                let mut host_command = tokio::process::Command::new(&args[0]);
+                                host_command
                                     .args(&args[1..])
                                     .current_dir(&working_dir)
-                                    .envs(&env_vars)
-                                    .kill_on_drop(true)
-                                    .output()
+                                    .envs(&env_vars);
+                                run_host_hook_command(host_command, HostHookOutput::End, Some(header))
                                     .await
                             }
                             LifecycleCommandValue::Exec(_) => {
