@@ -1,0 +1,8 @@
+{
+  // #1026: `channel` is outside the declared `enum`. deacon warns by default
+  // and refuses under strict mode.
+  "image": "debian:bookworm-slim",
+  "features": {
+    "./opt-feature": { "channel": "nightly" }
+  }
+}

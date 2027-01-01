@@ -416,6 +416,16 @@ pub(crate) async fn resolve_features_ordered<C: HttpClient>(
     // id used to look like an ordinary non-match and be silently skipped.
     deacon_core::features::validate_feature_dependency_references(&resolved_features)?;
 
+    // #1026: each Feature's options against the options it declares. A GitHub
+    // Releases Feature is not downloaded here and has no declared options to
+    // check against (see `resolve_one_feature`).
+    for feature in resolved_features
+        .iter()
+        .filter(|f| !is_github_release_install_key(&f.id))
+    {
+        deacon_core::feature_strict::check_feature_options(feature, fetcher.strictness())?;
+    }
+
     // Apply dependency / install-order resolution (honors
     // overrideFeatureInstallOrder). Propagate cycle/ordering errors.
     let resolver = FeatureDependencyResolver::new(config.override_feature_install_order.clone());
@@ -529,6 +539,56 @@ mod tests {
             err.to_string(),
             "Feature 'ghcr.io/devcontainers/features/not-here' in \
              'overrideFeatureInstallOrder' could not be processed."
+        );
+    }
+
+    /// #1026: options are checked against the declaring Feature's metadata —
+    /// including the options a `dependsOn` entry injects into its dependency.
+    /// Default mode resolves; strict mode names the Feature and the option.
+    #[tokio::test]
+    async fn feature_options_are_checked_including_depends_on_injections() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = config_dir_of(dir.path()).join("base");
+        let app = config_dir_of(dir.path()).join("app");
+        for d in [&base, &app] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("install.sh"), "#!/bin/sh\ntrue\n").unwrap();
+        }
+        std::fs::write(
+            base.join("devcontainer-feature.json"),
+            r#"{ "id": "base", "version": "1.0.0", "name": "Base",
+                 "options": { "channel": { "type": "string", "enum": ["stable"] } } }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            app.join("devcontainer-feature.json"),
+            r#"{ "id": "app", "version": "1.0.0", "name": "App",
+                 "dependsOn": { "./base": { "channel": "nightly" } } }"#,
+        )
+        .unwrap();
+        let config: DevContainerConfig =
+            serde_json::from_value(serde_json::json!({ "features": { "./app": {} } })).unwrap();
+
+        let fetcher = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Reference);
+        let resolved =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &fetcher)
+                .await
+                .expect("default mode tolerates the invalid option");
+        assert_eq!(resolved.len(), 2);
+
+        let strict = default_fetcher()
+            .unwrap()
+            .with_strictness(deacon_core::strict::Strictness::Strict);
+        let err =
+            resolve_features_ordered(&config, &config_dir_of(dir.path()), dir.path(), &strict)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Feature './base': option `channel`: \"nightly\" is not one of \"stable\" \
+             (rejected because strict mode is on: --strict / DEACON_STRICT)"
         );
     }
 

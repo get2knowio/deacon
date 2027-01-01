@@ -528,6 +528,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Feature option values are checked against the Feature's declared `options`**
+  ([#1026](https://github.com/get2knowio/deacon/issues/1026)). A value outside a declared
+  `enum`, a value that is not of the option's declared `type` (`boolean` or `string`; a number,
+  array, object or null is neither), and an option id the Feature does not declare each print
+  one warning on stderr naming the Feature and the option, for `up`, `build`,
+  `read-configuration`, `features resolve-dependencies` and `run-user-commands`, for local and
+  OCI Features and for the options a `dependsOn` entry passes to its dependency. Nothing else
+  changes by default: as in the reference CLI, every value is exported to `install.sh` as
+  written. Under `--strict` / `DEACON_STRICT` the `enum` and `type` violations are refused
+  before anything is built, as the Features spec forbids them; an undeclared option only warns
+  in both modes. The string shorthand (`"…/go": "1.18"`) is checked as the `version` option.
+
 - **Every image deacon builds carries an `org.deacon.localFolder` label** naming the workspace
   folder it was built for, in the normalized form `devcontainer.local_folder` uses: `up`'s and
   `build`'s Dockerfile and Feature images (including `deacon-build:<hash>`), the

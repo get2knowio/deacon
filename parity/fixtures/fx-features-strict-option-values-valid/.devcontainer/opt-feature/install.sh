@@ -1,0 +1,3 @@
+#!/bin/sh
+set -e
+echo "FLAG=$FLAG CHANNEL=$CHANNEL VERSION=$VERSION"

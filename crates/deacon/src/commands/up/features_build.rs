@@ -2020,6 +2020,11 @@ async fn resolve_and_stage_features(
     // references the resolved Features declare (#505).
     deacon_core::features::validate_feature_dependency_references(&resolved_features)?;
 
+    // #1026: each Feature's options against the options it declares.
+    for feature in &resolved_features {
+        deacon_core::feature_strict::check_feature_options(feature, fetcher.strictness())?;
+    }
+
     let resolver = FeatureDependencyResolver::new(override_order);
     crate::commands::shared::feature_resolver::process_unmatched_override_entries(
         &resolver,
@@ -3203,6 +3208,59 @@ mod local_feature_resolution_tests {
             dockerfile.parent(),
             Some(feature_staging_root(hash).as_path()),
             "the staging root is outside the declared build context"
+        );
+    }
+
+    /// #1026: `up`/`build` staging checks each Feature's options against the
+    /// options it declares. In default mode a finding is only a warning (the
+    /// message itself is asserted in `deacon_core::feature_strict`): staging
+    /// succeeds and the options reach the install plan exactly as authored.
+    #[tokio::test]
+    async fn staging_warns_on_invalid_feature_options_and_keeps_them() {
+        let temp = build_local_feature_workspace();
+        let example = temp.path().join(".devcontainer").join("example");
+        std::fs::write(
+            example
+                .join("feature-alpha")
+                .join("devcontainer-feature.json"),
+            r#"{
+  "id": "feature-alpha",
+  "version": "1.0.0",
+  "name": "Alpha",
+  "options": { "channel": { "type": "string", "enum": ["stable", "beta"] } }
+}
+"#,
+        )
+        .unwrap();
+        let config_path = example.join("devcontainer.json");
+        std::fs::write(
+            &config_path,
+            r#"{
+  "image": "alpine:3.18",
+  "features": { "./feature-alpha": { "channel": "nightly" } }
+}
+"#,
+        )
+        .unwrap();
+        let config: DevContainerConfig =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let identity = ContainerIdentity::new(temp.path(), &config);
+
+        let staged = resolve_and_stage_features(
+            &config,
+            &identity,
+            &config_path,
+            LockfilePolicy::Write,
+            None,
+        )
+        .await
+        .expect("default mode tolerates an invalid option value");
+
+        assert_eq!(
+            staged.plan.features[0].options.get("channel"),
+            Some(&deacon_core::features::OptionValue::String(
+                "nightly".to_string()
+            ))
         );
     }
 

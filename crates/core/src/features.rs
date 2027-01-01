@@ -263,35 +263,60 @@ impl FeatureOption {
         }
     }
 
-    /// Validate a value against this option definition
+    /// Validate a value against this option definition.
+    ///
+    /// The value must have the option's declared `type` — `boolean` or `string`,
+    /// the only types the spec defines (`devcontainer-features.md`, `optionId.type`;
+    /// "An option's value can be provided as either a `string` or `boolean`") — and
+    /// a `string` option that declares an `enum` accepts only those values ("A
+    /// strict list of allowed string values. Free-form values are **not**
+    /// allowed."). `proposals` are suggestions and constrain nothing.
+    ///
+    /// The `Err` is a sentence fragment naming the problem, e.g.
+    /// `"nightly" is not one of "stable", "beta"` or
+    /// `expected a boolean, found the string "yes"`.
     pub fn validate_value(&self, value: &OptionValue) -> std::result::Result<(), String> {
         match (self, value) {
             (FeatureOption::Boolean { .. }, OptionValue::Boolean(_)) => Ok(()),
-            (FeatureOption::String { r#enum, .. }, OptionValue::String(s)) => {
-                if let Some(allowed_values) = r#enum {
-                    if allowed_values.contains(s) {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "Value '{}' is not one of the allowed values: {:?}",
-                            s, allowed_values
-                        ))
-                    }
-                } else {
-                    Ok(())
-                }
-            }
-            // For unsupported combinations, only error if the value is not one of the
-            // pass-through types (Number, Array, Object, Null)
-            (_, OptionValue::Number(_))
-            | (_, OptionValue::Array(_))
-            | (_, OptionValue::Object(_))
-            | (_, OptionValue::Null) => {
-                // These types are preserved but not validated against schema
-                Ok(())
-            }
-            _ => Err("Type mismatch between option definition and provided value".to_string()),
+            (FeatureOption::String { r#enum, .. }, OptionValue::String(s)) => match r#enum {
+                Some(allowed) if !allowed.contains(s) => Err(format!(
+                    "{} is not one of {}",
+                    quote_json_string(s),
+                    allowed
+                        .iter()
+                        .map(|a| quote_json_string(a))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+                _ => Ok(()),
+            },
+            (FeatureOption::Boolean { .. }, other) => Err(format!(
+                "expected a boolean, found {}",
+                describe_option_value(other)
+            )),
+            (FeatureOption::String { .. }, other) => Err(format!(
+                "expected a string, found {}",
+                describe_option_value(other)
+            )),
         }
+    }
+}
+
+/// `s` as a JSON string literal, quotes and escapes included.
+fn quote_json_string(s: &str) -> String {
+    serde_json::Value::String(s.to_string()).to_string()
+}
+
+/// A value's JSON type and, for a scalar, the value: `the string "yes"`,
+/// `the boolean true`, `the number 3`, `an array`, `an object`, `null`.
+fn describe_option_value(value: &OptionValue) -> String {
+    match value {
+        OptionValue::Boolean(b) => format!("the boolean {b}"),
+        OptionValue::String(s) => format!("the string {}", quote_json_string(s)),
+        OptionValue::Number(n) => format!("the number {n}"),
+        OptionValue::Array(_) => "an array".to_string(),
+        OptionValue::Object(_) => "an object".to_string(),
+        OptionValue::Null => "null".to_string(),
     }
 }
 
@@ -3110,57 +3135,94 @@ mod tests {
         );
     }
 
+    /// #1026: only the two types the spec defines are accepted, and each must be
+    /// the option's own. A number, array, object or null used to pass for any
+    /// option; it now names what it found.
     #[test]
-    fn test_feature_option_validation_passthrough_types() {
-        // Test that pass-through types (Number, Array, Object, Null) are accepted
-        // regardless of the option definition, since they're not in the schema
+    fn validate_value_rejects_every_type_but_the_declared_one() {
         let bool_option = FeatureOption::Boolean {
             default: Some(true),
             description: None,
         };
-
-        // Pass-through types should be accepted even for Boolean option
-        assert!(
-            bool_option
-                .validate_value(&OptionValue::Number(serde_json::Number::from(42)))
-                .is_ok()
-        );
-        assert!(
-            bool_option
-                .validate_value(&OptionValue::Array(vec![]))
-                .is_ok()
-        );
-        assert!(
-            bool_option
-                .validate_value(&OptionValue::Object(serde_json::Map::new()))
-                .is_ok()
-        );
-        assert!(bool_option.validate_value(&OptionValue::Null).is_ok());
-
         let string_option = FeatureOption::String {
             default: None,
             description: None,
             r#enum: None,
             proposals: None,
         };
+        let cases = [
+            (
+                &bool_option,
+                OptionValue::String("yes".into()),
+                "expected a boolean, found the string \"yes\"",
+            ),
+            (
+                &bool_option,
+                OptionValue::Number(42.into()),
+                "expected a boolean, found the number 42",
+            ),
+            (
+                &string_option,
+                OptionValue::Boolean(true),
+                "expected a string, found the boolean true",
+            ),
+            (
+                &string_option,
+                OptionValue::Number(3.into()),
+                "expected a string, found the number 3",
+            ),
+            (
+                &string_option,
+                OptionValue::Array(vec![]),
+                "expected a string, found an array",
+            ),
+            (
+                &string_option,
+                OptionValue::Object(serde_json::Map::new()),
+                "expected a string, found an object",
+            ),
+            (
+                &bool_option,
+                OptionValue::Null,
+                "expected a boolean, found null",
+            ),
+        ];
+        for (option, value, expected) in cases {
+            assert_eq!(option.validate_value(&value).unwrap_err(), expected);
+        }
+    }
 
-        // Pass-through types should also be accepted for String option
-        assert!(
-            string_option
-                .validate_value(&OptionValue::Number(serde_json::Number::from(42)))
-                .is_ok()
+    /// #1026: an `enum` is strict, `proposals` are not.
+    #[test]
+    fn validate_value_enforces_enum_but_not_proposals() {
+        let with_enum = FeatureOption::String {
+            default: None,
+            description: None,
+            r#enum: Some(vec!["stable".into(), "beta".into()]),
+            proposals: None,
+        };
+        assert_eq!(
+            with_enum
+                .validate_value(&OptionValue::String("nightly".into()))
+                .unwrap_err(),
+            "\"nightly\" is not one of \"stable\", \"beta\""
         );
         assert!(
-            string_option
-                .validate_value(&OptionValue::Array(vec![]))
+            with_enum
+                .validate_value(&OptionValue::String("beta".into()))
                 .is_ok()
         );
+        let with_proposals = FeatureOption::String {
+            default: None,
+            description: None,
+            r#enum: None,
+            proposals: Some(vec!["latest".into()]),
+        };
         assert!(
-            string_option
-                .validate_value(&OptionValue::Object(serde_json::Map::new()))
+            with_proposals
+                .validate_value(&OptionValue::String("3.12-free-form".into()))
                 .is_ok()
         );
-        assert!(string_option.validate_value(&OptionValue::Null).is_ok());
     }
 
     #[test]
