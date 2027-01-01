@@ -1177,8 +1177,6 @@ async fn execute_build_inner(
     // Validate host requirements if specified in configuration
     if let Some(host_requirements) = &config.host_requirements {
         debug!("Validating host requirements");
-        let mut evaluator = deacon_core::host_requirements::HostRequirementsEvaluator::new();
-
         // A `gpu` value the spec does not define warns (strict: fails), as on `up`.
         deacon_core::gpu::GpuRequirement::from_config(
             host_requirements.gpu.as_ref(),
@@ -1188,11 +1186,13 @@ async fn execute_build_inner(
         // Advisory per spec: the evaluator warns when unmet and proceeds (never
         // errors); --ignore-host-requirements downgrades the warning to debug.
         // Without the GPU: `build` creates no container (#973).
-        match evaluator.validate_requirements(
-            &host_requirements_build_evaluates(host_requirements),
-            Some(&workspace_folder),
+        match deacon_core::host_requirements::validate_requirements_blocking(
+            host_requirements_build_evaluates(host_requirements),
+            Some(workspace_folder.clone()),
             args.ignore_host_requirements,
-        ) {
+        )
+        .await
+        {
             Ok(evaluation) => {
                 if evaluation.requirements_met {
                     debug!("Host requirements validation passed");
@@ -1778,11 +1778,13 @@ fn calculate_config_hash_with_feature_digest(
     }
 
     let hash = hasher.finalize();
-    // Use first 16 hex chars for consistency with previous format
-    Ok(format!(
-        "{:016x}",
-        u64::from_be_bytes(hash[0..8].try_into().unwrap())
-    ))
+    // Use first 16 hex chars for consistency with previous format: the first 8
+    // bytes of the digest, big-endian.
+    let prefix = hash
+        .iter()
+        .take(8)
+        .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
+    Ok(format!("{prefix:016x}"))
 }
 
 /// Check if a file is unlikely to affect the build
@@ -2285,6 +2287,11 @@ async fn execute_compose_build(
     // context is actually synthesized.
     let mut synth_dir = None;
     let deterministic_tag = format!("deacon-build:{}", short_hash);
+    // deacon's own `org.deacon.localFolder`, which rides the document like the
+    // metadata label does.
+    // Left off an image that is pushed or exported (see `publishes_image`).
+    let local_folder_label = (!publishes_image(args))
+        .then(|| deacon_core::container::image_local_folder_label(workspace_folder));
     let synthesized = match (&plan.build, &plan.image) {
         (None, Some(image)) => {
             let synth_dir =
@@ -2294,10 +2301,15 @@ async fn execute_compose_build(
             // `buildx bake` interpolates the override's values a second time
             // (see `ComposeBuildOverlay`).
             let mut document = format!("FROM {}\n", image);
-            if let Some(instruction) = metadata_label
-                .as_deref()
-                .and_then(crate::commands::up::features_build::metadata_label_instruction)
-            {
+            let instructions =
+                metadata_label
+                    .as_deref()
+                    .and_then(crate::commands::up::features_build::metadata_label_instruction)
+                    .into_iter()
+                    .chain(local_folder_label.as_deref().and_then(
+                        crate::commands::up::features_build::local_folder_label_instruction,
+                    ));
+            for instruction in instructions {
                 document.push_str(&instruction);
                 document.push('\n');
             }
@@ -2314,15 +2326,18 @@ async fn execute_compose_build(
     // A service that builds gets the reference's label stage on top of its own
     // Dockerfile, in a private directory of its own for the reason above.
     let mut label_dir = None;
-    let label_stage = match (&metadata_label, &plan.build) {
-        (Some(label), Some(build)) => {
+    let label_stage = match &plan.build {
+        Some(build) => {
             let dir =
                 label_dir.insert(private_build_temp_dir("deacon-compose-label", short_hash).await?);
             crate::commands::up::compose::write_label_stage_dockerfile(
                 &project,
                 build,
-                label,
+                metadata_label.as_deref(),
+                local_folder_label.as_deref(),
                 dir.path(),
+                // Podman runs its compose provider with `DOCKER_BUILDKIT=0` (#719).
+                cli.is_podman() || buildkit_disabled(args.buildkit.as_ref()).is_some(),
             )
             .await?
         }
@@ -2335,9 +2350,9 @@ async fn execute_compose_build(
         // Features route to `execute_compose_build_with_features` instead; this is
         // only the label stage.
         feature_layer: match (&label_stage, &plan.build) {
-            (Some(dockerfile), Some(build)) => Some(
-                crate::commands::up::compose::label_stage_layer(dockerfile, build),
-            ),
+            (Some(stage), Some(build)) => Some(crate::commands::up::compose::label_stage_layer(
+                stage, build,
+            )),
             _ => None,
         },
     };
@@ -2351,13 +2366,10 @@ async fn execute_compose_build(
     // layering renders separately), so there are no feature ids to register.
     // Pause the spinner so the build's streaming renderer owns stderr.
     let _pause = crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
-    let renderer = crate::ui::build_render::BuildRenderer::for_mode(
+    let renderer = crate::ui::build_render::BuildRenderer::for_captured_mode(
         args.build_output_mode,
         Vec::<&str>::new(),
     );
-    let sink = renderer
-        .as_ref()
-        .map(|r| r as &dyn deacon_core::docker_retry::BuildLineSink);
     // `--no-cache` rides the invocation: Compose has no document key for it (#933).
     let extra_args: Vec<String> = if args.no_cache {
         vec!["--no-cache".to_string()]
@@ -2370,12 +2382,10 @@ async fn execute_compose_build(
             service,
             override_yaml.as_deref(),
             &extra_args,
-            sink,
+            Some(&renderer),
         )
         .await;
-    if let Some(r) = &renderer {
-        r.finish(build_result.is_ok());
-    }
+    renderer.finish(build_result.is_ok());
     build_result?;
 
     let build_duration = build_start.elapsed().as_secs_f64();
@@ -2644,6 +2654,8 @@ async fn execute_compose_build_with_features(
         cli,
         buildkit_off,
         LockfilePolicy::from_flags(args.no_lockfile, args.frozen_lockfile),
+        // No `org.deacon.localFolder` on an image that is pushed or exported.
+        !publishes_image(args),
         // #436: record `devcontainer.metadata` on the image this build produces.
         // The label rides the Feature build itself rather than a second build that
         // would have to `FROM` a daemon-local tag — the chain that made deacon pin
@@ -2975,6 +2987,7 @@ async fn execute_single_container_build(
         // collide with `up`'s feature staging on the same host.
         let mut identity = ContainerIdentity::new(workspace_folder, config);
         identity.workspace_hash = format!("{}-build", identity.workspace_hash);
+        identity.label_built_images = !publishes_image(args);
 
         let prepared = prepare_feature_layer(
             config,
@@ -3211,6 +3224,14 @@ async fn retag_image(
 ///
 /// `--output` is never deferred: it rides the build itself, which is what lets an
 /// exporter only a non-docker driver can serve work at all (#595).
+/// Whether this build publishes its image (`--push`) or exports it (`--output`).
+/// Such an image leaves the machine, so it must not carry deacon's
+/// `org.deacon.localFolder` label, which names the developer's host path and serves
+/// only local reclamation.
+fn publishes_image(args: &BuildArgs) -> bool {
+    args.push || args.output.is_some()
+}
+
 fn defers_publish(args: &BuildArgs) -> bool {
     args.push
         && !args
@@ -3643,6 +3664,18 @@ async fn execute_docker_build(
         if let Some(metadata) = &overlay.metadata_label {
             build_args.push("--label".to_string());
             build_args.push(format!("devcontainer.metadata={}", metadata));
+        }
+
+        // deacon's own `org.deacon.localFolder`: the workspace this image was built
+        // for, which neither tag can answer (the deterministic one is keyed on the
+        // configuration's content). Before the user's labels, so an explicit
+        // `--label org.deacon.localFolder=…` still wins. Left off an image that is
+        // pushed or exported (see `publishes_image`).
+        if !publishes_image(args) {
+            build_args.push("--label".to_string());
+            build_args.push(deacon_core::container::image_local_folder_label(
+                workspace_folder,
+            ));
         }
 
         // Add user-specified labels

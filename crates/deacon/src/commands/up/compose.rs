@@ -516,8 +516,9 @@ pub(crate) async fn execute_compose_up(
                 // (`containerFeatures.ts`, `getImageBuildOptions`) — and so does deacon: the
                 // override names that document (`write_label_stage_dockerfile`), never a
                 // `build.labels` value, which `buildx bake` would interpolate a second time.
-                // It is left off when there is nothing to record, where the reference writes
-                // no `LABEL`.
+                // `devcontainer.metadata` is left off when there is nothing to record, where the
+                // reference writes no `LABEL`; deacon's own `org.deacon.localFolder` is always
+                // written, so this service's image is always built through the label stage.
                 // The container inherits it: the reference stamps no label of its own on a
                 // `build:` service's container.
                 let metadata_label = crate::commands::build::compose_metadata_label(
@@ -529,15 +530,20 @@ pub(crate) async fn execute_compose_up(
                     ),
                 )
                 .await;
+                let local_folder_label = identity.image_local_folder_label();
                 let label_stage =
-                    match (&metadata_label, &plan.build) {
-                        (Some(label), Some(build)) => write_label_stage_dockerfile(
+                    match &plan.build {
+                        Some(build) => write_label_stage_dockerfile(
                             &project,
                             build,
-                            label,
+                            metadata_label.as_deref(),
+                            local_folder_label.as_deref(),
                             &crate::commands::shared::feature_resolver::feature_staging_dst_folder(
                                 &format!("{}-compose-{}", workspace_hash, project.service),
                             ),
+                            // Podman runs its compose provider with
+                            // `DOCKER_BUILDKIT=0` (#719).
+                            runtime_cli.is_podman() || buildkit_off.is_some(),
                         )
                         .await?,
                         _ => None,
@@ -546,9 +552,7 @@ pub(crate) async fn execute_compose_up(
                     service: &project.service,
                     synthesized_build: None,
                     feature_layer: match (&label_stage, &plan.build) {
-                        (Some(dockerfile), Some(build)) => {
-                            Some(label_stage_layer(dockerfile, build))
-                        }
+                        (Some(stage), Some(build)) => Some(label_stage_layer(stage, build)),
                         _ => None,
                     },
                 };
@@ -558,15 +562,28 @@ pub(crate) async fn execute_compose_up(
                 } else {
                     Vec::new()
                 };
-                build_override = compose_manager
+                // Stream Compose's build output to stderr (#1094): the reference sends
+                // it to its log at Info level (`print: 'continuous'`), so the builder's
+                // own failing-step lines appear ahead of the generic "An error occurred
+                // building the Docker Compose images." Capturing it without a sink
+                // discarded the cause. stdout stays the single result document.
+                let _pause =
+                    crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
+                let renderer = crate::ui::build_render::BuildRenderer::for_captured_mode(
+                    build_options.output_mode,
+                    Vec::<&str>::new(),
+                );
+                let build_result = compose_manager
                     .build_service_with_override(
                         &project,
                         &project.service,
                         override_yaml.as_deref(),
                         &no_cache,
-                        None,
+                        Some(&renderer),
                     )
-                    .await
+                    .await;
+                renderer.finish(build_result.is_ok());
+                build_override = build_result
                     .with_context(|| {
                         format!("Failed to build Compose service '{}'", project.service)
                     })
@@ -1439,6 +1456,8 @@ async fn install_features_for_compose(
         cli,
         buildkit_off,
         lockfile_policy,
+        // `up` never publishes what it builds, so its images always carry the label.
+        true,
         // `up` records `devcontainer.metadata` on the CONTAINER it creates, not on
         // this intermediate image, so it asks for no label here.
         None,
@@ -1509,6 +1528,7 @@ pub(crate) async fn resolve_compose_feature_image(
     cli: &deacon_core::docker::CliRuntime,
     buildkit_off: Option<&'static str>,
     lockfile_policy: LockfilePolicy,
+    label_built_images: bool,
     metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<Option<FeatureBuildOutput>> {
@@ -1546,6 +1566,7 @@ pub(crate) async fn resolve_compose_feature_image(
     // path. The `image:` arm's produced image is named after the reference instead.
     let mut identity = ContainerIdentity::new(workspace_folder, config);
     identity.workspace_hash = format!("{}-compose-{}", workspace_hash, project.service);
+    identity.label_built_images = label_built_images;
 
     let plan = plan.ok_or_else(|| {
         DeaconError::Runtime(format!(
@@ -1629,12 +1650,15 @@ fn service_dockerfile_path(
 const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
 
 /// Write the reference's Features-free `Dockerfile-with-features` for a `build:`
-/// service into `dir` and return its path, or `None` when the label records
-/// nothing; [`label_stage_layer`] names it in the build override.
+/// service into `dir` and return its path, or `None` when there is no label to
+/// record; [`label_stage_layer`] names it in the build override. Its labels are
+/// `devcontainer.metadata` (`label_json`, left off when empty, as the reference
+/// leaves it off) and deacon's own `org.deacon.localFolder` (`local_folder_label`,
+/// [`ContainerIdentity::image_local_folder_label`]), which is deacon-only.
 ///
 /// The document is the service's own Dockerfile with the stage the build stops at
 /// named (its `build.target`, else the final stage, aliased if unnamed), followed
-/// by one stage on top of it that carries only the `devcontainer.metadata` `LABEL`
+/// by one stage on top of it that carries only the `LABEL`s
 /// — the reference's `getImageBuildOptions` (`containerFeatures.ts`), which it
 /// builds for every `build:` service it labels. The reference names the base
 /// through a `_DEV_CONTAINERS_BASE_IMAGE` build-arg; deacon names the stage
@@ -1645,15 +1669,34 @@ const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
 /// `build.labels`: Compose hands the build to `docker buildx bake`, which
 /// interpolates the values a second time, and a `$` in the configuration as
 /// authored then fails the build (see [`ComposeBuildOverlay`]).
+///
+/// On BuildKit, `dir` is also declared as a named build context
+/// ([`LabelStage::contexts`]), for the reason #743 gave the Feature document one:
+/// a Compose `build.dockerfile:` outside every declared context is a local read
+/// `buildx bake` gates behind an `fs.read` entitlement, so Compose v2 (which hands
+/// the build to bake) refuses it with `additional privileges requested`. The
+/// reference declares nothing here and fails exactly so (#745); the context is
+/// what makes the same document build. The classic builder
+/// (`classic_builder`: `--buildkit never` / `DOCKER_BUILDKIT=0`, and always on
+/// Podman, whose external compose provider runs with `DOCKER_BUILDKIT=0`, #719)
+/// reads the file itself and rejects any additional context, so it gets none.
 pub(crate) async fn write_label_stage_dockerfile(
     project: &ComposeProject,
     build: &ServiceBuildSection,
-    label_json: &str,
+    label_json: Option<&str>,
+    local_folder_label: Option<&str>,
     dir: &Path,
-) -> Result<Option<PathBuf>> {
-    let Some(instruction) = super::features_build::metadata_label_instruction(label_json) else {
+    classic_builder: bool,
+) -> Result<Option<LabelStage>> {
+    let instructions: Vec<String> = label_json
+        .and_then(super::features_build::metadata_label_instruction)
+        .into_iter()
+        .chain(local_folder_label.and_then(super::features_build::local_folder_label_instruction))
+        .collect();
+    if instructions.is_empty() {
         return Ok(None);
-    };
+    }
+    let instruction = instructions.join("\n");
     let (_, dockerfile_path) = service_dockerfile_path(project, build);
     let content = tokio::fs::read_to_string(&dockerfile_path)
         .await
@@ -1691,7 +1734,32 @@ pub(crate) async fn write_label_stage_dockerfile(
         "Wrote the devcontainer.metadata label stage for compose service '{}'",
         project.service
     );
-    Ok(Some(path))
+    let contexts = if classic_builder {
+        Vec::new()
+    } else {
+        vec![(LABEL_STAGE_CONTEXT.to_string(), dir.display().to_string())]
+    };
+    Ok(Some(LabelStage {
+        dockerfile: path,
+        contexts,
+    }))
+}
+
+/// The named build context [`write_label_stage_dockerfile`] declares over the
+/// directory holding its document. It is the name the Feature build gives the
+/// same directory (`features_build::prepare_feature_layer`); the label stage
+/// itself mounts nothing from it — declaring it is what grants the read.
+const LABEL_STAGE_CONTEXT: &str = "dev_containers_feature_content_source";
+
+/// A document [`write_label_stage_dockerfile`] wrote, and the build contexts the
+/// override must declare for Compose to be allowed to read it.
+#[derive(Debug)]
+pub(crate) struct LabelStage {
+    /// The `Dockerfile-with-features` to build the service from.
+    pub dockerfile: PathBuf,
+    /// `(name, path)` contexts covering [`Self::dockerfile`]'s directory; empty on
+    /// the classic builder.
+    pub contexts: Vec<(String, String)>,
 }
 
 /// The build-override layer naming a document [`write_label_stage_dockerfile`]
@@ -1699,13 +1767,13 @@ pub(crate) async fn write_label_stage_dockerfile(
 /// reference does; otherwise the label stage is the document's last and the build
 /// ends there anyway.
 pub(crate) fn label_stage_layer<'a>(
-    dockerfile: &'a Path,
+    stage: &'a LabelStage,
     build: &ServiceBuildSection,
 ) -> FeatureBuildLayer<'a> {
     FeatureBuildLayer {
-        dockerfile,
+        dockerfile: &stage.dockerfile,
         target: build.target.is_some().then_some(FEATURE_TARGET_STAGE),
-        additional_contexts: &[],
+        additional_contexts: &stage.contexts,
         cache_from: &[],
         cache_to: None,
         platform: None,
@@ -1912,6 +1980,18 @@ async fn build_compose_service_with_features(
         )
         .await?;
     }
+    // deacon's own `org.deacon.localFolder`, in the same document for the same reason.
+    if let Some(instruction) = identity
+        .image_local_folder_label()
+        .as_deref()
+        .and_then(super::features_build::local_folder_label_instruction)
+    {
+        super::features_build::append_dockerfile_instruction(
+            &prepared_build.dockerfile_path,
+            &instruction,
+        )
+        .await?;
+    }
 
     let default_options = deacon_core::build::BuildOptions::default();
     let options = build_options.unwrap_or(&default_options);
@@ -1989,7 +2069,7 @@ async fn build_compose_service_with_features(
         extra_args.push(builder.clone());
     }
 
-    let renderer = crate::ui::build_render::BuildRenderer::for_mode(
+    let renderer = crate::ui::build_render::BuildRenderer::for_captured_mode(
         options.output_mode,
         prepared_build
             .prepared
@@ -1997,21 +2077,16 @@ async fn build_compose_service_with_features(
             .iter()
             .map(|f| f.id.as_str()),
     );
-    let sink = renderer
-        .as_ref()
-        .map(|r| r as &dyn deacon_core::docker_retry::BuildLineSink);
     let build_result = compose_manager
         .build_service_with_override(
             project,
             &project.service,
             override_yaml.as_deref(),
             &extra_args,
-            sink,
+            Some(&renderer),
         )
         .await;
-    if let Some(r) = &renderer {
-        r.finish(build_result.is_ok());
-    }
+    renderer.finish(build_result.is_ok());
     // Before the `?` below, so a FAILED compose build reclaims its staged content
     // image too — that is the path the leak would otherwise hide on (#719).
     crate::commands::up::features_build::drop_feature_content_image(
@@ -2216,11 +2291,12 @@ mod tests {
         };
         let label = r#"[{"mounts":["source=dind-${devcontainerId},target=/var/lib/docker,type=volume"]},{"remoteEnv":{"T":"$TEST"}}]"#;
 
-        let dockerfile = write_label_stage_dockerfile(&project, &build, label, out.path())
-            .await
-            .unwrap()
-            .expect("a label to record writes a document");
-        let document = tokio::fs::read_to_string(&dockerfile).await.unwrap();
+        let stage =
+            write_label_stage_dockerfile(&project, &build, Some(label), None, out.path(), false)
+                .await
+                .unwrap()
+                .expect("a label to record writes a document");
+        let document = tokio::fs::read_to_string(&stage.dockerfile).await.unwrap();
         assert!(
             document.ends_with(concat!(
                 "\nFROM desired AS dev_containers_target_stage\n",
@@ -2234,7 +2310,7 @@ mod tests {
         let overlay = ComposeBuildOverlay {
             service: "app",
             synthesized_build: None,
-            feature_layer: Some(label_stage_layer(&dockerfile, &build)),
+            feature_layer: Some(label_stage_layer(&stage, &build)),
         };
         let yaml = overlay.to_yaml().expect("the override names the document");
         assert!(
@@ -2248,6 +2324,73 @@ mod tests {
         );
     }
 
+    /// deacon's `org.deacon.localFolder` rides the label stage as a `LABEL` too, after
+    /// the metadata one — and on its own writes the stage, since every image deacon
+    /// builds names the workspace it was built for. It never rides the Compose document.
+    #[tokio::test]
+    async fn the_local_folder_label_is_a_dockerfile_label_in_the_label_stage() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(ws.path().join("Dockerfile"), "FROM alpine:3.20\n")
+            .await
+            .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection {
+            context: Some(".".to_string()),
+            ..Default::default()
+        };
+        let folder = "org.deacon.localFolder=/work/ws";
+
+        let both = write_label_stage_dockerfile(
+            &project,
+            &build,
+            Some(r#"[{"remoteUser":"u"}]"#),
+            Some(folder),
+            out.path(),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("labels to record write a document");
+        let document = tokio::fs::read_to_string(&both.dockerfile).await.unwrap();
+        assert!(
+            document.ends_with(concat!(
+                "AS dev_containers_target_stage\n",
+                r#"LABEL devcontainer.metadata="[{\"remoteUser\":\"u\"}]""#,
+                "\n",
+                r#"LABEL org.deacon.localFolder="/work/ws""#,
+                "\n",
+            )),
+            "{document}"
+        );
+
+        let alone = write_label_stage_dockerfile(
+            &project,
+            &build,
+            Some("[]"),
+            Some(folder),
+            out.path(),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("the folder label alone still writes the stage");
+        let document = tokio::fs::read_to_string(&alone.dockerfile).await.unwrap();
+        assert!(
+            document.ends_with("LABEL org.deacon.localFolder=\"/work/ws\"\n")
+                && !document.contains("devcontainer.metadata"),
+            "{document}"
+        );
+        let yaml = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&alone, &build)),
+        }
+        .to_yaml()
+        .expect("the override names the document");
+        assert!(!yaml.contains("org.deacon"), "{yaml}");
+    }
+
     /// Nothing to record, no document: the plain build runs, as the reference writes
     /// no `LABEL`.
     #[tokio::test]
@@ -2257,21 +2400,119 @@ mod tests {
         let written = write_label_stage_dockerfile(
             &project,
             &ServiceBuildSection::default(),
-            "[]",
+            Some("[]"),
+            None,
             ws.path(),
+            false,
         )
         .await
         .unwrap();
         assert!(written.is_none());
     }
 
+    /// The directory holding the label-stage document is declared as a named build
+    /// context, so Compose v2 — which hands the build to `docker buildx bake` — may
+    /// read a `build.dockerfile:` that lies outside the service's own context. Without
+    /// it bake refuses with `additional privileges requested: pass
+    /// "--allow=fs.read=…/Dockerfile-with-features"`, and every Features-free `build:`
+    /// service failed to build there (#1092 regression; the reference fails the same
+    /// way, #745). The Feature document has the same need and the same answer (#743).
+    #[tokio::test]
+    async fn the_label_stage_document_sits_inside_a_declared_build_context() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(ws.path().join("Dockerfile"), "FROM alpine:3.20\n")
+            .await
+            .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection {
+            context: Some(".".to_string()),
+            ..Default::default()
+        };
+        let stage = write_label_stage_dockerfile(
+            &project,
+            &build,
+            Some(r#"[{"remoteUser":"u"}]"#),
+            None,
+            out.path(),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("a label to record writes a document");
+
+        let parent = stage
+            .dockerfile
+            .parent()
+            .expect("the document has a directory")
+            .display()
+            .to_string();
+        assert_eq!(
+            stage.contexts,
+            vec![(LABEL_STAGE_CONTEXT.to_string(), parent.clone())],
+            "the document's own directory must be a declared context"
+        );
+
+        let yaml = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&stage, &build)),
+        }
+        .to_yaml()
+        .expect("the override names the document");
+        assert!(yaml.contains("additional_contexts:"), "{yaml}");
+        // The override is YAML, which escapes the backslashes of a Windows path.
+        let parent_in_yaml = parent.replace('\\', "\\\\");
+        assert!(
+            yaml.contains(&format!("{LABEL_STAGE_CONTEXT}={parent_in_yaml}")),
+            "the override declares the document's directory: {yaml}"
+        );
+    }
+
+    /// The classic builder reads the Dockerfile itself and rejects any additional
+    /// context (`the classic builder doesn't support additional contexts`), so on
+    /// `--buildkit never` / `DOCKER_BUILDKIT=0` the label stage declares none.
+    #[tokio::test]
+    async fn the_label_stage_declares_no_context_on_the_classic_builder() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(ws.path().join("Dockerfile"), "FROM alpine:3.20\n")
+            .await
+            .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection::default();
+        let stage = write_label_stage_dockerfile(
+            &project,
+            &build,
+            Some(r#"[{"remoteUser":"u"}]"#),
+            None,
+            out.path(),
+            true,
+        )
+        .await
+        .unwrap()
+        .expect("a label to record writes a document");
+        assert!(stage.contexts.is_empty(), "{:?}", stage.contexts);
+        let yaml = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&stage, &build)),
+        }
+        .to_yaml()
+        .expect("the override names the document");
+        assert!(!yaml.contains("additional_contexts"), "{yaml}");
+    }
+
     /// A service with no `target` of its own gets none from the override either: the
     /// label stage is the document's last, and the reference names no `target:`.
     #[test]
     fn the_label_stage_names_a_target_only_for_a_service_that_has_one() {
-        let path = PathBuf::from("/tmp/d");
+        let stage = LabelStage {
+            dockerfile: PathBuf::from("/tmp/d"),
+            contexts: Vec::new(),
+        };
         assert_eq!(
-            label_stage_layer(&path, &ServiceBuildSection::default()).target,
+            label_stage_layer(&stage, &ServiceBuildSection::default()).target,
             None
         );
     }

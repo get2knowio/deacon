@@ -195,7 +195,7 @@ const WINDOWS_VERBATIM_PREFIX: &str = r"\\?\";
 /// failing: the caller is building a normalization map, not validating the filesystem.
 ///
 /// See [`TokenMap::workspace`] for why the alternates matter.
-fn path_spellings(path: &Path) -> Vec<String> {
+pub(crate) fn path_spellings(path: &Path) -> Vec<String> {
     let mut out = vec![path.to_string_lossy().into_owned()];
     if let Ok(canonical) = path.canonicalize() {
         let canonical = canonical.to_string_lossy().into_owned();

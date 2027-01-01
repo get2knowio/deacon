@@ -11,6 +11,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a host `initializeCommand`'s output is shown on stderr**
+  ([#1101](https://github.com/get2knowio/deacon/issues/1101)), as in the reference CLI. deacon
+  used to capture it and drop it, on success and on failure, so a failing hook gave no clue why.
+  The string and array forms now stream the command's stdout and stderr live to deacon's stderr
+  under `Running the initializeCommand from devcontainer.json...`; each entry of the object form
+  is written in one block, under `Running '<name>' from initializeCommand...`, when that entry
+  finishes, so parallel entries never interleave. Lines are redacted like the container-side
+  hooks' output. stdout stays the single result document, and the exit code and error message
+  are unchanged.
+
 - **User-visible: an `image:` Compose service extended with Features is built through Compose**
   ([#1082](https://github.com/get2knowio/deacon/issues/1082)), as in the reference CLI. `up` and
   `build` used to build its Feature-extended image with the single-container builder and point the
@@ -494,8 +504,41 @@ The 1.0 release is being assembled across a series of PRs tracked in
   top-level `"unevaluatedProperties": false` (spec `c95ffeed`, now vendored under
   `parity/spec/c95ffeed/`). `customizations` and every nested value stay free-form.
 
+- **Variable substitution compiles its pattern once**
+  ([#1088](https://github.com/get2knowio/deacon/issues/1088)). The `${…}` regex used to be
+  compiled for every string substituted, in both passes and through `customizations`, `mounts`
+  and `build`; one call took about 200 µs and now takes under 1 µs. `read-configuration` on a
+  configuration with a few hundred substitutable strings went from about 170 ms to about 100 ms.
+  Output is unchanged.
+
+- **`read-configuration`, `run-user-commands` and `features resolve-dependencies` fetch
+  Features concurrently** ([#1088](https://github.com/get2knowio/deacon/issues/1088)), at most eight at a time, as `up`
+  already did. This covers the declared Features, each Feature's `dependsOn` closure and the
+  metadata re-read for `--include-merged-configuration`. Results are taken in declaration order,
+  so stdout, the exit code and the reported error are the same; on a failure, Features after the
+  failing one may already have been fetched, so their log lines can appear on stderr. Eight
+  `ghcr.io` Features with `--include-features-configuration --include-merged-configuration`:
+  about 10 s before, about 5 s after.
+
+- **A host `initializeCommand` is killed when `up` is cancelled**
+  ([#1088](https://github.com/get2knowio/deacon/issues/1088)). It used to run through
+  `std::process` on a blocking thread, which nothing could stop once `up` gave up on it; it now
+  runs as an async child process that is killed if `up` stops waiting. Its output is still
+  captured as before.
+
 ### Added
 
+- **Every image deacon builds carries an `org.deacon.localFolder` label** naming the workspace
+  folder it was built for, in the normalized form `devcontainer.local_folder` uses: `up`'s and
+  `build`'s Dockerfile and Feature images (including `deacon-build:<hash>`), the
+  `updateRemoteUserUID` image, and the images deacon has Compose build (as a `LABEL` in the
+  document Compose builds, like `devcontainer.metadata`). deacon-only: the reference CLI labels
+  an image with `devcontainer.metadata` and the user's `--label`s alone. A container created
+  from such an image inherits the label. Because the label is part of the image's
+  configuration, the same build in two workspaces now produces two image IDs (the layers are
+  still shared and the build cache still hits), so `up`'s image-ID-derived `deacon-build:<hash>`
+  tag differs per workspace. An image `deacon build` pushes (`--push`) or exports (`--output`)
+  carries no such label, so a published image never names the developer's host path.
 - **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and
   `exec` take the hidden `--skip-feature-auto-mapping`**
   ([#985](https://github.com/get2knowio/deacon/issues/985)), as the reference CLI does. Both
@@ -711,6 +754,24 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`read-configuration` reports a Feature's options in declaration order**
+  ([#1100](https://github.com/get2knowio/deacon/issues/1100)). With
+  `--include-features-configuration`, `featuresConfiguration.featureSets[].features[].options`
+  came out in a different key order on every run; it now follows `devcontainer-feature.json`, as
+  the reference CLI's does. The same holds for the resolved Feature's `dependsOn` there, and for
+  the "declared" list in `templates apply`'s undeclared-option warning. When a Feature declares
+  more than one invalid option default, the one reported is now always the first declared. The generated Dockerfile was already deterministic and is unchanged.
+
+- **`up` shows why a Compose build failed**
+  ([#1094](https://github.com/get2knowio/deacon/issues/1094)). The output of
+  `docker compose build` for a Features-free `build:` service was captured and dropped, so a
+  failing build reported only "An error occurred building the Docker Compose images." It now
+  streams to stderr as it arrives, as the reference CLI streams it to its log at Info level, so
+  the builder's failing step appears before that description. The error document's
+  `description` is unchanged and stdout is still the single result document. Compose builds run
+  by `up` with Features and by `build` streamed their output already, except under `-v` on a
+  terminal, where they also showed nothing; they now stream it there too.
+
 - **A Compose build no longer fails when `devcontainer.metadata` contains a `$`.** `deacon
   build` on an `image:` Compose service with Features (a regression of the Compose-routed Feature
   build of #1082), on a Features-free Compose service, and `up` on a Features-free `build:`
@@ -723,6 +784,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
   stage, in the synthesized one-`FROM` document of an `image:` service, and — for a Features-free
   `build:` service — in the reference's added `dev_containers_target_stage` on top of the
   service's own Dockerfile. The recorded value is unchanged and keeps its templates verbatim.
+- **A Features-free `build:` Compose service builds again on Compose v2.** The fix above wrote
+  that service's `Dockerfile-with-features` outside the service's build context and named it in
+  the build override without declaring its directory, so Compose v2, which hands the build to
+  `docker buildx bake`, refused to read it: `additional privileges requested: pass
+  "--allow=fs.read=…/Dockerfile-with-features"`. `deacon build` and `deacon up` (BuildKit) on
+  every such configuration failed (reference suite on the GitHub runner: `cli.build` "multiple
+  --image-name parameters when dockerComposeFile is present", `cli.exec.buildKit.2` "docker-compose
+  alpine with post*Commands", `imageMetadata` "--omit-config-remote-env-from-metadata
+  [compose-Dockerfile-without-features, BuildKit]"). The directory is now declared as a named
+  build context, as the Feature document's already is (#743); `--buildkit never` declares none,
+  since the classic builder rejects additional contexts. The reference CLI declares nothing here
+  and fails the same way ([#745](https://github.com/get2knowio/deacon/issues/745)). Compose v5
+  does not gate this read, which is why the failure did not reproduce there.
 - **`--log-level trace` writes the reference's `LifecycleCommandExecutionMap:` line**
   ([#1071](https://github.com/get2knowio/deacon/issues/1071)). Before any lifecycle hook runs, `up`,
   `run-user-commands` and `set-up` log each hook's commands with their origin (a Feature's id, or
@@ -897,6 +971,64 @@ The 1.0 release is being assembled across a series of PRs tracked in
   deacon always used HTTPS.
 
 ### Security
+
+- **The shipped binary no longer contains test doubles**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). `deacon-core`'s mock Docker runtime
+  (`docker::mock`) and `oci::MockHttpClient` were compiled into every build; they are now behind
+  the crate's `test-support` feature, which only test builds enable. A library user of
+  `deacon-core` that used them in its own tests enables `test-support` on its dev-dependency.
+
+- **`deacon-core` no longer exposes APIs that run host shell outside the workspace-trust gate**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). The binary called none of them.
+  `FeatureFetcher::install_feature` (which ran a Feature's `install.sh` on the host; Features
+  install in the image build) is removed; the synchronous host-side `lifecycle::run_phase` is
+  compiled only for tests (`test-support`); and `dotfiles::apply_dotfiles` is crate-private, so
+  dotfiles reach the host only through the trust-gated `execute_dotfiles_phase`. A library user of
+  `deacon-core` that called any of them must move to those paths.
+
+- **Under `--strict`, the Compose override quotes service names, volume names and mount paths**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They are written raw, as the
+  reference CLI writes them, so a mount path holding `: ` or ` #` rendered a broken document or
+  one that mounted a different path. The default still writes the reference's document byte for
+  byte; `--strict` / `DEACON_STRICT` writes each as an escaped double-quoted scalar (never
+  `$`-doubled, so Compose interpolation is unchanged).
+
+- **The environment-probe cache is keyed by probe mode, encodes its file name, and is written
+  atomically** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). With
+  `--container-data-folder`, changing `userEnvProbe` kept serving the previous mode's cached
+  environment until the container changed; the entry is now
+  `env_probe_<container>_<user>_<mode>.json`, as the reference keys its own cache by mode. The
+  container and user are percent-encoded, so a user name cannot place the file outside the
+  folder, and the entry is written to a temp file and renamed so concurrent `exec`s never read a
+  partial one. Entries written by an earlier deacon are no longer read (a one-time re-probe).
+
+- **Registry and release downloads, and GitHub Releases decompression, are bounded**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A response body was read whole
+  with no limit, and a gzip-compressed GitHub Releases Feature was decompressed whole, so a large
+  body or a small gzip bomb could exhaust memory. A body over 1 GiB (by `Content-Length`, or
+  while streaming one without it), an OCI layer whose manifest declares more than that, and a
+  release archive that decompresses to more than 1 GiB now fail the pull with an error naming the
+  limit. No real Feature or template comes near it.
+
+- **The registry token request encodes the challenge's `service` and `scope`**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They were appended to the realm
+  unencoded, so a `&`, `#` or space in either could add a query parameter or cut the query short,
+  and a realm that already carried a query got a second `?`. The URL is now built as the
+  reference CLI builds it: the realm's own query is kept, and `service`/`scope` are form-encoded
+  and replace any the realm already names. A realm that is not a URL now fails the exchange.
+
+- **A registry token request always carries `scope`, empty when the challenge names none**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). deacon left the parameter out; the
+  reference CLI sends `scope=` (and already did in the refresh-token form, as deacon did), and so
+  does deacon now.
+
+- **Under `--strict`, Basic registry credentials are never sent to a plain-HTTP token realm of an
+  HTTPS registry** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A registry reached
+  over HTTPS whose `Bearer` challenge names an `http://` realm used to receive the username and
+  password there in cleartext, as the reference CLI sends them; the default still does. With
+  `--strict` / `DEACON_STRICT` the token request is not made and the pull fails with an error
+  naming the registry and the realm and saying strict mode refused it. An anonymous exchange and a
+  plain-HTTP registry (`localhost`) are unaffected.
 
 - **A Feature or template archive can no longer use an in-tree symlink to place a link that
   resolves outside its extraction directory.** The containment check judged a symlink's target by

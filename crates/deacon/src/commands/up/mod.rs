@@ -432,8 +432,6 @@ pub(crate) async fn execute_up_with_runtime(
     // Validate host requirements if specified in configuration
     if let Some(host_requirements) = &config.host_requirements {
         debug!("Validating host requirements");
-        let mut evaluator = deacon_core::host_requirements::HostRequirementsEvaluator::new();
-
         // The GPU half is NOT evaluated here. Its availability needs a `docker info`
         // probe, which the reference makes only for a container it is about to create and
         // only when the configuration asks (`gpu::resolve_gpu_request`, on the create path,
@@ -452,11 +450,13 @@ pub(crate) async fn execute_up_with_runtime(
         // hostRequirements are advisory per the containers.dev spec: the
         // evaluator warns when they are not met and proceeds (it never errors).
         // `--ignore-host-requirements` downgrades that warning to a debug log.
-        match evaluator.validate_requirements(
-            &without_gpu,
-            Some(workspace_folder.as_path()),
+        match deacon_core::host_requirements::validate_requirements_blocking(
+            without_gpu,
+            Some(workspace_folder.clone()),
             args.ignore_host_requirements,
-        ) {
+        )
+        .await
+        {
             Ok(evaluation) => {
                 if evaluation.requirements_met {
                     debug!("Host requirements validation passed");

@@ -346,6 +346,25 @@ fn unpack_oci_layer(layer_data: &[u8], dest: &Path) -> Result<()> {
     unpack_tar_filtered(layer_data, dest, |_| false)
 }
 
+/// Refuse a layer whose manifest declares it larger than deacon will download.
+///
+/// The download itself is bounded by the same limit
+/// ([`super::client::MAX_RESPONSE_BODY_BYTES`]); checking the declared size first
+/// fails before any byte is fetched, naming the layer.
+fn check_declared_layer_size(layer: &super::types::Layer) -> std::result::Result<(), FeatureError> {
+    if layer.size > super::client::MAX_RESPONSE_BODY_BYTES {
+        return Err(FeatureError::Download {
+            message: format!(
+                "Layer {} declares {} bytes, more than the {}-byte download limit",
+                layer.digest,
+                layer.size,
+                super::client::MAX_RESPONSE_BODY_BYTES
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// [`unpack_oci_layer`] with a filter: a member whose RAW archive path (as
 /// written in the header, `./` prefix and all) makes `skip` return `true` is
 /// left out. Every member that is kept gets the same escape checks.
@@ -767,6 +786,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
 
             let layer = &manifest.layers[0];
             debug!("Using layer: digest={}, size={}", layer.digest, layer.size);
+            check_declared_layer_size(layer)?;
 
             // Check cache first
             let cache_key = self.get_cache_key(&layer.digest);
@@ -859,32 +879,6 @@ impl<C: HttpClient> FeatureFetcher<C> {
         .await;
 
         result.map(|(feature, _)| feature).map_err(Into::into)
-    }
-
-    /// Install a downloaded feature by executing its install script
-    #[instrument(level = "info", skip(self))]
-    pub async fn install_feature(&self, feature: &DownloadedFeature) -> Result<()> {
-        info!("Installing feature: {}", feature.metadata.id);
-
-        let install_script = feature.path.join("install.sh");
-        if !install_script.exists() {
-            info!("No install.sh script found, skipping installation");
-            return Ok(());
-        }
-
-        // Set up environment variables
-        let mut env_vars = HashMap::new();
-        env_vars.insert("FEATURE_ID".to_string(), feature.metadata.id.clone());
-        if let Some(version) = &feature.metadata.version {
-            env_vars.insert("FEATURE_VERSION".to_string(), version.clone());
-        }
-
-        // Execute the install script
-        self.execute_install_script(&install_script, &env_vars)
-            .await?;
-
-        info!("Feature installation completed: {}", feature.metadata.id);
-        Ok(())
     }
 
     /// Fetch the raw manifest body for a feature, retrying on transient errors.
@@ -1041,6 +1035,7 @@ impl<C: HttpClient> FeatureFetcher<C> {
 
         let layer = &manifest.layers[0];
         debug!("Using layer: digest={}, size={}", layer.digest, layer.size);
+        check_declared_layer_size(layer)?;
 
         // Check cache first. A template entry is laid out as `<key>/template/` (the
         // extracted tree) beside `<key>/ownership.json` (the owners its archive records,
@@ -1390,93 +1385,6 @@ impl<C: HttpClient> FeatureFetcher<C> {
         hasher.update(digest.as_bytes());
         let hash = hasher.finalize();
         crate::hex::lower_hex(hash)[..16].to_string()
-    }
-
-    /// Execute the install script with environment variables
-    async fn execute_install_script(
-        &self,
-        script_path: &Path,
-        env_vars: &HashMap<String, String>,
-    ) -> Result<()> {
-        use tokio::io::{AsyncBufReadExt, BufReader};
-        use tokio::process::Command;
-
-        debug!("Executing install script: {}", script_path.display());
-
-        let mut command = Command::new("bash");
-        command.arg(script_path);
-
-        // Set environment variables. Log only key names — values can contain user-supplied
-        // secrets (e.g. tokens piped through feature options). The redaction layer is a
-        // safety net but defense-in-depth means we never emit values here in the first
-        // place.
-        for (key, value) in env_vars {
-            command.env(key, value);
-            debug!("Set environment variable: {}", key);
-        }
-
-        // Capture stdout and stderr for streaming
-        command.stdout(std::process::Stdio::piped());
-        command.stderr(std::process::Stdio::piped());
-
-        // Spawn the child process
-        let mut child = command.spawn().map_err(|e| FeatureError::Installation {
-            message: format!("Failed to execute install script: {}", e),
-        })?;
-
-        // Get stdout and stderr handles
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| FeatureError::Installation {
-                message: "Failed to capture stdout".to_string(),
-            })?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| FeatureError::Installation {
-                message: "Failed to capture stderr".to_string(),
-            })?;
-
-        // Stream stdout asynchronously
-        let stdout_handle = tokio::spawn(async move {
-            let reader = BufReader::new(stdout);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                info!("[install] stdout: {}", line);
-            }
-        });
-
-        // Stream stderr asynchronously
-        let stderr_handle = tokio::spawn(async move {
-            let reader = BufReader::new(stderr);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                warn!("[install] stderr: {}", line);
-            }
-        });
-
-        // Wait for the process to complete
-        let status = child.wait().await.map_err(|e| FeatureError::Installation {
-            message: format!("Failed to wait for install script: {}", e),
-        })?;
-
-        // Wait for output streaming tasks to complete
-        let _ = tokio::try_join!(stdout_handle, stderr_handle);
-
-        // Check exit status
-        if !status.success() {
-            return Err(FeatureError::Installation {
-                message: format!(
-                    "Install script failed with exit code: {}",
-                    status.code().unwrap_or(-1)
-                ),
-            }
-            .into());
-        }
-
-        debug!("Install script completed successfully");
-        Ok(())
     }
 
     /// List tags for a repository with Link header pagination
@@ -2638,157 +2546,7 @@ fn unresolvable_feature(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
     use tempfile::TempDir;
-
-    // Note: These tests execute bash scripts directly on the host.
-    // DevContainer features are Linux-only (install.sh runs inside Linux containers).
-    // See: https://containers.dev/implementors/features/
-    // Integration tests with Docker test the full container flow.
-
-    #[tokio::test]
-    #[cfg(unix)] // Bash script execution - Linux container behavior
-    async fn test_install_script_non_zero_exit() {
-        // Create a temporary directory for the test
-        let temp_dir = TempDir::new().unwrap();
-        let script_path = temp_dir.path().join("install.sh");
-
-        // Create a failing install script
-        let mut script_file = std::fs::File::create(&script_path).unwrap();
-        writeln!(script_file, "#!/bin/bash").unwrap();
-        writeln!(script_file, "echo 'This script will fail'").unwrap();
-        writeln!(script_file, "exit 1").unwrap();
-
-        // Make the script executable
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&script_path, perms).unwrap();
-        }
-
-        // Create a feature fetcher with a mock client
-        let client = crate::oci::client::ReqwestClient::with_timeout_and_env(
-            Some(std::time::Duration::from_secs(300)),
-            crate::oci::CredentialEnv::empty(),
-        )
-        .unwrap();
-        let fetcher = FeatureFetcher::new(client).unwrap();
-
-        // Execute the install script and verify it fails
-        let env_vars = HashMap::new();
-        let result = fetcher
-            .execute_install_script(&script_path, &env_vars)
-            .await;
-
-        // Verify the error is properly returned
-        assert!(result.is_err(), "Expected install script to fail");
-
-        // Check the error details - use debug format to see the underlying error
-        if let Err(ref e) = result {
-            let debug_msg = format!("{:?}", e);
-
-            // The error should be a Feature error containing Installation variant with exit code
-            assert!(
-                debug_msg.contains("Installation") && debug_msg.contains("exit code"),
-                "Error should be Installation variant with exit code, got: {}",
-                debug_msg
-            );
-        }
-    }
-
-    #[tokio::test]
-    #[cfg(unix)] // Bash script execution - Linux container behavior
-    async fn test_install_script_success() {
-        // Create a temporary directory for the test
-        let temp_dir = TempDir::new().unwrap();
-        let script_path = temp_dir.path().join("install.sh");
-
-        // Create a successful install script
-        let mut script_file = std::fs::File::create(&script_path).unwrap();
-        writeln!(script_file, "#!/bin/bash").unwrap();
-        writeln!(script_file, "echo 'Installation successful'").unwrap();
-        writeln!(script_file, "exit 0").unwrap();
-
-        // Make the script executable
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&script_path, perms).unwrap();
-        }
-
-        // Create a feature fetcher with a mock client
-        let client = crate::oci::client::ReqwestClient::with_timeout_and_env(
-            Some(std::time::Duration::from_secs(300)),
-            crate::oci::CredentialEnv::empty(),
-        )
-        .unwrap();
-        let fetcher = FeatureFetcher::new(client).unwrap();
-
-        // Execute the install script and verify it succeeds
-        let env_vars = HashMap::new();
-        let result = fetcher
-            .execute_install_script(&script_path, &env_vars)
-            .await;
-
-        // Verify the script executed successfully
-        assert!(
-            result.is_ok(),
-            "Expected install script to succeed, got error: {:?}",
-            result.unwrap_err()
-        );
-    }
-
-    #[tokio::test]
-    #[cfg(unix)] // Bash script execution - Linux container behavior
-    async fn test_install_script_with_env_vars() {
-        // Create a temporary directory for the test
-        let temp_dir = TempDir::new().unwrap();
-        let script_path = temp_dir.path().join("install.sh");
-
-        // Create a script that uses environment variables
-        let mut script_file = std::fs::File::create(&script_path).unwrap();
-        writeln!(script_file, "#!/bin/bash").unwrap();
-        writeln!(script_file, "echo \"Feature ID: $FEATURE_ID\"").unwrap();
-        writeln!(script_file, "echo \"Feature Version: $FEATURE_VERSION\"").unwrap();
-        writeln!(script_file, "exit 0").unwrap();
-
-        // Make the script executable
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(&script_path).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&script_path, perms).unwrap();
-        }
-
-        // Create a feature fetcher with a mock client
-        let client = crate::oci::client::ReqwestClient::with_timeout_and_env(
-            Some(std::time::Duration::from_secs(300)),
-            crate::oci::CredentialEnv::empty(),
-        )
-        .unwrap();
-        let fetcher = FeatureFetcher::new(client).unwrap();
-
-        // Execute the install script with environment variables
-        let mut env_vars = HashMap::new();
-        env_vars.insert("FEATURE_ID".to_string(), "test-feature".to_string());
-        env_vars.insert("FEATURE_VERSION".to_string(), "1.0.0".to_string());
-
-        let result = fetcher
-            .execute_install_script(&script_path, &env_vars)
-            .await;
-
-        // Verify the script executed successfully
-        assert!(
-            result.is_ok(),
-            "Expected install script to succeed with env vars, got error: {:?}",
-            result.unwrap_err()
-        );
-    }
 
     // ---- lockfile `integrity` pins (#571) --------------------------------
 
@@ -2952,6 +2710,35 @@ mod tests {
         assert!(
             text.contains("No mock response"),
             "the registry's answer should follow: {text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod declared_layer_size_tests {
+    use super::*;
+
+    fn layer(size: u64) -> super::super::types::Layer {
+        super::super::types::Layer {
+            media_type: "application/vnd.devcontainers.layer.v1+tar".to_string(),
+            size,
+            digest: "sha256:00".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_layer_declared_over_the_download_limit_is_refused() {
+        let err =
+            check_declared_layer_size(&layer(super::super::client::MAX_RESPONSE_BODY_BYTES + 1))
+                .unwrap_err();
+        assert!(err.to_string().contains("download limit"), "{err}");
+    }
+
+    #[test]
+    fn a_layer_at_the_limit_is_accepted() {
+        assert!(
+            check_declared_layer_size(&layer(super::super::client::MAX_RESPONSE_BODY_BYTES))
+                .is_ok()
         );
     }
 }

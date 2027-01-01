@@ -28,14 +28,12 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 # Pin a version alongside the path so cargo-deny does not flag it as a wildcard dep.
-deacon-core = { path = "crates/core", version = "0.6.0-rc.5" }
+deacon-core = { path = "crates/core", version = "0.6.0-rc.6" }
 clap = { version = "4.5", features = ["derive", "color", "env", "string"] }
 anyhow = "1.0"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-tracing-error = "0.2"
-color-eyre = "0.6"
 once_cell = "1.21"
 shell-words = "1.1"
 # Shared across both member crates — declared once here to prevent version

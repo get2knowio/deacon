@@ -647,7 +647,19 @@ async fn collect_diagnostics(context: &DoctorContext) -> Result<DoctorInfo> {
     let host_os = collect_host_os_info();
     let platform = collect_platform_info();
     let docker_info = collect_docker_info(runtime_path, PROBE_TIMEOUT).await;
-    let disk_space = collect_disk_space_info();
+    // `df` (PowerShell on Windows) blocks: keep it off the runtime's workers (#1088).
+    let disk_space = tokio::task::spawn_blocking(collect_disk_space_info)
+        .await
+        .unwrap_or_else(|e| {
+            let error_msg = format!("Failed to get disk space information: {e}");
+            warn!("{}", error_msg);
+            DiskSpaceInfo {
+                total_bytes: 0,
+                available_bytes: 0,
+                used_bytes: 0,
+                error: Some(error_msg),
+            }
+        });
     let config_discovery = collect_config_discovery_info(context);
     let features = collect_features_info();
     let last_build_hash = collect_last_build_hash();

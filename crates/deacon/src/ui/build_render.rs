@@ -85,6 +85,22 @@ impl BuildRenderer {
         }
     }
 
+    /// Build the renderer for a build whose output deacon always captures, so
+    /// there is no terminal to hand over: [`BuildOutputMode::Inherit`] renders as
+    /// Plain instead of rendering nothing.
+    ///
+    /// `docker compose build` is such a build — its executor pipes the child's
+    /// streams — and a `None` sink there would discard the builder's output,
+    /// failing step included (#1094). The reference streams it to its log at
+    /// Info level in every mode (`dockerCompose.ts`, `buildAndExtendDockerCompose`).
+    pub fn for_captured_mode<I, S>(mode: BuildOutputMode, feature_ids: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        Self::for_mode(mode, feature_ids).unwrap_or_else(|| Self::Plain(PlainRenderer::new()))
+    }
+
     /// Finalize the render after the build completes. Compact clears its live
     /// spinner and, on failure, prints the failing step's log tail. No-op for
     /// Plain (lines already streamed).
@@ -398,6 +414,16 @@ mod tests {
         let r = BuildRenderer::for_mode(BuildOutputMode::Inherit, Vec::<String>::new());
         assert!(r.is_none());
         assert!(matches!(io_for(&r), BuildIo::Inherited));
+    }
+
+    #[test]
+    fn a_captured_build_renders_inherit_as_plain() {
+        // A captured build has no terminal to hand over, so Inherit must still
+        // stream the builder's output rather than discard it (#1094).
+        let r = BuildRenderer::for_captured_mode(BuildOutputMode::Inherit, Vec::<String>::new());
+        assert!(matches!(r, BuildRenderer::Plain(_)));
+        let c = BuildRenderer::for_captured_mode(BuildOutputMode::Compact, Vec::<String>::new());
+        assert!(matches!(c, BuildRenderer::Compact(_)));
     }
 
     #[test]

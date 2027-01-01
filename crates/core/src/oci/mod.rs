@@ -53,7 +53,9 @@ pub use auth_diagnostics::{
     OciAuthDiagnostics, OciAuthDiagnosticsSnapshot, OciAuthLookupBlockedReason, OciAuthLookupKind,
 };
 pub use auth_policy::{OciAuthPolicy, OciAuthPolicyError};
-pub use client::{HttpClient, MockHttpClient, ReqwestClient};
+#[cfg(any(test, feature = "test-support"))]
+pub use client::MockHttpClient;
+pub use client::{HttpClient, ReqwestClient};
 pub use credentials::{CREDENTIAL_HELPER_TIMEOUT, CredentialEnv, CredentialResolver};
 pub use direct_tarball::fetch_direct_tarball_feature;
 pub use fetcher::{

@@ -168,10 +168,9 @@ impl ReleaseHttp for ReqwestReleaseHttp {
                 status.canonical_reason().unwrap_or(""),
             ));
         }
-        response
-            .bytes()
+        super::client::read_body_capped(response, super::client::MAX_RESPONSE_BODY_BYTES)
             .await
-            .map_err(|e| ReleaseHttpError::transport(e.to_string()))
+            .map_err(ReleaseHttpError::transport)
     }
 }
 
@@ -202,15 +201,38 @@ fn skip_member(raw_path: &[u8]) -> bool {
     raw_path.starts_with(b"./.") || raw_path == format!("./{V1_RELEASE_ASSET_NAME}").as_bytes()
 }
 
+/// The most a gzip-compressed release archive may decompress to, in bytes (1 GiB).
+///
+/// The decoded archive is held in memory, so without a bound a small gzip bomb
+/// exhausts it. No real Feature archive comes near this.
+const MAX_DECOMPRESSED_ARCHIVE_BYTES: u64 = 1 << 30;
+
+/// Decompress a gzip stream, refusing one that decodes to more than `limit` bytes.
+/// At most `limit + 1` bytes are ever decoded.
+fn gunzip_capped(data: &[u8], limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(data)
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut decoded)
+        .map_err(|e| FeatureError::Extraction {
+            message: format!("Failed to decompress the release archive: {e}"),
+        })?;
+    if decoded.len() as u64 > limit {
+        return Err(FeatureError::Extraction {
+            message: format!(
+                "The release archive decompresses to more than the {limit}-byte limit"
+            ),
+        }
+        .into());
+    }
+    Ok(decoded)
+}
+
 /// Unpack a downloaded archive into `dest`.
 fn unpack_release_archive(data: &[u8], dest: &Path) -> Result<()> {
     if is_gzip(data) {
-        let mut decoded = Vec::new();
-        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(data), &mut decoded).map_err(
-            |e| FeatureError::Extraction {
-                message: format!("Failed to decompress the release archive: {e}"),
-            },
-        )?;
+        let decoded = gunzip_capped(data, MAX_DECOMPRESSED_ARCHIVE_BYTES)?;
         unpack_tar_filtered(&decoded, dest, skip_member)
     } else {
         unpack_tar_filtered(data, dest, skip_member)
@@ -674,6 +696,28 @@ mod tests {
             builder.append(&header, content.as_bytes()).unwrap();
         }
         builder.into_inner().unwrap()
+    }
+
+    /// A gzip bomb: a few hundred compressed bytes that decode to far more than
+    /// the limit. It is refused, and decoding stops at the limit.
+    #[test]
+    fn a_release_archive_decompressing_past_the_limit_is_refused() {
+        let bomb = gzip(&vec![0u8; 1 << 20]);
+        assert!(
+            bomb.len() < 4096,
+            "the fixture must be a small compressed body"
+        );
+        let err = gunzip_capped(&bomb, 64 * 1024).unwrap_err();
+        assert!(err.to_string().contains("byte limit"), "{err}");
+    }
+
+    #[test]
+    fn a_release_archive_within_the_limit_decompresses_whole() {
+        let data = b"tar bytes".repeat(100);
+        assert_eq!(
+            gunzip_capped(&gzip(&data), data.len() as u64).unwrap(),
+            data
+        );
     }
 
     fn gzip(data: &[u8]) -> Vec<u8> {

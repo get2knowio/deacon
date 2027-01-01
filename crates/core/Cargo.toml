@@ -1,6 +1,6 @@
 [package]
 name = "deacon-core"
-version = "0.6.0-rc.5"
+version = "0.6.0-rc.6"
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
@@ -46,7 +46,6 @@ fastrand = "2.3.0"
 # worth the attack surface. `std` implies `alloc`.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 sysinfo = "0.40"
-num_cpus = "1.0"
 directories-next = "2.0"
 bytesize = "2.0.1"
 semver = "1.0"
@@ -76,7 +75,16 @@ nix.workspace = true
 # (the wrapper), `kill-on-drop` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `tokio1`.
 process-wrap = { version = "11.0.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop"] }
 
+[features]
+# Test doubles (`docker::mock`, `oci::MockHttpClient`) for this crate's own tests
+# and its dependents' tests. Never enabled by a product build: mocks are for tests
+# only, and the shipped binary must not contain them (#1087).
+test-support = []
+
 [dev-dependencies]
+# Turns `test-support` on for this crate's integration tests (`tests/*.rs`), which
+# link the library as an ordinary dependency and so do not see `cfg(test)`.
+deacon-core = { path = ".", features = ["test-support"] }
 tokio-test = "0.4"
 wiremock = "0.6"
 testcontainers = "0.29"

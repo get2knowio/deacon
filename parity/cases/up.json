@@ -1074,7 +1074,8 @@
         "bhv-container-metadata-label-content",
         "bhv-container-metadata-label-serialization",
         "bhv-up-container-env-merge-precedence",
-        "bhv-up-path-construction"
+        "bhv-up-path-construction",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -1151,6 +1152,20 @@
           "observablePath": "chan-container-state.labels.devcontainer.metadata",
           "rationale": "Only JSON WHITESPACE differs now: the reference emits `[ {…}, {…} ]` when the value reaches the container through an image build (this case builds one) and deacon, which writes the container label directly, always emits compact `[{…}]`. Both values parse to the same entries in the same key order — #373 closed the content difference and #394 the key-order one (`containerEnv`/`remoteEnv` record the authored order now), and the four cases that reach this label without an image build compare it byte-for-byte.",
           "waiverId": "wvr-container-metadata-label-serialization"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-container-state.labels.org.deacon.localFolder",
+          "rationale": "The container inherits `org.deacon.localFolder` from the image deacon built for it; the reference's image and container carry no such label (measured against the pinned oracle 0.93.0 on this fixture). One named key, never the `org.deacon.*` namespace.",
+          "divergenceId": "ext-image-local-folder-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-container-state.labelNamespaces.org.deacon",
+          "rationale": "The inherited `org.deacon.localFolder` label is the only key in the `org.deacon` namespace on deacon's container, so the derived grouping reports the same one-sided label a second way. Named for that namespace alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -8291,6 +8306,71 @@
         "tempdir": true
       },
       "notes": "#998. Each named command of an object-form hook gets its own header, `Running <key> of <hook> from <origin>...` (`injectHeadless.ts:524`); deacon used to print none. Whole stderr is not compared across CLIs (progress output differs), so this pins deacon's side outright."
+    },
+    {
+      "id": "case-up-initialize-command-output-on-stderr",
+      "behaviors": [
+        "bhv-up-initialize-command-output"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-initialize-command-output-fails"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "Running the initializeCommand from devcontainer.json..."
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "INIT-OUT-2"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-up",
+          "assertion": {
+            "contains": "INIT-ERR-3"
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "outcome": "error",
+              "message": "Lifecycle error: Host lifecycle command failed in phase initialize with exit code 3: echo INIT-OUT-$((1+1)); echo INIT-ERR-$((2+1)) >&2; exit 3"
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#1101](https://github.com/get2knowio/deacon/issues/1101). A host `initializeCommand`'s stdout AND stderr reach deacon's stderr, under the reference's `Running the initializeCommand from devcontainer.json...` header (`runInitializeCommand`, `spec-node/utils.ts` 0.93.0, `print: 'continuous'`); deacon used to capture both and drop them. The hook FAILS on purpose: that stops `up` before any runtime is touched, which keeps the case hermetic, and it is the case a user most needs the output for. The hook prints values its own text does not contain (`INIT-OUT-$((1+1))` prints `INIT-OUT-2`), so the stderr assertions cannot be satisfied by the command echoed in the error message. `chan-structured-output` pins the result document: still one document on stdout, error unchanged. `spec-expectation` because the trust gate is off by default and the reference would run the same hook, but its stderr carries progress output deacon's does not, so whole stderr is not compared across CLIs."
     },
     {
       "id": "case-up-build-failure-reported",

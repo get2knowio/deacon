@@ -499,6 +499,12 @@ pub struct UidImageBuild {
     pub new_gid: u32,
     /// `--platform`, from the base image (see [`image_platform`]).
     pub platform: Option<String>,
+    /// `key=value` labels to put on the image, after the reference's arguments and
+    /// before the context. [`plan_uid_image`] leaves this empty; the caller adds
+    /// deacon's own `org.deacon.localFolder`
+    /// ([`crate::container::image_local_folder_label`]), which the reference does not
+    /// write.
+    pub labels: Vec<String>,
 }
 
 impl UidImageBuild {
@@ -530,6 +536,10 @@ impl UidImageBuild {
         ] {
             args.push("--build-arg".to_string());
             args.push(format!("{key}={value}"));
+        }
+        for label in &self.labels {
+            args.push("--label".to_string());
+            args.push(label.clone());
         }
         args.push(context.display().to_string());
         args
@@ -624,6 +634,7 @@ pub fn plan_uid_image(inputs: &UidRemapInputs<'_>) -> UidRemapPlan {
         new_uid: inputs.host_uid,
         new_gid: inputs.host_gid,
         platform: inputs.image_platform.map(str::to_string),
+        labels: Vec::new(),
     })
 }
 
@@ -1079,6 +1090,24 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(args, want);
+    }
+
+    /// deacon's own labels (`org.deacon.localFolder`) follow the reference's arguments and
+    /// precede the context, which must stay last.
+    #[test]
+    fn the_build_carries_deacons_labels_before_the_context() {
+        let UidRemapPlan::Build(mut build) = plan_uid_image(&inputs()) else {
+            panic!("expected a build");
+        };
+        assert!(build.labels.is_empty(), "the plan itself adds no label");
+        build
+            .labels
+            .push("org.deacon.localFolder=/work/ws".to_string());
+        let args = build.build_args(Path::new("f"), Path::new("c"));
+        assert_eq!(
+            &args[args.len() - 3..],
+            ["--label", "org.deacon.localFolder=/work/ws", "c"]
+        );
     }
 
     #[test]

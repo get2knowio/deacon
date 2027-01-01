@@ -1670,6 +1670,9 @@ pub struct Cli {
     /// (`owner/repo/feature[@tag]`), which by default is downloaded from the
     /// repository's releases as the reference does, with a warning: its tarball
     /// has no digest and cannot be pinned (#1012).
+    /// `--strict` also refuses to send Basic registry credentials to a
+    /// plain-`http://` token realm named by an HTTPS registry; by default they
+    /// are sent there, as the reference sends them (#1087).
     /// Below this flag and its env var comes the `strict` setting
     /// (`deacon settings set strict true`). Machine-owner controlled: nothing
     /// in the workspace can turn it on or off. Accepts `true`/`false`,
@@ -2766,7 +2769,11 @@ impl Cli {
                 // was initialized earlier (eligible session), drop it now to avoid the spinner
                 // continuing to tick while the terminal is attached to the container.
                 {
-                    let mut guard = progress_tracker.lock().unwrap();
+                    // A poisoned lock still holds the tracker; recover it rather
+                    // than panic, since all this does is drop it.
+                    let mut guard = progress_tracker
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     // Take and drop any existing tracker/emitter immediately to prevent spinner from ticking.
                     let _ = (*guard).take();
                 }

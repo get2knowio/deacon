@@ -54,11 +54,6 @@ const NOT_THE_RUNTIME: &[(&str, &str, &str)] = &[
         "unit test running the shell-detection + probe script in a host shell",
     ),
     (
-        "crates/core/src/oci/fetcher.rs",
-        "\"bash\"",
-        "host-side Feature script",
-    ),
-    (
         "crates/core/src/oci/credentials.rs",
         "&executable",
         "docker-credential-<helper> for OCI registry credentials",

@@ -154,13 +154,18 @@ deacon-specific surface.
   (`$DOCKER_CONFIG/config.json` or `~/.docker/config.json`) and its credential
   helpers, deacon's `DEACON_REGISTRY_*` variables, the platform's default
   helper, and `GITHUB_TOKEN` for `ghcr.io` (`crates/core/src/oci/credentials.rs`).
+  On a `Bearer` challenge, username/password credentials go to the token realm
+  the registry names, as in the reference CLI, even a plain-`http://` one. Under
+  `--strict` / `DEACON_STRICT`, an HTTPS registry's credentials are never sent to
+  an `http://` realm: the pull fails, naming the realm
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)).
 - **`--secrets-file`** values (`KEY=VALUE`) are used for substitution and
   registered for redaction: masked in logs always, and in the stdout result
   document only under `--strict` / `DEACON_STRICT`. `--no-redact` (or
   `DEACON_NO_REDACT`) turns redaction off everywhere, for debugging only.
 - **The environment-probe cache**, written only when `--container-data-folder`
   is given, stores the container user's environment as JSON
-  (`env_probe_<container>_<user>.json`). Treat that folder as holding whatever
+  (`env_probe_<container>_<user>_<mode>.json`). Treat that folder as holding whatever
   that environment holds.
 - **`{user_data_folder}`** (default `~/.deacon`) holds `settings.json`,
   `trusted_workspaces.json` and `forwarded_ports.json`. They hold no

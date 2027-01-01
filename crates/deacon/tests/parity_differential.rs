@@ -294,7 +294,7 @@ async fn an_error_path_case_records_the_failing_stage_and_each_sides_outcome() {
     }
 }
 
-/// T098 (US4 scenario 3, FR-045): every container, network, volume and temp directory is
+/// T098 (US4 scenario 3, FR-045): every container, network, volume, image and temp directory is
 /// reclaimed — on success AND on the failing runs the tier is made of.
 ///
 /// An error-path case fails partway BY CONSTRUCTION, which is exactly the run where cleanup
@@ -306,78 +306,61 @@ async fn an_error_path_case_records_the_failing_stage_and_each_sides_outcome() {
 /// before vs after — is wrong here for a reason worth recording: nextest's `parity` group
 /// runs two test functions at a time, so a sibling driver is creating and destroying
 /// resources throughout this window, and a global count reports its churn as this tier's
-/// leak (and could hide a real leak behind its cleanup). Every leak this tier can produce is
-/// instead identifiable by NAME: a container labelled with an isolated workspace path that no
-/// longer exists on disk is orphaned by definition, and the harness's own resource names are
-/// `dcr-<pid>-<seq>-…`. Both are checked as SET differences across the window, so a
-/// pre-existing orphan is not blamed on this run.
+/// leak (and could hide a real leak behind its cleanup).
 ///
-/// **The temp directory is deliberately not measured here**, for the same reason. A
-/// `deacon-conf-*` directory that appears during this window and is still present at the end
-/// is indistinguishable from a sibling driver's IN-FLIGHT workspace — the first draft of this
-/// test asserted on it and failed naming four directories that a concurrent group was still
-/// using. Attribution needs the creating process, which a directory name does not carry. It
-/// is covered instead where attribution is exact: `workspace.rs::tempdir_is_removed_on_drop`
-/// (the guard removes it on drop) and `docker_channels.rs::cleanup_runs_on_unwind_drop` (the
-/// drop happens on an unwind, which is the failing-run case this tier is made of). What
-/// remains observable here — a *container* whose workspace directory is already gone — is
-/// asserted above, and is the stronger half: it is the residue that survives the process.
+/// **Attribution is by the tier's OWN workspaces, not by "a workspace that no longer
+/// exists"** (#1070). Every resource this tier can leak is named for, or labelled with, the
+/// isolated workspace its case ran in: a container's `devcontainer.local_folder` label, a
+/// Compose resource's `<project>_…` name (the project is the workspace basename), and the
+/// harness's own `dcr-<pid>-<seq>-…` names. The harness records every workspace it creates
+/// ([`parity_harness::workspace::workspaces_created`]); nextest runs each test in its own
+/// process, so the slice appended during this test's window is exactly this tier's
+/// workspaces and no sibling's. The guard matches against that set. An earlier version asked
+/// instead whether a resource's workspace still existed on disk, which a sibling satisfies
+/// TRANSIENTLY mid-teardown (its temp directory goes a beat before its Compose network), and
+/// patched the race with a 10-second grace window (#442) that CI load outlasted (#1070). No
+/// window is needed now: `run_case` awaits its own reclamation, so once the loop below
+/// returns, anything still carrying one of these names is this tier's and will never be
+/// removed by anyone.
+///
+/// **The temp directory is deliberately not measured here.** It is covered where its
+/// removal is observed directly: `workspace.rs::tempdir_is_removed_on_drop` (the guard
+/// removes it on drop) and `docker_channels.rs::cleanup_runs_on_unwind_drop` (the drop
+/// happens on an unwind, which is the failing-run case this tier is made of). What is
+/// asserted here is the Docker residue, the half that survives the process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_error_path_tier_reclaims_every_resource_it_creates() {
     let reports = tempfile::tempdir().expect("tempdir");
     let cfg = tier_config(reports.path()).await;
     let cases = error_path_cases();
 
-    let before = residual_snapshot();
+    let harness_named_before = harness_named_resources();
+    let first_workspace = parity_harness::workspace::workspaces_created().len();
     for case in &cases {
         // The verdict is T096's subject; here only the side effects matter, so a failure to
         // run is still surfaced (fail-loud) but the outcome itself is not re-asserted.
         let _ = ff(parity_harness::runner::run_case(case, &cfg.run_config()).await);
     }
-    let after = residual_snapshot();
+    let own =
+        TierWorkspaces::new(&parity_harness::workspace::workspaces_created()[first_workspace..]);
+    assert!(
+        !own.basenames.is_empty(),
+        "the error-path tier created no isolated workspace, so there is nothing to attribute \
+         a leak to and this guard would pass vacuously"
+    );
 
-    let mut leaked: std::collections::BTreeSet<String> = after
-        .orphaned_containers
-        .difference(&before.orphaned_containers)
+    let after = residual_snapshot(&own);
+    let leaked_named: std::collections::BTreeSet<String> = harness_named_resources()
+        .difference(&harness_named_before)
         .cloned()
         .collect();
-    let mut leaked_named: std::collections::BTreeSet<String> = after
-        .harness_named
-        .difference(&before.harness_named)
-        .cloned()
-        .collect();
-    let mut leaked_compose: std::collections::BTreeSet<String> = after
-        .orphaned_compose
-        .difference(&before.orphaned_compose)
-        .cloned()
-        .collect();
-
-    // A flagged resource gets a grace window before it is called a leak (#442). The
-    // "orphaned" predicate — named for a workspace directory that no longer exists — is
-    // satisfied TRANSIENTLY by a concurrent sibling's teardown: nextest runs two tests of
-    // this binary at a time, and a sibling case removes its temp workspace a beat before
-    // its network/container removal completes, so a snapshot taken in that gap attributes
-    // the sibling's mid-teardown residue to this tier. The doc comment above records the
-    // identical lesson for temp DIRECTORIES; this is the same reasoning applied to the
-    // Docker-side sets. Only what persists across the window is a leak: a sibling's
-    // teardown finishes in seconds, while a real leak — whose owner already unwound —
-    // has nothing left that will ever remove it, so the guard's power is untouched.
-    for _ in 0..10 {
-        if leaked.is_empty() && leaked_named.is_empty() && leaked_compose.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let now = residual_snapshot();
-        leaked.retain(|id| now.orphaned_containers.contains(id));
-        leaked_named.retain(|name| now.harness_named.contains(name));
-        leaked_compose.retain(|name| now.orphaned_compose.contains(name));
-    }
 
     assert!(
-        leaked.is_empty(),
-        "the tier left container(s) behind, each labelled with an isolated workspace that no \
-         longer exists: {leaked:?}. A case that fails partway must still reclaim what it \
-         created (FR-045)"
+        after.containers.is_empty(),
+        "the tier left container(s) behind, each labelled with one of its own isolated \
+         workspaces: {:?}. A case that fails partway must still reclaim what it created \
+         (FR-045)",
+        after.containers
     );
 
     assert!(
@@ -386,13 +369,85 @@ async fn the_error_path_tier_reclaims_every_resource_it_creates() {
     );
 
     assert!(
-        leaked_compose.is_empty(),
-        "the tier left Compose network(s)/volume(s) behind, each named for an isolated \
-         workspace that no longer exists: {leaked_compose:?}. These outlive both `deacon \
-         down` (which computes a different project name) and the container label sweep \
-         (only containers carry `devcontainer.local_folder`), and they accumulate until the \
-         daemon answers a compose `up` with \"all predefined address pools have been fully \
-         subnetted\" — a leak that surfaces as a flake in an unrelated case"
+        after.compose.is_empty(),
+        "the tier left Compose network(s)/volume(s) behind, each named for one of its own \
+         isolated workspaces: {:?}. These outlive both `deacon down` (which computes a \
+         different project name) and the container label sweep (only containers carry \
+         `devcontainer.local_folder`), and they accumulate until the daemon answers a compose \
+         `up` with \"all predefined address pools have been fully subnetted\" — a leak that \
+         surfaces as a flake in an unrelated case",
+        after.compose
+    );
+
+    assert!(
+        after.images.is_empty(),
+        "the tier left image(s) behind, each named for one of its own isolated workspaces: \
+         {:?}. Both CLIs name what they build for the WORKSPACE (`vsc-<folder>-<sha256>…`, \
+         Compose's `<project>-<service>`), so nothing but the harness can reclaim them",
+        after.images
+    );
+}
+
+/// The cases [`image_building_cases_reclaim_every_image_either_side_builds`] drives: one per
+/// way a CLI names an image it builds for a workspace. The error-path tier above builds
+/// almost nothing (its cases fail before a build, or run a pulled image as root), so its
+/// image assertion alone would pass whether or not images were reclaimed.
+const IMAGE_BUILDING_CASES: &[&str] = &[
+    // A Dockerfile config whose non-root user is remapped: `vsc-<folder>-<sha256>-uid`.
+    "case-up-upstream-remote-user-uid-remap",
+    // An image config with a local Feature: the reference's `vsc-…-features` and deacon's
+    // `deacon-devcontainer-features:<workspaceHash>`.
+    "case-up-feature-single-differential",
+    // A Compose `build:` service: `<project>-<service>`, and the remap on top of it.
+    "case-up-compose-image-metadata-differential",
+    // `build` with Features over a Dockerfile.
+    "case-build-dockerfile-feature-differential",
+];
+
+/// Every image either side builds for a case's workspace is reclaimed with the workspace.
+///
+/// Measured before this guard existed: one development daemon held ~540 reference-built
+/// `vsc-deacon-conf-…` images and ~100 Compose-built `deacon-conf-…_devcontainer-<service>`
+/// images, about 10 GB, every one named for a workspace that no longer existed — because
+/// the harness reclaimed each case's containers, networks and volumes, and the images only
+/// when the case itself had named the tag. Attributed the same way as the error-path tier's
+/// guard (by this test's OWN workspaces), so a sibling test building concurrently is neither
+/// blamed nor able to hide a leak. Verdicts are not this test's subject.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn image_building_cases_reclaim_every_image_either_side_builds() {
+    let reports = tempfile::tempdir().expect("tempdir");
+    let cfg = tier_config(reports.path()).await;
+    let registry = Registry::load(&parity_root())
+        .unwrap_or_else(|e| panic!("the parity case set must load: {e}"));
+
+    let first_workspace = parity_harness::workspace::workspaces_created().len();
+    for id in IMAGE_BUILDING_CASES {
+        let case = registry
+            .cases
+            .iter()
+            .find(|c| c.id == *id)
+            .unwrap_or_else(|| panic!("image-building case `{id}` is not in the registry"));
+        let _ = ff(parity_harness::runner::run_case(case, &cfg.run_config()).await);
+    }
+    let own =
+        TierWorkspaces::new(&parity_harness::workspace::workspaces_created()[first_workspace..]);
+    assert!(
+        !own.basenames.is_empty(),
+        "the image-building cases created no isolated workspace, so this guard would pass \
+         vacuously"
+    );
+
+    let after = residual_snapshot(&own);
+    assert!(
+        after.images.is_empty(),
+        "image(s) built for this test's own workspaces survived their cases: {:?}",
+        after.images
+    );
+    assert!(
+        after.containers.is_empty() && after.compose.is_empty(),
+        "the image-building cases left containers {:?} / Compose resources {:?} behind",
+        after.containers,
+        after.compose
     );
 }
 
@@ -460,31 +515,84 @@ async fn two_concurrent_error_path_cases_observe_none_of_each_others_resources()
     );
 }
 
-/// What the daemon and the temp tree hold that is ATTRIBUTABLE to the harness, for the
-/// before/after set comparison in T098.
-struct Residual {
-    /// Containers whose `devcontainer.local_folder` label names an isolated workspace that
-    /// no longer exists — orphaned by definition, whichever case created them.
-    orphaned_containers: std::collections::BTreeSet<String>,
-    /// Networks and volumes named by `DockerWorkspace::resource_name` (`dcr-<pid>-<seq>-…`).
-    harness_named: std::collections::BTreeSet<String>,
-    /// Networks and volumes a COMPOSE project rooted in an isolated workspace created,
-    /// where that workspace no longer exists — orphaned by the same rule the containers
-    /// use. Compose names every resource `<project>_<resource>` and the reference derives
-    /// its project from the workspace DIRECTORY, so the workspace basename is the leading
-    /// segment. These are invisible to `harness_named` (the harness did not name them) and
-    /// to the container sweep (only containers carry `devcontainer.local_folder`), which is
-    /// how 28 of them accumulated before anything noticed.
-    orphaned_compose: std::collections::BTreeSet<String>,
+/// The isolated workspaces one tier created, as the two spellings its Docker resources carry.
+struct TierWorkspaces {
+    /// Workspace basenames, lowercased: the Compose project name a workspace yields, and the
+    /// leaf of a `devcontainer.local_folder` label. `DockerWorkspace::new` already names the
+    /// workspace in lowercase (#442); the fold keeps the comparison correct if it ever stops.
+    basenames: std::collections::BTreeSet<String>,
+    /// The workspace paths as the harness created them, and so as it passed them to
+    /// `--workspace-folder`: what deacon's `org.deacon.localFolder` image label records.
+    paths: Vec<PathBuf>,
 }
 
-/// The prefix `workspace.rs` gives every isolated workspace directory.
-const WORKSPACE_PREFIX: &str = "deacon-conf-";
-/// The prefix `DockerWorkspace::resource_name` gives every network/volume it names.
-const HARNESS_RESOURCE_PREFIX: &str = "dcr-";
+impl TierWorkspaces {
+    fn new(paths: &[PathBuf]) -> TierWorkspaces {
+        TierWorkspaces {
+            basenames: paths
+                .iter()
+                .filter_map(|p| p.file_name())
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .collect(),
+            paths: paths.to_vec(),
+        }
+    }
 
-fn residual_snapshot() -> Residual {
-    let mut orphaned_containers = std::collections::BTreeSet::new();
+    /// Whether `folder` (a `devcontainer.local_folder` label) names one of these workspaces.
+    /// Compared by leaf, which survives any spelling of the directory above it.
+    fn owns_folder(&self, folder: &str) -> bool {
+        std::path::Path::new(folder.trim())
+            .file_name()
+            .is_some_and(|n| {
+                self.basenames
+                    .contains(&n.to_string_lossy().to_ascii_lowercase())
+            })
+    }
+
+    /// Whether a network/volume name belongs to a Compose project rooted in one of these
+    /// workspaces. Compose names every resource `<project>_<resource>` and both CLIs derive
+    /// the project from the workspace DIRECTORY, so the leading segment is its basename.
+    fn owns_compose_resource(&self, name: &str) -> bool {
+        name.split_once('_')
+            .is_some_and(|(head, _)| self.basenames.contains(&head.to_ascii_lowercase()))
+    }
+
+    /// Whether an image repository is named for one of these workspaces: the reference's
+    /// `vsc-<basename>-<sha256>…` and Compose's `<basename>_devcontainer-<service>` both
+    /// carry the basename as a whole `-`/`_`-delimited run of segments.
+    fn owns_image(&self, repository: &str) -> bool {
+        let repository = repository.to_ascii_lowercase();
+        let segments: Vec<&str> = repository.split(['-', '_', '/']).collect();
+        self.basenames.iter().any(|basename| {
+            let wanted: Vec<&str> = basename.split(['-', '_']).collect();
+            segments
+                .windows(wanted.len())
+                .any(|w| w == wanted.as_slice())
+        })
+    }
+}
+
+/// What the daemon holds that is attributable to ONE tier's workspaces, for T098.
+struct Residual {
+    /// Containers whose `devcontainer.local_folder` label names one of the tier's workspaces.
+    containers: std::collections::BTreeSet<String>,
+    /// Networks and volumes a COMPOSE project rooted in one of the tier's workspaces created.
+    /// These are invisible to [`harness_named_resources`] (the harness did not name them) and
+    /// to the container sweep (only containers carry `devcontainer.local_folder`), which is
+    /// how 28 of them accumulated before anything noticed.
+    compose: std::collections::BTreeSet<String>,
+    /// Images named for one of the tier's workspaces — what either CLI built for it.
+    images: std::collections::BTreeSet<String>,
+}
+
+/// The prefix `DockerWorkspace::resource_name` gives every network/volume it names, for THIS
+/// process (`dcr-<pid>-<seq>-…`) — a sibling test runs in another process under nextest.
+fn harness_resource_prefix() -> String {
+    format!("dcr-{}-", std::process::id())
+}
+
+fn residual_snapshot(own: &TierWorkspaces) -> Residual {
+    let mut containers = std::collections::BTreeSet::new();
     for line in docker_lines(&[
         "ps",
         "-a",
@@ -495,92 +603,96 @@ fn residual_snapshot() -> Residual {
         let Some((id, folder)) = line.split_once('\t') else {
             continue;
         };
-        let folder = folder.trim();
-        let is_isolated = std::path::Path::new(folder)
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy().starts_with(WORKSPACE_PREFIX));
-        if is_isolated && !std::path::Path::new(folder).exists() {
-            orphaned_containers.insert(format!("{} ({folder})", &id[..12.min(id.len())]));
+        if own.owns_folder(folder) {
+            containers.insert(format!("{} ({})", &id[..12.min(id.len())], folder.trim()));
         }
     }
 
-    let mut harness_named = std::collections::BTreeSet::new();
-    let mut orphaned_compose = std::collections::BTreeSet::new();
-    let live_workspaces = live_isolated_workspaces();
-    for (kind, args) in [
-        ("network", vec!["network", "ls", "--format", "{{.Name}}"]),
-        ("volume", vec!["volume", "ls", "--format", "{{.Name}}"]),
-    ] {
-        for name in docker_lines(&args) {
-            if name.starts_with(HARNESS_RESOURCE_PREFIX) {
-                harness_named.insert(format!("{kind}:{name}"));
-            }
-            if let Some(workspace) = compose_workspace_of(&name) {
-                // An isolated workspace that still exists is a SIBLING driver's in-flight
-                // run, not a leak — the same attribution rule the container sweep uses.
-                if !live_workspaces.contains(&workspace) {
-                    orphaned_compose.insert(format!("{kind}:{name}"));
-                }
-            }
+    let mut compose = std::collections::BTreeSet::new();
+    for (kind, name) in network_and_volume_names() {
+        if own.owns_compose_resource(&name) {
+            compose.insert(format!("{kind}:{name}"));
+        }
+    }
+
+    let mut images: std::collections::BTreeSet<String> =
+        docker_lines(&["images", "-a", "--format", "{{.Repository}}:{{.Tag}}"])
+            .into_iter()
+            .filter(|reference| {
+                reference
+                    .rsplit_once(':')
+                    .is_some_and(|(repository, _)| own.owns_image(repository))
+            })
+            .collect();
+    // What deacon built for a workspace under a name that does not carry it —
+    // `deacon-build:<hash>`, keyed on the configuration or the image's own ID — is found by
+    // the `org.deacon.localFolder` label deacon stamps on everything it builds.
+    let label = parity_harness::workspace::DEACON_IMAGE_LOCAL_FOLDER_LABEL;
+    for path in &own.paths {
+        let folder = path.to_string_lossy();
+        for line in docker_lines(&[
+            "images",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            &format!("label={label}={folder}"),
+            "--format",
+            "{{.ID}}\t{{.Repository}}:{{.Tag}}",
+        ]) {
+            images.insert(format!("{line} ({label}={folder})"));
         }
     }
 
     Residual {
-        orphaned_containers,
-        harness_named,
-        orphaned_compose,
+        containers,
+        compose,
+        images,
     }
 }
 
-/// The isolated-workspace directory name a Compose resource name carries, if any,
-/// LOWERCASED for comparison against [`live_isolated_workspaces`].
-///
-/// Compose names every resource `<project>_<resource>`, and a project rooted in an isolated
-/// workspace takes its name from that workspace's directory, so the leading `deacon-conf-…`
-/// segment names the workspace. Returns `None` for anything else.
-///
-/// The case fold matters: a Compose project name is lowercased and `tempfile`'s suffix is
-/// not, so comparing the raw segment to a directory name reports every in-flight sibling as
-/// an orphan.
-fn compose_workspace_of(name: &str) -> Option<String> {
-    let (head, _) = name.split_once('_')?;
-    head.starts_with(WORKSPACE_PREFIX)
-        .then(|| head.to_ascii_lowercase())
-}
-
-/// The lowercased basenames of the isolated workspace directories that currently exist —
-/// each one a run that is still in flight, whose Compose resources are not leaks.
-fn live_isolated_workspaces() -> std::collections::BTreeSet<String> {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return std::collections::BTreeSet::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            name.starts_with(WORKSPACE_PREFIX)
-                .then(|| name.to_ascii_lowercase())
-        })
+/// Networks and volumes named by this process's `DockerWorkspace::resource_name`.
+fn harness_named_resources() -> std::collections::BTreeSet<String> {
+    let prefix = harness_resource_prefix();
+    network_and_volume_names()
+        .into_iter()
+        .filter(|(_, name)| name.starts_with(&prefix))
+        .map(|(kind, name)| format!("{kind}:{name}"))
         .collect()
 }
 
-/// The non-empty lines `docker <args>` printed. A probe that cannot run yields nothing on
-/// BOTH sides of the comparison, so it can never manufacture a pass by shrinking the "after".
+/// Every network and volume on the daemon, as `(kind, name)`.
+fn network_and_volume_names() -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (kind, args) in [
+        ("network", ["network", "ls", "--format", "{{.Name}}"]),
+        ("volume", ["volume", "ls", "--format", "{{.Name}}"]),
+    ] {
+        out.extend(docker_lines(&args).into_iter().map(|name| (kind, name)));
+    }
+    out
+}
+
+/// The non-empty lines `docker <args>` printed. A probe that cannot run FAILS the test: an
+/// empty listing is what a clean daemon looks like, so a swallowed probe failure would be
+/// read as "nothing leaked".
 fn docker_lines(args: &[&str]) -> Vec<String> {
-    std::process::Command::new("docker")
+    let out = std::process::Command::new("docker")
         .args(args)
         .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+        .unwrap_or_else(|e| panic!("`docker {}` could not run: {e}", args.join(" ")));
+    assert!(
+        out.status.success(),
+        "`docker {}` failed ({}): {}",
+        args.join(" "),
+        out.status,
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------
