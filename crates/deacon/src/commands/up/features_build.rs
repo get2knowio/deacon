@@ -12,8 +12,9 @@
 //! - `copy_dir_all` - Recursive directory copy helper
 
 use crate::commands::shared::feature_resolver::{
-    direct_tarball_install_key, direct_tarball_placeholder_ref, direct_tarball_uri_of_install_key,
-    github_release_install_key, github_release_placeholder_ref, is_github_release_install_key,
+    FEATURE_FETCH_CONCURRENCY, direct_tarball_install_key, direct_tarball_placeholder_ref,
+    direct_tarball_uri_of_install_key, github_release_install_key, github_release_placeholder_ref,
+    is_github_release_install_key,
 };
 use crate::commands::shared::lockfile::{LockfilePolicy, resolve_lockfile_pins};
 use anyhow::{Context, Result};
@@ -1352,17 +1353,6 @@ fn already_installed(
     })
 }
 
-/// Fetch one OCI Feature, pinned to the lockfile's `integrity` for
-/// `user_feature_id` when the lockfile recorded one (#571).
-///
-/// The pin is a LOOKUP KEY, not an after-the-fact comparison: see
-/// [`deacon_core::oci::FeatureFetcher::fetch_feature_pinned`].
-/// How many Feature fetches run at once. Fetches are network-bound (a manifest
-/// GET and a layer GET each), so overlapping them is where the time goes; the
-/// bound keeps a configuration with dozens of Features from opening dozens of
-/// registry connections at once.
-const FEATURE_FETCH_CONCURRENCY: usize = 8;
-
 /// One Feature to fetch: the key its result is stored under, the reference to
 /// fetch, and the id as the user wrote it (which is what a lockfile pin and an
 /// error message are keyed on).
@@ -1456,6 +1446,11 @@ async fn prefetch_dependencies<C: deacon_core::oci::HttpClient>(
         .collect()
 }
 
+/// Fetch one OCI Feature, pinned to the lockfile's `integrity` for
+/// `user_feature_id` when the lockfile recorded one (#571).
+///
+/// The pin is a LOOKUP KEY, not an after-the-fact comparison: see
+/// [`deacon_core::oci::FeatureFetcher::fetch_feature_pinned`].
 async fn fetch_feature_honoring_pins<C: deacon_core::oci::HttpClient>(
     fetcher: &deacon_core::oci::FeatureFetcher<C>,
     feature_ref: &FeatureRef,

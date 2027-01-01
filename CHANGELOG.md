@@ -501,6 +501,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
   configuration with a few hundred substitutable strings went from about 170 ms to about 100 ms.
   Output is unchanged.
 
+- **`read-configuration`, `run-user-commands` and `features resolve-dependencies` fetch
+  Features concurrently** ([#1088](https://github.com/get2knowio/deacon/issues/1088)), at most eight at a time, as `up`
+  already did. This covers the declared Features, each Feature's `dependsOn` closure and the
+  metadata re-read for `--include-merged-configuration`. Results are taken in declaration order,
+  so stdout, the exit code and the reported error are the same; on a failure, Features after the
+  failing one may already have been fetched, so their log lines can appear on stderr. Eight
+  `ghcr.io` Features with `--include-features-configuration --include-merged-configuration`:
+  about 10 s before, about 5 s after.
+
 ### Added
 
 - **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and

@@ -14,6 +14,7 @@ use crate::commands::shared::{ConfigLoadArgs, TerminalDimensions, load_config};
 use anyhow::{Context, Result};
 use deacon_core::config::DevContainerConfig;
 use deacon_core::container::ContainerSelector;
+use futures::{StreamExt, TryStreamExt};
 
 use deacon_core::features::{
     FeatureDependencyResolver, FeatureMergeConfig, FeatureMerger, ResolvedFeature,
@@ -594,87 +595,119 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
     // `computedDigest`.
     let mut direct_tarball_digests: HashMap<String, String> = HashMap::new();
 
-    for (feature_id, feature_value) in features_map {
-        let is_local = feature_id.starts_with("./")
-            || feature_id.starts_with("../")
-            || feature_id.starts_with('/');
+    // What a declared Feature's resolution records besides its metadata, applied
+    // to the maps in declaration order once every fetch is in.
+    enum Recorded {
+        Nothing,
+        DirectTarball(String),
+        GithubRelease(Option<deacon_core::oci::ReleaseFeatureLayout>, String),
+    }
 
-        let (canonical_id, source_string, downloaded_metadata) = if is_local {
-            let canonical_path = deacon_core::features::resolve_local_feature_dir(
-                feature_id,
-                config_dir,
-                workspace_root,
-            )?;
-            let metadata_path = canonical_path.join("devcontainer-feature.json");
-            if !metadata_path.exists() {
-                anyhow::bail!(
-                    "Local feature at '{}' is missing devcontainer-feature.json (resolved from '{}' relative to {})",
-                    canonical_path.display(),
-                    feature_id,
-                    config_dir.display()
-                );
-            }
-            let metadata =
-                deacon_core::features::parse_feature_metadata(&metadata_path).map_err(|e| {
-                    anyhow::anyhow!(
-                        "Failed to parse local feature metadata at '{}': {}",
-                        metadata_path.display(),
-                        e
+    // The fetches run at most `FEATURE_FETCH_CONCURRENCY` at a time and come back in
+    // declaration order; the first error in that order is the one reported, which is
+    // the error the one-at-a-time loop this replaces reported (#1088).
+    let resolutions: Vec<(String, String, deacon_core::features::FeatureMetadata, Recorded)> =
+        futures::stream::iter(features_map.iter())
+            .map(|(feature_id, _)| async move {
+                let is_local = feature_id.starts_with("./")
+                    || feature_id.starts_with("../")
+                    || feature_id.starts_with('/');
+
+                let resolved = if is_local {
+                    let canonical_path = deacon_core::features::resolve_local_feature_dir(
+                        feature_id,
+                        config_dir,
+                        workspace_root,
+                    )?;
+                    let metadata_path = canonical_path.join("devcontainer-feature.json");
+                    if !metadata_path.exists() {
+                        anyhow::bail!(
+                            "Local feature at '{}' is missing devcontainer-feature.json (resolved from '{}' relative to {})",
+                            canonical_path.display(),
+                            feature_id,
+                            config_dir.display()
+                        );
+                    }
+                    let metadata =
+                        deacon_core::features::parse_feature_metadata(&metadata_path).map_err(|e| {
+                            anyhow::anyhow!(
+                                "Failed to parse local feature metadata at '{}': {}",
+                                metadata_path.display(),
+                                e
+                            )
+                        })?;
+                    let canonical_id = format!("local:{}", canonical_path.display());
+                    (canonical_id, feature_id.clone(), metadata, Recorded::Nothing)
+                } else if let deacon_core::feature_ref::RemoteFeatureSource::DirectTarball(tarball) =
+                    deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
+                {
+                    // A direct `https://` tarball (#992). `read-configuration` resolves
+                    // with `noLockfile: true` in the reference, so nothing pins it.
+                    let downloaded = fetcher
+                        .fetch_direct_tarball(&tarball, None)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
+                    let canonical_id =
+                        crate::commands::shared::feature_resolver::direct_tarball_install_key(&tarball);
+                    let recorded = Recorded::DirectTarball(downloaded.digest.clone());
+                    (canonical_id, feature_id.clone(), downloaded.metadata, recorded)
+                } else if let deacon_core::feature_ref::RemoteFeatureSource::GithubRelease(release) =
+                    deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
+                {
+                    // The deprecated GitHub Releases form (#1012).
+                    let downloaded = fetcher
+                        .fetch_github_release(&release)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
+                    let canonical_id =
+                        crate::commands::shared::feature_resolver::github_release_install_key(&release);
+                    let recorded = Recorded::GithubRelease(
+                        deacon_core::oci::ReleaseFeatureLayout::of(&downloaded.path),
+                        downloaded.digest.clone(),
+                    );
+                    (canonical_id, feature_id.clone(), downloaded.metadata, recorded)
+                } else {
+                    // A bare id is the deprecated v1 form: map it onto the v2 collection
+                    // (or reject it) before deriving a registry path (#491).
+                    let canonical_ref = deacon_core::feature_ref::canonicalize_user_feature_id(feature_id)?;
+                    let (registry_url, namespace, name, tag) = parse_registry_reference(&canonical_ref)?;
+                    let feature_ref = FeatureRef::new(registry_url, namespace, name, tag);
+                    let downloaded = fetcher
+                        .fetch_feature(&feature_ref)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
+                    // Tag-bearing, matching `feature_resolver::resolve_one_feature` — the
+                    // dependsOn closure below dedups against these ids, so the two loops must
+                    // agree. Two versions of one Feature are two distinct Features that both
+                    // install (#430); the metadata id is `"git"` for both and cannot key them.
+                    (
+                        feature_ref.reference(),
+                        feature_ref.reference(),
+                        downloaded.metadata,
+                        Recorded::Nothing,
                     )
-                })?;
-            let canonical_id = format!("local:{}", canonical_path.display());
-            (canonical_id, feature_id.clone(), metadata)
-        } else if let deacon_core::feature_ref::RemoteFeatureSource::DirectTarball(tarball) =
-            deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
-        {
-            // A direct `https://` tarball (#992). `read-configuration` resolves
-            // with `noLockfile: true` in the reference, so nothing pins it.
-            let downloaded = fetcher
-                .fetch_direct_tarball(&tarball, None)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
-            let canonical_id =
-                crate::commands::shared::feature_resolver::direct_tarball_install_key(&tarball);
-            direct_tarball_digests.insert(canonical_id.clone(), downloaded.digest.clone());
-            (canonical_id, feature_id.clone(), downloaded.metadata)
-        } else if let deacon_core::feature_ref::RemoteFeatureSource::GithubRelease(release) =
-            deacon_core::feature_ref::classify_remote_feature_id(feature_id)?
-        {
-            // The deprecated GitHub Releases form (#1012).
-            let downloaded = fetcher
-                .fetch_github_release(&release)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
-            let canonical_id =
-                crate::commands::shared::feature_resolver::github_release_install_key(&release);
-            github_release_sets.insert(
-                canonical_id.clone(),
-                (
-                    deacon_core::oci::ReleaseFeatureLayout::of(&downloaded.path),
-                    downloaded.digest.clone(),
-                ),
-            );
-            (canonical_id, feature_id.clone(), downloaded.metadata)
-        } else {
-            // A bare id is the deprecated v1 form: map it onto the v2 collection
-            // (or reject it) before deriving a registry path (#491).
-            let canonical_ref = deacon_core::feature_ref::canonicalize_user_feature_id(feature_id)?;
-            let (registry_url, namespace, name, tag) = parse_registry_reference(&canonical_ref)?;
-            let feature_ref = FeatureRef::new(registry_url, namespace, name, tag);
-            let downloaded = fetcher
-                .fetch_feature(&feature_ref)
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to fetch feature '{}': {}", feature_id, e))?;
-            // Tag-bearing, matching `feature_resolver::resolve_one_feature` — the
-            // dependsOn closure below dedups against these ids, so the two loops must
-            // agree. Two versions of one Feature are two distinct Features that both
-            // install (#430); the metadata id is `"git"` for both and cannot key them.
-            (
-                feature_ref.reference(),
-                feature_ref.reference(),
-                downloaded.metadata,
-            )
-        };
+                };
+
+                anyhow::Ok(resolved)
+            })
+            .buffered(crate::commands::shared::feature_resolver::FEATURE_FETCH_CONCURRENCY)
+            .try_collect()
+            .await?;
+
+    for (
+        (feature_id, feature_value),
+        (canonical_id, source_string, downloaded_metadata, recorded),
+    ) in features_map.iter().zip(resolutions)
+    {
+        match recorded {
+            Recorded::Nothing => {}
+            Recorded::DirectTarball(digest) => {
+                direct_tarball_digests.insert(canonical_id.clone(), digest);
+            }
+            Recorded::GithubRelease(layout, digest) => {
+                github_release_sets.insert(canonical_id.clone(), (layout, digest));
+            }
+        }
 
         // The authored value, as the shared resolver converts it: an object's entries,
         // plus the JSON type it was written as, which keeps `false` distinct from `{}`
@@ -708,15 +741,15 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         deps.sort_by(|a, b| a.0.cmp(&b.0));
-        for (dep_key, dep_value) in deps {
-            let dep = crate::commands::shared::feature_resolver::resolve_one_feature(
-                &dep_key,
-                &dep_value,
+        let resolved_deps =
+            crate::commands::shared::feature_resolver::resolve_features_concurrently(
+                deps.iter().map(|(key, value)| (key.as_str(), value)),
                 config_dir,
                 workspace_root,
                 fetcher,
             )
             .await?;
+        for ((dep_key, dep_value), dep) in deps.iter().zip(resolved_deps) {
             // Same identity rule as `resolve_features_ordered`: resource + option set.
             if !crate::commands::shared::feature_resolver::same_feature_already_resolved(
                 &resolved_features,
@@ -1656,6 +1689,94 @@ async fn parse_image_metadata_entries(
     }
 }
 
+/// One resolved Feature's metadata, read again for the features-based
+/// `mergedConfiguration` (see the caller for why it is re-read).
+async fn merged_feature_metadata<C: deacon_core::oci::HttpClient>(
+    feature_set: &FeatureSet,
+    feature: &Feature,
+    fetcher: &deacon_core::oci::FeatureFetcher<C>,
+) -> Result<deacon_core::features::FeatureMetadata> {
+    Ok(match &feature_set.source_information {
+        SourceInformation::FilePath {
+            resolved_file_path, ..
+        } => {
+            let metadata_path =
+                std::path::Path::new(resolved_file_path).join("devcontainer-feature.json");
+            deacon_core::features::parse_feature_metadata(&metadata_path).map_err(|e| {
+                anyhow::anyhow!(
+                    "Failed to parse local feature metadata at '{}' for merged config: {}",
+                    metadata_path.display(),
+                    e
+                )
+            })?
+        }
+        SourceInformation::DirectTarball {
+            user_feature_id, ..
+        } => {
+            let tarball =
+                deacon_core::feature_ref::parse_direct_tarball_feature_id(user_feature_id)?;
+            fetcher
+                .fetch_direct_tarball(&tarball, None)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to fetch feature '{}' for merged config: {}",
+                        feature.id,
+                        e
+                    )
+                })?
+                .metadata
+        }
+        SourceInformation::GithubRepo {
+            user_feature_id, ..
+        } => {
+            let release =
+                deacon_core::feature_ref::parse_github_release_feature_id(user_feature_id)?;
+            fetcher
+                .fetch_github_release(&release)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to fetch feature '{}' for merged config: {}",
+                        feature.id,
+                        e
+                    )
+                })?
+                .metadata
+        }
+        SourceInformation::Oci {
+            user_feature_id, ..
+        } => {
+            // `userFeatureId` is reported as the configuration wrote
+            // it, so a bare deprecated v1 id needs the same mapping
+            // the resolution pass applied (#491).
+            let canonical_ref =
+                deacon_core::feature_ref::canonicalize_user_feature_id(user_feature_id)?;
+            let (registry_url, namespace, name, tag) = parse_registry_reference(&canonical_ref)?;
+
+            // Use the provided fetcher with configured timeout and retries
+            let feature_ref = deacon_core::oci::FeatureRef::new(
+                registry_url.clone(),
+                namespace.clone(),
+                name.clone(),
+                tag.clone(),
+            );
+
+            fetcher
+                .fetch_feature(&feature_ref)
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Failed to fetch feature '{}' for merged config: {}",
+                        feature.id,
+                        e
+                    )
+                })?
+                .metadata
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
     base_config: &deacon_core::config::DevContainerConfig,
@@ -1833,170 +1954,96 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
         // `ordered_customizations_entries`).
         let mut feature_customizations: Vec<serde_json::Value> = Vec::new();
 
-        for feature_set in &features_config.feature_sets {
-            for feature in &feature_set.features {
-                // Re-fetch metadata per resolved feature. The reported `Feature` is a
-                // serialization DTO shaped for the reference's output, not a
-                // `FeatureMetadata`, so the merge reads the metadata itself via the same
-                // OCI fetcher used upstream — cached connections keep the cost low.
-                //
-                // The ORIGIN comes from the set's `sourceInformation`, which is the field
-                // that records it. It used to be sniffed from a `local:` prefix on the
-                // reported feature id; that id is now the feature's own id (reference
-                // parity), and a prefix sniff would have silently sent every local
-                // feature down the OCI path.
-                let metadata: deacon_core::features::FeatureMetadata = match &feature_set
-                    .source_information
-                {
-                    SourceInformation::FilePath {
-                        resolved_file_path, ..
-                    } => {
-                        let metadata_path = std::path::Path::new(resolved_file_path)
-                            .join("devcontainer-feature.json");
-                        deacon_core::features::parse_feature_metadata(&metadata_path).map_err(
-                                |e| {
-                                    anyhow::anyhow!(
-                                    "Failed to parse local feature metadata at '{}' for merged config: {}",
-                                    metadata_path.display(),
-                                    e
-                                )
-                                },
-                            )?
-                    }
-                    SourceInformation::DirectTarball {
-                        user_feature_id, ..
-                    } => {
-                        let tarball = deacon_core::feature_ref::parse_direct_tarball_feature_id(
-                            user_feature_id,
-                        )?;
-                        fetcher
-                            .fetch_direct_tarball(&tarball, None)
-                            .await
-                            .map_err(|e| {
-                                anyhow::anyhow!(
-                                    "Failed to fetch feature '{}' for merged config: {}",
-                                    feature.id,
-                                    e
-                                )
-                            })?
-                            .metadata
-                    }
-                    SourceInformation::GithubRepo {
-                        user_feature_id, ..
-                    } => {
-                        let release = deacon_core::feature_ref::parse_github_release_feature_id(
-                            user_feature_id,
-                        )?;
-                        fetcher
-                            .fetch_github_release(&release)
-                            .await
-                            .map_err(|e| {
-                                anyhow::anyhow!(
-                                    "Failed to fetch feature '{}' for merged config: {}",
-                                    feature.id,
-                                    e
-                                )
-                            })?
-                            .metadata
-                    }
-                    SourceInformation::Oci {
-                        user_feature_id, ..
-                    } => {
-                        // `userFeatureId` is reported as the configuration wrote
-                        // it, so a bare deprecated v1 id needs the same mapping
-                        // the resolution pass applied (#491).
-                        let canonical_ref = deacon_core::feature_ref::canonicalize_user_feature_id(
-                            user_feature_id,
-                        )?;
-                        let (registry_url, namespace, name, tag) =
-                            parse_registry_reference(&canonical_ref)?;
+        // Re-fetch metadata per resolved feature. The reported `Feature` is a
+        // serialization DTO shaped for the reference's output, not a
+        // `FeatureMetadata`, so the merge reads the metadata itself via the same
+        // OCI fetcher used upstream — cached connections keep the cost low.
+        //
+        // The ORIGIN comes from the set's `sourceInformation`, which is the field
+        // that records it. It used to be sniffed from a `local:` prefix on the
+        // reported feature id; that id is now the feature's own id (reference
+        // parity), and a prefix sniff would have silently sent every local
+        // feature down the OCI path.
+        //
+        // The metadata reads run at most `FEATURE_FETCH_CONCURRENCY` at a time and
+        // come back in Feature order. Nothing below them can fail, so taking the
+        // first error in that order reports what the one-at-a-time loop did (#1088).
+        let features = features_config
+            .feature_sets
+            .iter()
+            .flat_map(|set| set.features.iter().map(move |feature| (set, feature)));
+        let metadatas: Vec<deacon_core::features::FeatureMetadata> =
+            futures::stream::iter(features)
+                .map(|(feature_set, feature)| {
+                    merged_feature_metadata(feature_set, feature, fetcher)
+                })
+                .buffered(crate::commands::shared::feature_resolver::FEATURE_FETCH_CONCURRENCY)
+                .try_collect()
+                .await?;
 
-                        // Use the provided fetcher with configured timeout and retries
-                        let feature_ref = deacon_core::oci::FeatureRef::new(
-                            registry_url.clone(),
-                            namespace.clone(),
-                            name.clone(),
-                            tag.clone(),
-                        );
+        for metadata in &metadatas {
+            // Collect this feature's entrypoint + lifecycle hooks (none of which live
+            // on DevContainerConfig) for the plural output arrays.
+            let entry = collect_entry_from_feature_metadata(metadata);
+            if !entry.is_empty() {
+                metadata_entries.push(entry);
+            }
 
-                        fetcher
-                            .fetch_feature(&feature_ref)
-                            .await
-                            .map_err(|e| {
-                                anyhow::anyhow!(
-                                    "Failed to fetch feature '{}' for merged config: {}",
-                                    feature.id,
-                                    e
-                                )
-                            })?
-                            .metadata
-                    }
-                };
-                let metadata = &metadata;
+            // Merge non-collected metadata into derived_config. Lifecycle commands
+            // are intentionally NOT folded in here — they're collected separately
+            // for the plural output. Mirrors upstream `mergeConfiguration` which
+            // strips replaceProperties from the base before re-emitting plurals.
+            //
+            // Feature `containerEnv` (and `remoteEnv`) are intentionally NOT folded
+            // into the merged config: per upstream `imageMetadata.ts`, a feature's
+            // image-metadata entry omits env — feature env is realized by the
+            // feature's own install step (baked into the image), not surfaced via
+            // the `devcontainer.metadata` merge. The reference CLI's read-config
+            // `mergedConfiguration.containerEnv` therefore carries only the base
+            // config's (and image-label) env, never un-built feature env.
 
-                // Collect this feature's entrypoint + lifecycle hooks (none of which live
-                // on DevContainerConfig) for the plural output arrays.
-                let entry = collect_entry_from_feature_metadata(metadata);
-                if !entry.is_empty() {
-                    metadata_entries.push(entry);
-                }
+            for mount in &metadata.mounts {
+                derived_config
+                    .mounts
+                    .get_or_insert_default()
+                    .push(mount.clone());
+            }
 
-                // Merge non-collected metadata into derived_config. Lifecycle commands
-                // are intentionally NOT folded in here — they're collected separately
-                // for the plural output. Mirrors upstream `mergeConfiguration` which
-                // strips replaceProperties from the base before re-emitting plurals.
-                //
-                // Feature `containerEnv` (and `remoteEnv`) are intentionally NOT folded
-                // into the merged config: per upstream `imageMetadata.ts`, a feature's
-                // image-metadata entry omits env — feature env is realized by the
-                // feature's own install step (baked into the image), not surfaced via
-                // the `devcontainer.metadata` merge. The reference CLI's read-config
-                // `mergedConfiguration.containerEnv` therefore carries only the base
-                // config's (and image-label) env, never un-built feature env.
-
-                for mount in &metadata.mounts {
-                    derived_config
-                        .mounts
-                        .get_or_insert_default()
-                        .push(mount.clone());
-                }
-
-                // Customizations are emitted as per-tool arrays in the final output
-                // (see `apply_customizations_shape`). Collect this feature's contribution
-                // here rather than deep-merging into derived_config — that downstream
-                // shape transformation strips deep-merged customizations anyway.
-                if let Some(customizations) = &metadata.customizations {
-                    if let serde_json::Value::Object(map) = customizations {
-                        if !map.is_empty() {
-                            feature_customizations.push(customizations.clone());
-                        }
+            // Customizations are emitted as per-tool arrays in the final output
+            // (see `apply_customizations_shape`). Collect this feature's contribution
+            // here rather than deep-merging into derived_config — that downstream
+            // shape transformation strips deep-merged customizations anyway.
+            if let Some(customizations) = &metadata.customizations {
+                if let serde_json::Value::Object(map) = customizations {
+                    if !map.is_empty() {
+                        feature_customizations.push(customizations.clone());
                     }
                 }
+            }
 
-                // init / privileged accumulate with OR semantics across features (matches
-                // upstream `imageMetadata.some(entry => entry.init)` in mergeConfiguration).
-                // Last-wins per feature would let a later `Some(false)` silently revoke an
-                // earlier feature's `Some(true)`, which contradicts the spec.
-                derived_config.init = or_merge_bool(derived_config.init, metadata.init);
-                derived_config.privileged =
-                    or_merge_bool(derived_config.privileged, metadata.privileged);
+            // init / privileged accumulate with OR semantics across features (matches
+            // upstream `imageMetadata.some(entry => entry.init)` in mergeConfiguration).
+            // Last-wins per feature would let a later `Some(false)` silently revoke an
+            // earlier feature's `Some(true)`, which contradicts the spec.
+            derived_config.init = or_merge_bool(derived_config.init, metadata.init);
+            derived_config.privileged =
+                or_merge_bool(derived_config.privileged, metadata.privileged);
 
-                // Guarded so a feature that declares no capabilities does not
-                // materialize an empty `capAdd` the author never wrote (#398):
-                // `get_or_insert_default()` allocates even when the extend is a no-op.
-                if !metadata.cap_add.is_empty() {
-                    derived_config
-                        .cap_add
-                        .get_or_insert_default()
-                        .extend(metadata.cap_add.clone());
-                }
+            // Guarded so a feature that declares no capabilities does not
+            // materialize an empty `capAdd` the author never wrote (#398):
+            // `get_or_insert_default()` allocates even when the extend is a no-op.
+            if !metadata.cap_add.is_empty() {
+                derived_config
+                    .cap_add
+                    .get_or_insert_default()
+                    .extend(metadata.cap_add.clone());
+            }
 
-                if !metadata.security_opt.is_empty() {
-                    derived_config
-                        .security_opt
-                        .get_or_insert_default()
-                        .extend(metadata.security_opt.clone());
-                }
+            if !metadata.security_opt.is_empty() {
+                derived_config
+                    .security_opt
+                    .get_or_insert_default()
+                    .extend(metadata.security_opt.clone());
             }
         }
 
