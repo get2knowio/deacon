@@ -1587,7 +1587,7 @@ fn override_dockerfile_and_contexts(yaml: &str) -> (Option<String>, Vec<String>)
 /// build proves nothing; the test also asserts the invariant itself, from the build
 /// override deacon persists in `--user-data-folder`, which fails on the pre-fix code
 /// whatever Compose is installed. The classic builder rejects any additional context,
-/// so `--buildkit never` must declare none and still build.
+/// so `--buildkit never`, and every build on Podman, must declare none and still build.
 #[test]
 fn build_compose_build_service_without_features_declares_the_label_documents_context() {
     if !is_docker_available() {
@@ -1666,7 +1666,12 @@ fn build_compose_build_service_without_features_declares_the_label_documents_con
         let document_dir = std::path::Path::new(&dockerfile)
             .parent()
             .expect("the document has a directory");
-        if buildkit.is_none() {
+        // Podman runs its compose provider with `DOCKER_BUILDKIT=0` (#719), so it is
+        // always on the classic builder.
+        let podman = std::path::Path::new(&runtime_bin())
+            .file_name()
+            .is_some_and(|name| name == "podman");
+        if buildkit.is_none() && !podman {
             assert!(
                 contexts.iter().any(|c| c
                     .split_once('=')

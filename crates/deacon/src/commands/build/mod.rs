@@ -2323,7 +2323,8 @@ async fn execute_compose_build(
                 build,
                 label,
                 dir.path(),
-                buildkit_disabled(args.buildkit.as_ref()).is_some(),
+                // Podman runs its compose provider with `DOCKER_BUILDKIT=0` (#719).
+                cli.is_podman() || buildkit_disabled(args.buildkit.as_ref()).is_some(),
             )
             .await?
         }

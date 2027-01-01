@@ -538,7 +538,9 @@ pub(crate) async fn execute_compose_up(
                             &crate::commands::shared::feature_resolver::feature_staging_dst_folder(
                                 &format!("{}-compose-{}", workspace_hash, project.service),
                             ),
-                            buildkit_off.is_some(),
+                            // Podman runs its compose provider with
+                            // `DOCKER_BUILDKIT=0` (#719).
+                            runtime_cli.is_podman() || buildkit_off.is_some(),
                         )
                         .await?,
                         _ => None,
@@ -1652,8 +1654,9 @@ const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
 /// the build to bake) refuses it with `additional privileges requested`. The
 /// reference declares nothing here and fails exactly so (#745); the context is
 /// what makes the same document build. The classic builder
-/// (`classic_builder`, `--buildkit never` / `DOCKER_BUILDKIT=0`) reads the file
-/// itself and rejects any additional context, so it gets none.
+/// (`classic_builder`: `--buildkit never` / `DOCKER_BUILDKIT=0`, and always on
+/// Podman, whose external compose provider runs with `DOCKER_BUILDKIT=0`, #719)
+/// reads the file itself and rejects any additional context, so it gets none.
 pub(crate) async fn write_label_stage_dockerfile(
     project: &ComposeProject,
     build: &ServiceBuildSection,
