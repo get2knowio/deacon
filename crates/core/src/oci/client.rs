@@ -208,6 +208,47 @@ fn registry_authority(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
+/// The token-service URL for a `Bearer` challenge: the realm with `service` and
+/// `scope` set as query parameters.
+///
+/// Built the way the reference builds it (`fetchRegistryBearerToken`, 0.93.0:
+/// `new URL(realm)` then `searchParams.set`): the values are form-encoded, so a
+/// `&`, `#` or space in a challenge value cannot add a parameter or cut the query
+/// short, a query the realm already carries is kept, and a `service` or `scope` it
+/// already carries is replaced rather than repeated. A realm that is not a URL is
+/// an error, as it is for the reference.
+fn token_request_url(
+    realm: &str,
+    service: Option<&str>,
+    scope: Option<&str>,
+) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut url = reqwest::Url::parse(realm)
+        .map_err(|e| format!("Invalid realm '{realm}' in WWW-Authenticate header: {e}"))?;
+    let replaced: Vec<(&str, Option<&str>)> = [("service", service), ("scope", scope)]
+        .into_iter()
+        .filter(|(_, value)| value.is_some())
+        .collect();
+    if replaced.is_empty() {
+        return Ok(url.into());
+    }
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| !replaced.iter().any(|(name, _)| key == name))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    {
+        let mut query = url.query_pairs_mut();
+        query.clear();
+        query.extend_pairs(kept);
+        for (name, value) in replaced {
+            if let Some(value) = value {
+                query.append_pair(name, value);
+            }
+        }
+    }
+    Ok(url.into())
+}
+
 impl ReqwestClient {
     /// Create a new ReqwestClient with sensible default timeouts
     /// (`DEFAULT_TOTAL_TIMEOUT` total, `DEFAULT_CONNECT_TIMEOUT` connect).
@@ -296,19 +337,7 @@ impl ReqwestClient {
             return Err(message.into());
         }
 
-        // Build token URL
-        let mut token_url = realm.clone();
-        let mut params = Vec::new();
-        if let Some(service) = &service {
-            params.push(format!("service={}", service));
-        }
-        if let Some(scope) = &scope {
-            params.push(format!("scope={}", scope));
-        }
-        if !params.is_empty() {
-            token_url.push('?');
-            token_url.push_str(&params.join("&"));
-        }
+        let token_url = token_request_url(&realm, service.as_deref(), scope.as_deref())?;
 
         // An identity token is a refresh token: the reference POSTs it to the realm
         // as an OAuth2 `refresh_token` grant (no query string, the parameters in a
@@ -1047,6 +1076,77 @@ impl HttpClient for MockHttpClient {
             .get(url)
             .copied()
             .ok_or_else(|| format!("No mock HEAD response for URL: {}", url).into())
+    }
+}
+
+#[cfg(test)]
+mod token_request_url_tests {
+    use super::token_request_url;
+
+    #[test]
+    fn challenge_values_are_form_encoded() {
+        let url = token_request_url(
+            "https://auth.example.test/token",
+            Some("registry.example.test"),
+            Some("repository:acme/app:pull,push"),
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://auth.example.test/token?service=registry.example.test&scope=repository%3Aacme%2Fapp%3Apull%2Cpush"
+        );
+    }
+
+    /// A `&`, `#` or `=` in a challenge value stays inside that value: it cannot
+    /// add a parameter or end the query, as it could when the URL was concatenated.
+    #[test]
+    fn a_value_cannot_inject_a_parameter_or_truncate_the_query() {
+        let url = token_request_url(
+            "https://auth.example.test/token",
+            Some("svc&account=admin"),
+            Some("repo#frag x"),
+        )
+        .unwrap();
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(parsed.fragment(), None);
+        let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            [
+                ("service".to_string(), "svc&account=admin".to_string()),
+                ("scope".to_string(), "repo#frag x".to_string()),
+            ]
+        );
+    }
+
+    /// As `URLSearchParams.set` does: the realm's own query survives, and a
+    /// `service`/`scope` it already names is replaced, not repeated.
+    #[test]
+    fn the_realm_query_is_kept_and_challenge_keys_replaced() {
+        let url = token_request_url(
+            "https://auth.example.test/token?client=x&service=stale",
+            Some("fresh"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://auth.example.test/token?client=x&service=fresh"
+        );
+    }
+
+    #[test]
+    fn without_service_or_scope_the_realm_is_used_as_is() {
+        assert_eq!(
+            token_request_url("https://auth.example.test/token?a=1", None, None).unwrap(),
+            "https://auth.example.test/token?a=1"
+        );
+    }
+
+    #[test]
+    fn a_realm_that_is_not_a_url_is_an_error() {
+        let err = token_request_url("not a url", Some("s"), None).unwrap_err();
+        assert!(err.to_string().contains("Invalid realm"), "{err}");
     }
 }
 

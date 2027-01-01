@@ -903,6 +903,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **The registry token request encodes the challenge's `service` and `scope`**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They were appended to the realm
+  unencoded, so a `&`, `#` or space in either could add a query parameter or cut the query short,
+  and a realm that already carried a query got a second `?`. The URL is now built as the
+  reference CLI builds it: the realm's own query is kept, and `service`/`scope` are form-encoded
+  and replace any the realm already names. A realm that is not a URL now fails the exchange.
+
 - **A Feature or template archive can no longer use an in-tree symlink to place a link that
   resolves outside its extraction directory.** The containment check judged a symlink's target by
   counting the components of the member's own name, which is only its physical depth when every
