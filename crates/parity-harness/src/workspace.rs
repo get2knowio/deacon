@@ -21,6 +21,7 @@
 //! the config-only lane shell out to a daemon it is defined not to need.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tempfile::TempDir;
@@ -84,6 +85,24 @@ impl FixtureIntegrity {
 /// Process-wide monotonic counter → the collision-resistant run-id suffix.
 static RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Every workspace directory [`DockerWorkspace::new`] has created in this process, in
+/// creation order — the attribution record [`workspaces_created`] reads.
+static CREATED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// The workspace directories this PROCESS has created so far, in creation order (#1070).
+///
+/// This is what lets a leak guard attribute a Docker resource to the run that made it,
+/// rather than to "some workspace that no longer exists": nextest runs every test in its own
+/// process, so a sibling test's workspaces never appear here, however its teardown
+/// interleaves with the caller's. A guard takes the length before its window and slices off
+/// what its own cases appended. Only ever appended to, so indices stay stable.
+pub fn workspaces_created() -> Vec<PathBuf> {
+    CREATED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// An isolated external temp workspace for a Docker-backed case, and the RAII guard that
 /// reclaims its Docker resources on drop.
 #[derive(Debug)]
@@ -145,6 +164,10 @@ impl DockerWorkspace {
             .to_lowercase();
         let workspace = tempdir.path().join(format!("deacon-conf-{suffix}-{seq}"));
         std::fs::create_dir(&workspace)?;
+        CREATED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(workspace.clone());
 
         Ok(DockerWorkspace {
             _tempdir: tempdir,
@@ -558,6 +581,22 @@ mod tests {
         assert_ne!(a.path(), b.path(), "temp workspaces must be distinct");
         // Names derived from run ids are also distinct.
         assert_ne!(a.resource_name("net"), b.resource_name("net"));
+    }
+
+    /// The attribution record a leak guard reads lists every workspace this process
+    /// created, filesystem-only ones included, by the exact path the case runs in.
+    #[test]
+    fn workspaces_created_records_each_new_workspace() {
+        let a = DockerWorkspace::new(None).expect("workspace a");
+        let b = DockerWorkspace::new_filesystem_only().expect("workspace b");
+        let created = workspaces_created();
+        for ws in [&a, &b] {
+            assert!(
+                created.iter().any(|p| p == ws.path()),
+                "{} missing from {created:?}",
+                ws.path().display()
+            );
+        }
     }
 
     /// BOTH CLIs name a Compose project for the workspace DIRECTORY,
