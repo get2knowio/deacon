@@ -1475,6 +1475,96 @@ impl DevContainerConfig {
         Ok(())
     }
 
+    /// Substitute every string inside `forwardPorts`, `portsAttributes`,
+    /// `otherPortsAttributes` and `hostRequirements` with `substitute` (#1110).
+    ///
+    /// The reference substitutes its whole configuration document, and these four
+    /// typed properties with it. MEASURED at oracle 0.93.0 (`read-configuration`):
+    /// - only string VALUES change; object keys stay as written, so a
+    ///   `portsAttributes` key `"${localEnv:P}"` is reported literally;
+    /// - a number stays a number and a string stays a string: `"${localEnv:P}"` with
+    ///   `P=3000` is the string `"3000"`, beside an authored `8080`;
+    /// - `${containerWorkspaceFolder}` is substituted in this pass and
+    ///   `${containerEnv:…}` is not, as for every other property.
+    ///
+    /// The fields are typed, so each string is substituted in place and every type is
+    /// kept exactly: a `PortSpec::String` stays a string, a `ResourceSpec::Number`
+    /// is never touched, and `onAutoForward` is a closed enum with no string to change.
+    fn substitute_port_and_host_strings<E>(
+        &mut self,
+        substitute: &mut dyn FnMut(&str) -> std::result::Result<String, E>,
+    ) -> std::result::Result<(), E> {
+        fn attributes<E>(
+            attributes: &mut PortAttributes,
+            substitute: &mut dyn FnMut(&str) -> std::result::Result<String, E>,
+        ) -> std::result::Result<(), E> {
+            for text in [
+                &mut attributes.label,
+                &mut attributes.protocol,
+                &mut attributes.description,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                *text = substitute(text)?;
+            }
+            Ok(())
+        }
+        fn leaves<E>(
+            value: &mut serde_json::Value,
+            substitute: &mut dyn FnMut(&str) -> std::result::Result<String, E>,
+        ) -> std::result::Result<(), E> {
+            match value {
+                serde_json::Value::String(text) => *text = substitute(text)?,
+                serde_json::Value::Array(items) => {
+                    for item in items {
+                        leaves(item, substitute)?;
+                    }
+                }
+                serde_json::Value::Object(entries) => {
+                    for entry in entries.values_mut() {
+                        leaves(entry, substitute)?;
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+        for port in self.forward_ports.iter_mut().flatten() {
+            if let PortSpec::String(text) = port {
+                *text = substitute(text)?;
+            }
+        }
+        for entry in self
+            .ports_attributes
+            .iter_mut()
+            .flat_map(|map| map.values_mut())
+        {
+            attributes(entry, substitute)?;
+        }
+        if let Some(other) = self.other_ports_attributes.as_mut() {
+            attributes(other, substitute)?;
+        }
+        if let Some(requirements) = self.host_requirements.as_mut() {
+            for resource in [
+                &mut requirements.cpus,
+                &mut requirements.memory,
+                &mut requirements.storage,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let ResourceSpec::String(text) = resource {
+                    *text = substitute(text)?;
+                }
+            }
+            if let Some(gpu) = requirements.gpu.as_mut() {
+                leaves(gpu, substitute)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Take a substituted `userEnvProbe` that was set aside as a template (#939).
     ///
     /// The loader sets a `userEnvProbe` holding `${` aside untyped, because only the
@@ -1721,6 +1811,17 @@ impl DevContainerConfig {
             let substituted = VariableSubstitution::substitute_string(probe, context, &mut report);
             config.adopt_substituted_user_env_probe(substituted);
         }
+
+        // `forwardPorts`, `portsAttributes`, `otherPortsAttributes`, `hostRequirements`
+        // (#1110); see `substitute_port_and_host_strings`.
+        let Ok(()) =
+            config.substitute_port_and_host_strings::<std::convert::Infallible>(&mut |text| {
+                Ok(VariableSubstitution::substitute_string(
+                    text,
+                    context,
+                    &mut report,
+                ))
+            });
 
         // Substitute workspace_mount
         if let Some(ref workspace_mount) = config.workspace_mount {
@@ -1969,6 +2070,12 @@ impl DevContainerConfig {
                 VariableSubstitution::substitute_string_advanced(probe, context, options, report)?;
             config.adopt_substituted_user_env_probe(substituted);
         }
+
+        // `forwardPorts`, `portsAttributes`, `otherPortsAttributes`, `hostRequirements`,
+        // as in `apply_variable_substitution` (#1110).
+        config.substitute_port_and_host_strings(&mut |text| {
+            VariableSubstitution::substitute_string_advanced(text, context, options, report)
+        })?;
 
         // Substitute workspace_mount
         if let Some(ref workspace_mount) = config.workspace_mount {
@@ -4423,9 +4530,6 @@ impl ConfigLoader {
         // A template is checked once it is substituted (#939).
         Self::check_shutdown_action(config, path, strictness, false)?;
 
-        // Validate port attributes references
-        Self::validate_port_attributes(config)?;
-
         Ok(())
     }
 
@@ -4462,6 +4566,10 @@ impl ConfigLoader {
             config,
             crate::config_schema::Findings::new(path, strictness),
         )?;
+        // On the substituted, merged configuration (#1110): a `forwardPorts` entry
+        // `"${localEnv:APP_PORT}"` matches a `portsAttributes` key `"3000"` only once
+        // it is substituted, and the two may come from different extends documents.
+        Self::validate_port_attributes(config)?;
         Ok(())
     }
 
@@ -6110,6 +6218,107 @@ mod tests {
             .unwrap();
         assert!(compose_file.ends_with("/compose.yml"));
         assert!(!compose_file.contains("${"));
+    }
+
+    /// #1110: `forwardPorts`, `portsAttributes`, `otherPortsAttributes` and
+    /// `hostRequirements` are substituted in both passes, string values only, with
+    /// every type kept (MEASURED at oracle 0.93.0): a `portsAttributes` key stays as
+    /// written, a number stays a number, a string that substitutes to digits stays a
+    /// string, and `${containerEnv:…}` is left for the container pass.
+    #[test]
+    fn test_substitution_covers_ports_and_host_requirements() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut context = SubstitutionContext::new(temp_dir.path()).unwrap();
+        for (k, v) in [
+            ("APP_PORT", "3000"),
+            ("MEM", "4gb"),
+            ("OTHER", "x"),
+            ("CPUS", "2"),
+        ] {
+            context.local_env.insert(k.to_string(), v.to_string());
+        }
+        let config: DevContainerConfig = serde_json::from_value(serde_json::json!({
+            "image": "alpine:3.20",
+            "forwardPorts": ["${localEnv:APP_PORT}", 8080, "db:${localEnv:APP_PORT}",
+                             "${containerEnv:PORT}"],
+            "portsAttributes": {
+                "${localEnv:APP_PORT}": {"label": "${localEnv:OTHER}",
+                                         "onAutoForward": "silent"},
+                "3000": {"label": "${localWorkspaceFolderBasename}",
+                         "protocol": "${localEnv:OTHER}s", "description": "d-${localEnv:OTHER}",
+                         "requireLocalPort": true}
+            },
+            "otherPortsAttributes": {"label": "${localEnv:OTHER}"},
+            "hostRequirements": {"cpus": "${localEnv:CPUS}", "memory": "${localEnv:MEM}",
+                                 "storage": "${containerEnv:DISK}",
+                                 "gpu": {"cores": 1, "memory": "${localEnv:MEM}"}}
+        }))
+        .unwrap();
+        let basename = temp_dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let check = |substituted: &DevContainerConfig| {
+            assert_eq!(
+                substituted.forward_ports(),
+                &[
+                    PortSpec::String("3000".to_string()),
+                    PortSpec::Number(8080),
+                    PortSpec::String("db:3000".to_string()),
+                    PortSpec::String("${containerEnv:PORT}".to_string()),
+                ]
+            );
+            let attributes = substituted.ports_attributes();
+            let keyed = &attributes["${localEnv:APP_PORT}"];
+            assert_eq!(keyed.label.as_deref(), Some("x"));
+            assert_eq!(keyed.on_auto_forward, Some(OnAutoForward::Silent));
+            let port = &attributes["3000"];
+            assert_eq!(port.label.as_deref(), Some(basename.as_str()));
+            assert_eq!(port.protocol.as_deref(), Some("xs"));
+            assert_eq!(port.description.as_deref(), Some("d-x"));
+            assert_eq!(port.require_local_port, Some(true));
+            assert_eq!(
+                substituted
+                    .other_ports_attributes
+                    .as_ref()
+                    .and_then(|other| other.label.as_deref()),
+                Some("x")
+            );
+            let requirements = substituted.host_requirements.as_ref().unwrap();
+            assert_eq!(
+                requirements.cpus,
+                Some(ResourceSpec::String("2".to_string()))
+            );
+            assert_eq!(
+                requirements.memory,
+                Some(ResourceSpec::String("4gb".to_string()))
+            );
+            assert_eq!(
+                requirements.storage,
+                Some(ResourceSpec::String("${containerEnv:DISK}".to_string()))
+            );
+            assert_eq!(
+                requirements.gpu,
+                Some(serde_json::json!({"cores": 1, "memory": "4gb"}))
+            );
+        };
+        check(&config.apply_variable_substitution(&context).0);
+        let mut report = SubstitutionReport::new();
+        check(
+            &config
+                .apply_variable_substitution_advanced(
+                    &context,
+                    &crate::variable::SubstitutionOptions::default(),
+                    &mut report,
+                )
+                .unwrap(),
+        );
+        // Unauthored properties stay absent.
+        let (bare, _) = DevContainerConfig::default().apply_variable_substitution(&context);
+        assert!(bare.forward_ports.is_none() && bare.ports_attributes.is_none());
+        assert!(bare.other_ports_attributes.is_none() && bare.host_requirements.is_none());
     }
 
     /// #939: the reference substitutes the whole document, enum-valued strings and

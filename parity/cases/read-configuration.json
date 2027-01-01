@@ -6148,6 +6148,220 @@
       "notes": "Strict mode rejects a substituted `shutdownAction` outside the enum, as it rejects a literal one (#916, [#939](https://github.com/get2knowio/deacon/issues/939)). Default mode keeps it with a warning, as the reference does (`case-readconfig-enum-strings-substituted-differential`)."
     },
     {
+      "id": "case-readconfig-port-host-fields-substituted-differential",
+      "behaviors": [
+        "bhv-readconfig-port-host-fields-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read-set",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-port-host-fields-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_APP_PORT": "3000",
+            "CONFORMANCE_PROTOCOL": "https",
+            "CONFORMANCE_OTHER": "x",
+            "CONFORMANCE_CPUS": "2",
+            "CONFORMANCE_MEM": "4gb"
+          }
+        },
+        {
+          "id": "op-read-unset",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-port-host-fields-substituted"
+          ],
+          "env": {}
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-set",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-set",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "forwardPorts": [
+                  "3000",
+                  8080,
+                  "db:3000"
+                ],
+                "portsAttributes": {
+                  "3000": {
+                    "protocol": "https"
+                  },
+                  "${localEnv:CONFORMANCE_APP_PORT}": {
+                    "label": "key-x"
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": "x"
+                },
+                "hostRequirements": {
+                  "cpus": "2",
+                  "memory": "4gb",
+                  "gpu": {
+                    "memory": "4gb"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-unset",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-unset",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "forwardPorts": [
+                  "",
+                  8080,
+                  "db:"
+                ],
+                "otherPortsAttributes": {
+                  "label": ""
+                },
+                "hostRequirements": {
+                  "cpus": "",
+                  "memory": "",
+                  "gpu": {
+                    "memory": ""
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`forwardPorts`, `portsAttributes`, `otherPortsAttributes` and `hostRequirements` are substituted in `configuration`, as the reference substitutes the whole document ([#1110](https://github.com/get2knowio/deacon/issues/1110)). MEASURED at oracle 0.93.0: only string VALUES change, so the `portsAttributes` key `${localEnv:CONFORMANCE_APP_PORT}` stays literal while its label is substituted; a string that substitutes to digits stays a string (`\"3000\"`) beside the authored number `8080`; `hostRequirements.cpus` written as a template is the string `\"2\"`. deacon echoed every token literally. Two arms: every variable set, and none set (the empty string). The whole `configuration` document is compared, so the `${localWorkspaceFolderBasename}` label is compared too. `case-readconfig-port-host-fields-substituted-merged-differential` covers `mergedConfiguration`."
+    },
+    {
+      "id": "case-readconfig-port-host-fields-substituted-merged-differential",
+      "behaviors": [
+        "bhv-readconfig-port-host-fields-substituted"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read-set",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-port-host-fields-substituted"
+          ],
+          "env": {
+            "CONFORMANCE_APP_PORT": "3000",
+            "CONFORMANCE_PROTOCOL": "https",
+            "CONFORMANCE_OTHER": "x",
+            "CONFORMANCE_CPUS": "2",
+            "CONFORMANCE_MEM": "4gb"
+          }
+        },
+        {
+          "id": "op-read-unset",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-port-host-fields-substituted"
+          ],
+          "env": {}
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-set",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-set",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "forwardPorts": [
+                  "3000",
+                  8080,
+                  "db:3000"
+                ],
+                "otherPortsAttributes": {
+                  "label": "x"
+                },
+                "hostRequirements": {
+                  "cpus": 2,
+                  "memory": "4294967296",
+                  "gpu": {
+                    "memory": "4gb"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-unset",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-unset"
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The `mergedConfiguration` half of `case-readconfig-port-host-fields-substituted-differential` ([#1110](https://github.com/get2knowio/deacon/issues/1110)): the substituted values are merged. MEASURED at oracle 0.93.0, the reference's `Math.max` converts the substituted `cpus` string with `Number()`, so `\"2\"` is reported as the number `2` (deacon reported `0` for ANY string `cpus`, template or not), and `memory` becomes the byte string. With the variables unset, `cpus` is `0` and `memory` absent. Docker-backed because the merge inspects the image."
+    },
+    {
       "id": "case-readconfig-compose-service-substituted-differential",
       "behaviors": [
         "bhv-readconfig-enum-strings-substituted"
