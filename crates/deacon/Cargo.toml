@@ -36,6 +36,9 @@ regex.workspace = true
 workspace = true
 
 [dev-dependencies]
+# The unit and integration tests use deacon-core's test doubles (`docker::mock`,
+# `oci::MockHttpClient`), which the product build does not compile (#1087).
+deacon-core = { workspace = true, features = ["test-support"] }
 # The concurrent Feature-fetch test implements `deacon_core::oci::HttpClient`,
 # whose methods are `#[async_trait]` and return `bytes::Bytes`. Same versions as
 # deacon-core, so no second copy enters the graph.

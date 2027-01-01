@@ -12,7 +12,6 @@ use std::env;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use super::auth::{RegistryAuth, RegistryCredentials};
@@ -1025,20 +1024,22 @@ impl HttpClient for ReqwestClient {
     }
 }
 
-/// Mock HTTP client for testing
+/// Mock HTTP client for testing: tests only, never a product code path (#1087).
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone)]
 pub struct MockHttpClient {
-    responses: Arc<Mutex<HashMap<String, Bytes>>>,
-    response_with_headers: Arc<Mutex<HashMap<String, HttpResponse>>>,
-    head_responses: Arc<Mutex<HashMap<String, u16>>>,
+    responses: Arc<tokio::sync::Mutex<HashMap<String, Bytes>>>,
+    response_with_headers: Arc<tokio::sync::Mutex<HashMap<String, HttpResponse>>>,
+    head_responses: Arc<tokio::sync::Mutex<HashMap<String, u16>>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MockHttpClient {
     pub fn new() -> Self {
         Self {
-            responses: Arc::new(Mutex::new(HashMap::new())),
-            response_with_headers: Arc::new(Mutex::new(HashMap::new())),
-            head_responses: Arc::new(Mutex::new(HashMap::new())),
+            responses: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            response_with_headers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            head_responses: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -1058,12 +1059,14 @@ impl MockHttpClient {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for MockHttpClient {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait::async_trait]
 impl HttpClient for MockHttpClient {
     async fn get(

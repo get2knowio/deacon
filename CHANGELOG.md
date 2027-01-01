@@ -903,6 +903,12 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **The shipped binary no longer contains test doubles**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). `deacon-core`'s mock Docker runtime
+  (`docker::mock`) and `oci::MockHttpClient` were compiled into every build; they are now behind
+  the crate's `test-support` feature, which only test builds enable. A library user of
+  `deacon-core` that used them in its own tests enables `test-support` on its dev-dependency.
+
 - **Under `--strict`, the Compose override quotes service names, volume names and mount paths**
   ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They are written raw, as the
   reference CLI writes them, so a mount path holding `: ` or ` #` rendered a broken document or
