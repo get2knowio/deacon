@@ -309,7 +309,6 @@ impl EntrypointMerger {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     fn create_test_feature(id: &str, entrypoint: Option<String>) -> FeatureMetadata {
         FeatureMetadata {
@@ -319,7 +318,7 @@ mod tests {
             description: None,
             documentation_url: None,
             license_url: None,
-            options: HashMap::new(),
+            options: Default::default(),
             container_env: Default::default(),
             customizations: None,
             mounts: vec![],
@@ -329,7 +328,7 @@ mod tests {
             security_opt: vec![],
             entrypoint,
             installs_after: vec![],
-            depends_on: HashMap::new(),
+            depends_on: Default::default(),
             on_create_command: None,
             update_content_command: None,
             post_create_command: None,

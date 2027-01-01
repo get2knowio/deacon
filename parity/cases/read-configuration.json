@@ -6770,6 +6770,48 @@
         "tempdir": true
       },
       "notes": "#1035 strict half: `parity/spec/c95ffeed/devcontainer-features.md:353` — \"If a Feature is indicated in `overrideFeatureInstallOrder` but not a member of the dependency graph (i.e. it is not queued to be installed), the orchestrating tool may fail the dependency resolution step.\""
+    },
+    {
+      "id": "case-readconfig-feature-options-declaration-order",
+      "behaviors": [
+        "bhv-readconfig-feature-options-declaration-order"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-local-feature-option-order"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-read",
+          "assertion": {
+            "matches": "\"options\"\\s*:\\s*\\{\\s*\"zulu\"\\s*:\\s*\\{[\\s\\S]*\"alpha\"\\s*:\\s*\\{[\\s\\S]*\"mike\"\\s*:\\s*\\{[\\s\\S]*\"bravo\"\\s*:\\s*\\{[\\s\\S]*\"yankee\"\\s*:\\s*\\{[\\s\\S]*\"charlie\"\\s*:\\s*\\{[\\s\\S]*\"xray\"\\s*:\\s*\\{[\\s\\S]*\"delta\"\\s*:\\s*\\{"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1100: a Feature's declared `options` schema is echoed under `featuresConfiguration.featureSets[].features[].options` in the order `devcontainer-feature.json` declares it, as the reference does (it keeps the `JSON.parse`d object as is). deacon held the schema in a `HashMap`, whose per-process `RandomState` reordered the keys on every run. The order is asserted on raw stdout because `jsonEquals`/`jsonSubset` compare `serde_json::Map`s, whose equality ignores key order even under `preserve_order`. Eight options in a non-alphabetical order make a chance pass of an unordered map about 1/8! (0.0025%), and the authored value is `{}` so the option names appear only inside `options`."
     }
   ]
 }

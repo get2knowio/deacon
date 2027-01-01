@@ -735,6 +735,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`read-configuration` reports a Feature's options in declaration order**
+  ([#1100](https://github.com/get2knowio/deacon/issues/1100)). With
+  `--include-features-configuration`, `featuresConfiguration.featureSets[].features[].options`
+  came out in a different key order on every run; it now follows `devcontainer-feature.json`, as
+  the reference CLI's does. The same holds for the resolved Feature's `dependsOn` there, and for
+  the "declared" list in `templates apply`'s undeclared-option warning. When a Feature declares
+  more than one invalid option default, the one reported is now always the first declared. The generated Dockerfile was already deterministic and is unchanged.
+
 - **`up` shows why a Compose build failed**
   ([#1094](https://github.com/get2knowio/deacon/issues/1094)). The output of
   `docker compose build` for a Features-free `build:` service was captured and dropped, so a

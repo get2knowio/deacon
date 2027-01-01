@@ -2689,7 +2689,7 @@ mod lockfile_assembly_tests {
             metadata: FeatureMetadata {
                 id: "node".to_string(),
                 version: Some(version.to_string()),
-                depends_on,
+                depends_on: depends_on.into_iter().collect(),
                 ..FeatureMetadata::default()
             },
             digest: digest.to_string(),
