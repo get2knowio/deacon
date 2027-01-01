@@ -87,10 +87,11 @@ pub(crate) fn extract_build_config_from_devcontainer(
 /// When `build_options.is_default()` is true, no extra arguments are added,
 /// preserving existing behavior. When cache-from/cache-to/builder options
 /// are set, they are passed to the docker build command via `to_docker_args()`.
-#[instrument(skip(build_config, build_options, cli))]
+#[instrument(skip(build_config, build_options, image_labels, cli))]
 pub(crate) async fn build_image_from_config(
     build_config: &BuildConfig,
     build_options: &BuildOptions,
+    image_labels: &[String],
     cli: &deacon_core::docker::CliRuntime,
 ) -> Result<String> {
     debug!(
@@ -155,6 +156,13 @@ pub(crate) async fn build_image_from_config(
     if !build_config.options.is_empty() {
         debug!("Adding config build.options: {:?}", build_config.options);
         build_args.extend(build_config.options.iter().cloned());
+    }
+
+    // deacon's own labels for the image (`org.deacon.localFolder`), after
+    // `build.options` so they are the last word on their keys.
+    for label in image_labels {
+        build_args.push("--label".to_string());
+        build_args.push(label.clone());
     }
 
     // Retrieve the image ID via `--iidfile` instead of `docker build -q`

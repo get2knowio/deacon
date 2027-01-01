@@ -16,6 +16,10 @@
       "summary": "deacon stamps one extra bookkeeping label, `org.deacon.configHash`, on the image a `build` produces; the reference CLI has no such label. Backs the scoped allowed-difference on the build image-discovery cases: the tolerance names that ONE key, never the `org.deacon.*` namespace."
     },
     {
+      "id": "ext-image-local-folder-label",
+      "summary": "deacon labels every image it builds `org.deacon.localFolder=<workspace folder>` (the `devcontainer.local_folder` label form), and a container created from such an image inherits it; the reference CLI has no such label. It is how the parity harness reclaims `deacon-build:<hash>`, whose name never carries the workspace. Backs the scoped allowed-differences on the `build` image cases (`chan-image.labels.org.deacon.localFolder`) and the `up` cases whose container runs a deacon-built image (that key plus `chan-container-state.labelNamespaces.org.deacon`): each names ONE key or the one namespace the key alone populates, never `org.deacon.*` as a whole."
+    },
+    {
       "id": "ext-container-identity-labels",
       "summary": "deacon records five extra identity/bookkeeping labels on a created container (configHash, config_name, name, source, workspaceHash) that the reference CLI has no concept of. Backs the scoped allowed-differences on the chan-container-state cases: each tolerance names ONE label key, never the devcontainer.* namespace."
     },

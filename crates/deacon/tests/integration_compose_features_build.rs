@@ -452,9 +452,27 @@ fn build_compose_with_features_tags_final_image() {
         ])
         .output()
         .expect("docker run");
+    // The Compose Feature build records deacon's `org.deacon.localFolder` as a `LABEL`
+    // in the document Compose builds, like `devcontainer.metadata`.
+    let folder_label = StdCommand::new(runtime_bin())
+        .args([
+            "image",
+            "inspect",
+            "--format",
+            "{{index .Config.Labels \"org.deacon.localFolder\"}}",
+            image_tag,
+        ])
+        .output()
+        .expect("docker image inspect");
     let _ = StdCommand::new(runtime_bin())
         .args(["rmi", "-f", image_tag])
         .output();
+    assert_eq!(
+        String::from_utf8_lossy(&folder_label.stdout).trim(),
+        deacon_core::label_path::for_path(workspace),
+        "the Compose Feature image does not name its workspace: {}",
+        String::from_utf8_lossy(&folder_label.stderr)
+    );
 
     assert!(
         run.status.success() && String::from_utf8_lossy(&run.stdout).contains("installed"),

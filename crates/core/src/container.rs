@@ -37,6 +37,32 @@ pub const LABEL_HOST_CA_SUBJECTS: &str = "devcontainer.deacon.hostCaSubjects";
 /// exec/read-configuration/set-up to recover config without the workspace.
 pub const LABEL_DEVCONTAINER_METADATA: &str = "devcontainer.metadata";
 
+/// deacon-only label on every image deacon BUILDS, naming the workspace folder it was
+/// built for, in the same label form as [`LABEL_LOCAL_FOLDER`]
+/// ([`crate::label_path::for_path`]).
+///
+/// The reference CLI puts no such label on an image (only `devcontainer.metadata` and the
+/// user's `--label`s); it is deacon's handle on "which workspace is this image for", which
+/// the image's tag cannot answer: `deacon-build:<hash>` is keyed on the configuration's
+/// content or on the image's own ID, never on the workspace.
+///
+/// Deliberately NOT `devcontainer.local_folder`. A container inherits its image's labels,
+/// and that key is what the reference and the VS Code extension look a workspace's
+/// CONTAINER up by — an image built in one workspace and run from another would then
+/// carry the wrong workspace's lookup key whenever the container-level label is absent.
+/// The `org.deacon.*` namespace is the one deacon's other image label
+/// (`org.deacon.configHash`) already uses.
+pub const LABEL_IMAGE_LOCAL_FOLDER: &str = "org.deacon.localFolder";
+
+/// The `key=value` form of [`LABEL_IMAGE_LOCAL_FOLDER`] for `workspace`, as a
+/// `--label` argument takes it.
+pub fn image_local_folder_label(workspace: &Path) -> String {
+    format!(
+        "{LABEL_IMAGE_LOCAL_FOLDER}={}",
+        crate::label_path::for_path(workspace)
+    )
+}
+
 /// Compose's own project label. Compose stamps it on **every** container it
 /// creates — including dependency services that carry none of deacon's
 /// `devcontainer.*` labels — so it is the only durable handle on a *whole*
@@ -96,6 +122,11 @@ pub struct ContainerIdentity {
     /// reference CLI (#322). Informational only: like the host-CA labels it is
     /// written AFTER identity hashing and never feeds `devcontainerId`.
     pub metadata_label: Option<String>,
+    /// Whether the images built for this identity carry
+    /// [`LABEL_IMAGE_LOCAL_FOLDER`]. `true` unless the image is being published
+    /// (`deacon build --push` / `--output`): a published image must not carry the
+    /// developer's host path, and the label only serves local reclamation.
+    pub label_built_images: bool,
 }
 
 /// Container creation result
@@ -189,7 +220,19 @@ impl ContainerIdentity {
             additional_labels: HashMap::new(),
             id_labels: None,
             metadata_label: None,
+            label_built_images: true,
         }
+    }
+
+    /// The [`LABEL_IMAGE_LOCAL_FOLDER`] `key=value` for an image built for this identity's
+    /// workspace. `local_folder` is already in label form, so it is used verbatim.
+    pub fn image_local_folder_label(&self) -> Option<String> {
+        if !self.label_built_images {
+            return None;
+        }
+        self.local_folder
+            .as_ref()
+            .map(|folder| format!("{LABEL_IMAGE_LOCAL_FOLDER}={}", folder.display()))
     }
 
     /// Attach the resolved `devcontainer.json` path to this identity so
@@ -524,6 +567,19 @@ mod tests {
         assert_eq!(identity.name, Some("test-container".to_string()));
         assert_eq!(identity.workspace_hash.len(), 8);
         assert_eq!(identity.config_hash.len(), 8);
+        // The image label names the same folder, in the same label form, as the
+        // container's `devcontainer.local_folder`, under deacon's own key.
+        assert_eq!(
+            identity.image_local_folder_label(),
+            Some(image_local_folder_label(workspace_path))
+        );
+        assert_eq!(
+            image_local_folder_label(workspace_path),
+            format!(
+                "org.deacon.localFolder={}",
+                crate::label_path::for_path(workspace_path)
+            )
+        );
     }
 
     #[test]
@@ -2548,6 +2604,7 @@ mod supersede_tests {
             additional_labels: HashMap::new(),
             id_labels: None,
             metadata_label: None,
+            label_built_images: true,
         }
     }
 

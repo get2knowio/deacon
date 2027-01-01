@@ -5194,6 +5194,7 @@ mod tests {
             additional_labels: HashMap::new(),
             id_labels: None,
             metadata_label: None,
+            label_built_images: true,
         };
 
         let config = DevContainerConfig {

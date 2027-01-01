@@ -642,7 +642,8 @@
       "behaviors": [
         "bhv-build-image-produced-carries-authored-config",
         "bhv-build-image-bookkeeping-label",
-        "bhv-build-image-metadata-label"
+        "bhv-build-image-metadata-label",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -682,6 +683,13 @@
           "observablePath": "chan-image.labels.org.deacon.configHash",
           "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label (measured against the pinned oracle 0.87.0 on this fixture). One named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole. `devcontainer.metadata` is deliberately NOT tolerated alongside it: it was a deacon defect (#436), it is fixed, and the two sides now agree on that key — so a regression reappears here as a divergence instead of being excused.",
           "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -698,7 +706,8 @@
       "behaviors": [
         "bhv-build-image-produced-carries-authored-config",
         "bhv-build-image-bookkeeping-label",
-        "bhv-build-image-metadata-label"
+        "bhv-build-image-metadata-label",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -738,6 +747,13 @@
           "observablePath": "chan-image.labels.org.deacon.configHash",
           "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label (measured against the pinned oracle 0.87.0 on this fixture). One named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole. `devcontainer.metadata` is deliberately NOT tolerated alongside it: it was a deacon defect (#436), it is fixed, and the two sides now agree on that key — so a regression reappears here as a divergence instead of being excused.",
           "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -1150,7 +1166,8 @@
     {
       "id": "case-build-upstream-dockerfile-syntax-directive",
       "behaviors": [
-        "bhv-build-dockerfile-syntax-directive"
+        "bhv-build-dockerfile-syntax-directive",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -1190,6 +1207,13 @@
           "observablePath": "chan-image.labels.org.deacon.configHash",
           "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label. Identical in scope and reasoning to the tolerance every other `chan-image` case in this suite carries — one named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole — and re-measured against oracle 0.87.0 on this fixture. No other image key is tolerated here, so a regression on any of them surfaces as a divergence rather than being excused.",
           "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -1205,7 +1229,8 @@
       "id": "case-build-upstream-target-and-options",
       "behaviors": [
         "bhv-build-target-and-build-options",
-        "bhv-build-options-passed-through"
+        "bhv-build-options-passed-through",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -1245,6 +1270,13 @@
           "observablePath": "chan-image.labels.org.deacon.configHash",
           "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label. Identical in scope and reasoning to the tolerance every other `chan-image` case in this suite carries — one named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole — and re-measured against oracle 0.87.0 on this fixture. No other image key is tolerated here, so a regression on any of them surfaces as a divergence rather than being excused.",
           "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -2867,7 +2899,8 @@
     {
       "id": "case-build-upstream-cli-label-dockerfile-shape",
       "behaviors": [
-        "bhv-build-cli-label-all-shapes"
+        "bhv-build-cli-label-all-shapes",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -2933,6 +2966,13 @@
           "observablePath": "chan-image.labels.org.deacon.configHash",
           "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label. Identical in scope and reasoning to the tolerance every other `chan-image` differential in this suite carries — one named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole.",
           "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -3545,7 +3585,8 @@
       "behaviors": [
         "bhv-build-dockerfile-from-buildkit-platform-args",
         "bhv-build-image-bookkeeping-label",
-        "bhv-container-metadata-label-serialization"
+        "bhv-container-metadata-label-serialization",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -3601,6 +3642,13 @@
           "observablePath": "chan-image.labels.devcontainer.metadata",
           "rationale": "JSON WHITESPACE only, measured at oracle 0.92.0 on this fixture: the reference labels the Feature-extended image `[ {\"id\":\"./features/marker\"} ]` and deacon `[{\"id\":\"./features/marker\"}]`. Tolerating the path is safe HERE because the label is not this case's subject (the image's `user` is) and deacon's side of it is pinned BY VALUE in the `chan-image` assertion, so a content regression still fails the case.",
           "waiverId": "wvr-container-metadata-label-serialization"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -3615,7 +3663,8 @@
     {
       "id": "case-build-docker-arg-reaches-the-builder",
       "behaviors": [
-        "bhv-docker-arg-forwarded-to-every-invocation"
+        "bhv-docker-arg-forwarded-to-every-invocation",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -3667,6 +3716,13 @@
           "observablePath": "chan-image.labels.org.deacon.configHash",
           "rationale": "deacon stamps `org.deacon.configHash` on the image it builds; the reference sets no such label. Identical in scope and reasoning to the tolerance every other `chan-image` case in this suite carries: one named key in deacon's own namespace, never the `org.deacon.*` namespace as a whole. Measured at oracle 0.92.0 on this fixture; no other image key differs, so a regression on any of them surfaces as a divergence.",
           "divergenceId": "ext-build-image-bookkeeping-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-image.labels.org.deacon.localFolder",
+          "rationale": "deacon labels every image it builds `org.deacon.localFolder=<workspace>`; the reference sets no such label (measured against the pinned oracle 0.93.0 on this fixture, where it is the only difference the new label introduced). One named key, never the `org.deacon.*` namespace. The VALUE agrees once path-tokenized, so the difference is the key's presence alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {

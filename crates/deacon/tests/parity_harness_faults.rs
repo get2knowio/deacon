@@ -855,3 +855,15 @@ fn q_stale_snapshot_is_reported_naming_the_drifted_field() {
         "host tool versions and capture time are informational, not evidence-determining"
     );
 }
+
+/// The harness finds deacon's `deacon-build:<hash>` images by the label deacon stamps on
+/// what it builds, under a name it spells out itself (the harness does not depend on
+/// deacon-core). A rename on either side would make the sweep select nothing and the leak
+/// come back silently, so the two spellings are held together here.
+#[test]
+fn the_harness_sweeps_the_image_label_deacon_writes() {
+    assert_eq!(
+        parity_harness::workspace::DEACON_IMAGE_LOCAL_FOLDER_LABEL,
+        deacon_core::container::LABEL_IMAGE_LOCAL_FOLDER
+    );
+}

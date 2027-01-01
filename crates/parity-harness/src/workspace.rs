@@ -414,14 +414,14 @@ impl DockerWorkspace {
     /// and every name above is unique to a workspace by construction. Base images a fixture
     /// pulls (`alpine:3.19`, `debian:…`) carry no workspace name and are never selected.
     ///
-    /// **`deacon-build:<hash>` is NOT removed, and still leaks** (measured: two new tags per
-    /// run of `image_building_cases_reclaim_every_image_either_side_builds`). Its name is
-    /// keyed on the configuration hash or on the built image's own ID, never on the
-    /// workspace, and the image carries no workspace label — so nothing here can tell this
-    /// case's tag from a concurrent sibling's. On the classic image store two identical
-    /// builds share one ID and therefore one tag, and removing it at one case's end would
-    /// pull the image out from under the other between its build and its `docker create`.
-    /// Reclaiming it needs a per-workspace handle from deacon (a label on what it builds).
+    /// - every image deacon built for the workspace, by its `org.deacon.localFolder` label —
+    ///   the one handle on `deacon-build:<hash>`, whose name is keyed on the configuration
+    ///   hash or on the built image's own ID and never on the workspace (it used to leak
+    ///   about two tags per run of `image_building_cases_reclaim_every_image_either_side_builds`).
+    ///   Removed by image ID, which takes every tag on it. The label is part of the image
+    ///   configuration, so two workspaces building the same content get two image IDs: an
+    ///   image carrying THIS workspace's label is never a concurrent sibling's, where a
+    ///   content-keyed tag could be.
     fn sweep_workspace_images(&self, deacon_workspace_hashes: &[String]) {
         let Some(marker) = self
             .workspace
@@ -475,6 +475,8 @@ impl DockerWorkspace {
             }
         }
 
+        refs.extend(self.deacon_labelled_image_ids());
+
         let mut seen = std::collections::BTreeSet::new();
         refs.retain(|r| seen.insert(r.clone()));
         if refs.is_empty() {
@@ -500,6 +502,55 @@ impl DockerWorkspace {
                 return;
             }
         }
+    }
+
+    /// The IDs of the images deacon built for this workspace or a folder inside it, by their
+    /// `org.deacon.localFolder` label (see [`labelled_image_ids`]). Best-effort: an empty
+    /// list when Docker cannot answer.
+    fn deacon_labelled_image_ids(&self) -> Vec<String> {
+        let Ok(out) = std::process::Command::new("docker")
+            .args([
+                "images",
+                "-a",
+                "-q",
+                "--no-trunc",
+                "--filter",
+                &format!("label={DEACON_IMAGE_LOCAL_FOLDER_LABEL}"),
+            ])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let mut ids: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let Ok(inspect) = std::process::Command::new("docker")
+            .args(["image", "inspect", "--format"])
+            .arg(format!(
+                "{{{{.Id}}}}\t{{{{index .Config.Labels \"{DEACON_IMAGE_LOCAL_FOLDER_LABEL}\"}}}}"
+            ))
+            .args(&ids)
+            .output()
+        else {
+            return Vec::new();
+        };
+        // `image inspect` exits non-zero when ANY id vanished meanwhile (a sibling's sweep),
+        // and still prints the rest, so the output is read either way.
+        labelled_image_ids(
+            &String::from_utf8_lossy(&inspect.stdout),
+            &crate::normalize::path_spellings(&self.workspace),
+        )
     }
 
     /// Remove every network and volume whose name carries this workspace's unique basename
@@ -664,6 +715,35 @@ fn workspace_image_refs(
                     reference.to_string()
                 }
             })
+        })
+        .collect()
+}
+
+/// The label deacon puts on every image it builds, naming the workspace folder it built it
+/// for (`deacon_core::container::LABEL_IMAGE_LOCAL_FOLDER`; spelled out here because the
+/// harness does not link deacon-core's runtime, and guarded against drift by a test).
+pub const DEACON_IMAGE_LOCAL_FOLDER_LABEL: &str = "org.deacon.localFolder";
+
+/// The image IDs in `inspected` — `<id>\t<org.deacon.localFolder value>` lines — whose
+/// label names the workspace in any of its `spellings` (`normalize::path_spellings`: the
+/// path as created, and its canonical forms), or a folder inside it: a case may point
+/// `--workspace-folder` at a subdirectory of its workspace.
+///
+/// A sibling workspace whose path merely EXTENDS this one (`…-1` vs `…-12`) is not inside
+/// it, so the match requires a separator after the prefix.
+fn labelled_image_ids(inspected: &str, spellings: &[String]) -> Vec<String> {
+    inspected
+        .lines()
+        .filter_map(|line| {
+            let (id, folder) = line.trim_end_matches('\r').split_once('\t')?;
+            let folder = folder.trim();
+            let ours = spellings.iter().filter(|s| !s.is_empty()).any(|s| {
+                folder == s
+                    || folder
+                        .strip_prefix(s.as_str())
+                        .is_some_and(|rest| rest.starts_with(['/', '\\']))
+            });
+            ours.then(|| id.trim().to_string())
         })
         .collect()
 }
@@ -841,6 +921,35 @@ host
             compose_leftovers(listing, "deacon-conf-AAAAAA").len(),
             2,
             "the project name is lowercased; the workspace basename is not"
+        );
+    }
+
+    /// deacon's `deacon-build:<hash>` is found by its `org.deacon.localFolder` label, not its
+    /// name: this workspace's images (in either spelling, or built for a folder inside it)
+    /// are selected, and a sibling whose path merely extends this one's is not.
+    #[test]
+    fn labelled_image_ids_select_this_workspaces_images_only() {
+        let inspected = "\
+sha256:01\t/tmp/deacon-conf-ab12cd-3
+sha256:02\t/private/tmp/deacon-conf-ab12cd-3
+sha256:03\t/tmp/deacon-conf-ab12cd-3/sub
+sha256:04\t/tmp/deacon-conf-ab12cd-31
+sha256:05\t/tmp/deacon-conf-zz99yy-3
+sha256:06\t
+sha256:07\tC:\\tmp\\deacon-conf-ab12cd-3\\sub\r
+";
+        let spellings = vec![
+            "/private/tmp/deacon-conf-ab12cd-3".to_string(),
+            "/tmp/deacon-conf-ab12cd-3".to_string(),
+            r"C:\tmp\deacon-conf-ab12cd-3".to_string(),
+        ];
+        assert_eq!(
+            labelled_image_ids(inspected, &spellings),
+            vec!["sha256:01", "sha256:02", "sha256:03", "sha256:07"],
+        );
+        assert!(
+            labelled_image_ids(inspected, &[String::new()]).is_empty(),
+            "an empty spelling must not match every image"
         );
     }
 
