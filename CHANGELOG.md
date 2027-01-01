@@ -903,6 +903,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **Under `--strict`, the Compose override quotes service names, volume names and mount paths**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They are written raw, as the
+  reference CLI writes them, so a mount path holding `: ` or ` #` rendered a broken document or
+  one that mounted a different path. The default still writes the reference's document byte for
+  byte; `--strict` / `DEACON_STRICT` writes each as an escaped double-quoted scalar (never
+  `$`-doubled, so Compose interpolation is unchanged).
+
 - **The environment-probe cache is keyed by probe mode, encodes its file name, and is written
   atomically** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). With
   `--container-data-folder`, changing `userEnvProbe` kept serving the previous mode's cached
