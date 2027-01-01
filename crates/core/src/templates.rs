@@ -47,9 +47,11 @@ pub struct TemplateMetadata {
     #[serde(default, rename = "licenseURL")]
     pub license_url: Option<String>,
 
-    /// Template options (reusing FeatureOption for consistency)
+    /// Template options (reusing FeatureOption for consistency), in declaration
+    /// order — an [`indexmap::IndexMap`] like [`crate::features::FeatureMetadata::options`],
+    /// so iteration (and anything reported from it) follows the document (#1100).
     #[serde(default)]
-    pub options: HashMap<String, FeatureOption>,
+    pub options: indexmap::IndexMap<String, FeatureOption>,
 
     /// Recommended features (raw, as specified in issue)
     #[serde(default)]

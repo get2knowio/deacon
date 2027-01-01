@@ -5,7 +5,6 @@
 
 use deacon_core::entrypoint::{EntrypointMergeStrategy, EntrypointMerger};
 use deacon_core::features::FeatureMetadata;
-use std::collections::HashMap;
 
 fn create_feature_with_entrypoint(id: &str, entrypoint: Option<String>) -> FeatureMetadata {
     FeatureMetadata {
@@ -15,7 +14,7 @@ fn create_feature_with_entrypoint(id: &str, entrypoint: Option<String>) -> Featu
         description: None,
         documentation_url: None,
         license_url: None,
-        options: HashMap::new(),
+        options: Default::default(),
         container_env: Default::default(),
         customizations: None,
         mounts: vec![],
@@ -25,7 +24,7 @@ fn create_feature_with_entrypoint(id: &str, entrypoint: Option<String>) -> Featu
         security_opt: vec![],
         entrypoint,
         installs_after: vec![],
-        depends_on: HashMap::new(),
+        depends_on: Default::default(),
         on_create_command: None,
         update_content_command: None,
         post_create_command: None,
