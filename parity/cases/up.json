@@ -8679,6 +8679,51 @@
         "tempdir": true
       },
       "notes": "#1021: as `case-build-build-dockerfile-casing-strict-rejected`, for `up`: refused when the configuration is read, before any Docker call. Schema `parity/spec/c95ffeed/devContainer.base.schema.json:549-573`."
+    },
+    {
+      "id": "case-up-image-beside-build-dockerfile-strict-rejected",
+      "behaviors": [
+        "bhv-config-mixed-configuration-types-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-beside-build-dockerfile"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`image` and `build.dockerfile` are both set; a configuration is either an image or a Dockerfile configuration (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1023: `up` refuses a document that is both an image and a Dockerfile configuration when the configuration is read, before any Docker call. The schema's root `oneOf [dockerfileContainer, imageContainer]` (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no document matching both. Default mode builds the Dockerfile, as the reference does (#1034)."
     }
   ]
 }

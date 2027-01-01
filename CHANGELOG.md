@@ -528,6 +528,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: a configuration that mixes configuration types**
+  ([#1023](https://github.com/get2knowio/deacon/issues/1023)). A Docker Compose configuration
+  that also sets `runArgs`, `appPort` or `workspaceMount` (which only image and Dockerfile
+  configurations use) and a `shutdownAction` of the other type (`stopCompose` without Compose,
+  `stopContainer` with it) now print one warning each when the configuration is read, on every
+  subcommand; the values are ignored or kept exactly as before. This replaces `up`'s `runArgs
+  (…) are ignored in Docker Compose mode` line. `--strict` / `DEACON_STRICT` rejects each, as
+  it already rejected `image` beside a Dockerfile.
+
 - **Strict mode: the `build` object is checked against the schema**
   ([#1021](https://github.com/get2knowio/deacon/issues/1021)). An unknown key inside `build` —
   most often `build.dockerFile`, the legacy top-level casing, which left the configuration with

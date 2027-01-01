@@ -101,7 +101,57 @@ pub(crate) fn check_document(obj: &Map<String, Value>, findings: Findings<'_>) -
 /// The post-substitution pass over the merged configuration.
 pub(crate) fn check_substituted(config: &DevContainerConfig, findings: Findings<'_>) -> Result<()> {
     check_mount_types(config, findings)?;
+    check_configuration_type(config, findings)?;
     check_wait_for(config, findings)?;
+    Ok(())
+}
+
+/// Properties of another configuration type, and a `shutdownAction` value of
+/// another type (#1023). The type is decided on the merged configuration, as `up`
+/// and `build` decide it: a Compose configuration names `dockerComposeFile` and
+/// `service` (`DevContainerConfig::uses_compose`); a `dockerComposeFile` without
+/// `service` stays single-container. `image` beside a Dockerfile is checked per
+/// document by `ConfigLoader::validate_config` (#1033, #1034).
+///
+/// Spec: `devcontainerjson-reference.md:36-51` (image / Dockerfile properties) and
+/// `:52-60` (Compose properties); `:22` (`shutdownAction`: `stopContainer` for image
+/// or Dockerfile, `stopCompose` for Compose). Schema
+/// (`devContainer.base.schema.json`): `appPort`, `runArgs`, `workspaceMount` are
+/// declared only in `nonComposeBase` (`:498`), so under the root's
+/// `"unevaluatedProperties": false` (`:770`) a Compose document may not carry them;
+/// `nonComposeBase.shutdownAction` is `enum ["none", "stopContainer"]` (`:524-529`)
+/// and `composeContainer.shutdownAction` `enum ["none", "stopCompose"]` (`:688-693`).
+fn check_configuration_type(config: &DevContainerConfig, findings: Findings<'_>) -> Result<()> {
+    let compose = config.uses_compose();
+    if compose {
+        let authored = [
+            ("appPort", config.app_port.is_some()),
+            ("runArgs", config.run_args.is_some()),
+            ("workspaceMount", config.workspace_mount.is_some()),
+        ];
+        for (property, _) in authored.iter().filter(|(_, set)| *set) {
+            findings.report(
+                format!(
+                    "`{property}` applies only to image and Dockerfile configurations; this \
+                     is a Docker Compose configuration"
+                ),
+                "ignored, as the reference CLI ignores it",
+            )?;
+        }
+    }
+    let wrong_type = match (config.shutdown_action.as_deref(), compose) {
+        (Some("stopCompose"), false) => Some(("stopCompose", "a Docker Compose configuration")),
+        (Some("stopContainer"), true) => {
+            Some(("stopContainer", "an image or Dockerfile configuration"))
+        }
+        _ => None,
+    };
+    if let Some((action, valid_for)) = wrong_type {
+        findings.report(
+            format!("`shutdownAction`: \"{action}\" is only valid for {valid_for}"),
+            KEPT,
+        )?;
+    }
     Ok(())
 }
 
@@ -892,6 +942,56 @@ pub(crate) mod tests {
                 "cacheFrom": ["a", "b"], "options": ["--network=host"]}}"#,
         );
         accepted_silently(r#"{"build": {"dockerfile": "D", "cacheFrom": "a"}}"#);
+    }
+
+    #[test]
+    fn properties_of_another_configuration_type_warn_by_default_and_are_rejected_when_strict() {
+        // #1023.
+        const COMPOSE: &str = r#""dockerComposeFile": "compose.yml", "service": "app""#;
+        for (property, value) in [
+            ("runArgs", r#"["--cap-add=SYS_PTRACE"]"#),
+            ("appPort", "3000"),
+            ("workspaceMount", r#""type=bind,source=/a,target=/w""#),
+        ] {
+            let config = one_warning_then_rejected(
+                &format!(r#"{{{COMPOSE}, "{property}": {value}}}"#),
+                &format!(
+                    "`{property}` applies only to image and Dockerfile configurations; this is \
+                     a Docker Compose configuration"
+                ),
+            );
+            assert!(config.uses_compose());
+        }
+        let config = one_warning_then_rejected(
+            r#"{"image": "a", "shutdownAction": "stopCompose"}"#,
+            "`shutdownAction`: \"stopCompose\" is only valid for a Docker Compose configuration",
+        );
+        assert_eq!(config.shutdown_action.as_deref(), Some("stopCompose"));
+        one_warning_then_rejected(
+            r#"{"build": {"dockerfile": "D"}, "shutdownAction": "stopCompose"}"#,
+            "`shutdownAction`: \"stopCompose\" is only valid for a Docker Compose configuration",
+        );
+        one_warning_then_rejected(
+            &format!(r#"{{{COMPOSE}, "shutdownAction": "stopContainer"}}"#),
+            "`shutdownAction`: \"stopContainer\" is only valid for an image or Dockerfile \
+             configuration",
+        );
+        // `image` beside `build.dockerfile`, already refused by `validate_config`.
+        one_warning_then_rejected(
+            r#"{"image": "a", "build": {"dockerfile": "D"}}"#,
+            "`image` and `build.dockerfile` are both set",
+        );
+        // Control arms.
+        accepted_silently(r#"{"image": "a", "shutdownAction": "none", "runArgs": ["--init"]}"#);
+        accepted_silently(&format!(
+            r#"{{{COMPOSE}, "shutdownAction": "none", "workspaceFolder": "/w"}}"#
+        ));
+        accepted_silently(&format!(
+            r#"{{{COMPOSE}, "shutdownAction": "stopCompose"}}"#
+        ));
+        accepted_silently(r#"{"image": "a", "shutdownAction": "stopContainer"}"#);
+        // A `dockerComposeFile` without `service` is single-container.
+        accepted_silently(r#"{"image": "a", "dockerComposeFile": "c.yml", "runArgs": []}"#);
     }
 
     #[test]

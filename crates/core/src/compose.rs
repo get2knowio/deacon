@@ -684,19 +684,6 @@ impl ComposeCommand {
         self.execute_with_overrides(&args, overrides).await
     }
 
-    /// Warn about configuration Docker Compose mode ignores: `runArgs`, which only
-    /// apply to a single-container `docker run`. `privileged`, `init`, `capAdd` and
-    /// `securityOpt` are NOT among them — they reach the primary service through the
-    /// injected override ([`ComposeServiceOptions`]), as they do in the reference.
-    pub fn warn_ignored_options_for_compose(config: &DevContainerConfig) {
-        if !config.run_args().is_empty() {
-            warn!(
-                "runArgs ({:?}) are ignored in Docker Compose mode. These flags only apply to single-container (docker run) workflows.",
-                config.run_args()
-            );
-        }
-    }
-
     /// Stop and remove containers
     #[instrument(skip(self))]
     pub async fn down(&self) -> Result<String> {
@@ -3399,26 +3386,6 @@ mod tests {
         // Test stopCompose shutdown action
         config.shutdown_action = Some("stopCompose".to_string());
         assert!(config.has_stop_compose_shutdown());
-    }
-
-    #[test]
-    fn test_security_options_warning_for_compose() {
-        // Test config with security options
-        let config = DevContainerConfig {
-            privileged: Some(true),
-            cap_add: Some(vec!["SYS_PTRACE".to_string(), "NET_ADMIN".to_string()]),
-            security_opt: Some(vec!["seccomp=unconfined".to_string()]),
-            ..Default::default()
-        };
-
-        // This should log warnings - in a real test we'd capture logs
-        ComposeCommand::warn_ignored_options_for_compose(&config);
-
-        // Test config without security options
-        let empty_config = DevContainerConfig::default();
-
-        // This should not log any warnings
-        ComposeCommand::warn_ignored_options_for_compose(&empty_config);
     }
 
     #[test]

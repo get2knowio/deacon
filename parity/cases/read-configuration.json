@@ -7252,6 +7252,94 @@
         "tempdir": true
       },
       "notes": "#1021: `buildOptions.args` is `additionalProperties: {\"type\": [\"string\"]}` (`parity/spec/c95ffeed/devContainer.base.schema.json:618-626`; `devcontainerjson-reference.md:43`). Default mode warns once and passes `NODE_VERSION=18` to the build, as before."
+    },
+    {
+      "id": "case-readconfig-compose-run-args-strict-rejected",
+      "behaviors": [
+        "bhv-config-mixed-configuration-types-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-compose-run-args"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`runArgs` applies only to image and Dockerfile configurations; this is a Docker Compose configuration (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1023: `runArgs` is declared only in the schema's `nonComposeBase` (`parity/spec/c95ffeed/devContainer.base.schema.json:498`), so under the root's `\"unevaluatedProperties\": false` (`:770`) a Compose document may not carry it; `devcontainerjson-reference.md:36-51`. Default mode ignores it with one warning, as the reference does. `workspaceFolder` on Compose is valid and not reported."
+    },
+    {
+      "id": "case-readconfig-image-stop-compose-strict-rejected",
+      "behaviors": [
+        "bhv-config-mixed-configuration-types-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-stop-compose"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`shutdownAction`: \"stopCompose\" is only valid for a Docker Compose configuration (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1023: `nonComposeBase.shutdownAction` is `enum [\"none\", \"stopContainer\"]` (`parity/spec/c95ffeed/devContainer.base.schema.json:524-529`); `devcontainerjson-reference.md:22`. Default mode keeps the value with one warning; the reference CLI never reads `shutdownAction`."
     }
   ]
 }
