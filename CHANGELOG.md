@@ -948,6 +948,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
   reference CLI builds it: the realm's own query is kept, and `service`/`scope` are form-encoded
   and replace any the realm already names. A realm that is not a URL now fails the exchange.
 
+- **Under `--strict`, Basic registry credentials are never sent to a plain-HTTP token realm of an
+  HTTPS registry** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A registry reached
+  over HTTPS whose `Bearer` challenge names an `http://` realm used to receive the username and
+  password there in cleartext, as the reference CLI sends them; the default still does. With
+  `--strict` / `DEACON_STRICT` the token request is not made and the pull fails with an error
+  naming the registry and the realm and saying strict mode refused it. An anonymous exchange and a
+  plain-HTTP registry (`localhost`) are unaffected.
+
 - **A Feature or template archive can no longer use an in-tree symlink to place a link that
   resolves outside its extraction directory.** The containment check judged a symlink's target by
   counting the components of the member's own name, which is only its physical depth when every

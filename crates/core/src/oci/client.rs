@@ -7,6 +7,7 @@ use super::auth_diagnostics::{
     is_allowed_token_service_realm, is_oci_registry_origin,
 };
 use super::auth_policy::OciAuthPolicy;
+use crate::strict::{StrictViolation, Strictness};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -173,6 +174,10 @@ pub struct ReqwestClient {
     /// `--oci-auth-hardening` and its trusted cross-origin mappings; the
     /// invocation's policy unless [`Self::with_auth_policy`] set one.
     auth_policy: OciAuthPolicy,
+    /// `--strict` / `DEACON_STRICT`; the invocation's mode unless
+    /// [`Self::with_strictness`] set one. Strict refuses to send Basic credentials
+    /// to a plain-`http://` token realm named by an HTTPS registry.
+    strictness: Strictness,
 }
 
 /// Default total request timeout for OCI HTTP operations.
@@ -292,6 +297,32 @@ fn token_request_url(
     Ok(url.into())
 }
 
+/// Why `registry`'s Basic credentials must not be sent to `realm`, or `None` when
+/// they may be.
+///
+/// Refused only in strict mode, only when the registry's challenge came over HTTPS,
+/// and only for a plain-`http://` realm: that is a downgrade of a reusable password
+/// to cleartext. The default mode sends them, as the reference CLI does. A registry
+/// that is itself plain HTTP (`localhost`) already sends everything in the clear, so
+/// refusing there would protect nothing.
+fn strict_basic_realm_refusal(
+    strictness: Strictness,
+    challenge_is_https: bool,
+    realm: &str,
+    registry: &str,
+) -> Option<String> {
+    if !strictness.is_strict() || !challenge_is_https {
+        return None;
+    }
+    let url = reqwest::Url::parse(realm).ok()?;
+    (url.scheme() == "http").then(|| {
+        format!(
+            "Refusing to send the Basic credentials for HTTPS registry '{registry}' to the \
+             plain-HTTP token realm '{realm}'"
+        )
+    })
+}
+
 impl ReqwestClient {
     /// Create a new ReqwestClient with sensible default timeouts
     /// (`DEFAULT_TOTAL_TIMEOUT` total, `DEFAULT_CONNECT_TIMEOUT` connect).
@@ -327,6 +358,7 @@ impl ReqwestClient {
         www_authenticate: &str,
         registry: &str,
         challenge_authority: &str,
+        challenge_is_https: bool,
         credentials: &RegistryCredentials,
     ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
         // Parse Bearer challenge: Bearer realm="...",service="...",scope="..."
@@ -456,6 +488,18 @@ impl ReqwestClient {
             | RegistryCredentials::Bearer { .. }
             | RegistryCredentials::IdentityToken { .. } => None,
         };
+
+        // Basic credentials are a reusable password. The reference sends them to
+        // whatever realm the challenge names, `http://` included, and so does the
+        // default mode. Strict mode refuses to downgrade them to plain HTTP when the
+        // registry itself was reached over HTTPS (#1087).
+        if basic_auth.is_some() {
+            if let Some(message) =
+                strict_basic_realm_refusal(self.strictness, challenge_is_https, &realm, registry)
+            {
+                return Err(Box::new(StrictViolation { message }));
+            }
+        }
 
         let response = match basic_auth {
             Some(authorization) => {
@@ -601,6 +645,7 @@ impl ReqwestClient {
             resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
             auth_policy: OciAuthPolicy::invocation(),
+            strictness: Strictness::invocation(),
         })
     }
 
@@ -621,6 +666,7 @@ impl ReqwestClient {
             resolved: Arc::default(),
             auth_diagnostics: OciAuthDiagnostics::new_shared(),
             auth_policy: OciAuthPolicy::invocation(),
+            strictness: Strictness::invocation(),
         })
     }
 
@@ -650,6 +696,12 @@ impl ReqwestClient {
     /// Apply `policy` instead of the invocation's (see [`OciAuthPolicy`]).
     pub fn with_auth_policy(mut self, policy: OciAuthPolicy) -> Self {
         self.auth_policy = policy;
+        self
+    }
+
+    /// Apply `strictness` instead of the invocation's (see [`Strictness`]).
+    pub fn with_strictness(mut self, strictness: Strictness) -> Self {
+        self.strictness = strictness;
         self
     }
 
@@ -831,6 +883,7 @@ impl ReqwestClient {
         // went to the registry's own origin AND the challenge came from there too
         // (the reference's `requestCanUseCredentials && challengeFromRegistry`).
         let challenge_authority = registry_authority(response.url().as_str());
+        let challenge_is_https = response.url().scheme() == "https";
         let forward_credentials = !self.auth_policy.hardening()
             || (is_oci_registry_origin(url, &registry)
                 && is_oci_registry_origin(response.url().as_str(), &registry));
@@ -911,7 +964,13 @@ impl ReqwestClient {
             status.as_u16()
         );
         match self
-            .exchange_token(&challenge, &registry, &challenge_authority, &credentials)
+            .exchange_token(
+                &challenge,
+                &registry,
+                &challenge_authority,
+                challenge_is_https,
+                &credentials,
+            )
             .await
         {
             Ok(token) => {
@@ -925,6 +984,9 @@ impl ReqwestClient {
                 );
                 Ok((retry, true))
             }
+            // A strict-mode refusal is the user's answer, not a failed exchange to
+            // fall through: surface it instead of the registry's 401.
+            Err(e) if e.downcast_ref::<StrictViolation>().is_some() => Err(e),
             Err(e) => {
                 debug!("Failed to fetch a bearer token for '{}': {}", registry, e);
                 Ok((response, true))
@@ -2471,5 +2533,130 @@ mod bearer_token_exchange_tests {
             .await
             .expect("anonymous pull despite a malformed config.json");
         assert_eq!(body.as_ref(), b"private-manifest");
+    }
+
+    // ---- `--strict`: Basic credentials and a plain-HTTP realm (#1087) ----------
+    //
+    // A registry reached over HTTPS that names an `http://` token realm would have
+    // its Basic credentials sent in cleartext. The default sends them, as the
+    // reference does; strict refuses. Wiremock serves plain HTTP only, so the
+    // exchange is driven directly with `challenge_is_https` set, the value
+    // `send_authenticated` derives from the challenge response's URL.
+
+    async fn token_service(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"token":"tok"}"#))
+            .mount(server)
+            .await;
+    }
+
+    fn plain_http_challenge(server: &MockServer) -> String {
+        format!(
+            r#"Bearer realm="http://localhost:{}/token",service="registry.example.test",scope="repository:acme/private:pull""#,
+            server.address().port()
+        )
+    }
+
+    #[tokio::test]
+    async fn strict_refuses_basic_credentials_to_a_plain_http_realm_of_an_https_registry() {
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            let tokens = MockServer::start().await;
+            token_service(&tokens).await;
+            let client = client_with(alice(), false).with_strictness(strictness);
+            let result = client
+                .exchange_token(
+                    &plain_http_challenge(&tokens),
+                    "registry.example.test",
+                    "registry.example.test",
+                    true,
+                    &alice(),
+                )
+                .await;
+            let token_requests = token_request_auth(&tokens).await;
+            match strictness {
+                Strictness::Reference => {
+                    assert_eq!(result.expect("default mode exchanges"), "tok");
+                    assert_eq!(
+                        token_requests,
+                        vec![Some(basic("alice", "s3cret"))],
+                        "the default sends the credentials, as the reference does"
+                    );
+                }
+                Strictness::Strict => {
+                    let err = result.expect_err("strict must refuse");
+                    assert!(
+                        err.downcast_ref::<StrictViolation>().is_some(),
+                        "a strict refusal must stay a StrictViolation so \
+                         send_authenticated surfaces it: {err:?}"
+                    );
+                    let message = err.to_string();
+                    let realm = format!("http://localhost:{}/token", tokens.address().port());
+                    for needle in [realm.as_str(), "registry.example.test", "--strict"] {
+                        assert!(message.contains(needle), "{needle:?} not in {message:?}");
+                    }
+                    assert!(
+                        token_requests.is_empty(),
+                        "strict contacted the realm: {token_requests:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Strict leaves a plain-HTTP REGISTRY alone (`localhost`): everything already
+    /// travels in the clear there. Driven end to end through `get`.
+    #[tokio::test]
+    async fn strict_still_sends_basic_credentials_when_the_registry_is_plain_http() {
+        let server = MockServer::start().await;
+        registry_requiring(&server, "tok").await;
+        token_service(&server).await;
+        let client = client_with(alice(), true).with_strictness(Strictness::Strict);
+        let body = client.get(&manifest_url(&server)).await.expect("pull");
+        assert_eq!(body.as_ref(), b"private-manifest");
+        assert_eq!(
+            token_request_auth(&server).await,
+            vec![Some(basic("alice", "s3cret"))]
+        );
+    }
+
+    /// Strict without Basic credentials: an anonymous exchange carries no secret,
+    /// so a plain-HTTP realm is contacted as before.
+    #[tokio::test]
+    async fn strict_allows_an_anonymous_exchange_with_a_plain_http_realm() {
+        let tokens = MockServer::start().await;
+        token_service(&tokens).await;
+        let client =
+            client_with(RegistryCredentials::None, false).with_strictness(Strictness::Strict);
+        let token = client
+            .exchange_token(
+                &plain_http_challenge(&tokens),
+                "registry.example.test",
+                "registry.example.test",
+                true,
+                &RegistryCredentials::None,
+            )
+            .await
+            .expect("anonymous exchange");
+        assert_eq!(token, "tok");
+        assert_eq!(token_request_auth(&tokens).await, vec![None]);
+    }
+
+    #[test]
+    fn the_strict_realm_rule_covers_exactly_https_registry_to_http_realm() {
+        let refuse = |strictness, https, realm| {
+            strict_basic_realm_refusal(strictness, https, realm, "registry.example.test")
+        };
+        assert!(refuse(Strictness::Strict, true, "http://auth.example.test/token").is_some());
+        assert!(
+            refuse(
+                Strictness::Reference,
+                true,
+                "http://auth.example.test/token"
+            )
+            .is_none()
+        );
+        assert!(refuse(Strictness::Strict, false, "http://auth.example.test/token").is_none());
+        assert!(refuse(Strictness::Strict, true, "https://auth.example.test/token").is_none());
     }
 }
