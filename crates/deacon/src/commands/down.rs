@@ -751,19 +751,17 @@ async fn execute_container_down(
     let stop_timeout = args.timeout.or(Some(30));
 
     // Check if container is still running
-    let container_info = docker
+    let Some(container_info) = docker
         .inspect_container(&container_state.container_id)
-        .await?;
-    if container_info.is_none() {
+        .await?
+    else {
         debug!(
             "Container {} not found, removing from state",
             container_state.container_id
         );
         state_manager.remove_workspace_state(workspace_hash);
         return Ok(());
-    }
-
-    let container_info = container_info.unwrap();
+    };
     if container_info.state != "running" {
         debug!(
             "Container {} is already stopped",

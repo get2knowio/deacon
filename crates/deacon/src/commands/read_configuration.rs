@@ -542,18 +542,19 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
     }
 
     // Extract features from config
-    let features_map_opt = config.features().as_object();
-    if features_map_opt.is_none() || features_map_opt.unwrap().is_empty() {
-        // No features. `dst_folder` stays absent because the whole
-        // `featuresConfiguration` block is dropped when no feature set survives
-        // (matching the reference, which emits no such key at all) — reporting a
-        // staging folder for a build that would stage nothing would be noise.
-        return Ok(FeaturesConfiguration {
-            feature_sets: vec![],
-            dst_folder: None,
-        });
-    }
-    let features_map = features_map_opt.unwrap();
+    let features_map = match config.features().as_object() {
+        Some(map) if !map.is_empty() => map,
+        _ => {
+            // No features. `dst_folder` stays absent because the whole
+            // `featuresConfiguration` block is dropped when no feature set survives
+            // (matching the reference, which emits no such key at all) — reporting a
+            // staging folder for a build that would stage nothing would be noise.
+            return Ok(FeaturesConfiguration {
+                feature_sets: vec![],
+                dst_folder: None,
+            });
+        }
+    };
 
     // Use provided fetcher to resolve features from registries.
     // Local feature paths (`./`, `../`) bypass the OCI fetch path and are read

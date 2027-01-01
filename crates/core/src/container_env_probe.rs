@@ -733,9 +733,8 @@ impl ContainerEnvironmentProber {
 
                 // Only include if key is valid (non-empty and contains only valid characters)
                 // Valid environment variable names: alphanumeric and underscore, cannot start with digit
-                if !key.is_empty()
-                    && key.chars().all(|c| c.is_alphanumeric() || c == '_')
-                    && !key.chars().next().unwrap().is_ascii_digit()
+                if key.chars().all(|c| c.is_alphanumeric() || c == '_')
+                    && key.chars().next().is_some_and(|c| !c.is_ascii_digit())
                 {
                     let value = &line[eq_pos + 1..];
                     env_vars.insert(key.to_string(), value.to_string());

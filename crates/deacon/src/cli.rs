@@ -2766,7 +2766,11 @@ impl Cli {
                 // was initialized earlier (eligible session), drop it now to avoid the spinner
                 // continuing to tick while the terminal is attached to the container.
                 {
-                    let mut guard = progress_tracker.lock().unwrap();
+                    // A poisoned lock still holds the tracker; recover it rather
+                    // than panic, since all this does is drop it.
+                    let mut guard = progress_tracker
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     // Take and drop any existing tracker/emitter immediately to prevent spinner from ticking.
                     let _ = (*guard).take();
                 }

@@ -1778,11 +1778,13 @@ fn calculate_config_hash_with_feature_digest(
     }
 
     let hash = hasher.finalize();
-    // Use first 16 hex chars for consistency with previous format
-    Ok(format!(
-        "{:016x}",
-        u64::from_be_bytes(hash[0..8].try_into().unwrap())
-    ))
+    // Use first 16 hex chars for consistency with previous format: the first 8
+    // bytes of the digest, big-endian.
+    let prefix = hash
+        .iter()
+        .take(8)
+        .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
+    Ok(format!("{prefix:016x}"))
 }
 
 /// Check if a file is unlikely to affect the build
