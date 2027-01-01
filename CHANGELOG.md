@@ -11,6 +11,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **An object-form mount passes only `type`, `source` and `target` to Docker, as the reference
+  CLI does.** Any other key — `readonly`, `consistency`, a Docker option — is dropped, for a
+  configuration's and a Feature's object mounts alike, with one warning at load. When the dropped
+  key is `readonly: true` the warning says the mount is **writable**. Write the mount as a string
+  (`"type=bind,source=…,target=…,readonly"`) to keep those options; `--strict` / `DEACON_STRICT`
+  refuses the object form with extra keys, as the spec's schema does (`Mount` allows only the three).
+  A Feature object mount with a boolean `readonly` used to fail outright ("Mount object values must
+  be strings"); it now takes the same shape.
+
 - **`up`, `build` and `features resolve-dependencies` check `devcontainer-lock.json` the way
   `outdated` does** ([#1029](https://github.com/get2knowio/deacon/issues/1029)). These commands
   read the lockfile only for its `integrity` pins, as the reference CLI does, so a lockfile that

@@ -492,17 +492,10 @@ where
 pub fn feature_mount_to_string(mount: &serde_json::Value) -> Result<String> {
     match mount {
         serde_json::Value::String(s) => Ok(s.clone()),
-        serde_json::Value::Object(map) => {
-            let mut parts = Vec::with_capacity(map.len());
-            for (key, value) in map {
-                let value = value.as_str().ok_or_else(|| FeatureError::Validation {
-                    message: "Mount object values must be strings".to_string(),
-                })?;
-                parts.push(format!("{key}={value}"));
-            }
-            parts.sort();
-            Ok(parts.join(","))
-        }
+        // Same shape as a configuration's object mount: the reference merges
+        // Feature mounts into the configuration's and renders both with
+        // `generateMountCommand`, which keeps only type, source and target.
+        serde_json::Value::Object(map) => crate::mount::convert_object_mount_to_string(map),
         other => Err(FeatureError::Validation {
             message: format!("Mount entry must be a string or object, got {other:?}"),
         }
