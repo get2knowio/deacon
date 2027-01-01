@@ -528,6 +528,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: `${devcontainerId}` in properties that build the image**
+  ([#1030](https://github.com/get2knowio/deacon/issues/1030)). The spec allows
+  `${devcontainerId}` only in a closed list of properties that are not used to build the image
+  (`name`, `runArgs`, the lifecycle commands, `workspaceFolder`, `workspaceMount`, `mounts`,
+  `containerEnv`, `remoteEnv`, `containerUser`, `remoteUser`, `customizations`; in a Feature's
+  metadata `entrypoint`, `mounts`, `customizations`), because an image keyed to one dev
+  container's id can never be prebuilt. Elsewhere — `build.args`, `image`, `build.target`, a
+  Feature option, `dockerComposeFile` — it is still substituted, as in the reference CLI, with
+  one warning per property. `--strict` / `DEACON_STRICT` rejects it.
+
 - **Strict mode: object-form lifecycle command entries that are not commands**
   ([#1025](https://github.com/get2knowio/deacon/issues/1025)). An entry of a lifecycle
   command's object form that is `null`, a number, a boolean or a nested object is still skipped,

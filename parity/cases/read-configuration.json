@@ -7472,6 +7472,50 @@
         "tempdir": true
       },
       "notes": "#1025: `devcontainerjson-reference.md:109-112` defines three forms and no nesting; schema `parity/spec/c95ffeed/devContainer.base.schema.json:312-331` (and each lifecycle property)."
+    },
+    {
+      "id": "case-readconfig-devcontainer-id-build-arg-strict-rejected",
+      "behaviors": [
+        "bhv-config-devcontainer-id-outside-supporting-properties-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-devcontainer-id-build-arg"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`build.args.CACHE_KEY` uses ${devcontainerId}, which the spec allows only in properties not used to build the image (devcontainer-id-variable.md) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1030: `parity/spec/c95ffeed/devcontainer-id-variable.md:17` (also `devcontainer-features.md:115`, `devcontainerjson-reference.md:161`): `${devcontainerId}` \"should only be used in parts of the configuration and metadata that is not used for building the image\", followed by the closed list of supporting properties. `containerEnv` is on the list, so the fixture's `containerEnv.ID` is not reported. Default mode substitutes it, as the reference does, with one warning."
     }
   ]
 }

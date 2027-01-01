@@ -1,0 +1,11 @@
+{
+  "build": {
+    "dockerfile": "Dockerfile",
+    "args": {
+      "CACHE_KEY": "${devcontainerId}"
+    }
+  },
+  "containerEnv": {
+    "ID": "${devcontainerId}"
+  }
+}

@@ -84,7 +84,11 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
     (`JSONC parsing error: … line 6`, `expected an object (map), found a string`),
     consistently across modeled fields — typed fields (`forwardPorts`), object-shaped
     fields (`features`, `customizations`) and closed enums (`userEnvProbe`, `waitFor`,
-    `shutdownAction`) are all held to their spec shape.
+    `shutdownAction`) are all held to their spec shape, as are the schema's other closed
+    enums and patterns (`protocol`, `forwardPorts` strings, `hostRequirements` sizes), the
+    keys of its closed nested objects and of `build`, properties of another configuration
+    type, duplicate keys where the spec requires unique ones, object-form lifecycle entries,
+    and `${devcontainerId}` outside the properties that support it (#1019–#1025, #1030).
   - *Forward-compatible field preservation, in both modes.* For fields deacon does **not**
     model (new spec properties, editor-specific keys), it never drops them — it passes
     them through with variables substituted, as the reference does (#921), warning once

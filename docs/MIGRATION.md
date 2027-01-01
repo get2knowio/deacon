@@ -166,7 +166,7 @@ Where the reference itself fails on a mistake, the default fails too. An object 
 
 `templates apply` follows it as well ([#1036](https://github.com/get2knowio/deacon/issues/1036)). Like the reference, it substitutes any option value it is given, warning about an undeclared option, a value outside the option's `enum` and a non-`true`/`false` value for a boolean option, and it leaves an option with no value and no default empty. Strict mode refuses the out-of-`enum` and non-boolean values, which the templates spec forbids.
 
-Strict mode also holds `devcontainer.json` to the pinned schema's closed enums, patterns and closed objects where the reference reads whatever it finds; each of these is one warning by default and an error under strict mode, naming the property:
+Strict mode also holds `devcontainer.json` (and a Feature's `devcontainer-feature.json`) to the pinned schema's closed enums, patterns and closed objects where the reference reads whatever it finds; each of these is one warning by default and an error under strict mode, naming the property:
 
 - A `protocol` other than `http`/`https` in `portsAttributes` or `otherPortsAttributes`, `otherPortsAttributes.onAutoForward: "openBrowserOnce"`, an object-form `mounts` entry whose `type` is not `bind` or `volume` (write a `tmpfs` mount as a string), a `forwardPorts` string that is not `host:port` (write `3000` as a number), and `waitFor: "postAttachCommand"` ([#1019](https://github.com/get2knowio/deacon/issues/1019)).
 - `hostRequirements` values outside the schema: a `cpus` that is not an integer of at least 1, and a `memory`, `storage` or `gpu.memory` that does not match `^\d+([tgmk]b)?$` — write `"8gb"`, not `"8GB"` ([#1020](https://github.com/get2knowio/deacon/issues/1020)).
@@ -175,6 +175,7 @@ Strict mode also holds `devcontainer.json` to the pinned schema's closed enums, 
 - Properties of another configuration type: `runArgs`, `appPort` or `workspaceMount` on a Docker Compose configuration, and `shutdownAction: "stopCompose"` without Compose or `"stopContainer"` with it ([#1023](https://github.com/get2knowio/deacon/issues/1023)).
 - A key repeated inside `features`, or a command name repeated inside the object form of a lifecycle command; both CLIs keep only the last one ([#1024](https://github.com/get2knowio/deacon/issues/1024)).
 - An entry of a lifecycle command's object form that is `null`, a number, a boolean or a nested object; the default skips it, and strict mode refuses the configuration before any hook runs ([#1025](https://github.com/get2knowio/deacon/issues/1025)).
+- `${devcontainerId}` outside the properties the spec lists as supporting it (for example in `build.args`, `image` or a Feature option), where it keys the image to one dev container and defeats prebuilding ([#1030](https://github.com/get2knowio/deacon/issues/1030)).
 
 ## Intentional differences
 

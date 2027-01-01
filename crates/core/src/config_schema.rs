@@ -96,6 +96,7 @@ pub(crate) fn check_document(obj: &Map<String, Value>, findings: Findings<'_>) -
     check_closed_objects(obj, findings)?;
     check_build(obj, findings)?;
     check_lifecycle_entries(obj, CONFIG_LIFECYCLE_PROPERTIES, findings)?;
+    check_devcontainer_id(obj, &CONFIG_DEVCONTAINER_ID_PROPERTIES, true, findings)?;
     Ok(())
 }
 
@@ -169,6 +170,87 @@ pub fn check_feature_metadata(text: &str, path: &Path, strictness: Strictness) -
     check_duplicate_keys(text, FEATURE_LIFECYCLE_PROPERTIES, false, findings)?;
     if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) {
         check_lifecycle_entries(&obj, FEATURE_LIFECYCLE_PROPERTIES, findings)?;
+        check_devcontainer_id(&obj, &FEATURE_DEVCONTAINER_ID_PROPERTIES, false, findings)?;
+    }
+    Ok(())
+}
+
+/// The `devcontainer.json` properties that may use `${devcontainerId}`
+/// (`devcontainer-id-variable.md:17`, `devcontainerjson-reference.md:161`).
+pub const CONFIG_DEVCONTAINER_ID_PROPERTIES: [&str; 16] = [
+    "name",
+    "runArgs",
+    "initializeCommand",
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+    "workspaceFolder",
+    "workspaceMount",
+    "mounts",
+    "containerEnv",
+    "remoteEnv",
+    "containerUser",
+    "remoteUser",
+    "customizations",
+];
+
+/// The Feature-metadata properties that may use `${devcontainerId}`
+/// (`devcontainer-id-variable.md:17`, `devcontainer-features.md:115`).
+pub const FEATURE_DEVCONTAINER_ID_PROPERTIES: [&str; 3] =
+    ["entrypoint", "mounts", "customizations"];
+
+const DEVCONTAINER_ID: &str = "${devcontainerId}";
+
+/// `${devcontainerId}` in a property the spec does not list as supporting it (#1030).
+///
+/// "It should only be used in parts of the configuration and metadata that is not
+/// used for building the image because that would otherwise prevent pre-building
+/// the image at a time when the dev container's id is not known yet"
+/// (`devcontainer-id-variable.md:17`, `devcontainer-features.md:115`), followed by
+/// the closed lists above. The reference substitutes the variable wherever it
+/// appears, and so does deacon by default, with one warning per property; strict
+/// mode refuses it. Runs before substitution, on each document of the extends
+/// chain and on each Feature's metadata. In a configuration only MODELLED
+/// properties are scanned (`only_schema_properties`): an unknown top-level
+/// property is already reported, and refused under `--strict` (#921).
+fn check_devcontainer_id(
+    obj: &Map<String, Value>,
+    supporting: &[&str],
+    only_schema_properties: bool,
+    findings: Findings<'_>,
+) -> Result<()> {
+    fn first_use(value: &Value, at: String) -> Option<String> {
+        match value {
+            Value::String(text) if text.contains(DEVCONTAINER_ID) => Some(at),
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .find_map(|(index, item)| first_use(item, format!("{at}[{index}]"))),
+            Value::Object(map) => map
+                .iter()
+                .find_map(|(key, item)| first_use(item, format!("{at}.{key}"))),
+            _ => None,
+        }
+    }
+    for (property, value) in obj {
+        if supporting.contains(&property.as_str())
+            || (only_schema_properties
+                && !crate::config::SCHEMA_TOP_LEVEL_PROPERTIES.contains(&property.as_str()))
+        {
+            continue;
+        }
+        // One finding per property: its first use names the offending value.
+        if let Some(at) = first_use(value, property.clone()) {
+            findings.report(
+                format!(
+                    "`{at}` uses {DEVCONTAINER_ID}, which the spec allows only in properties \
+                     not used to build the image (devcontainer-id-variable.md)"
+                ),
+                "used as before; the reference CLI substitutes it wherever it appears",
+            )?;
+        }
     }
     Ok(())
 }
@@ -1241,6 +1323,77 @@ pub(crate) mod tests {
             "{warnings:#?}"
         );
         assert!(check_feature_metadata(text, &path, Strictness::Strict).is_err());
+    }
+
+    #[test]
+    fn devcontainer_id_outside_the_supporting_properties_warns_by_default_and_is_rejected_when_strict()
+     {
+        // #1030. Each supporting property passes in both modes.
+        accepted_silently(
+            r#"{"image": "a", "name": "n-${devcontainerId}", "runArgs": ["--label=${devcontainerId}"],
+                "initializeCommand": "echo ${devcontainerId}",
+                "onCreateCommand": {"a": "echo ${devcontainerId}"},
+                "updateContentCommand": ["echo", "${devcontainerId}"],
+                "postCreateCommand": "echo ${devcontainerId}", "postStartCommand": "echo ${devcontainerId}",
+                "postAttachCommand": "echo ${devcontainerId}",
+                "workspaceFolder": "/w/${devcontainerId}",
+                "workspaceMount": "type=bind,source=/a,target=/w/${devcontainerId}",
+                "mounts": ["type=volume,source=v-${devcontainerId},target=/v"],
+                "containerEnv": {"ID": "${devcontainerId}"}, "remoteEnv": {"ID": "${devcontainerId}"},
+                "containerUser": "u${devcontainerId}", "remoteUser": "u${devcontainerId}",
+                "customizations": {"x": {"y": "${devcontainerId}"}}}"#,
+        );
+        for (text, needle) in [
+            (
+                r#"{"build": {"dockerfile": "D", "args": {"CACHE_KEY": "${devcontainerId}"}}}"#,
+                "`build.args.CACHE_KEY` uses ${devcontainerId}, which the spec allows only in \
+                 properties not used to build the image (devcontainer-id-variable.md)",
+            ),
+            (
+                r#"{"image": "img-${devcontainerId}"}"#,
+                "`image` uses ${devcontainerId}",
+            ),
+            (
+                r#"{"build": {"dockerfile": "D", "target": "t${devcontainerId}"}}"#,
+                "`build.target` uses ${devcontainerId}",
+            ),
+            (
+                r#"{"image": "a", "features": {"ghcr.io/x/y/z:1": {"opt": "${devcontainerId}"}}}"#,
+                "`features.ghcr.io/x/y/z:1.opt` uses ${devcontainerId}",
+            ),
+            (
+                r#"{"dockerComposeFile": ["a.yml", "b-${devcontainerId}.yml"], "service": "s"}"#,
+                "`dockerComposeFile[1]` uses ${devcontainerId}",
+            ),
+        ] {
+            let config = one_warning_then_rejected(text, needle);
+            // Substituted as today where deacon substitutes at load (Feature options
+            // are resolved later, as before).
+            if !text.contains("features") {
+                let rendered = serde_json::to_string(&config).unwrap();
+                assert!(!rendered.contains("${devcontainerId}"), "{rendered}");
+            }
+        }
+        // Feature metadata: `entrypoint` passes, `containerEnv` is flagged.
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer-feature.json");
+        let ok = r#"{"id": "t", "version": "1.0.0", "entrypoint": "/e ${devcontainerId}",
+            "mounts": [{"type": "volume", "source": "v-${devcontainerId}", "target": "/v"}]}"#;
+        let (result, warnings) =
+            capturing_warnings(|| check_feature_metadata(ok, &path, Strictness::Strict));
+        result.unwrap();
+        assert!(warnings.is_empty(), "{warnings:#?}");
+        let flagged =
+            r#"{"id": "t", "version": "1.0.0", "containerEnv": {"K": "${devcontainerId}"}}"#;
+        let (result, warnings) =
+            capturing_warnings(|| check_feature_metadata(flagged, &path, Strictness::Reference));
+        result.unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("`containerEnv.K` uses ${devcontainerId}"),
+            "{warnings:#?}"
+        );
+        assert!(check_feature_metadata(flagged, &path, Strictness::Strict).is_err());
     }
 
     #[test]
