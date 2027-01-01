@@ -47,6 +47,7 @@ use deacon_core::lockfile::{
     Lockfile, LockfilePins, LockfileValidationResult, get_lockfile_path, lockfile_text_matches,
     read_lockfile, read_lockfile_pins, validate_lockfile_against_config, write_lockfile,
 };
+use deacon_core::strict::{StrictViolation, Strictness};
 use std::io;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
@@ -168,7 +169,8 @@ pub(crate) async fn resolve_lockfile_pins(
     let lockfile_path = get_lockfile_path(config_path);
     let pins = read_lockfile_pins(&lockfile_path)
         .await
-        .with_context(|| lockfile_read_failure_context(&lockfile_path))?;
+        .with_context(|| lockfile_read_failure_context(&lockfile_path))?
+        .pins;
     if !pins.is_empty() {
         debug!(
             pinned = pins.len(),
@@ -177,6 +179,50 @@ pub(crate) async fn resolve_lockfile_pins(
         );
     }
     Ok(pins)
+}
+
+/// Read the lockfile the way resolution will pin from it, and hold what it reads
+/// to the spec's shape (#1029) — the same check `outdated` makes of the same file.
+///
+/// The reference pins from whatever string `integrity` each entry records and
+/// looks at nothing else, so a lockfile with no object `features`, an entry with
+/// no `integrity` (that Feature installs unpinned), or an entry whose `version`,
+/// `resolved` or `dependsOn` is not what `devcontainer-lockfile.md:22-34`
+/// describes drives a build without a word. By default deacon does the same and
+/// says so ONCE on stderr; under `--strict` the run fails here, before anything
+/// is fetched. The pins themselves are never changed by this check.
+///
+/// Unparseable JSON and an `integrity` that is present but not a `sha256:`
+/// digest stay errors in both modes (see [`read_lockfile_pins`]).
+///
+/// Called once per run — from [`ensure_lockfile_usable`] for `up` and `build`,
+/// and by `features resolve-dependencies` — so the warning is not repeated when
+/// resolution later reads the pins again through [`resolve_lockfile_pins`].
+///
+/// `failure_context` is what a failure to read or accept the file is reported
+/// under, so each subcommand keeps the advice that fits its own flags.
+pub(crate) async fn check_lockfile_shape(
+    lockfile_path: &Path,
+    strictness: Strictness,
+    failure_context: &str,
+) -> Result<LockfilePins> {
+    let read = read_lockfile_pins(lockfile_path)
+        .await
+        .with_context(|| failure_context.to_string())?;
+    if let Some(problem) = read.invalid {
+        let tolerated = strictness.tolerate(format!(
+            "ignoring what is invalid in '{}' and pinning from the `integrity` fields it does \
+             record, as the reference does: {problem}",
+            lockfile_path.display()
+        ));
+        if tolerated.is_err() {
+            return Err(anyhow::Error::new(StrictViolation {
+                message: format!("'{}': {problem}", lockfile_path.display()),
+            })
+            .context(failure_context.to_string()));
+        }
+    }
+    Ok(read.pins)
 }
 
 /// The advice attached to every failure to READ a lockfile, so the two read
@@ -220,6 +266,7 @@ pub(crate) async fn ensure_lockfile_usable(
     policy: LockfilePolicy,
     config_path: &Path,
     config_features: &serde_json::Value,
+    strictness: Strictness,
 ) -> Result<()> {
     if policy == LockfilePolicy::Skip || !declares_features(config_features) {
         return Ok(());
@@ -228,8 +275,15 @@ pub(crate) async fn ensure_lockfile_usable(
     let lockfile_path = get_lockfile_path(config_path);
 
     // Readability first, and for every policy that reads: an unparseable
-    // lockfile must not be discovered after an image has been built.
-    resolve_lockfile_pins(policy, config_path).await?;
+    // lockfile must not be discovered after an image has been built. A lockfile
+    // that parses but is not spec-shaped warns here, or fails under `--strict`
+    // (#1029).
+    check_lockfile_shape(
+        &lockfile_path,
+        strictness,
+        &lockfile_read_failure_context(&lockfile_path),
+    )
+    .await?;
 
     if policy != LockfilePolicy::Frozen {
         return Ok(());
@@ -467,14 +521,20 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let config_path = config_path_in(&tmp);
 
-        ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &serde_json::json!({}))
-            .await
-            .expect("featureless config must not require a lockfile");
+        ensure_lockfile_usable(
+            LockfilePolicy::Frozen,
+            &config_path,
+            &serde_json::json!({}),
+            Strictness::Reference,
+        )
+        .await
+        .expect("featureless config must not require a lockfile");
 
         ensure_lockfile_usable(
             LockfilePolicy::Frozen,
             &config_path,
             &serde_json::Value::Null,
+            Strictness::Reference,
         )
         .await
         .expect("absent features must not require a lockfile");
@@ -491,6 +551,7 @@ mod tests {
             LockfilePolicy::Frozen,
             &config_path,
             &serde_json::json!({ "ghcr.io/devcontainers/features/git:1": {} }),
+            Strictness::Reference,
         )
         .await
         .expect_err("frozen + missing lockfile must refuse");
@@ -514,9 +575,14 @@ mod tests {
         let config_path = config_path_in(&tmp);
         let features = serde_json::json!({ "ghcr.io/devcontainers/features/git:1": {} });
 
-        let err = ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &features)
-            .await
-            .expect_err("missing");
+        let err = ensure_lockfile_usable(
+            LockfilePolicy::Frozen,
+            &config_path,
+            &features,
+            Strictness::Reference,
+        )
+        .await
+        .expect_err("missing");
         assert_eq!(err.to_string(), "Lockfile does not exist.");
         assert_eq!(
             err.downcast_ref::<LockfileRefusal>(),
@@ -526,9 +592,14 @@ mod tests {
         // An empty file is present, so it does not "not exist": it cannot match.
         for empty in ["", "\n", "  \n"] {
             std::fs::write(get_lockfile_path(&config_path), empty).unwrap();
-            let err = ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &features)
-                .await
-                .expect_err("empty");
+            let err = ensure_lockfile_usable(
+                LockfilePolicy::Frozen,
+                &config_path,
+                &features,
+                Strictness::Reference,
+            )
+            .await
+            .expect_err("empty");
             assert_eq!(err.to_string(), "Lockfile does not match.", "{empty:?}");
             assert_eq!(
                 std::fs::read_to_string(get_lockfile_path(&config_path)).unwrap(),
@@ -548,9 +619,14 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let err = ensure_lockfile_usable(LockfilePolicy::Frozen, &config_path, &features)
-            .await
-            .expect_err("unpinned Feature");
+        let err = ensure_lockfile_usable(
+            LockfilePolicy::Frozen,
+            &config_path,
+            &features,
+            Strictness::Reference,
+        )
+        .await
+        .expect_err("unpinned Feature");
         assert!(err.downcast_ref::<LockfileRefusal>().is_some(), "{err:#}");
     }
 
@@ -566,6 +642,7 @@ mod tests {
             LockfilePolicy::Frozen,
             &config_path,
             &serde_json::json!({ "./features/local": {} }),
+            Strictness::Reference,
         )
         .await
         .expect_err("a declared local Feature still requires the lockfile to exist");
@@ -583,6 +660,7 @@ mod tests {
             LockfilePolicy::Skip,
             &config_path,
             &serde_json::json!({ "ghcr.io/devcontainers/features/git:1": {} }),
+            Strictness::Reference,
         )
         .await
         .expect("skip policy never refuses");
@@ -721,6 +799,7 @@ mod tests {
             LockfilePolicy::Skip,
             &config_path,
             &serde_json::json!({ "ghcr.io/devcontainers/features/git:1": {} }),
+            Strictness::Reference,
         )
         .await
         .expect("--no-lockfile must not read the lockfile at all");
@@ -740,6 +819,7 @@ mod tests {
             LockfilePolicy::Write,
             &config_path,
             &serde_json::json!({ "ghcr.io/devcontainers/features/git:1": {} }),
+            Strictness::Reference,
         )
         .await
         .expect_err("an unparseable lockfile must refuse");
@@ -757,9 +837,14 @@ mod tests {
             .await
             .unwrap();
 
-        ensure_lockfile_usable(LockfilePolicy::Write, &config_path, &serde_json::json!({}))
-            .await
-            .expect("featureless config never consults the lockfile");
+        ensure_lockfile_usable(
+            LockfilePolicy::Write,
+            &config_path,
+            &serde_json::json!({}),
+            Strictness::Reference,
+        )
+        .await
+        .expect("featureless config never consults the lockfile");
     }
 
     /// `--frozen-lockfile` is not a carve-out from the READ — the reference
@@ -787,5 +872,196 @@ mod tests {
                 "{policy:?} must pin"
             );
         }
+    }
+
+    // ---- spec-shape check on the pin read (#1029) -------------------------
+    //
+    // Default mode tolerates (warns once) and pins exactly what it pinned
+    // before; strict mode refuses before anything is fetched. A valid lockfile
+    // passes STRICT, which proves the tolerance is never reached for it — and so
+    // that default mode prints no warning for it, as both modes take the same
+    // branch up to the `tolerate` call.
+
+    const GIT: &str = "ghcr.io/devcontainers/features/git:1";
+
+    fn git_features() -> serde_json::Value {
+        serde_json::json!({ GIT: {} })
+    }
+
+    async fn gate(
+        config_path: &Path,
+        features: &serde_json::Value,
+        strictness: Strictness,
+    ) -> Result<()> {
+        ensure_lockfile_usable(LockfilePolicy::Write, config_path, features, strictness).await
+    }
+
+    /// Write `text` as the lockfile next to a fresh config, and return the config path.
+    fn lockfile_workspace(tmp: &TempDir, text: &str) -> PathBuf {
+        let config_path = config_path_in(tmp);
+        std::fs::write(get_lockfile_path(&config_path), text).unwrap();
+        config_path
+    }
+
+    fn valid_lockfile_text(id: &str) -> String {
+        canonical_lockfile_json(&one_feature_lockfile(id, "1.3.2", 'a')).unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_valid_lockfile_passes_both_modes() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = lockfile_workspace(&tmp, &valid_lockfile_text(GIT));
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            gate(&config_path, &git_features(), strictness)
+                .await
+                .unwrap_or_else(|e| panic!("{strictness:?}: {e:#}"));
+        }
+    }
+
+    /// Not JSON stays an error in BOTH modes, as it is on the reference.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_malformed_lockfile_fails_both_modes() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = lockfile_workspace(&tmp, "{ not json");
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            let err = gate(&config_path, &git_features(), strictness)
+                .await
+                .expect_err("not JSON");
+            assert!(
+                !format!("{err:#}").contains("strict mode"),
+                "{strictness:?}: not a strict-only refusal: {err:#}"
+            );
+        }
+    }
+
+    /// Parses, but is not the spec's shape: tolerated by default, refused under
+    /// `--strict` with the file and the problem named.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_lockfile_that_is_not_spec_shaped_is_refused_only_under_strict() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        for (text, says) in [
+            ("{}".to_string(), "has no `features` member"),
+            (r#"{"features":[]}"#.to_string(), "not an object"),
+            (
+                format!(
+                    r#"{{"features":{{"{GIT}":{{"version":"1.3.2","resolved":"ghcr.io/devcontainers/features/git@{digest}"}}}}}}"#
+                ),
+                "has no `integrity`",
+            ),
+            (
+                format!(
+                    r#"{{"features":{{"{GIT}":{{"version":"1.3.2","resolved":"x","integrity":"{digest}"}}}}}}"#
+                ),
+                "Invalid resolved field",
+            ),
+            (
+                format!(
+                    r#"{{"features":{{"{GIT}":{{"resolved":"ghcr.io/devcontainers/features/git@{digest}","integrity":"{digest}"}}}}}}"#
+                ),
+                "version",
+            ),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let config_path = lockfile_workspace(&tmp, &text);
+            gate(&config_path, &git_features(), Strictness::Reference)
+                .await
+                .unwrap_or_else(|e| panic!("default mode must tolerate {text}: {e:#}"));
+            let err = gate(&config_path, &git_features(), Strictness::Strict)
+                .await
+                .expect_err(&text);
+            let msg = format!("{err:#}");
+            assert!(msg.contains(says), "{text}: {msg}");
+            assert!(msg.contains("rejected because strict mode is on"), "{msg}");
+            assert!(
+                msg.contains(&get_lockfile_path(&config_path).display().to_string()),
+                "the file is named: {msg}"
+            );
+        }
+    }
+
+    /// An `integrity` that is present but not a digest stays an error in both
+    /// modes (it would be interpolated into a registry URL).
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_invalid_integrity_fails_both_modes() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = lockfile_workspace(
+            &tmp,
+            &format!(
+                r#"{{"features":{{"{GIT}":{{"version":"1.3.2","resolved":"ghcr.io/devcontainers/features/git@sha256:y","integrity":"../../etc/passwd"}}}}}}"#
+            ),
+        );
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            let err = gate(&config_path, &git_features(), strictness)
+                .await
+                .expect_err("a non-digest integrity");
+            assert!(
+                format!("{err:#}").contains("Invalid integrity field"),
+                "{strictness:?}: {err:#}"
+            );
+        }
+    }
+
+    /// A lockfile whose entries do not match the configuration is NOT a
+    /// mistake outside `--frozen-lockfile`: it is what the lockfile looks like
+    /// right after a Feature is added, and the run rewrites it. Strict mode
+    /// leaves that to `--frozen-lockfile` rather than turning every Feature
+    /// addition into a refusal.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_valid_lockfile_that_does_not_match_the_config_passes_both_modes() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = lockfile_workspace(
+            &tmp,
+            &valid_lockfile_text("ghcr.io/devcontainers/features/node:1"),
+        );
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            gate(&config_path, &git_features(), strictness)
+                .await
+                .unwrap_or_else(|e| panic!("{strictness:?}: {e:#}"));
+        }
+    }
+
+    /// Default mode pins exactly what it pinned before: the valid entry, and
+    /// nothing for the entry with no `integrity`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn default_mode_pins_are_unchanged_by_the_check() {
+        let tmp = TempDir::new().unwrap();
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let config_path = lockfile_workspace(
+            &tmp,
+            &format!(
+                r#"{{"features":{{"{GIT}":{{"version":"1.3.2","resolved":"ghcr.io/devcontainers/features/git@{digest}","integrity":"{digest}"}},"ghcr.io/x/y/z:1":{{"version":"1.0.0"}}}}}}"#
+            ),
+        );
+        let lockfile_path = get_lockfile_path(&config_path);
+        let checked = check_lockfile_shape(&lockfile_path, Strictness::Reference, "ctx")
+            .await
+            .unwrap();
+        let resolved = resolve_lockfile_pins(LockfilePolicy::Write, &config_path)
+            .await
+            .unwrap();
+        assert_eq!(checked, resolved);
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked.pin_for(GIT), Some(digest.as_str()));
+        assert_eq!(checked.pin_for("ghcr.io/x/y/z:1"), None);
+        assert!(
+            check_lockfile_shape(&lockfile_path, Strictness::Strict, "ctx")
+                .await
+                .is_err()
+        );
+    }
+
+    /// `--no-lockfile` never reads, so it never checks either — in strict mode too.
+    #[tokio::test(flavor = "current_thread")]
+    async fn no_lockfile_skips_the_check_under_strict() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = lockfile_workspace(&tmp, "{}");
+        ensure_lockfile_usable(
+            LockfilePolicy::Skip,
+            &config_path,
+            &git_features(),
+            Strictness::Strict,
+        )
+        .await
+        .expect("--no-lockfile does not read the lockfile");
     }
 }

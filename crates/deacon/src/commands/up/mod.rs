@@ -310,6 +310,7 @@ pub(crate) async fn execute_up_with_runtime(
         LockfilePolicy::from_flags(args.no_lockfile, args.frozen_lockfile),
         &config_path,
         config.features(),
+        args.strictness,
     )
     .await?;
 

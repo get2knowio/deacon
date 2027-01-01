@@ -583,6 +583,107 @@
         "tempdir": true
       },
       "notes": "#1027, strict mode on the shared resolver (`features resolve-dependencies`, `run-user-commands`): \"The local Feature's sub-folder **must** contain at least a `devcontainer-feature.json` file and `install.sh` entrypoint script\" (`devcontainer-features-distribution.md:185`). The same check runs in `read-configuration`'s resolver and in `up`/`build` staging (for a declared Feature and a local `dependsOn` target), so they agree. PERTURBED: without `DEACON_STRICT` the run exits 0."
+    },
+    {
+      "id": "case-features-resolve-dependencies-lockfile-unpinned-entry-strict",
+      "behaviors": [
+        "bhv-lockfile-pin-read-spec-shape"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-lockfile-entry-without-integrity"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "entry 'ghcr.io/devcontainers/features/git:1' has no `integrity`"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "rejected because strict mode is on"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1029. The lockfile parses but its one entry records no `integrity`, so the reference (which pins from `lockfile.features[id].integrity` and reads nothing else) would install that Feature unpinned without a word. `devcontainer-lockfile.md:22-28` records `integrity` for every Feature, and `:16` says detecting a changed artifact is the file's purpose. Under `DEACON_STRICT=1` deacon refuses the file before anything is fetched, naming the entry, exactly as `outdated --strict` refuses the same fixture (`case-outdated-lockfile-unpinned-entry-strict`). Hermetic: the configuration's only Feature is local, so nothing is downloaded in either mode. `spec-expectation` necessarily: a `DEACON_`-prefixed variable is refused on a live differential, because the reference cannot honour one. PERTURBED at the input: without `DEACON_STRICT` the run exits 0 (`case-features-resolve-dependencies-lockfile-unpinned-entry-warns`)."
+    },
+    {
+      "id": "case-features-resolve-dependencies-lockfile-unpinned-entry-warns",
+      "behaviors": [
+        "bhv-lockfile-pin-read-spec-shape"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-lockfile-entry-without-integrity"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "ignoring what is invalid in"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "has no `integrity`"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1029, default mode. The same fixture without strict mode: deacon resolves as the reference does (exit 0, the same pins) and says ONCE on stderr what it ignored. The stderr sentence is asserted because only the tolerance produces it. PERTURBED: with the check removed the warning is absent and the case fails; with the default refusing, the exit is 1 and it fails too."
     }
   ]
 }

@@ -1519,6 +1519,59 @@
         "tempdir": true
       },
       "notes": "#936 with the `upgrade`-written lockfile's `version` hand-edited to 1.3.1. The locked version WINS over the manifest's 1.3.2, for `wanted` as well as `current`, and the manifest is not consulted at all. MEASURED 2026-12-27 at oracle 0.93.0: the reference reports `current`/`wanted` 1.3.1, `wantedMajor` 1, exit 0; deacon before the fix reported `current` 1.3.1 and `wanted`/`wantedMajor` null. This is the case that tells a locked `wanted` from a manifest-derived one. The reference's rule (`lx` in `devContainersSpecCLI.js`, 0.93.0): `wanted = lockfile.features[declaredReference]?.version`; for a digest reference with nothing locked, `wanted` is the `version` in the pinned manifest's `dev.containers.metadata` annotation (`J9`); `current: locked || wanted`. A digest names immutable content, so every value is asserted except `latest`. `needsRegistry` is declared because both sides reach `ghcr.io`; as a live differential it runs in `parity_differential`. PERTURBED: with the manifest version preferred over the lock, `wanted` is 1.3.2 and the case fails."
+    },
+    {
+      "id": "case-outdated-lockfile-unpinned-entry-strict",
+      "behaviors": [
+        "bhv-lockfile-pin-read-spec-shape"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op",
+          "subcommand": "outdated",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-lockfile-entry-without-integrity"
+          ],
+          "env": {
+            "DEACON_STRICT": "1",
+            "HTTPS_PROXY": "http://127.0.0.1:9",
+            "https_proxy": "http://127.0.0.1:9"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "Failed to read lockfile at"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "missing field `integrity`"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1029. The consistency pin: `outdated --strict` on the fixture `build --strict` and `features resolve-dependencies --strict` refuse, with the same verdict (exit 1, the file named). Before #1029 only this command checked the lockfile's shape. The registry is unreachable by construction (a closed loopback proxy), as in `case-outdated-invalid-lockfile-tolerated-warns`, though strict mode refuses before any lookup. `spec-expectation` necessarily: a `DEACON_`-prefixed variable is refused on a live differential, because the reference cannot honour one. PERTURBED at the input: without `DEACON_STRICT` the run exits 0."
     }
   ]
 }
