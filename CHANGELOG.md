@@ -11,6 +11,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **`up`, `build` and `features resolve-dependencies` check `devcontainer-lock.json` the way
+  `outdated` does** ([#1029](https://github.com/get2knowio/deacon/issues/1029)). These commands
+  read the lockfile only for its `integrity` pins, as the reference CLI does, so a lockfile that
+  `outdated --strict` refused could still drive `up --strict` without a word, and an entry that
+  had lost its `integrity` silently installed that Feature unpinned. They now hold the file to
+  the spec's shape with the same check `outdated` makes: no object `features`, an entry with no
+  `integrity`, or an entry whose `version`, `resolved` or `dependsOn` is invalid. By default
+  deacon pins exactly as before and prints one warning on stderr naming the file and the
+  problem. Under `--strict` / `DEACON_STRICT` the run fails before anything is fetched. Unparseable
+  JSON and a malformed `integrity` still fail in both modes, and `--no-lockfile` and
+  `--frozen-lockfile` are unchanged. `features resolve-dependencies` now reads the lockfile
+  before it fetches any Feature.
+
 - **User-visible: a host `initializeCommand`'s output is shown on stderr**
   ([#1101](https://github.com/get2knowio/deacon/issues/1101)), as in the reference CLI. deacon
   used to capture it and drop it, on success and on failure, so a failing hook gave no clue why.
