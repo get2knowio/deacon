@@ -516,8 +516,9 @@ pub(crate) async fn execute_compose_up(
                 // (`containerFeatures.ts`, `getImageBuildOptions`) — and so does deacon: the
                 // override names that document (`write_label_stage_dockerfile`), never a
                 // `build.labels` value, which `buildx bake` would interpolate a second time.
-                // It is left off when there is nothing to record, where the reference writes
-                // no `LABEL`.
+                // `devcontainer.metadata` is left off when there is nothing to record, where the
+                // reference writes no `LABEL`; deacon's own `org.deacon.localFolder` is always
+                // written, so this service's image is always built through the label stage.
                 // The container inherits it: the reference stamps no label of its own on a
                 // `build:` service's container.
                 let metadata_label = crate::commands::build::compose_metadata_label(
@@ -529,12 +530,14 @@ pub(crate) async fn execute_compose_up(
                     ),
                 )
                 .await;
+                let local_folder_label = identity.image_local_folder_label();
                 let label_stage =
-                    match (&metadata_label, &plan.build) {
-                        (Some(label), Some(build)) => write_label_stage_dockerfile(
+                    match &plan.build {
+                        Some(build) => write_label_stage_dockerfile(
                             &project,
                             build,
-                            label,
+                            metadata_label.as_deref(),
+                            local_folder_label.as_deref(),
                             &crate::commands::shared::feature_resolver::feature_staging_dst_folder(
                                 &format!("{}-compose-{}", workspace_hash, project.service),
                             ),
@@ -1643,12 +1646,15 @@ fn service_dockerfile_path(
 const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
 
 /// Write the reference's Features-free `Dockerfile-with-features` for a `build:`
-/// service into `dir` and return its path, or `None` when the label records
-/// nothing; [`label_stage_layer`] names it in the build override.
+/// service into `dir` and return its path, or `None` when there is no label to
+/// record; [`label_stage_layer`] names it in the build override. Its labels are
+/// `devcontainer.metadata` (`label_json`, left off when empty, as the reference
+/// leaves it off) and deacon's own `org.deacon.localFolder` (`local_folder_label`,
+/// [`ContainerIdentity::image_local_folder_label`]), which is deacon-only.
 ///
 /// The document is the service's own Dockerfile with the stage the build stops at
 /// named (its `build.target`, else the final stage, aliased if unnamed), followed
-/// by one stage on top of it that carries only the `devcontainer.metadata` `LABEL`
+/// by one stage on top of it that carries only the `LABEL`s
 /// — the reference's `getImageBuildOptions` (`containerFeatures.ts`), which it
 /// builds for every `build:` service it labels. The reference names the base
 /// through a `_DEV_CONTAINERS_BASE_IMAGE` build-arg; deacon names the stage
@@ -1673,13 +1679,20 @@ const LABEL_STAGE_DOCKERFILE: &str = "Dockerfile-with-features";
 pub(crate) async fn write_label_stage_dockerfile(
     project: &ComposeProject,
     build: &ServiceBuildSection,
-    label_json: &str,
+    label_json: Option<&str>,
+    local_folder_label: Option<&str>,
     dir: &Path,
     classic_builder: bool,
 ) -> Result<Option<LabelStage>> {
-    let Some(instruction) = super::features_build::metadata_label_instruction(label_json) else {
+    let instructions: Vec<String> = label_json
+        .and_then(super::features_build::metadata_label_instruction)
+        .into_iter()
+        .chain(local_folder_label.and_then(super::features_build::local_folder_label_instruction))
+        .collect();
+    if instructions.is_empty() {
         return Ok(None);
-    };
+    }
+    let instruction = instructions.join("\n");
     let (_, dockerfile_path) = service_dockerfile_path(project, build);
     let content = tokio::fs::read_to_string(&dockerfile_path)
         .await
@@ -1960,6 +1973,18 @@ async fn build_compose_service_with_features(
         super::features_build::append_metadata_label_instruction(
             &prepared_build.dockerfile_path,
             label,
+        )
+        .await?;
+    }
+    // deacon's own `org.deacon.localFolder`, in the same document for the same reason.
+    if let Some(instruction) = identity
+        .image_local_folder_label()
+        .as_deref()
+        .and_then(super::features_build::local_folder_label_instruction)
+    {
+        super::features_build::append_dockerfile_instruction(
+            &prepared_build.dockerfile_path,
+            &instruction,
         )
         .await?;
     }
@@ -2262,10 +2287,11 @@ mod tests {
         };
         let label = r#"[{"mounts":["source=dind-${devcontainerId},target=/var/lib/docker,type=volume"]},{"remoteEnv":{"T":"$TEST"}}]"#;
 
-        let stage = write_label_stage_dockerfile(&project, &build, label, out.path(), false)
-            .await
-            .unwrap()
-            .expect("a label to record writes a document");
+        let stage =
+            write_label_stage_dockerfile(&project, &build, Some(label), None, out.path(), false)
+                .await
+                .unwrap()
+                .expect("a label to record writes a document");
         let document = tokio::fs::read_to_string(&stage.dockerfile).await.unwrap();
         assert!(
             document.ends_with(concat!(
@@ -2294,6 +2320,73 @@ mod tests {
         );
     }
 
+    /// deacon's `org.deacon.localFolder` rides the label stage as a `LABEL` too, after
+    /// the metadata one — and on its own writes the stage, since every image deacon
+    /// builds names the workspace it was built for. It never rides the Compose document.
+    #[tokio::test]
+    async fn the_local_folder_label_is_a_dockerfile_label_in_the_label_stage() {
+        let ws = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        tokio::fs::write(ws.path().join("Dockerfile"), "FROM alpine:3.20\n")
+            .await
+            .unwrap();
+        let project = project_in(ws.path());
+        let build = ServiceBuildSection {
+            context: Some(".".to_string()),
+            ..Default::default()
+        };
+        let folder = "org.deacon.localFolder=/work/ws";
+
+        let both = write_label_stage_dockerfile(
+            &project,
+            &build,
+            Some(r#"[{"remoteUser":"u"}]"#),
+            Some(folder),
+            out.path(),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("labels to record write a document");
+        let document = tokio::fs::read_to_string(&both.dockerfile).await.unwrap();
+        assert!(
+            document.ends_with(concat!(
+                "AS dev_containers_target_stage\n",
+                r#"LABEL devcontainer.metadata="[{\"remoteUser\":\"u\"}]""#,
+                "\n",
+                r#"LABEL org.deacon.localFolder="/work/ws""#,
+                "\n",
+            )),
+            "{document}"
+        );
+
+        let alone = write_label_stage_dockerfile(
+            &project,
+            &build,
+            Some("[]"),
+            Some(folder),
+            out.path(),
+            false,
+        )
+        .await
+        .unwrap()
+        .expect("the folder label alone still writes the stage");
+        let document = tokio::fs::read_to_string(&alone.dockerfile).await.unwrap();
+        assert!(
+            document.ends_with("LABEL org.deacon.localFolder=\"/work/ws\"\n")
+                && !document.contains("devcontainer.metadata"),
+            "{document}"
+        );
+        let yaml = ComposeBuildOverlay {
+            service: "app",
+            synthesized_build: None,
+            feature_layer: Some(label_stage_layer(&alone, &build)),
+        }
+        .to_yaml()
+        .expect("the override names the document");
+        assert!(!yaml.contains("org.deacon"), "{yaml}");
+    }
+
     /// Nothing to record, no document: the plain build runs, as the reference writes
     /// no `LABEL`.
     #[tokio::test]
@@ -2303,7 +2396,8 @@ mod tests {
         let written = write_label_stage_dockerfile(
             &project,
             &ServiceBuildSection::default(),
-            "[]",
+            Some("[]"),
+            None,
             ws.path(),
             false,
         )
@@ -2334,7 +2428,8 @@ mod tests {
         let stage = write_label_stage_dockerfile(
             &project,
             &build,
-            r#"[{"remoteUser":"u"}]"#,
+            Some(r#"[{"remoteUser":"u"}]"#),
+            None,
             out.path(),
             false,
         )
@@ -2385,7 +2480,8 @@ mod tests {
         let stage = write_label_stage_dockerfile(
             &project,
             &build,
-            r#"[{"remoteUser":"u"}]"#,
+            Some(r#"[{"remoteUser":"u"}]"#),
+            None,
             out.path(),
             true,
         )

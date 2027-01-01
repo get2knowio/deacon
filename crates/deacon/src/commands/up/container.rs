@@ -365,6 +365,10 @@ pub(crate) async fn execute_container_up(
                         super::image_build::build_image_from_config(
                             build_config,
                             &build_config.dockerfile_build_options(build_options),
+                            &identity
+                                .image_local_folder_label()
+                                .into_iter()
+                                .collect::<Vec<_>>(),
                             &runtime.cli_docker(),
                         )
                         .await

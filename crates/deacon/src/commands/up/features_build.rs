@@ -160,14 +160,36 @@ pub(crate) fn metadata_label_instruction(label_json: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed == "[]" {
         return None;
     }
-    let mut value = String::with_capacity(trimmed.len() + 16);
-    for c in trimmed.chars() {
+    Some(format!(
+        "LABEL devcontainer.metadata=\"{}\"",
+        escape_dockerfile_label_value(trimmed)
+    ))
+}
+
+/// A `LABEL` value escaped as the reference's `toLabelString` escapes one: a
+/// backslash before every `"`, `\` and `$`, so the Dockerfile parser hands the value
+/// to the image byte for byte and expands nothing in it.
+fn escape_dockerfile_label_value(raw: &str) -> String {
+    let mut value = String::with_capacity(raw.len() + 16);
+    for c in raw.chars() {
         if matches!(c, '"' | '\\' | '$') {
             value.push('\\');
         }
         value.push(c);
     }
-    Some(format!("LABEL devcontainer.metadata=\"{value}\""))
+    value
+}
+
+/// The `LABEL org.deacon.localFolder="…"` instruction for a `key=value` label
+/// ([`ContainerIdentity::image_local_folder_label`]), for the Compose-driven builds
+/// that record their labels in the Dockerfile rather than on the invocation (see
+/// [`metadata_label_instruction`] for why). `None` for a value with no `=`.
+pub(crate) fn local_folder_label_instruction(label: &str) -> Option<String> {
+    let (key, value) = label.split_once('=')?;
+    Some(format!(
+        "LABEL {key}=\"{}\"",
+        escape_dockerfile_label_value(value)
+    ))
 }
 
 /// Append [`metadata_label_instruction`] to the generated Dockerfile at `path`, so
@@ -176,6 +198,11 @@ pub(crate) async fn append_metadata_label_instruction(path: &Path, label_json: &
     let Some(instruction) = metadata_label_instruction(label_json) else {
         return Ok(());
     };
+    append_dockerfile_instruction(path, &instruction).await
+}
+
+/// Append `instruction` to the generated Dockerfile at `path`, in its LAST stage.
+pub(crate) async fn append_dockerfile_instruction(path: &Path, instruction: &str) -> Result<()> {
     let mut document = tokio::fs::read_to_string(path)
         .await
         .with_context(|| format!("Failed to read the generated Dockerfile {}", path.display()))?;
@@ -183,7 +210,7 @@ pub(crate) async fn append_metadata_label_instruction(path: &Path, label_json: &
         document.push('\n');
     }
     document.push('\n');
-    document.push_str(&instruction);
+    document.push_str(instruction);
     document.push('\n');
     tokio::fs::write(path, document.as_bytes())
         .await
@@ -565,6 +592,7 @@ pub(crate) async fn build_image_with_features(
                 build_options,
                 classic_option_args,
                 metadata_raw_config,
+                identity.image_local_folder_label(),
             )
             .await
         }
@@ -607,6 +635,7 @@ async fn build_generated_feature_image(
     build_options: Option<&BuildOptions>,
     classic_option_args: Option<Vec<String>>,
     metadata_raw_config: Option<MetadataLabelSource<'_>>,
+    local_folder_label: Option<String>,
 ) -> Result<Option<String>> {
     // No Dockerfile of the user's on this path, so the reference's prefix is
     // either nothing or its injected default frontend (#732). Without build
@@ -641,9 +670,12 @@ async fn build_generated_feature_image(
         &staged.plan.features,
     )
     .await;
+    // Plus deacon's own `org.deacon.localFolder`, the harness's and `deacon`'s handle
+    // on which workspace the image is for.
     let extra_labels: Vec<String> = metadata_label
         .iter()
         .map(|m| format!("devcontainer.metadata={}", m))
+        .chain(local_folder_label)
         .collect();
 
     let build_args = match classic_option_args {
@@ -1164,6 +1196,10 @@ async fn run_dockerfile_feature_build(
     if let Some(metadata) = metadata_label {
         build_args.push("--label".to_string());
         build_args.push(format!("devcontainer.metadata={}", metadata));
+    }
+    if let Some(label) = identity.image_local_folder_label() {
+        build_args.push("--label".to_string());
+        build_args.push(label);
     }
 
     // Empty on the classic builder: host-CA injection was refused, and the Feature
@@ -2543,6 +2579,17 @@ mod metadata_label_instruction_tests {
                 r#"{\"remoteEnv\":{\"T\":\"\$TEST\",\"Q\":\"a\\\"b\\\\c\"}}]""#,
             )
         );
+    }
+
+    /// deacon's `org.deacon.localFolder` is written the same way, so a workspace path
+    /// with a `$` or a quote in it reaches the image verbatim.
+    #[test]
+    fn the_local_folder_label_is_escaped_like_the_metadata_label() {
+        assert_eq!(
+            local_folder_label_instruction(r#"org.deacon.localFolder=/w/a$b"c\d"#).unwrap(),
+            r#"LABEL org.deacon.localFolder="/w/a\$b\"c\\d""#
+        );
+        assert_eq!(local_folder_label_instruction("no-equals-sign"), None);
     }
 
     /// Nothing to record, no `LABEL` — as the reference, which returns `''`.

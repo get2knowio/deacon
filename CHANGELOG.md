@@ -518,6 +518,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Every image deacon builds carries an `org.deacon.localFolder` label** naming the workspace
+  folder it was built for, in the normalized form `devcontainer.local_folder` uses: `up`'s and
+  `build`'s Dockerfile and Feature images (including `deacon-build:<hash>`), the
+  `updateRemoteUserUID` image, and the images deacon has Compose build (as a `LABEL` in the
+  document Compose builds, like `devcontainer.metadata`). deacon-only: the reference CLI labels
+  an image with `devcontainer.metadata` and the user's `--label`s alone. A container created
+  from such an image inherits the label. Because the label is part of the image's
+  configuration, the same build in two workspaces now produces two image IDs (the layers are
+  still shared and the build cache still hits), so `up`'s image-ID-derived `deacon-build:<hash>`
+  tag differs per workspace. Pushed images carry the label too, and with it the host path of the
+  workspace.
 - **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and
   `exec` take the hidden `--skip-feature-auto-mapping`**
   ([#985](https://github.com/get2knowio/deacon/issues/985)), as the reference CLI does. Both

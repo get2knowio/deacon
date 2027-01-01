@@ -300,3 +300,40 @@ fn up_builds_the_dockerfile_beside_an_image_with_the_reference_cache_flags() {
         "{build}"
     );
 }
+
+/// Every image deacon builds names the workspace it was built for, in deacon's own
+/// `org.deacon.localFolder` label (the same label form as a container's
+/// `devcontainer.local_folder`): the one handle on a `deacon-build:<hash>` tag, which is
+/// keyed on the configuration or the image's own ID and never on the workspace. Both
+/// subcommands, the Dockerfile and image-plus-Features shapes, and the Dockerfile-plus-
+/// Features single build.
+#[test]
+fn every_build_labels_the_image_with_its_workspace() {
+    for config in [
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+        r#"{ "build": { "dockerfile": "Dockerfile" }, "features": { "./myfeat": {} } }"#,
+        r#"{ "image": "alpine:3.20", "features": { "./myfeat": {} } }"#,
+    ] {
+        let ws = workspace(config);
+        let label = format!(
+            "--label org.deacon.localFolder={}",
+            deacon_core::label_path::for_path(ws.path())
+        );
+        for (subcommand, run) in [
+            ("build", run_build(&ws, &[], false)),
+            ("up", run_up(&ws, &[])),
+        ] {
+            assert!(
+                !run.builds.is_empty(),
+                "{subcommand} {config}: nothing was built; stderr:\n{}",
+                run.stderr
+            );
+            for build in &run.builds {
+                assert!(
+                    build.contains(&label),
+                    "{subcommand} {config}: the build does not carry `{label}`: {build}"
+                );
+            }
+        }
+    }
+}

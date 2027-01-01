@@ -184,6 +184,14 @@ fn build_options_from_config_are_applied() {
         "build.options never reached the builder; labels were {}",
         labels_json
     );
+    // deacon's own `org.deacon.localFolder` names the workspace the image was built for,
+    // alongside the author's `build.options` label rather than instead of it.
+    let labels: serde_json::Value = serde_json::from_str(labels_json.trim()).unwrap();
+    assert_eq!(
+        labels["org.deacon.localFolder"],
+        serde_json::Value::String(deacon_core::label_path::for_path(ws)),
+        "the built image does not name its workspace; labels were {labels_json}"
+    );
 }
 
 #[test]

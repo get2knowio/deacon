@@ -269,7 +269,7 @@ pub(crate) async fn update_remote_user_uid(
     let folder_image_name =
         deacon_core::reference_image_name::workspace_image_name(workspace_folder);
 
-    let build = match plan_uid_image(&UidRemapInputs {
+    let mut build = match plan_uid_image(&UidRemapInputs {
         image_name,
         folder_image_name: &folder_image_name,
         remote_user: config.remote_user.as_deref(),
@@ -285,6 +285,11 @@ pub(crate) async fn update_remote_user_uid(
         }
         UidRemapPlan::Build(build) => build,
     };
+    build
+        .labels
+        .push(deacon_core::container::image_local_folder_label(
+            workspace_folder,
+        ));
 
     // Under `--strict`, refuse before anything is built a remap the image cannot honour:
     // the script only echoes "User with UID exists" / "Group with GID exists" and carries

@@ -94,7 +94,8 @@
         "bhv-container-keepalive-command",
         "bhv-container-metadata-label-content",
         "bhv-container-metadata-label-serialization",
-        "bhv-state-diff-parity"
+        "bhv-state-diff-parity",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -188,6 +189,20 @@
           "observablePath": "chan-container-state.labels.devcontainer.metadata",
           "rationale": "Only the BYTE FORM of this label differs now that #437 is fixed: at oracle 0.87.0 the reference emits `[ {…}, {…} ]` (the Feature layer forces it to build the service image, and a value that reaches the container through a build is written into a generated `LABEL` line spaced) and deacon, which writes the container label directly, emits compact `[{…}]`. Verified whitespace-only on this fixture: the two values parse to the same two entries with the same key order, `id`+`mounts` then `mounts`+`containerEnv`, and are byte-identical once spaces are removed. Same difference and same reasoning as `case-state-dockerfile-nonroot` and `case-up-env-merge-differential`.",
           "waiverId": "wvr-container-metadata-label-serialization"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-container-state.labels.org.deacon.localFolder",
+          "rationale": "The container inherits `org.deacon.localFolder` from the image deacon built for it; the reference's image and container carry no such label (measured against the pinned oracle 0.93.0 on this fixture). One named key, never the `org.deacon.*` namespace.",
+          "divergenceId": "ext-image-local-folder-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-container-state.labelNamespaces.org.deacon",
+          "rationale": "The inherited `org.deacon.localFolder` label is the only key in the `org.deacon` namespace on deacon's container, so the derived grouping reports the same one-sided label a second way. Named for that namespace alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {
@@ -393,7 +408,8 @@
         "bhv-container-keepalive-command",
         "bhv-container-metadata-label-content",
         "bhv-container-metadata-label-serialization",
-        "bhv-state-diff-parity"
+        "bhv-state-diff-parity",
+        "bhv-image-local-folder-label"
       ],
       "context": [],
       "oracleType": "live-differential",
@@ -466,6 +482,20 @@
           "observablePath": "chan-container-state.labels.devcontainer.metadata",
           "rationale": "Only JSON WHITESPACE differs now: the reference emits `[ {…}, {…} ]` when the value reaches the container through an image build (this case builds one) and deacon, which writes the container label directly, always emits compact `[{…}]`. Both values parse to the same entries in the same key order — #373 closed the content difference and #394 the key-order one (`containerEnv`/`remoteEnv` record the authored order now), and the four cases that reach this label without an image build compare it byte-for-byte.",
           "waiverId": "wvr-container-metadata-label-serialization"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-container-state.labels.org.deacon.localFolder",
+          "rationale": "The container inherits `org.deacon.localFolder` from the image deacon built for it; the reference's image and container carry no such label (measured against the pinned oracle 0.93.0 on this fixture). One named key, never the `org.deacon.*` namespace.",
+          "divergenceId": "ext-image-local-folder-label"
+        },
+        {
+          "behavior": "bhv-image-local-folder-label",
+          "context": [],
+          "observablePath": "chan-container-state.labelNamespaces.org.deacon",
+          "rationale": "The inherited `org.deacon.localFolder` label is the only key in the `org.deacon` namespace on deacon's container, so the derived grouping reports the same one-sided label a second way. Named for that namespace alone.",
+          "divergenceId": "ext-image-local-folder-label"
         }
       ],
       "cleanup": {

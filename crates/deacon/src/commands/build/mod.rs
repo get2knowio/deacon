@@ -2287,6 +2287,9 @@ async fn execute_compose_build(
     // context is actually synthesized.
     let mut synth_dir = None;
     let deterministic_tag = format!("deacon-build:{}", short_hash);
+    // deacon's own `org.deacon.localFolder`, which rides the document like the
+    // metadata label does.
+    let local_folder_label = deacon_core::container::image_local_folder_label(workspace_folder);
     let synthesized = match (&plan.build, &plan.image) {
         (None, Some(image)) => {
             let synth_dir =
@@ -2296,10 +2299,16 @@ async fn execute_compose_build(
             // `buildx bake` interpolates the override's values a second time
             // (see `ComposeBuildOverlay`).
             let mut document = format!("FROM {}\n", image);
-            if let Some(instruction) = metadata_label
+            let instructions = metadata_label
                 .as_deref()
                 .and_then(crate::commands::up::features_build::metadata_label_instruction)
-            {
+                .into_iter()
+                .chain(
+                    crate::commands::up::features_build::local_folder_label_instruction(
+                        &local_folder_label,
+                    ),
+                );
+            for instruction in instructions {
                 document.push_str(&instruction);
                 document.push('\n');
             }
@@ -2316,14 +2325,15 @@ async fn execute_compose_build(
     // A service that builds gets the reference's label stage on top of its own
     // Dockerfile, in a private directory of its own for the reason above.
     let mut label_dir = None;
-    let label_stage = match (&metadata_label, &plan.build) {
-        (Some(label), Some(build)) => {
+    let label_stage = match &plan.build {
+        Some(build) => {
             let dir =
                 label_dir.insert(private_build_temp_dir("deacon-compose-label", short_hash).await?);
             crate::commands::up::compose::write_label_stage_dockerfile(
                 &project,
                 build,
-                label,
+                metadata_label.as_deref(),
+                Some(&local_folder_label),
                 dir.path(),
                 // Podman runs its compose provider with `DOCKER_BUILDKIT=0` (#719).
                 cli.is_podman() || buildkit_disabled(args.buildkit.as_ref()).is_some(),
@@ -3643,6 +3653,15 @@ async fn execute_docker_build(
             build_args.push("--label".to_string());
             build_args.push(format!("devcontainer.metadata={}", metadata));
         }
+
+        // deacon's own `org.deacon.localFolder`: the workspace this image was built
+        // for, which neither tag can answer (the deterministic one is keyed on the
+        // configuration's content). Before the user's labels, so an explicit
+        // `--label org.deacon.localFolder=…` still wins.
+        build_args.push("--label".to_string());
+        build_args.push(deacon_core::container::image_local_folder_label(
+            workspace_folder,
+        ));
 
         // Add user-specified labels
         for (key, value) in labels {
