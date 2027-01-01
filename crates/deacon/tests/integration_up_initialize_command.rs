@@ -334,3 +334,61 @@ fn test_initialize_command_variable_substitution() {
         marker_content
     );
 }
+
+/// A successful `up` keeps stdout to the one result document while the host
+/// `initializeCommand`'s own output streams to stderr (#1101). Needs Docker.
+#[test]
+fn test_initialize_command_output_on_stderr_result_alone_on_stdout() {
+    let temp_dir = TempDir::new().unwrap();
+    fs::create_dir(temp_dir.path().join(".devcontainer")).unwrap();
+    fs::write(
+        temp_dir.path().join(".devcontainer/devcontainer.json"),
+        r#"{
+    "image": "alpine:3.20",
+    "initializeCommand": "echo INIT-OUT-$((1+1)); echo INIT-ERR-$((2+1)) >&2"
+}"#,
+    )
+    .unwrap();
+
+    let up_output = Command::cargo_bin("deacon")
+        .unwrap()
+        .current_dir(&temp_dir)
+        .arg("--trust-workspace")
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(temp_dir.path())
+        .arg("--mount-workspace-git-root=false")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&up_output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&up_output.stderr).to_string();
+
+    let mut docs = serde_json::Deserializer::from_str(&stdout).into_iter::<serde_json::Value>();
+    let doc = docs
+        .next()
+        .expect("stdout carries a document")
+        .expect("stdout is JSON");
+    assert!(docs.next().is_none(), "stdout has one document: {stdout}");
+    if let Some(id) = doc["containerId"].as_str() {
+        let _ = std::process::Command::new("docker")
+            .args(["rm", "-f", id])
+            .output();
+    }
+    assert_eq!(
+        doc["outcome"], "success",
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+
+    let lines: Vec<&str> = stderr.lines().collect();
+    let header = lines
+        .iter()
+        .position(|l| *l == "Running the initializeCommand from devcontainer.json...")
+        .unwrap_or_else(|| panic!("no header on stderr:\n{stderr}"));
+    for line in ["INIT-OUT-2", "INIT-ERR-3"] {
+        let at = lines
+            .iter()
+            .position(|l| *l == line)
+            .unwrap_or_else(|| panic!("{line} not on stderr:\n{stderr}"));
+        assert!(at > header, "{line} precedes the header:\n{stderr}");
+    }
+}

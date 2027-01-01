@@ -1047,7 +1047,7 @@ fn non_empty_map(
 
 /// [`non_empty_vec`] for `dependsOn`, whose values are arbitrary JSON.
 fn non_empty_json_map(
-    map: &HashMap<String, serde_json::Value>,
+    map: &deacon_core::IndexMap<String, serde_json::Value>,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     (!map.is_empty()).then(|| map.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }
@@ -3140,6 +3140,39 @@ mod tests {
     use serde_json::json;
     use std::fs;
     use tempfile::TempDir;
+
+    /// #1100: a Feature's declared `options` schema and its `dependsOn` map are echoed in
+    /// the order `devcontainer-feature.json` declares them, as the reference (which keeps
+    /// the `JSON.parse`d objects) does. Eight non-alphabetical keys make a chance pass of an
+    /// unordered map 1/8!.
+    #[test]
+    fn option_schema_and_depends_on_keep_declaration_order() {
+        let names = [
+            "zulu", "alpha", "mike", "bravo", "yankee", "charlie", "xray", "delta",
+        ];
+        let options: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|n| (n.to_string(), json!({"type": "string", "default": n})))
+            .collect();
+        let depends_on: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|n| (format!("ghcr.io/acme/features/{n}:1"), json!({})))
+            .collect();
+        let metadata: deacon_core::features::FeatureMetadata = serde_json::from_value(json!({
+            "id": "ordered",
+            "options": options,
+            "dependsOn": depends_on,
+        }))
+        .unwrap();
+
+        let schema = option_schema(&metadata).unwrap().unwrap();
+        assert_eq!(schema.keys().map(String::as_str).collect::<Vec<_>>(), names);
+        let deps = non_empty_json_map(&metadata.depends_on).unwrap();
+        assert_eq!(
+            deps.keys().cloned().collect::<Vec<_>>(),
+            depends_on.keys().cloned().collect::<Vec<_>>()
+        );
+    }
 
     /// #938: a configuration naming only `${devcontainerId}` reaches the discovered-container
     /// pass too — the reference resolves that token against the container it finds — while

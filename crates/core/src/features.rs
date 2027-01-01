@@ -330,9 +330,15 @@ pub struct FeatureMetadata {
     #[serde(default, rename = "licenseURL")]
     pub license_url: Option<String>,
 
-    /// Feature options
+    /// Feature options, in the order `devcontainer-feature.json` declares them.
+    ///
+    /// An [`indexmap::IndexMap`], not a `HashMap`: `read-configuration` echoes this
+    /// schema under `featuresConfiguration` and the reference keeps the parsed
+    /// object's key order, so a `HashMap`'s per-process iteration order reshuffled
+    /// the output on every run (#1100). Validation also walks it, so the first
+    /// invalid default in declaration order is the one reported.
     #[serde(default)]
-    pub options: HashMap<String, FeatureOption>,
+    pub options: indexmap::IndexMap<String, FeatureOption>,
 
     /// Container environment variables
     #[serde(default)]
@@ -370,9 +376,12 @@ pub struct FeatureMetadata {
     #[serde(default)]
     pub installs_after: Vec<String>,
 
-    /// Feature dependencies
+    /// Feature dependencies, in the order `devcontainer-feature.json` declares them.
+    ///
+    /// An [`indexmap::IndexMap`] for the same reason as [`Self::options`]:
+    /// `read-configuration` echoes it as the resolved Feature's `dependsOn` (#1100).
     #[serde(default)]
-    pub depends_on: HashMap<String, serde_json::Value>,
+    pub depends_on: indexmap::IndexMap<String, serde_json::Value>,
 
     /// onCreate lifecycle command
     #[serde(default)]
@@ -3057,6 +3066,50 @@ mod tests {
         );
     }
 
+    /// #1100: with several invalid defaults, `validate` reports the FIRST in the
+    /// order `devcontainer-feature.json` declares them, on every run. The options
+    /// are held in declaration order, so the report no longer depends on a
+    /// `HashMap`'s per-process iteration order. Eight invalid options in a
+    /// non-alphabetical order make a chance pass of an unordered map 1/8.
+    #[test]
+    fn validate_reports_first_invalid_default_in_declaration_order() {
+        let names = [
+            "zulu", "alpha", "mike", "bravo", "yankee", "charlie", "xray", "delta",
+        ];
+        let options: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    serde_json::json!({"type": "string", "enum": ["ok"], "default": "bad"}),
+                )
+            })
+            .collect();
+        let metadata: FeatureMetadata = serde_json::from_value(serde_json::json!({
+            "id": "ordered",
+            "options": options,
+        }))
+        .expect("metadata parses");
+
+        assert_eq!(
+            metadata
+                .options
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            names,
+            "options must keep declaration order"
+        );
+        let err = metadata
+            .validate()
+            .expect_err("every default is outside its enum");
+        assert!(
+            err.to_string()
+                .contains("Default value for option 'zulu' is invalid"),
+            "expected the first declared option to be reported, got: {err}"
+        );
+    }
+
     #[test]
     fn test_feature_option_validation_passthrough_types() {
         // Test that pass-through types (Number, Array, Object, Null) are accepted
@@ -3689,7 +3742,7 @@ mod tests {
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
                 id: "app".to_string(),
-                depends_on: depends_on_app,
+                depends_on: depends_on_app.into_iter().collect(),
                 ..Default::default()
             },
             options: HashMap::new(),
@@ -3734,7 +3787,7 @@ mod tests {
                 source,
                 metadata: FeatureMetadata {
                     id: name.to_uppercase(),
-                    depends_on,
+                    depends_on: depends_on.into_iter().collect(),
                     ..Default::default()
                 },
                 options: HashMap::new(),
@@ -3772,7 +3825,7 @@ mod tests {
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
                 id: "app".to_string(),
-                depends_on: local_dep,
+                depends_on: local_dep.into_iter().collect(),
                 ..Default::default()
             },
             options: HashMap::new(),
@@ -3798,7 +3851,7 @@ mod tests {
             source: "./feature-app".to_string(),
             metadata: FeatureMetadata {
                 id: "app".to_string(),
-                depends_on,
+                depends_on: depends_on.into_iter().collect(),
                 ..Default::default()
             },
             options: HashMap::new(),
@@ -4038,7 +4091,7 @@ mod tests {
             description: None,
             documentation_url: None,
             license_url: None,
-            options: HashMap::new(),
+            options: Default::default(),
             container_env: Default::default(),
             customizations: None,
             mounts: vec![],
@@ -4048,7 +4101,7 @@ mod tests {
             security_opt: vec![],
             entrypoint: None,
             installs_after,
-            depends_on,
+            depends_on: depends_on.into_iter().collect(),
             on_create_command: None,
             update_content_command: None,
             post_create_command: None,
@@ -4319,7 +4372,7 @@ mod tests {
             description: None,
             documentation_url: None,
             license_url: None,
-            options: HashMap::new(),
+            options: Default::default(),
             container_env: Default::default(),
             customizations: None,
             mounts: vec![],
@@ -4329,7 +4382,7 @@ mod tests {
             security_opt: vec![],
             entrypoint: None,
             installs_after,
-            depends_on,
+            depends_on: depends_on.into_iter().collect(),
             on_create_command: None,
             update_content_command: None,
             post_create_command: None,
@@ -4651,7 +4704,7 @@ mod security_merge_tests {
             description: None,
             documentation_url: None,
             license_url: None,
-            options: HashMap::new(),
+            options: Default::default(),
             container_env: Default::default(),
             customizations: None,
             mounts: vec![],
@@ -4661,7 +4714,7 @@ mod security_merge_tests {
             security_opt,
             entrypoint: None,
             installs_after: vec![],
-            depends_on: HashMap::new(),
+            depends_on: Default::default(),
             on_create_command: None,
             update_content_command: None,
             post_create_command: None,
