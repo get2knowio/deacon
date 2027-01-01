@@ -259,6 +259,11 @@ pub(crate) async fn read_body_capped(
 /// The token-service URL for a `Bearer` challenge: the realm with `service` and
 /// `scope` set as query parameters.
 ///
+/// `scope` is always set, empty when the challenge named none: the reference reads
+/// `scope: scopeGroup ? scopeGroup[1] : ''` and then always calls
+/// `url.searchParams.set('scope', scope)`, so its request carries `scope=`
+/// (`src/spec-configuration/httpOCIRegistry.ts:299` and `:548`, 0.93.0).
+///
 /// Built the way the reference builds it (`fetchRegistryBearerToken`, 0.93.0:
 /// `new URL(realm)` then `searchParams.set`): the values are form-encoded, so a
 /// `&`, `#` or space in a challenge value cannot add a parameter or cut the query
@@ -268,17 +273,14 @@ pub(crate) async fn read_body_capped(
 fn token_request_url(
     realm: &str,
     service: Option<&str>,
-    scope: Option<&str>,
+    scope: &str,
 ) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let mut url = reqwest::Url::parse(realm)
         .map_err(|e| format!("Invalid realm '{realm}' in WWW-Authenticate header: {e}"))?;
-    let replaced: Vec<(&str, Option<&str>)> = [("service", service), ("scope", scope)]
+    let replaced: Vec<(&str, &str)> = [("service", service), ("scope", Some(scope))]
         .into_iter()
-        .filter(|(_, value)| value.is_some())
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
         .collect();
-    if replaced.is_empty() {
-        return Ok(url.into());
-    }
     let kept: Vec<(String, String)> = url
         .query_pairs()
         .filter(|(key, _)| !replaced.iter().any(|(name, _)| key == name))
@@ -289,9 +291,7 @@ fn token_request_url(
         query.clear();
         query.extend_pairs(kept);
         for (name, value) in replaced {
-            if let Some(value) = value {
-                query.append_pair(name, value);
-            }
+            query.append_pair(name, value);
         }
     }
     Ok(url.into())
@@ -412,7 +412,11 @@ impl ReqwestClient {
             return Err(message.into());
         }
 
-        let token_url = token_request_url(&realm, service.as_deref(), scope.as_deref())?;
+        // A challenge with no `scope` still sends one, empty, as the reference does
+        // (see `token_request_url`); the refresh-token form below appends the same
+        // empty value (`src/spec-configuration/httpOCIRegistry.ts:571`, 0.93.0).
+        let scope = scope.unwrap_or_default();
+        let token_url = token_request_url(&realm, service.as_deref(), &scope)?;
 
         // An identity token is a refresh token: the reference POSTs it to the realm
         // as an OAuth2 `refresh_token` grant (no query string, the parameters in a
@@ -432,7 +436,7 @@ impl ReqwestClient {
                 ("client_id", "devcontainer"),
                 ("grant_type", "refresh_token"),
                 ("service", service.as_deref().unwrap_or("")),
-                ("scope", scope.as_deref().unwrap_or("")),
+                ("scope", scope.as_str()),
                 ("refresh_token", token.as_str()),
             ];
             let response = self
@@ -1231,7 +1235,7 @@ mod token_request_url_tests {
         let url = token_request_url(
             "https://auth.example.test/token",
             Some("registry.example.test"),
-            Some("repository:acme/app:pull,push"),
+            "repository:acme/app:pull,push",
         )
         .unwrap();
         assert_eq!(
@@ -1247,7 +1251,7 @@ mod token_request_url_tests {
         let url = token_request_url(
             "https://auth.example.test/token",
             Some("svc&account=admin"),
-            Some("repo#frag x"),
+            "repo#frag x",
         )
         .unwrap();
         let parsed = reqwest::Url::parse(&url).unwrap();
@@ -1267,28 +1271,40 @@ mod token_request_url_tests {
     #[test]
     fn the_realm_query_is_kept_and_challenge_keys_replaced() {
         let url = token_request_url(
-            "https://auth.example.test/token?client=x&service=stale",
+            "https://auth.example.test/token?client=x&service=stale&scope=stale",
             Some("fresh"),
-            None,
+            "repository:acme/app:pull",
         )
         .unwrap();
         assert_eq!(
             url,
-            "https://auth.example.test/token?client=x&service=fresh"
+            "https://auth.example.test/token?client=x&service=fresh&scope=repository%3Aacme%2Fapp%3Apull"
         );
     }
 
+    /// #1087: a challenge with no `scope` still sends `scope=` (empty), as the
+    /// reference's `url.searchParams.set('scope', '')` does — it used to send none.
+    /// A `scope` the realm already carries is replaced by the empty value too.
     #[test]
-    fn without_service_or_scope_the_realm_is_used_as_is() {
+    fn without_a_challenge_scope_an_empty_scope_is_sent() {
         assert_eq!(
-            token_request_url("https://auth.example.test/token?a=1", None, None).unwrap(),
-            "https://auth.example.test/token?a=1"
+            token_request_url("https://auth.example.test/token?a=1", None, "").unwrap(),
+            "https://auth.example.test/token?a=1&scope="
+        );
+        assert_eq!(
+            token_request_url(
+                "https://auth.example.test/token?scope=stale",
+                Some("registry"),
+                ""
+            )
+            .unwrap(),
+            "https://auth.example.test/token?service=registry&scope="
         );
     }
 
     #[test]
     fn a_realm_that_is_not_a_url_is_an_error() {
-        let err = token_request_url("not a url", Some("s"), None).unwrap_err();
+        let err = token_request_url("not a url", Some("s"), "").unwrap_err();
         assert!(err.to_string().contains("Invalid realm"), "{err}");
     }
 }
@@ -2658,5 +2674,56 @@ mod bearer_token_exchange_tests {
         );
         assert!(refuse(Strictness::Strict, false, "http://auth.example.test/token").is_none());
         assert!(refuse(Strictness::Strict, true, "https://auth.example.test/token").is_none());
+    }
+
+    // ---- a challenge without `scope` (#1087) -----------------------------------
+
+    /// The token request carries `scope=` (empty) when the challenge names none, as
+    /// the reference's does (`httpOCIRegistry.ts:299`, `:548`); deacon used to omit
+    /// the parameter.
+    #[tokio::test]
+    async fn a_challenge_without_a_scope_sends_an_empty_scope() {
+        let server = MockServer::start().await;
+        let port = server.address().port();
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .and(header("authorization", "Bearer tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("private-manifest"))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(MANIFEST))
+            .respond_with(
+                ResponseTemplate::new(401).insert_header(
+                    "www-authenticate",
+                    format!(r#"Bearer realm="http://localhost:{port}/token",service="localhost""#)
+                        .as_str(),
+                ),
+            )
+            .with_priority(5)
+            .mount(&server)
+            .await;
+        token_service(&server).await;
+
+        let client = client_with(RegistryCredentials::None, false);
+        let body = client.get(&manifest_url(&server)).await.expect("pull");
+        assert_eq!(body.as_ref(), b"private-manifest");
+
+        let queries: Vec<Vec<(String, String)>> = server
+            .received_requests()
+            .await
+            .expect("request recording is on")
+            .iter()
+            .filter(|r| r.url.path() == "/token")
+            .map(|r| r.url.query_pairs().into_owned().collect())
+            .collect();
+        assert_eq!(
+            queries,
+            vec![vec![
+                ("service".to_string(), "localhost".to_string()),
+                ("scope".to_string(), String::new()),
+            ]]
+        );
     }
 }

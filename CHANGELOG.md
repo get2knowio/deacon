@@ -948,6 +948,11 @@ The 1.0 release is being assembled across a series of PRs tracked in
   reference CLI builds it: the realm's own query is kept, and `service`/`scope` are form-encoded
   and replace any the realm already names. A realm that is not a URL now fails the exchange.
 
+- **A registry token request always carries `scope`, empty when the challenge names none**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). deacon left the parameter out; the
+  reference CLI sends `scope=` (and already did in the refresh-token form, as deacon did), and so
+  does deacon now.
+
 - **Under `--strict`, Basic registry credentials are never sent to a plain-HTTP token realm of an
   HTTPS registry** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A registry reached
   over HTTPS whose `Bearer` challenge names an `http://` realm used to receive the username and
