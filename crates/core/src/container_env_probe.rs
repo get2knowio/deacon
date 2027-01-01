@@ -84,6 +84,72 @@ pub fn parse_container_probe_mode(s: &str) -> std::result::Result<ContainerProbe
     s.parse()
 }
 
+/// The file name of one env-probe cache entry:
+/// `env_probe_<container>_<user>_<mode>.json`.
+///
+/// Keyed by the probe mode as well as the container and user, as the reference
+/// keys its own cache (`env-${userEnvProbe}.json`): the modes source different
+/// startup files, so an entry for one is not an answer for another, and changing
+/// `userEnvProbe` must not keep serving the old mode's environment. The container
+/// and user are encoded (see [`cache_key_component`]) so neither can leave the
+/// cache folder or collide with another entry.
+fn env_probe_cache_file_name(
+    container_id: &str,
+    user: Option<&str>,
+    mode: ContainerProbeMode,
+) -> String {
+    let mode = match mode {
+        ContainerProbeMode::None => "none",
+        ContainerProbeMode::LoginShell => "loginShell",
+        ContainerProbeMode::InteractiveShell => "interactiveShell",
+        ContainerProbeMode::LoginInteractiveShell => "loginInteractiveShell",
+        ContainerProbeMode::PlainShell => "plainShell",
+    };
+    format!(
+        "env_probe_{}_{}_{}.json",
+        cache_key_component(container_id),
+        cache_key_component(user.unwrap_or("root")),
+        mode
+    )
+}
+
+/// One component of a cache file name: ASCII letters, digits, `-` and `.` pass
+/// through; every other byte, `_` (the separator) and `%` included, is written as
+/// `%XX`. Injective, so two different values never share a file, and free of path
+/// separators, so a user such as `../x` stays a plain file name inside the folder.
+fn cache_key_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.' {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Write a cache entry atomically: to a unique temp file beside it, then renamed
+/// into place. Concurrent `exec`s share the entry, and a plain write truncates
+/// then streams, so a reader could see a partial document.
+async fn write_cache_atomically(path: &std::path::Path, contents: String) -> std::io::Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "cache path has no parent")
+        })?;
+        let mut temp = tempfile::Builder::new()
+            .prefix(".env_probe_")
+            .suffix(".tmp")
+            .tempfile_in(parent)?;
+        std::io::Write::write_all(&mut temp, contents.as_bytes())?;
+        temp.persist(&path).map_err(|e| e.error)?;
+        Ok(())
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 /// Result of container environment probe
 #[derive(Debug, Clone)]
 pub struct ContainerProbeResult {
@@ -334,8 +400,7 @@ impl ContainerEnvironmentProber {
         // Attempt to load cached probe result if available. NotFound is a normal
         // cache-miss; any other read error is logged and we fall back to fresh probe.
         if let Some(folder) = cache_folder {
-            let cache_key = format!("{}_{}", container_id, user.unwrap_or("root"));
-            let cache_path = folder.join(format!("env_probe_{}.json", cache_key));
+            let cache_path = folder.join(env_probe_cache_file_name(container_id, user, mode));
             match tokio::fs::read_to_string(&cache_path).await {
                 Ok(contents) => match serde_json::from_str::<HashMap<String, String>>(&contents) {
                     Ok(env_vars) => {
@@ -393,11 +458,10 @@ impl ContainerEnvironmentProber {
                     "Failed to create cache directory"
                 );
             } else {
-                let cache_key = format!("{}_{}", container_id, user.unwrap_or("root"));
-                let cache_path = folder.join(format!("env_probe_{}.json", cache_key));
+                let cache_path = folder.join(env_probe_cache_file_name(container_id, user, mode));
                 match serde_json::to_string(&env_vars) {
                     Ok(contents) => {
-                        if let Err(e) = tokio::fs::write(&cache_path, &contents).await {
+                        if let Err(e) = write_cache_atomically(&cache_path, contents).await {
                             warn!(
                                 cache_path = %cache_path.display(),
                                 error = %e,
@@ -1488,6 +1552,115 @@ mod tests {
 
     fn combined_probe_command(consult: bool, flags: &str) -> String {
         format!("sh -c {}", detect_and_probe_script(consult, flags))
+    }
+
+    #[test]
+    fn the_cache_file_name_carries_the_probe_mode() {
+        assert_eq!(
+            env_probe_cache_file_name("abc123", Some("vscode"), ContainerProbeMode::LoginShell),
+            "env_probe_abc123_vscode_loginShell.json"
+        );
+        assert_eq!(
+            env_probe_cache_file_name("abc123", None, ContainerProbeMode::LoginInteractiveShell),
+            "env_probe_abc123_root_loginInteractiveShell.json"
+        );
+        assert_ne!(
+            env_probe_cache_file_name("c", Some("u"), ContainerProbeMode::LoginShell),
+            env_probe_cache_file_name("c", Some("u"), ContainerProbeMode::InteractiveShell)
+        );
+    }
+
+    /// A user name cannot reach outside the cache folder, and the encoding is
+    /// injective: `a_b` as a user and `a` + `b` split differently never collide.
+    #[test]
+    fn the_cache_file_name_encodes_the_user_and_container() {
+        let name =
+            env_probe_cache_file_name("cid", Some("../../etc/x"), ContainerProbeMode::LoginShell);
+        assert!(!name.contains('/') && !name.contains('\\'), "{name}");
+        assert_eq!(name, "env_probe_cid_..%2F..%2Fetc%2Fx_loginShell.json");
+        assert_ne!(
+            env_probe_cache_file_name("a_b", Some("c"), ContainerProbeMode::LoginShell),
+            env_probe_cache_file_name("a", Some("b_c"), ContainerProbeMode::LoginShell)
+        );
+    }
+
+    /// Changing `userEnvProbe` is a cache miss: an entry for the login shell is not
+    /// served for an interactive-shell probe of the same container and user.
+    #[tokio::test]
+    async fn another_probe_modes_cache_entry_is_not_served() {
+        use crate::docker::mock::{MockDocker, MockExecResponse};
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::write(
+            cache.path().join(env_probe_cache_file_name(
+                "cid",
+                Some("dev"),
+                ContainerProbeMode::LoginShell,
+            )),
+            r#"{"FROM_LOGIN":"1"}"#,
+        )
+        .unwrap();
+        let docker = MockDocker::new();
+        docker.set_exec_response(
+            combined_probe_command(true, "-ic"),
+            MockExecResponse {
+                exit_code: 0,
+                success: true,
+                stdout: Some(format!(
+                    "/bin/bash\n{}FROM_INTERACTIVE=1\n",
+                    marker_line(0, "run")
+                )),
+                ..Default::default()
+            },
+        );
+        let prober = ContainerEnvironmentProber::new();
+        let result = prober
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::InteractiveShell,
+                Some("dev"),
+                Some(cache.path()),
+            )
+            .await
+            .expect("probe");
+        assert_eq!(
+            result.shell_used, "/bin/bash",
+            "must not be served from cache"
+        );
+        assert!(!result.env_vars.contains_key("FROM_LOGIN"));
+
+        // The fresh probe was written under its own mode, whole, and no temp file
+        // is left beside it.
+        let written = cache.path().join(env_probe_cache_file_name(
+            "cid",
+            Some("dev"),
+            ContainerProbeMode::InteractiveShell,
+        ));
+        let cached: HashMap<String, String> =
+            serde_json::from_str(&std::fs::read_to_string(&written).unwrap()).unwrap();
+        assert_eq!(
+            cached.get("FROM_INTERACTIVE").map(String::as_str),
+            Some("1")
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(cache.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // And a second probe in the same mode is now a hit.
+        let again = prober
+            .probe_container_environment(
+                &docker,
+                "cid",
+                ContainerProbeMode::InteractiveShell,
+                Some("dev"),
+                Some(cache.path()),
+            )
+            .await
+            .expect("probe");
+        assert_eq!(again.shell_used, "cache");
     }
 
     /// The warm-`up` saving: shell detection and the probe are ONE exec.

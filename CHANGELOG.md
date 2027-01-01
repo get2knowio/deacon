@@ -903,6 +903,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **The environment-probe cache is keyed by probe mode, encodes its file name, and is written
+  atomically** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). With
+  `--container-data-folder`, changing `userEnvProbe` kept serving the previous mode's cached
+  environment until the container changed; the entry is now
+  `env_probe_<container>_<user>_<mode>.json`, as the reference keys its own cache by mode. The
+  container and user are percent-encoded, so a user name cannot place the file outside the
+  folder, and the entry is written to a temp file and renamed so concurrent `exec`s never read a
+  partial one. Entries written by an earlier deacon are no longer read (a one-time re-probe).
+
 - **Registry and release downloads, and GitHub Releases decompression, are bounded**
   ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A response body was read whole
   with no limit, and a gzip-compressed GitHub Releases Feature was decompressed whole, so a large
