@@ -611,6 +611,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
   any container work. A mount `type` is judged after substitution. An invalid `shutdownAction`
   is now warned about once, not twice.
 
+- **An `overrideFeatureInstallOrder` that contradicts the dependency graph is reported, and
+  `--strict` fails it** ([#1028](https://github.com/get2knowio/deacon/issues/1028)). When the
+  override lists a Feature before one it depends on (`dependsOn` or `installsAfter`, directly or
+  through other Features), the graph wins, as in the reference CLI, and the install order is
+  unchanged; deacon now prints one warning naming each such pair and the edges between them
+  (`overrideFeatureInstallOrder lists './b' before './a', but './b' depends on './a' (dependsOn);
+  the order cannot be honoured; …`). Under `--strict` / `DEACON_STRICT` dependency resolution
+  fails with that message, as the spec asks (`devcontainer-features.md:323`), on `up`, `build`,
+  `read-configuration --include-features-configuration`, `run-user-commands` and
+  `features resolve-dependencies`. An override that agrees with the graph prints nothing.
 - **Every image deacon builds carries an `org.deacon.localFolder` label** naming the workspace
   folder it was built for, in the normalized form `devcontainer.local_folder` uses: `up`'s and
   `build`'s Dockerfile and Feature images (including `deacon-build:<hash>`), the

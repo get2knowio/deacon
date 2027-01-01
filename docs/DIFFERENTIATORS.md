@@ -98,6 +98,12 @@ The list below is the prose for one Rust table, `DEACON_ONLY_COMMANDS` in
     parser. Coverage: the `case-errors-decl-*` and `case-*-reference-lenient-*` scenarios
     in `parity/cases/`.)
 
+  - *An install order that cannot be honoured is named.* When
+    `overrideFeatureInstallOrder` lists a Feature before one it depends on, both CLIs
+    install in dependency order; deacon also prints one warning naming the pair and the
+    `dependsOn` / `installsAfter` edges between them, and `--strict` fails the dependency
+    resolution, as the spec asks (`devcontainer-features.md:323`; #1028).
+
   Recorded in `parity/SPEC_STATUS.md` under the `read-configuration` area
   (`bhv-readconfig-malformed-jsonc-rejected`,
   `bhv-readconfig-wrong-type-forwardports-rejected`,
