@@ -175,6 +175,120 @@
       "notes": "#1012. The same fixture under `DEACON_STRICT=1`: deacon refuses the GitHub Releases id before any request, citing the spec text that deprecates the source (`devcontainer-features.md:53`) and the lockfile text that cannot pin it (`devcontainer-lockfile.md:32`). Deacon-only (the reference has no strict mode), so a spec-expectation. PERTURBED: without `DEACON_STRICT` the run exits 0 (the case above)."
     },
     {
+      "id": "case-features-override-order-contradiction-warns",
+      "behaviors": [
+        "bhv-features-override-order-contradicts-graph"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-override-order-contradiction"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stdout",
+          "operation": "op-resolve",
+          "assertion": {
+            "matches": "\\n\\{\\n  \"installOrder\": \\[\\n    \\{\\n      \"id\": \"\\./features/lib\",\\n      \"options\": \\{\\}\\n    \\},\\n    \\{\\n      \"id\": \"\\./features/app\",\\n      \"options\": \\{\\n        \"greeting\": \"hey\"\\n      \\}\\n    \\},\\n    \\{\\n      \"id\": \"\\./features/soft\",\\n      \"options\": true\\n    \\}\\n  \\]\\n\\}\\n\\z"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "overrideFeatureInstallOrder lists './features/app' before './features/lib', but './features/app' depends on './features/lib' (dependsOn); the order cannot be honoured; installing in dependency order, as the reference CLI does"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-resolve",
+          "assertion": {
+            "absent": ".devcontainer/devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer/devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1028 default half. `app` hard-depends on `lib` (`dependsOn: {\"./features/lib\": {}}`) and the configuration's `overrideFeatureInstallOrder` lists `./features/app` before `./features/lib`, an order the graph cannot honour. The reference applies each entry as a round priority and lets the graph overrule it without a word (`applyOverrideFeatureInstallOrder`, `src/spec-configuration/containerFeaturesOrder.ts:296-340`); deacon computes the same plan (`lib`, `app`, `soft` — the install order the override-free sibling `case-features-resolve-dependencies-local` pins) and exits 0, adding one stderr warning naming the pair and the edge. A spec-expectation because the warning is deacon's own. Local `dependsOn` is enough: no registry, so the case runs in `parity_hermetic`. PERTURBED: with the consistency check removed the stderr assertion fails; with the check changing the plan the stdout assertion fails."
+    },
+    {
+      "id": "case-features-override-order-contradiction-strict-rejected",
+      "behaviors": [
+        "bhv-features-override-order-contradicts-graph"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-override-order-contradiction"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "overrideFeatureInstallOrder lists './features/app' before './features/lib', but './features/app' depends on './features/lib' (dependsOn); the order cannot be honoured (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        },
+        {
+          "channel": "chan-filesystem",
+          "operation": "op-resolve",
+          "assertion": {
+            "absent": ".devcontainer/devcontainer-lock.json"
+          }
+        }
+      ],
+      "fsAllowlist": [
+        ".devcontainer/devcontainer-lock.json"
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1028 strict half: `parity/spec/c95ffeed/devcontainer-features.md:323` — \"If the `overrideFeatureInstallOrder` property is inconsistent with the dependency graph, the implementing tool should fail the dependency resolution step.\" Under `DEACON_STRICT=1` the same fixture fails resolution with exit 1 and the warning's text as the error. Deacon-only (the reference has no strict mode), so a spec-expectation. PERTURBED: without `DEACON_STRICT` the run exits 0 (the case above)."
+    },
+    {
       "id": "case-features-resolve-dependencies-false-and-empty-object",
       "behaviors": [
         "bhv-features-false-value-is-a-distinct-instance"

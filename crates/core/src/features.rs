@@ -1710,7 +1710,7 @@ impl FeatureDependencyResolver {
         });
 
         // Build dependency graph
-        let graph = self.build_dependency_graph(features)?;
+        let (graph, edge_kinds) = self.build_labeled_dependency_graph(features)?;
 
         // Compute parallel execution levels
         let levels = self.compute_parallel_levels(features, &graph)?;
@@ -1726,7 +1726,11 @@ impl FeatureDependencyResolver {
             // listed features come first, unlisted ones follow); `installsAfter`
             // dependencies are always respected. Install sequentially in this
             // order.
-            vec![self.topological_sort(features, &graph, Some(override_order))?]
+            let order = self.topological_sort(features, &graph, Some(override_order))?;
+            // After the sort, so a cycle is still reported as a cycle; before the plan
+            // is returned, so strict mode fails the resolution step itself (#1028).
+            self.check_override_consistency(features, &graph, &edge_kinds, override_order)?;
+            vec![order]
         } else {
             levels
         };
@@ -1785,16 +1789,70 @@ impl FeatureDependencyResolver {
         Ok(())
     }
 
+    /// An `overrideFeatureInstallOrder` that contradicts the dependency graph (#1028).
+    ///
+    /// The spec: "If the `overrideFeatureInstallOrder` property is inconsistent with
+    /// the dependency graph, the implementing tool should fail the dependency
+    /// resolution step." (`parity/spec/c95ffeed/devcontainer-features.md:323`), and
+    /// the property "cannot 'pull forward' a Feature until all of its dependencies
+    /// (both soft and hard) have been installed" (`:349`). The reference applies each
+    /// entry as a round priority and lets the graph overrule it without a word
+    /// (`applyOverrideFeatureInstallOrder`,
+    /// `src/spec-configuration/containerFeaturesOrder.ts:296-340`); the priority sort
+    /// above does the same, so the plan is already the reference's.
+    ///
+    /// This only REPORTS: default mode warns once, naming every contradicting pair,
+    /// and leaves the plan alone; strict mode fails. `override_order` holds canonical
+    /// ids that all name a Feature in `features`.
+    fn check_override_consistency(
+        &self,
+        features: &[ResolvedFeature],
+        graph: &HashMap<usize, HashSet<usize>>,
+        edge_kinds: &HashMap<(usize, usize), DependencyKind>,
+        override_order: &[String],
+    ) -> std::result::Result<(), FeatureError> {
+        let contradictions =
+            override_order_contradictions(features, graph, edge_kinds, override_order);
+        if contradictions.is_empty() {
+            return Ok(());
+        }
+        let problem = format!(
+            "{}; the order cannot be honoured",
+            contradictions.join("; ")
+        );
+        self.strictness
+            .tolerate(format!(
+                "{problem}; installing in dependency order, as the reference CLI does"
+            ))
+            .map_err(|_| FeatureError::DependencyResolution {
+                message: crate::strict::StrictViolation { message: problem }.to_string(),
+            })
+    }
+
     /// Build the dependency graph from features.
     ///
     /// Nodes are INDEXES into `features`, not ids: the same Feature may appear several
     /// times — once per option set it was requested with (#489), once per declared
     /// version (#430) — and each occurrence is a distinct node that installs.
+    #[cfg(test)]
     fn build_dependency_graph(
         &self,
         features: &[ResolvedFeature],
     ) -> std::result::Result<HashMap<usize, HashSet<usize>>, FeatureError> {
+        self.build_labeled_dependency_graph(features)
+            .map(|(graph, _)| graph)
+    }
+
+    /// The dependency graph (see `build_dependency_graph`), plus the kind of every
+    /// edge (`(dependent, dependency)` → hard or soft; hard wins when both are
+    /// declared), which the `overrideFeatureInstallOrder` consistency check names
+    /// (#1028).
+    fn build_labeled_dependency_graph(
+        &self,
+        features: &[ResolvedFeature],
+    ) -> std::result::Result<(DependencyGraph, EdgeKinds), FeatureError> {
         let mut graph: HashMap<usize, HashSet<usize>> = HashMap::new();
+        let mut edge_kinds: HashMap<(usize, usize), DependencyKind> = HashMap::new();
 
         // Per spec (https://containers.dev/implementors/features/#dependson and
         // #installation-order), `dependsOn`/`installsAfter` keys use "the same
@@ -1855,6 +1913,9 @@ impl FeatureDependencyResolver {
                 }
                 for &instance in instances {
                     dependencies.insert(instance);
+                    edge_kinds
+                        .entry((node, instance))
+                        .or_insert(DependencyKind::InstallsAfter);
                 }
             }
 
@@ -1872,6 +1933,7 @@ impl FeatureDependencyResolver {
                 match id_resolver.hard_dependency_instance(features, depend_id, &requested) {
                     Some(instance) => {
                         dependencies.insert(instance);
+                        edge_kinds.insert((node, instance), DependencyKind::DependsOn);
                     }
                     None => {
                         return Err(FeatureError::DependencyResolution {
@@ -1888,7 +1950,7 @@ impl FeatureDependencyResolver {
         }
 
         debug!("Built dependency graph: {:?}", graph);
-        Ok(graph)
+        Ok((graph, edge_kinds))
     }
 
     /// Perform a topological sort with cycle detection using Kahn's algorithm.
@@ -2167,6 +2229,139 @@ impl FeatureDependencyResolver {
         rec_stack.remove(&node);
         None
     }
+}
+
+/// Dependent node → the nodes it installs after.
+type DependencyGraph = HashMap<usize, HashSet<usize>>;
+
+/// `(dependent, dependency)` → the kind of that edge.
+type EdgeKinds = HashMap<(usize, usize), DependencyKind>;
+
+/// The kind of a dependency edge: hard (`dependsOn`) or soft (`installsAfter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DependencyKind {
+    DependsOn,
+    InstallsAfter,
+}
+
+impl DependencyKind {
+    fn property(self) -> &'static str {
+        match self {
+            DependencyKind::DependsOn => "dependsOn",
+            DependencyKind::InstallsAfter => "installsAfter",
+        }
+    }
+}
+
+/// How a diagnostic names a Feature: as it was referenced (`./b`,
+/// `ghcr.io/devcontainers/features/git:1`), falling back to its canonical id.
+fn feature_reference_label(feature: &ResolvedFeature) -> &str {
+    if feature.source.is_empty() {
+        &feature.id
+    } else {
+        &feature.source
+    }
+}
+
+/// Every pair of `overrideFeatureInstallOrder` entries `X` before `Y` where some
+/// instance of `X` depends, hard or soft, directly or transitively, on some
+/// instance of `Y` — an order no plan can honour (#1028). One clause per pair, in
+/// the order the pairs appear in the list; empty when the override is consistent.
+/// `override_order` holds canonical ids of Features in `features`.
+fn override_order_contradictions(
+    features: &[ResolvedFeature],
+    graph: &HashMap<usize, HashSet<usize>>,
+    edge_kinds: &HashMap<(usize, usize), DependencyKind>,
+    override_order: &[String],
+) -> Vec<String> {
+    let nodes_of = |id: &str| -> Vec<usize> {
+        (0..features.len())
+            .filter(|&node| features[node].id == id)
+            .collect()
+    };
+    let label = |node: usize| feature_reference_label(&features[node]).to_string();
+
+    let mut clauses = Vec::new();
+    for (i, earlier) in override_order.iter().enumerate() {
+        let sources = nodes_of(earlier);
+        for later in override_order.iter().skip(i + 1) {
+            if later == earlier {
+                continue;
+            }
+            let targets: HashSet<usize> = nodes_of(later).into_iter().collect();
+            let Some(path) = dependency_path(graph, &sources, &targets) else {
+                continue;
+            };
+            let (Some(&first), Some(&last)) = (path.first(), path.last()) else {
+                continue;
+            };
+            let edge = |from: usize, to: usize| {
+                edge_kinds
+                    .get(&(from, to))
+                    .copied()
+                    .unwrap_or(DependencyKind::InstallsAfter)
+                    .property()
+            };
+            let how = if path.len() == 2 {
+                edge(first, last).to_string()
+            } else {
+                path.windows(2)
+                    .map(|w| format!("'{}' {} '{}'", label(w[0]), edge(w[0], w[1]), label(w[1])))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            clauses.push(format!(
+                "overrideFeatureInstallOrder lists '{}' before '{}', but '{}' depends on '{}' ({how})",
+                label(first),
+                label(last),
+                label(first),
+                label(last),
+            ));
+        }
+    }
+    clauses
+}
+
+/// The shortest dependency path from any of `sources` to any of `targets`
+/// (inclusive of both ends), following dependent → dependency edges; `None` when
+/// none of `targets` is reachable. Deterministic: sources and neighbors are
+/// visited in index order.
+fn dependency_path(
+    graph: &HashMap<usize, HashSet<usize>>,
+    sources: &[usize],
+    targets: &HashSet<usize>,
+) -> Option<Vec<usize>> {
+    let mut parent: HashMap<usize, Option<usize>> = HashMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    for &source in sources {
+        if parent.insert(source, None).is_none() {
+            queue.push_back(source);
+        }
+    }
+    while let Some(node) = queue.pop_front() {
+        if targets.contains(&node) && !sources.contains(&node) {
+            let mut path = vec![node];
+            let mut cursor = node;
+            while let Some(Some(prev)) = parent.get(&cursor) {
+                path.push(*prev);
+                cursor = *prev;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        let mut neighbors: Vec<usize> = graph
+            .get(&node)
+            .map(|deps| deps.iter().copied().collect())
+            .unwrap_or_default();
+        neighbors.sort_unstable();
+        for next in neighbors {
+            if let std::collections::hash_map::Entry::Vacant(slot) = parent.entry(next) {
+                slot.insert(Some(node));
+                queue.push_back(next);
+            }
+        }
+    }
+    None
 }
 
 /// How a graph node is named in a diagnostic. Falls back to the raw index only if the
@@ -3706,6 +3901,181 @@ mod tests {
         let resolver = FeatureDependencyResolver::new(Some(vec!["/abs/feature".to_string()]))
             .with_strictness(crate::strict::Strictness::Reference);
         assert!(resolver.resolve(&features).is_err());
+    }
+
+    /// Run `resolver.resolve(features)` under a WARN-level subscriber and return the
+    /// result with everything it logged.
+    fn resolve_capturing_warnings(
+        resolver: &FeatureDependencyResolver,
+        features: &[ResolvedFeature],
+    ) -> (std::result::Result<InstallationPlan, FeatureError>, String) {
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::fmt::MakeWriter;
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> MakeWriter<'a> for Buf {
+            type Writer = Buf;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish();
+        let result = tracing::subscriber::with_default(subscriber, || resolver.resolve(features));
+        let logged = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        (result, logged)
+    }
+
+    fn hard(id: &str) -> HashMap<String, serde_json::Value> {
+        HashMap::from([(id.to_string(), serde_json::json!({}))])
+    }
+
+    /// Resolve `features` with `order` in both modes. Returns the default-mode plan
+    /// ids, the default-mode log, and the strict-mode result.
+    fn resolve_override_both_modes(
+        features: &[ResolvedFeature],
+        order: &[&str],
+    ) -> (
+        Vec<String>,
+        String,
+        std::result::Result<InstallationPlan, FeatureError>,
+    ) {
+        let order: Vec<String> = order.iter().map(|s| s.to_string()).collect();
+        let reference = FeatureDependencyResolver::new(Some(order.clone()))
+            .with_strictness(crate::strict::Strictness::Reference);
+        let (result, logged) = resolve_capturing_warnings(&reference, features);
+        let ids = result.expect("default mode resolves").feature_ids();
+        let strict = FeatureDependencyResolver::new(Some(order))
+            .with_strictness(crate::strict::Strictness::Strict);
+        (ids, logged, strict.resolve(features))
+    }
+
+    fn strict_message(result: std::result::Result<InstallationPlan, FeatureError>) -> String {
+        match result {
+            Err(FeatureError::DependencyResolution { message }) => message,
+            other => panic!("expected a strict-mode dependency-resolution error, got {other:?}"),
+        }
+    }
+
+    /// #1028: `b` hard-depends on `a`, and the override lists `b` first. Default mode
+    /// installs `a, b` (the reference's plan, unchanged) and warns once naming the
+    /// pair and the edge; strict mode fails the resolution step.
+    #[test]
+    fn override_contradicting_a_depends_on_edge() {
+        let features = vec![
+            create_test_feature("a", vec![], HashMap::new()),
+            create_test_feature("b", vec![], hard("a")),
+        ];
+        let (ids, logged, strict) = resolve_override_both_modes(&features, &["b", "a"]);
+        assert_eq!(ids, vec!["a", "b"], "the plan is the graph's, as before");
+        assert_eq!(
+            logged.matches("overrideFeatureInstallOrder lists").count(),
+            1,
+            "exactly one warning:\n{logged}"
+        );
+        assert!(
+            logged.contains(
+                "overrideFeatureInstallOrder lists 'test://features/b' before \
+                 'test://features/a', but 'test://features/b' depends on \
+                 'test://features/a' (dependsOn); the order cannot be honoured; \
+                 installing in dependency order, as the reference CLI does"
+            ),
+            "{logged}"
+        );
+        assert_eq!(
+            strict_message(strict),
+            "overrideFeatureInstallOrder lists 'test://features/b' before \
+             'test://features/a', but 'test://features/b' depends on 'test://features/a' \
+             (dependsOn); the order cannot be honoured (rejected because strict mode is \
+             on: --strict / DEACON_STRICT)"
+        );
+    }
+
+    /// #1028: the contradiction runs through a Feature the override does not list —
+    /// `c` installs after `b`, which hard-depends on `a` — and the message names
+    /// every edge on the path.
+    #[test]
+    fn override_contradicting_a_transitive_edge() {
+        let features = vec![
+            create_test_feature("a", vec![], HashMap::new()),
+            create_test_feature("b", vec![], hard("a")),
+            create_test_feature("c", vec!["b".to_string()], HashMap::new()),
+        ];
+        let (ids, logged, strict) = resolve_override_both_modes(&features, &["c", "a"]);
+        assert_eq!(ids, vec!["a", "b", "c"]);
+        assert_eq!(
+            logged.matches("overrideFeatureInstallOrder lists").count(),
+            1,
+            "{logged}"
+        );
+        let message = strict_message(strict);
+        assert!(
+            message.contains(
+                "but 'test://features/c' depends on 'test://features/a' \
+                 ('test://features/c' installsAfter 'test://features/b', \
+                 'test://features/b' dependsOn 'test://features/a')"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains("rejected because strict mode is on"),
+            "{message}"
+        );
+    }
+
+    /// #1028: a soft (`installsAfter`) edge contradicts the override just as a hard
+    /// one does — the spec's "both soft and hard" (`devcontainer-features.md:349`).
+    #[test]
+    fn override_contradicting_an_installs_after_edge() {
+        let features = vec![
+            create_test_feature("a", vec![], HashMap::new()),
+            create_test_feature("b", vec!["a".to_string()], HashMap::new()),
+        ];
+        let (ids, logged, strict) = resolve_override_both_modes(&features, &["b", "a"]);
+        assert_eq!(ids, vec!["a", "b"]);
+        assert!(
+            logged.contains("depends on 'test://features/a' (installsAfter)"),
+            "{logged}"
+        );
+        assert!(strict_message(strict).contains("(installsAfter); the order cannot be honoured"),);
+    }
+
+    /// #1028: an override that agrees with the graph — dependencies listed first, or
+    /// Features with no path between them — warns in neither mode and orders as before.
+    #[test]
+    fn override_consistent_with_the_graph_is_silent_in_both_modes() {
+        let features = vec![
+            create_test_feature("a", vec![], HashMap::new()),
+            create_test_feature("b", vec![], hard("a")),
+            create_test_feature("c", vec!["b".to_string()], HashMap::new()),
+            create_test_feature("d", vec![], HashMap::new()),
+        ];
+        for order in [
+            &["a", "b", "c"][..],
+            &["d", "a"][..],
+            &["a", "d", "c"][..],
+            &["c", "d"][..],
+        ] {
+            let (ids, logged, strict) = resolve_override_both_modes(&features, order);
+            assert!(logged.is_empty(), "{order:?} warned:\n{logged}");
+            let strict_ids = strict.expect("a consistent override passes strict mode");
+            assert_eq!(strict_ids.feature_ids(), ids, "{order:?}");
+        }
     }
 
     #[test]
