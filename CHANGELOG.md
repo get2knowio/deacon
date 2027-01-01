@@ -715,6 +715,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
   stage, in the synthesized one-`FROM` document of an `image:` service, and — for a Features-free
   `build:` service — in the reference's added `dev_containers_target_stage` on top of the
   service's own Dockerfile. The recorded value is unchanged and keeps its templates verbatim.
+- **A Features-free `build:` Compose service builds again on Compose v2.** The fix above wrote
+  that service's `Dockerfile-with-features` outside the service's build context and named it in
+  the build override without declaring its directory, so Compose v2, which hands the build to
+  `docker buildx bake`, refused to read it: `additional privileges requested: pass
+  "--allow=fs.read=…/Dockerfile-with-features"`. `deacon build` and `deacon up` (BuildKit) on
+  every such configuration failed (reference suite on the GitHub runner: `cli.build` "multiple
+  --image-name parameters when dockerComposeFile is present", `cli.exec.buildKit.2` "docker-compose
+  alpine with post*Commands", `imageMetadata` "--omit-config-remote-env-from-metadata
+  [compose-Dockerfile-without-features, BuildKit]"). The directory is now declared as a named
+  build context, as the Feature document's already is (#743); `--buildkit never` declares none,
+  since the classic builder rejects additional contexts. The reference CLI declares nothing here
+  and fails the same way ([#745](https://github.com/get2knowio/deacon/issues/745)). Compose v5
+  does not gate this read, which is why the failure did not reproduce there.
 - **`--log-level trace` writes the reference's `LifecycleCommandExecutionMap:` line**
   ([#1071](https://github.com/get2knowio/deacon/issues/1071)). Before any lifecycle hook runs, `up`,
   `run-user-commands` and `set-up` log each hook's commands with their origin (a Feature's id, or
