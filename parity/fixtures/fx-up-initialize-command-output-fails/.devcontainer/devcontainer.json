@@ -1,0 +1,4 @@
+{
+    "image": "alpine:3.20",
+    "initializeCommand": "echo INIT-OUT-$((1+1)); echo INIT-ERR-$((2+1)) >&2; exit 3"
+}

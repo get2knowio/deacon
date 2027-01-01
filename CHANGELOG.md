@@ -11,6 +11,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **User-visible: a host `initializeCommand`'s output is shown on stderr**
+  ([#1101](https://github.com/get2knowio/deacon/issues/1101)), as in the reference CLI. deacon
+  used to capture it and drop it, on success and on failure, so a failing hook gave no clue why.
+  The string and array forms now stream the command's stdout and stderr live to deacon's stderr
+  under `Running the initializeCommand from devcontainer.json...`; each entry of the object form
+  is written in one block, under `Running '<name>' from initializeCommand...`, when that entry
+  finishes, so parallel entries never interleave. Lines are redacted like the container-side
+  hooks' output. stdout stays the single result document, and the exit code and error message
+  are unchanged.
+
 - **User-visible: an `image:` Compose service extended with Features is built through Compose**
   ([#1082](https://github.com/get2knowio/deacon/issues/1082)), as in the reference CLI. `up` and
   `build` used to build its Feature-extended image with the single-container builder and point the
