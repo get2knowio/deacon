@@ -272,3 +272,31 @@ exit 0
     assert!(result.stdout.contains("Line 3 output"));
     assert!(result.stderr.contains("Error line"));
 }
+
+/// #1087: a command that fills its stderr pipe before it writes stdout used to
+/// deadlock, because stdout was read to EOF before stderr was touched. 256 KiB of
+/// stderr is several pipe buffers on every platform.
+#[test]
+fn test_run_phase_does_not_deadlock_on_a_full_stderr_pipe() {
+    let env = HashMap::new();
+    let command_value = json!(
+        "i=0; while [ $i -lt 4096 ]; do \
+         echo 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' >&2; \
+         i=$((i+1)); done; echo stdout-after-stderr"
+    );
+    let commands = LifecycleCommands::from_json_value(&command_value, &env).unwrap();
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let ctx = ExecutionContext::new();
+        let _ = done_tx.send(run_phase(LifecyclePhase::PostCreate, &commands, &ctx));
+    });
+    let result = done_rx
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("run_phase deadlocked on a full stderr pipe")
+        .unwrap();
+
+    assert!(result.success);
+    assert!(result.stdout.contains("stdout-after-stderr"));
+    assert_eq!(result.stderr.lines().count(), 4096);
+}

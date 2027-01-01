@@ -2430,8 +2430,22 @@ impl ComposeProject {
         // The keep-alive entrypoint is ALWAYS injected (see `keepalive_entrypoint`), so the
         // override is never empty on the compose path. The early return survives only for
         // callers that construct a project for inspection rather than for `up`.
+        // Service names, volume names and mount paths: written raw by default, as the
+        // reference writes them (`dockerCompose.ts` 0.93.0, :555-578), so the document is
+        // the reference's byte for byte. Under `--strict` each goes through the one
+        // escaper as a double-quoted scalar, so a path holding `: `, ` #` or a leading
+        // `*`/`&` still means what it says instead of rendering a broken or different
+        // document. Never `$`-doubled: Compose interpolates these in the reference too.
+        let scalar = |value: &str| -> String {
+            if strictness.is_strict() {
+                escape_yaml_value(value)
+            } else {
+                value.to_string()
+            }
+        };
+
         let mut yaml = String::from("services:\n");
-        yaml.push_str(&format!("  {}:\n", self.service));
+        yaml.push_str(&format!("  {}:\n", scalar(&self.service)));
 
         if let Some(ref image) = self.service_image_override {
             // Quote the image tag so reserved characters (':' is the separator
@@ -2497,7 +2511,7 @@ impl ComposeProject {
             for mount in &self.additional_mounts {
                 if mount.mount_type == "tmpfs" {
                     yaml.push_str("      - type: tmpfs\n");
-                    yaml.push_str(&format!("        target: {}\n", mount.target));
+                    yaml.push_str(&format!("        target: {}\n", scalar(&mount.target)));
                     if mount.read_only {
                         yaml.push_str("        read_only: true\n");
                     }
@@ -2512,7 +2526,7 @@ impl ComposeProject {
                 // exactly this and nothing else.
                 if mount.mount_type == "volume" && mount.source.is_empty() {
                     yaml.push_str("      - type: volume\n");
-                    yaml.push_str(&format!("        target: {}\n", mount.target));
+                    yaml.push_str(&format!("        target: {}\n", scalar(&mount.target)));
                     if mount.read_only {
                         yaml.push_str("        read_only: true\n");
                     }
@@ -2534,7 +2548,7 @@ impl ComposeProject {
                     mount_str.push(':');
                     mount_str.push_str(&options.join(","));
                 }
-                yaml.push_str(&format!("      - {}\n", mount_str));
+                yaml.push_str(&format!("      - {}\n", scalar(&mount_str)));
             }
         }
 
@@ -2564,7 +2578,7 @@ impl ComposeProject {
                 if svc == &self.service {
                     continue;
                 }
-                yaml.push_str(&format!("  {}:\n", svc));
+                yaml.push_str(&format!("  {}:\n", scalar(svc)));
                 yaml.push_str("    labels:\n");
                 for (key, value) in &self.deacon_labels {
                     let escaped = escape_compose_value(value);
@@ -2599,7 +2613,7 @@ impl ComposeProject {
         if !new_volume_names.is_empty() {
             yaml.push_str("volumes:\n");
             for name in &new_volume_names {
-                yaml.push_str(&format!("  {}: {{}}\n", name));
+                yaml.push_str(&format!("  {}: {{}}\n", scalar(name)));
             }
         }
 
@@ -4036,6 +4050,91 @@ mod tests {
         assert_eq!(with.matches("deploy:").count(), 1, "{with}");
         assert!(with.find("  app:\n").unwrap() < at, "{with}");
         assert!(at < with.find("  sidecar:\n").unwrap(), "{with}");
+    }
+
+    /// #1087: a mount path holding `: ` or ` #`, and the service and volume names, are
+    /// written raw by default — the reference's document — and as escaped
+    /// double-quoted scalars under `--strict`, where they parse back to what was
+    /// authored instead of splitting into a mapping or losing a comment's worth.
+    #[test]
+    fn strict_mode_quotes_service_names_volume_names_and_mount_paths() {
+        let project = ComposeProject {
+            name: "test".to_string(),
+            base_path: PathBuf::from("/test"),
+            compose_files: vec![PathBuf::from("docker-compose.yml")],
+            service: "app".to_string(),
+            run_services: vec!["db".to_string()],
+            env_files: Vec::new(),
+            additional_mounts: vec![
+                ComposeMount {
+                    mount_type: "bind".to_string(),
+                    source: "/home/u/C# work/a: b".to_string(),
+                    target: "/data #1".to_string(),
+                    read_only: true,
+                    consistency: None,
+                },
+                ComposeMount {
+                    mount_type: "tmpfs".to_string(),
+                    source: String::new(),
+                    target: "/scratch: x".to_string(),
+                    read_only: false,
+                    consistency: None,
+                },
+                ComposeMount {
+                    mount_type: "volume".to_string(),
+                    source: "cache-vol".to_string(),
+                    target: "/cache".to_string(),
+                    read_only: false,
+                    consistency: None,
+                },
+            ],
+            profiles: Vec::new(),
+            additional_env: IndexMap::new(),
+            external_volumes: Vec::new(),
+            override_command: Some(false),
+            service_image_override: None,
+            deacon_labels: IndexMap::from([(
+                "devcontainer.local_folder".to_string(),
+                "/w".to_string(),
+            )]),
+        };
+
+        let reference = project.generate_injection_override(None).unwrap();
+        assert!(reference.contains("\n  app:\n"), "{reference}");
+        assert!(reference.contains("\n  db:\n"), "{reference}");
+        assert!(
+            reference.contains("      - /home/u/C# work/a: b:/data #1:ro\n"),
+            "{reference}"
+        );
+        assert!(
+            reference.contains("        target: /scratch: x\n"),
+            "{reference}"
+        );
+        assert!(reference.contains("\n  cache-vol: {}\n"), "{reference}");
+
+        let strict = project
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::Strict,
+            )
+            .unwrap();
+        assert!(strict.contains("\n  \"app\":\n"), "{strict}");
+        assert!(strict.contains("\n  \"db\":\n"), "{strict}");
+        assert!(
+            strict.contains("      - \"/home/u/C# work/a: b:/data #1:ro\"\n"),
+            "{strict}"
+        );
+        assert!(
+            strict.contains("        target: \"/scratch: x\"\n"),
+            "{strict}"
+        );
+        assert!(
+            strict.contains("      - \"cache-vol:/cache\"\n"),
+            "{strict}"
+        );
+        assert!(strict.contains("\n  \"cache-vol\": {}\n"), "{strict}");
     }
 
     #[test]

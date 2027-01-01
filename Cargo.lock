@@ -718,6 +718,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "bytesize",
+ "deacon-core",
  "directories-next",
  "fastrand",
  "flate2",

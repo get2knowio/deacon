@@ -747,9 +747,11 @@ where
         } else {
             // After confirming config exists, check Docker availability
             docker_client.ping().await?;
-            let config_ctx = resolved_config
-                .as_ref()
-                .expect("workspace resolution requires configuration");
+            let config_ctx = resolved_config.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Internal error: resolving the container by workspace requires a loaded configuration"
+                )
+            })?;
             let config_dir = config_ctx
                 .config_path
                 .parent()

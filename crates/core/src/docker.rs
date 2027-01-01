@@ -3666,6 +3666,8 @@ impl CliRuntime {
     }
 }
 
+// Test double for `Docker`: tests only, never a product code path (#1087).
+#[cfg(any(test, feature = "test-support"))]
 pub mod mock {
     //! Mock Docker runtime for testing exec and lifecycle flows
     //!

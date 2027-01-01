@@ -12,7 +12,6 @@ use std::env;
 use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use super::auth::{RegistryAuth, RegistryCredentials};
@@ -208,6 +207,91 @@ fn registry_authority(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
+/// The largest response body deacon reads from a registry or a release host, in
+/// bytes (1 GiB).
+///
+/// A body is held in memory whole (it is hashed before it is unpacked), so an
+/// unbounded one is a way to exhaust memory. Feature and template archives are
+/// kilobytes to a few megabytes; nothing a real artifact ships comes near this.
+pub(crate) const MAX_RESPONSE_BODY_BYTES: u64 = 1 << 30;
+
+/// Read a response body, refusing one larger than `limit` bytes.
+///
+/// A declared `Content-Length` over the limit is refused before anything is read;
+/// a body without one (chunked) is refused as soon as it passes the limit, so at
+/// most `limit` bytes are ever buffered.
+pub(crate) async fn read_body_capped(
+    mut response: reqwest::Response,
+    limit: u64,
+) -> std::result::Result<Bytes, String> {
+    let url = response.url().to_string();
+    let too_large = |size: String| {
+        format!("Response from {url} is larger than the {limit}-byte limit ({size})")
+    };
+    if let Some(declared) = response.content_length() {
+        if declared > limit {
+            return Err(too_large(format!("Content-Length {declared}")));
+        }
+    }
+    let capacity = response
+        .content_length()
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0);
+    let mut body = bytes::BytesMut::with_capacity(capacity);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("Failed to read response body from {url}: {e}"))?
+    {
+        if body.len() as u64 + chunk.len() as u64 > limit {
+            return Err(too_large("body exceeded it while streaming".to_string()));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
+/// The token-service URL for a `Bearer` challenge: the realm with `service` and
+/// `scope` set as query parameters.
+///
+/// Built the way the reference builds it (`fetchRegistryBearerToken`, 0.93.0:
+/// `new URL(realm)` then `searchParams.set`): the values are form-encoded, so a
+/// `&`, `#` or space in a challenge value cannot add a parameter or cut the query
+/// short, a query the realm already carries is kept, and a `service` or `scope` it
+/// already carries is replaced rather than repeated. A realm that is not a URL is
+/// an error, as it is for the reference.
+fn token_request_url(
+    realm: &str,
+    service: Option<&str>,
+    scope: Option<&str>,
+) -> std::result::Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let mut url = reqwest::Url::parse(realm)
+        .map_err(|e| format!("Invalid realm '{realm}' in WWW-Authenticate header: {e}"))?;
+    let replaced: Vec<(&str, Option<&str>)> = [("service", service), ("scope", scope)]
+        .into_iter()
+        .filter(|(_, value)| value.is_some())
+        .collect();
+    if replaced.is_empty() {
+        return Ok(url.into());
+    }
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| !replaced.iter().any(|(name, _)| key == name))
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    {
+        let mut query = url.query_pairs_mut();
+        query.clear();
+        query.extend_pairs(kept);
+        for (name, value) in replaced {
+            if let Some(value) = value {
+                query.append_pair(name, value);
+            }
+        }
+    }
+    Ok(url.into())
+}
+
 impl ReqwestClient {
     /// Create a new ReqwestClient with sensible default timeouts
     /// (`DEFAULT_TOTAL_TIMEOUT` total, `DEFAULT_CONNECT_TIMEOUT` connect).
@@ -296,19 +380,7 @@ impl ReqwestClient {
             return Err(message.into());
         }
 
-        // Build token URL
-        let mut token_url = realm.clone();
-        let mut params = Vec::new();
-        if let Some(service) = &service {
-            params.push(format!("service={}", service));
-        }
-        if let Some(scope) = &scope {
-            params.push(format!("scope={}", scope));
-        }
-        if !params.is_empty() {
-            token_url.push('?');
-            token_url.push_str(&params.join("&"));
-        }
+        let token_url = token_request_url(&realm, service.as_deref(), scope.as_deref())?;
 
         // An identity token is a refresh token: the reference POSTs it to the realm
         // as an OAuth2 `refresh_token` grant (no query string, the parameters in a
@@ -915,7 +987,7 @@ impl HttpClient for ReqwestClient {
         headers: HashMap<String, String>,
     ) -> std::result::Result<Bytes, Box<dyn std::error::Error + Send + Sync>> {
         let response = self.get_checked(url, &headers).await?;
-        Ok(response.bytes().await?)
+        Ok(read_body_capped(response, MAX_RESPONSE_BODY_BYTES).await?)
     }
 
     async fn get_with_headers_and_response(
@@ -931,7 +1003,7 @@ impl HttpClient for ReqwestClient {
                 response_headers.insert(key.to_string(), value_str.to_string());
             }
         }
-        let body = response.bytes().await?;
+        let body = read_body_capped(response, MAX_RESPONSE_BODY_BYTES).await?;
         Ok(HttpResponse {
             status,
             headers: response_headers,
@@ -952,20 +1024,22 @@ impl HttpClient for ReqwestClient {
     }
 }
 
-/// Mock HTTP client for testing
+/// Mock HTTP client for testing: tests only, never a product code path (#1087).
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone)]
 pub struct MockHttpClient {
-    responses: Arc<Mutex<HashMap<String, Bytes>>>,
-    response_with_headers: Arc<Mutex<HashMap<String, HttpResponse>>>,
-    head_responses: Arc<Mutex<HashMap<String, u16>>>,
+    responses: Arc<tokio::sync::Mutex<HashMap<String, Bytes>>>,
+    response_with_headers: Arc<tokio::sync::Mutex<HashMap<String, HttpResponse>>>,
+    head_responses: Arc<tokio::sync::Mutex<HashMap<String, u16>>>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl MockHttpClient {
     pub fn new() -> Self {
         Self {
-            responses: Arc::new(Mutex::new(HashMap::new())),
-            response_with_headers: Arc::new(Mutex::new(HashMap::new())),
-            head_responses: Arc::new(Mutex::new(HashMap::new())),
+            responses: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            response_with_headers: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            head_responses: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -985,12 +1059,14 @@ impl MockHttpClient {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl Default for MockHttpClient {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[async_trait::async_trait]
 impl HttpClient for MockHttpClient {
     async fn get(
@@ -1047,6 +1123,111 @@ impl HttpClient for MockHttpClient {
             .get(url)
             .copied()
             .ok_or_else(|| format!("No mock HEAD response for URL: {}", url).into())
+    }
+}
+
+#[cfg(test)]
+mod body_limit_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn serve(body: Vec<u8>) -> (MockServer, String) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/blob"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+            .mount(&server)
+            .await;
+        let url = format!("{}/blob", server.uri());
+        (server, url)
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_is_refused() {
+        let (_server, url) = serve(vec![7u8; 4096]).await;
+        let response = reqwest::get(&url).await.unwrap();
+        let err = read_body_capped(response, 1024).await.unwrap_err();
+        assert!(err.contains("larger than the 1024-byte limit"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_body_within_the_limit_is_read_whole() {
+        let (_server, url) = serve(vec![7u8; 4096]).await;
+        let response = reqwest::get(&url).await.unwrap();
+        let body = read_body_capped(response, 4096).await.unwrap();
+        assert_eq!(body.len(), 4096);
+    }
+}
+
+#[cfg(test)]
+mod token_request_url_tests {
+    use super::token_request_url;
+
+    #[test]
+    fn challenge_values_are_form_encoded() {
+        let url = token_request_url(
+            "https://auth.example.test/token",
+            Some("registry.example.test"),
+            Some("repository:acme/app:pull,push"),
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://auth.example.test/token?service=registry.example.test&scope=repository%3Aacme%2Fapp%3Apull%2Cpush"
+        );
+    }
+
+    /// A `&`, `#` or `=` in a challenge value stays inside that value: it cannot
+    /// add a parameter or end the query, as it could when the URL was concatenated.
+    #[test]
+    fn a_value_cannot_inject_a_parameter_or_truncate_the_query() {
+        let url = token_request_url(
+            "https://auth.example.test/token",
+            Some("svc&account=admin"),
+            Some("repo#frag x"),
+        )
+        .unwrap();
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(parsed.fragment(), None);
+        let pairs: Vec<(String, String)> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs,
+            [
+                ("service".to_string(), "svc&account=admin".to_string()),
+                ("scope".to_string(), "repo#frag x".to_string()),
+            ]
+        );
+    }
+
+    /// As `URLSearchParams.set` does: the realm's own query survives, and a
+    /// `service`/`scope` it already names is replaced, not repeated.
+    #[test]
+    fn the_realm_query_is_kept_and_challenge_keys_replaced() {
+        let url = token_request_url(
+            "https://auth.example.test/token?client=x&service=stale",
+            Some("fresh"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://auth.example.test/token?client=x&service=fresh"
+        );
+    }
+
+    #[test]
+    fn without_service_or_scope_the_realm_is_used_as_is() {
+        assert_eq!(
+            token_request_url("https://auth.example.test/token?a=1", None, None).unwrap(),
+            "https://auth.example.test/token?a=1"
+        );
+    }
+
+    #[test]
+    fn a_realm_that_is_not_a_url_is_an_error() {
+        let err = token_request_url("not a url", Some("s"), None).unwrap_err();
+        assert!(err.to_string().contains("Invalid realm"), "{err}");
     }
 }
 

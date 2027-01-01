@@ -913,6 +913,43 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Security
 
+- **The shipped binary no longer contains test doubles**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). `deacon-core`'s mock Docker runtime
+  (`docker::mock`) and `oci::MockHttpClient` were compiled into every build; they are now behind
+  the crate's `test-support` feature, which only test builds enable. A library user of
+  `deacon-core` that used them in its own tests enables `test-support` on its dev-dependency.
+
+- **Under `--strict`, the Compose override quotes service names, volume names and mount paths**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They are written raw, as the
+  reference CLI writes them, so a mount path holding `: ` or ` #` rendered a broken document or
+  one that mounted a different path. The default still writes the reference's document byte for
+  byte; `--strict` / `DEACON_STRICT` writes each as an escaped double-quoted scalar (never
+  `$`-doubled, so Compose interpolation is unchanged).
+
+- **The environment-probe cache is keyed by probe mode, encodes its file name, and is written
+  atomically** ([#1087](https://github.com/get2knowio/deacon/issues/1087)). With
+  `--container-data-folder`, changing `userEnvProbe` kept serving the previous mode's cached
+  environment until the container changed; the entry is now
+  `env_probe_<container>_<user>_<mode>.json`, as the reference keys its own cache by mode. The
+  container and user are percent-encoded, so a user name cannot place the file outside the
+  folder, and the entry is written to a temp file and renamed so concurrent `exec`s never read a
+  partial one. Entries written by an earlier deacon are no longer read (a one-time re-probe).
+
+- **Registry and release downloads, and GitHub Releases decompression, are bounded**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). A response body was read whole
+  with no limit, and a gzip-compressed GitHub Releases Feature was decompressed whole, so a large
+  body or a small gzip bomb could exhaust memory. A body over 1 GiB (by `Content-Length`, or
+  while streaming one without it), an OCI layer whose manifest declares more than that, and a
+  release archive that decompresses to more than 1 GiB now fail the pull with an error naming the
+  limit. No real Feature or template comes near it.
+
+- **The registry token request encodes the challenge's `service` and `scope`**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They were appended to the realm
+  unencoded, so a `&`, `#` or space in either could add a query parameter or cut the query short,
+  and a realm that already carried a query got a second `?`. The URL is now built as the
+  reference CLI builds it: the realm's own query is kept, and `service`/`scope` are form-encoded
+  and replace any the realm already names. A realm that is not a URL now fails the exchange.
+
 - **A Feature or template archive can no longer use an in-tree symlink to place a link that
   resolves outside its extraction directory.** The containment check judged a symlink's target by
   counting the components of the member's own name, which is only its physical depth when every

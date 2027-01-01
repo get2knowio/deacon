@@ -52,9 +52,9 @@ ContainerProbeResult { env_vars, shell_used, var_count }
 ```
 
 **Cache Storage**:
-- **Location**: `{cache_folder}/env_probe_{container_id}_{user}.json`
+- **Location**: `{cache_folder}/env_probe_{container_id}_{user}_{mode}.json` (components percent-encoded; written atomically)
 - **Format**: JSON serialized `HashMap<String, String>`
-- **Key Pattern**: Composite key `{container_id}_{user}`
+- **Key Pattern**: Composite key `{container_id}_{user}_{mode}` (the mode as the reference keys `env-${userEnvProbe}.json`)
 - **Invalidation**: Automatic on container ID change (no time-based expiration)
 - **Error Handling**: Best-effort with graceful fallback (failures don't block operations)
 

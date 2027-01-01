@@ -160,7 +160,7 @@ deacon-specific surface.
   `DEACON_NO_REDACT`) turns redaction off everywhere, for debugging only.
 - **The environment-probe cache**, written only when `--container-data-folder`
   is given, stores the container user's environment as JSON
-  (`env_probe_<container>_<user>.json`). Treat that folder as holding whatever
+  (`env_probe_<container>_<user>_<mode>.json`). Treat that folder as holding whatever
   that environment holds.
 - **`{user_data_folder}`** (default `~/.deacon`) holds `settings.json`,
   `trusted_workspaces.json` and `forwarded_ports.json`. They hold no

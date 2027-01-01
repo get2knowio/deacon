@@ -1451,15 +1451,28 @@ fn run_phase_host_sync(
             ))
         })?;
 
-        // Capture stdout line by line
-        let stdout_reader = BufReader::new(child.stdout.take().unwrap());
-        let stderr_reader = BufReader::new(child.stderr.take().unwrap());
+        let (Some(stdout_pipe), Some(stderr_pipe)) = (child.stdout.take(), child.stderr.take())
+        else {
+            return Err(DeaconError::Lifecycle(format!(
+                "Failed to capture output of command for phase {}",
+                phase.as_str()
+            )));
+        };
+
+        // Drain stderr on its own thread while stdout is read here. Reading one
+        // pipe to EOF before touching the other deadlocks as soon as the command
+        // writes more to the unread one than its pipe buffer holds (#1087): the
+        // child blocks on that write and never closes the pipe being read.
+        let stderr_reader = std::thread::spawn(move || {
+            BufReader::new(stderr_pipe)
+                .lines()
+                .collect::<std::io::Result<Vec<String>>>()
+        });
 
         let mut stdout_lines = Vec::new();
-        let mut stderr_lines = Vec::new();
 
         // Read stdout
-        for line in stdout_reader.lines() {
+        for line in BufReader::new(stdout_pipe).lines() {
             let line =
                 line.map_err(|e| DeaconError::Lifecycle(format!("Failed to read stdout: {}", e)))?;
 
@@ -1469,15 +1482,15 @@ fn run_phase_host_sync(
             stdout_lines.push(line); // Store original for result, log redacted
         }
 
-        // Read stderr
-        for line in stderr_reader.lines() {
-            let line =
-                line.map_err(|e| DeaconError::Lifecycle(format!("Failed to read stderr: {}", e)))?;
-
+        // Collect stderr
+        let stderr_lines = stderr_reader
+            .join()
+            .map_err(|_| DeaconError::Lifecycle("The stderr reader thread panicked".to_string()))?
+            .map_err(|e| DeaconError::Lifecycle(format!("Failed to read stderr: {}", e)))?;
+        for line in &stderr_lines {
             // Apply redaction to the line before logging
-            let redacted_line = redact_if_enabled(&line, &ctx.redaction_config);
+            let redacted_line = redact_if_enabled(line, &ctx.redaction_config);
             info!("[{}] stderr: {}", phase.as_str(), redacted_line);
-            stderr_lines.push(line); // Store original for result, log redacted
         }
 
         // Wait for command to complete

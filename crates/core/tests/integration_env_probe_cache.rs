@@ -19,7 +19,7 @@ fn create_mock_env_output(vars: &HashMap<String, String>) -> String {
 ///
 /// This test verifies:
 /// 1. First probe with no existing cache executes fresh shell probe
-/// 2. Cache file is created with correct naming format (env_probe_{container_id}_{user}.json)
+/// 2. Cache file is created with correct naming format (env_probe_{container_id}_{user}_{mode}.json)
 /// 3. Cache file contains valid JSON with captured environment variables
 /// 4. Cache content matches the probe result exactly
 #[tokio::test]
@@ -91,7 +91,8 @@ async fn test_cache_miss_creates_cache_file() {
     let prober = ContainerEnvironmentProber::new();
 
     // Verify cache file does not exist before probe
-    let expected_cache_file = cache_folder.join(format!("env_probe_{}_root.json", container_id));
+    let expected_cache_file =
+        cache_folder.join(format!("env_probe_{}_root_loginShell.json", container_id));
     assert!(
         !expected_cache_file.exists(),
         "Cache file should not exist before first probe"
@@ -263,7 +264,7 @@ async fn test_cache_hit() {
     );
 
     // Verify cache file was created
-    let cache_path = cache_folder.join(format!("env_probe_{}_root.json", container_id));
+    let cache_path = cache_folder.join(format!("env_probe_{}_root_loginShell.json", container_id));
     assert!(
         cache_path.exists(),
         "Cache file should exist after first probe"
@@ -404,7 +405,8 @@ async fn test_no_caching_when_none() {
     );
 
     // Verify NO cache file was created in temp directory
-    let would_be_cache_path = cache_folder.join(format!("env_probe_{}_root.json", container_id));
+    let would_be_cache_path =
+        cache_folder.join(format!("env_probe_{}_root_loginShell.json", container_id));
     assert!(
         !would_be_cache_path.exists(),
         "No cache file should be created when cache_folder=None"
@@ -564,7 +566,7 @@ async fn test_cache_folder_creation() {
     assert!(cache_folder.is_dir(), "Cache folder should be a directory");
 
     // Verify cache file was created inside the new folder
-    let cache_path = cache_folder.join(format!("env_probe_{}_root.json", container_id));
+    let cache_path = cache_folder.join(format!("env_probe_{}_root_loginShell.json", container_id));
     assert!(
         cache_path.exists(),
         "Cache file should be created in the new folder"
@@ -700,7 +702,8 @@ async fn test_per_user_cache_isolation() {
     );
 
     // Verify alice's cache file was created with correct naming
-    let alice_cache_file = cache_folder.join(format!("env_probe_{}_alice.json", container_id));
+    let alice_cache_file =
+        cache_folder.join(format!("env_probe_{}_alice_loginShell.json", container_id));
     assert!(
         alice_cache_file.exists(),
         "Alice's cache file should exist at {:?}",
@@ -755,7 +758,8 @@ async fn test_per_user_cache_isolation() {
     );
 
     // Verify bob's cache file was created with correct naming
-    let bob_cache_file = cache_folder.join(format!("env_probe_{}_bob.json", container_id));
+    let bob_cache_file =
+        cache_folder.join(format!("env_probe_{}_bob_loginShell.json", container_id));
     assert!(
         bob_cache_file.exists(),
         "Bob's cache file should exist at {:?}",
@@ -915,7 +919,8 @@ async fn test_root_user_handling_with_user_none() {
     );
 
     // Verify cache file was created with "root" as user component
-    let expected_cache_file = cache_folder.join(format!("env_probe_{}_root.json", container_id));
+    let expected_cache_file =
+        cache_folder.join(format!("env_probe_{}_root_loginShell.json", container_id));
     assert!(
         expected_cache_file.exists(),
         "Cache file should exist at {:?} with 'root' as user component",
@@ -923,7 +928,8 @@ async fn test_root_user_handling_with_user_none() {
     );
 
     // Verify no cache file with empty user component exists
-    let incorrect_cache_file = cache_folder.join(format!("env_probe_{}_.json", container_id));
+    let incorrect_cache_file =
+        cache_folder.join(format!("env_probe_{}__loginShell.json", container_id));
     assert!(
         !incorrect_cache_file.exists(),
         "Cache file should NOT exist with empty user component at {:?}",
@@ -993,7 +999,7 @@ async fn test_root_user_handling_with_user_none() {
     );
     assert_eq!(
         cache_files[0].file_name().to_string_lossy(),
-        format!("env_probe_{}_root.json", container_id),
+        format!("env_probe_{}_root_loginShell.json", container_id),
         "The single cache file should be the root user cache file"
     );
 }
@@ -1089,7 +1095,8 @@ async fn test_cache_non_reuse_across_users() {
     );
 
     // Verify alice's cache file was created
-    let alice_cache_file = cache_folder.join(format!("env_probe_{}_alice.json", container_id));
+    let alice_cache_file =
+        cache_folder.join(format!("env_probe_{}_alice_loginShell.json", container_id));
     assert!(
         alice_cache_file.exists(),
         "Alice's cache file should exist after probe"
@@ -1169,7 +1176,8 @@ async fn test_cache_non_reuse_across_users() {
     );
 
     // Verify bob's cache file was created separately
-    let bob_cache_file = cache_folder.join(format!("env_probe_{}_bob.json", container_id));
+    let bob_cache_file =
+        cache_folder.join(format!("env_probe_{}_bob_loginShell.json", container_id));
     assert!(
         bob_cache_file.exists(),
         "Bob's cache file should be created after probe"
@@ -1306,8 +1314,10 @@ async fn test_container_id_invalidation_on_rebuild() {
     );
 
     // Verify container A's cache file was created
-    let container_a_cache_file =
-        cache_folder.join(format!("env_probe_{}_vscode.json", container_a_id));
+    let container_a_cache_file = cache_folder.join(format!(
+        "env_probe_{}_vscode_loginShell.json",
+        container_a_id
+    ));
     assert!(
         container_a_cache_file.exists(),
         "Container A's cache file should exist at {:?}",
@@ -1427,8 +1437,10 @@ async fn test_container_id_invalidation_on_rebuild() {
     );
 
     // Verify container B's cache file was created with NEW container ID
-    let container_b_cache_file =
-        cache_folder.join(format!("env_probe_{}_vscode.json", container_b_id));
+    let container_b_cache_file = cache_folder.join(format!(
+        "env_probe_{}_vscode_loginShell.json",
+        container_b_id
+    ));
     assert!(
         container_b_cache_file.exists(),
         "Container B's cache file should be created at {:?}",
@@ -1564,7 +1576,8 @@ async fn test_corrupted_json_fallback() {
     // This simulates a scenario where cache file was truncated, corrupted by disk error,
     // or manually edited incorrectly
     std::fs::create_dir_all(cache_folder).expect("Should create cache folder");
-    let cache_path = cache_folder.join(format!("env_probe_{}_vscode.json", container_id));
+    let cache_path =
+        cache_folder.join(format!("env_probe_{}_vscode_loginShell.json", container_id));
 
     // Write various types of corrupted JSON to test robustness
     let corrupted_json_examples = [
