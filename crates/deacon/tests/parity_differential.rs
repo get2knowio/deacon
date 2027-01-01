@@ -521,6 +521,9 @@ struct TierWorkspaces {
     /// leaf of a `devcontainer.local_folder` label. `DockerWorkspace::new` already names the
     /// workspace in lowercase (#442); the fold keeps the comparison correct if it ever stops.
     basenames: std::collections::BTreeSet<String>,
+    /// The workspace paths as the harness created them, and so as it passed them to
+    /// `--workspace-folder`: what deacon's `org.deacon.localFolder` image label records.
+    paths: Vec<PathBuf>,
 }
 
 impl TierWorkspaces {
@@ -531,6 +534,7 @@ impl TierWorkspaces {
                 .filter_map(|p| p.file_name())
                 .map(|n| n.to_string_lossy().to_ascii_lowercase())
                 .collect(),
+            paths: paths.to_vec(),
         }
     }
 
@@ -611,14 +615,33 @@ fn residual_snapshot(own: &TierWorkspaces) -> Residual {
         }
     }
 
-    let images = docker_lines(&["images", "-a", "--format", "{{.Repository}}:{{.Tag}}"])
-        .into_iter()
-        .filter(|reference| {
-            reference
-                .rsplit_once(':')
-                .is_some_and(|(repository, _)| own.owns_image(repository))
-        })
-        .collect();
+    let mut images: std::collections::BTreeSet<String> =
+        docker_lines(&["images", "-a", "--format", "{{.Repository}}:{{.Tag}}"])
+            .into_iter()
+            .filter(|reference| {
+                reference
+                    .rsplit_once(':')
+                    .is_some_and(|(repository, _)| own.owns_image(repository))
+            })
+            .collect();
+    // What deacon built for a workspace under a name that does not carry it —
+    // `deacon-build:<hash>`, keyed on the configuration or the image's own ID — is found by
+    // the `org.deacon.localFolder` label deacon stamps on everything it builds.
+    let label = parity_harness::workspace::DEACON_IMAGE_LOCAL_FOLDER_LABEL;
+    for path in &own.paths {
+        let folder = path.to_string_lossy();
+        for line in docker_lines(&[
+            "images",
+            "-a",
+            "--no-trunc",
+            "--filter",
+            &format!("label={label}={folder}"),
+            "--format",
+            "{{.ID}}\t{{.Repository}}:{{.Tag}}",
+        ]) {
+            images.insert(format!("{line} ({label}={folder})"));
+        }
+    }
 
     Residual {
         containers,
