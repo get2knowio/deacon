@@ -2355,13 +2355,10 @@ async fn execute_compose_build(
     // layering renders separately), so there are no feature ids to register.
     // Pause the spinner so the build's streaming renderer owns stderr.
     let _pause = crate::commands::shared::progress::SpinnerPause::new(&args.progress_tracker);
-    let renderer = crate::ui::build_render::BuildRenderer::for_mode(
+    let renderer = crate::ui::build_render::BuildRenderer::for_captured_mode(
         args.build_output_mode,
         Vec::<&str>::new(),
     );
-    let sink = renderer
-        .as_ref()
-        .map(|r| r as &dyn deacon_core::docker_retry::BuildLineSink);
     // `--no-cache` rides the invocation: Compose has no document key for it (#933).
     let extra_args: Vec<String> = if args.no_cache {
         vec!["--no-cache".to_string()]
@@ -2374,12 +2371,10 @@ async fn execute_compose_build(
             service,
             override_yaml.as_deref(),
             &extra_args,
-            sink,
+            Some(&renderer),
         )
         .await;
-    if let Some(r) = &renderer {
-        r.finish(build_result.is_ok());
-    }
+    renderer.finish(build_result.is_ok());
     build_result?;
 
     let build_duration = build_start.elapsed().as_secs_f64();

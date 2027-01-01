@@ -703,6 +703,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Fixed
 
+- **`up` shows why a Compose build failed**
+  ([#1094](https://github.com/get2knowio/deacon/issues/1094)). The output of
+  `docker compose build` for a Features-free `build:` service was captured and dropped, so a
+  failing build reported only "An error occurred building the Docker Compose images." It now
+  streams to stderr as it arrives, as the reference CLI streams it to its log at Info level, so
+  the builder's failing step appears before that description. The error document's
+  `description` is unchanged and stdout is still the single result document. Compose builds run
+  by `up` with Features and by `build` streamed their output already, except under `-v` on a
+  terminal, where they also showed nothing; they now stream it there too.
+
 - **A Compose build no longer fails when `devcontainer.metadata` contains a `$`.** `deacon
   build` on an `image:` Compose service with Features (a regression of the Compose-routed Feature
   build of #1082), on a Features-free Compose service, and `up` on a Features-free `build:`
