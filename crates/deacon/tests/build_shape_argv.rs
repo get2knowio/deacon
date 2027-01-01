@@ -337,3 +337,34 @@ fn every_build_labels_the_image_with_its_workspace() {
         }
     }
 }
+
+/// An image that leaves the machine — `--push`, or exported with `--output` — carries no
+/// `org.deacon.localFolder`: the label names the developer's host path and serves only
+/// local reclamation.
+#[test]
+fn a_published_or_exported_image_carries_no_workspace_label() {
+    for config in [
+        r#"{ "build": { "dockerfile": "Dockerfile" } }"#,
+        r#"{ "build": { "dockerfile": "Dockerfile" }, "features": { "./myfeat": {} } }"#,
+        r#"{ "image": "alpine:3.20", "features": { "./myfeat": {} } }"#,
+    ] {
+        for extra in [
+            &["--image-name", "example.test/ns/img:1", "--push"][..],
+            &["--output", "type=oci,dest=/tmp/deacon-label-export.tar"][..],
+        ] {
+            let ws = workspace(config);
+            let run = run_build(&ws, extra, false);
+            assert!(
+                !run.builds.is_empty(),
+                "{config} {extra:?}: nothing was built; stderr:\n{}",
+                run.stderr
+            );
+            for build in &run.builds {
+                assert!(
+                    !build.contains("org.deacon.localFolder"),
+                    "{config} {extra:?}: a published image carries the workspace label: {build}"
+                );
+            }
+        }
+    }
+}

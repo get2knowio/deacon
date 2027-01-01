@@ -122,6 +122,11 @@ pub struct ContainerIdentity {
     /// reference CLI (#322). Informational only: like the host-CA labels it is
     /// written AFTER identity hashing and never feeds `devcontainerId`.
     pub metadata_label: Option<String>,
+    /// Whether the images built for this identity carry
+    /// [`LABEL_IMAGE_LOCAL_FOLDER`]. `true` unless the image is being published
+    /// (`deacon build --push` / `--output`): a published image must not carry the
+    /// developer's host path, and the label only serves local reclamation.
+    pub label_built_images: bool,
 }
 
 /// Container creation result
@@ -215,12 +220,16 @@ impl ContainerIdentity {
             additional_labels: HashMap::new(),
             id_labels: None,
             metadata_label: None,
+            label_built_images: true,
         }
     }
 
     /// The [`LABEL_IMAGE_LOCAL_FOLDER`] `key=value` for an image built for this identity's
     /// workspace. `local_folder` is already in label form, so it is used verbatim.
     pub fn image_local_folder_label(&self) -> Option<String> {
+        if !self.label_built_images {
+            return None;
+        }
         self.local_folder
             .as_ref()
             .map(|folder| format!("{LABEL_IMAGE_LOCAL_FOLDER}={}", folder.display()))
@@ -2595,6 +2604,7 @@ mod supersede_tests {
             additional_labels: HashMap::new(),
             id_labels: None,
             metadata_label: None,
+            label_built_images: true,
         }
     }
 

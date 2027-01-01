@@ -2289,7 +2289,9 @@ async fn execute_compose_build(
     let deterministic_tag = format!("deacon-build:{}", short_hash);
     // deacon's own `org.deacon.localFolder`, which rides the document like the
     // metadata label does.
-    let local_folder_label = deacon_core::container::image_local_folder_label(workspace_folder);
+    // Left off an image that is pushed or exported (see `publishes_image`).
+    let local_folder_label = (!publishes_image(args))
+        .then(|| deacon_core::container::image_local_folder_label(workspace_folder));
     let synthesized = match (&plan.build, &plan.image) {
         (None, Some(image)) => {
             let synth_dir =
@@ -2299,15 +2301,14 @@ async fn execute_compose_build(
             // `buildx bake` interpolates the override's values a second time
             // (see `ComposeBuildOverlay`).
             let mut document = format!("FROM {}\n", image);
-            let instructions = metadata_label
-                .as_deref()
-                .and_then(crate::commands::up::features_build::metadata_label_instruction)
-                .into_iter()
-                .chain(
-                    crate::commands::up::features_build::local_folder_label_instruction(
-                        &local_folder_label,
-                    ),
-                );
+            let instructions =
+                metadata_label
+                    .as_deref()
+                    .and_then(crate::commands::up::features_build::metadata_label_instruction)
+                    .into_iter()
+                    .chain(local_folder_label.as_deref().and_then(
+                        crate::commands::up::features_build::local_folder_label_instruction,
+                    ));
             for instruction in instructions {
                 document.push_str(&instruction);
                 document.push('\n');
@@ -2333,7 +2334,7 @@ async fn execute_compose_build(
                 &project,
                 build,
                 metadata_label.as_deref(),
-                Some(&local_folder_label),
+                local_folder_label.as_deref(),
                 dir.path(),
                 // Podman runs its compose provider with `DOCKER_BUILDKIT=0` (#719).
                 cli.is_podman() || buildkit_disabled(args.buildkit.as_ref()).is_some(),
@@ -2653,6 +2654,8 @@ async fn execute_compose_build_with_features(
         cli,
         buildkit_off,
         LockfilePolicy::from_flags(args.no_lockfile, args.frozen_lockfile),
+        // No `org.deacon.localFolder` on an image that is pushed or exported.
+        !publishes_image(args),
         // #436: record `devcontainer.metadata` on the image this build produces.
         // The label rides the Feature build itself rather than a second build that
         // would have to `FROM` a daemon-local tag — the chain that made deacon pin
@@ -2984,6 +2987,7 @@ async fn execute_single_container_build(
         // collide with `up`'s feature staging on the same host.
         let mut identity = ContainerIdentity::new(workspace_folder, config);
         identity.workspace_hash = format!("{}-build", identity.workspace_hash);
+        identity.label_built_images = !publishes_image(args);
 
         let prepared = prepare_feature_layer(
             config,
@@ -3220,6 +3224,14 @@ async fn retag_image(
 ///
 /// `--output` is never deferred: it rides the build itself, which is what lets an
 /// exporter only a non-docker driver can serve work at all (#595).
+/// Whether this build publishes its image (`--push`) or exports it (`--output`).
+/// Such an image leaves the machine, so it must not carry deacon's
+/// `org.deacon.localFolder` label, which names the developer's host path and serves
+/// only local reclamation.
+fn publishes_image(args: &BuildArgs) -> bool {
+    args.push || args.output.is_some()
+}
+
 fn defers_publish(args: &BuildArgs) -> bool {
     args.push
         && !args
@@ -3657,11 +3669,14 @@ async fn execute_docker_build(
         // deacon's own `org.deacon.localFolder`: the workspace this image was built
         // for, which neither tag can answer (the deterministic one is keyed on the
         // configuration's content). Before the user's labels, so an explicit
-        // `--label org.deacon.localFolder=…` still wins.
-        build_args.push("--label".to_string());
-        build_args.push(deacon_core::container::image_local_folder_label(
-            workspace_folder,
-        ));
+        // `--label org.deacon.localFolder=…` still wins. Left off an image that is
+        // pushed or exported (see `publishes_image`).
+        if !publishes_image(args) {
+            build_args.push("--label".to_string());
+            build_args.push(deacon_core::container::image_local_folder_label(
+                workspace_folder,
+            ));
+        }
 
         // Add user-specified labels
         for (key, value) in labels {

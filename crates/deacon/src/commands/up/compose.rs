@@ -1456,6 +1456,8 @@ async fn install_features_for_compose(
         cli,
         buildkit_off,
         lockfile_policy,
+        // `up` never publishes what it builds, so its images always carry the label.
+        true,
         // `up` records `devcontainer.metadata` on the CONTAINER it creates, not on
         // this intermediate image, so it asks for no label here.
         None,
@@ -1526,6 +1528,7 @@ pub(crate) async fn resolve_compose_feature_image(
     cli: &deacon_core::docker::CliRuntime,
     buildkit_off: Option<&'static str>,
     lockfile_policy: LockfilePolicy,
+    label_built_images: bool,
     metadata_raw_config: Option<super::features_build::MetadataLabelSource<'_>>,
     control_manifest: Option<&deacon_core::control_manifest::ControlManifestSource>,
 ) -> Result<Option<FeatureBuildOutput>> {
@@ -1563,6 +1566,7 @@ pub(crate) async fn resolve_compose_feature_image(
     // path. The `image:` arm's produced image is named after the reference instead.
     let mut identity = ContainerIdentity::new(workspace_folder, config);
     identity.workspace_hash = format!("{}-compose-{}", workspace_hash, project.service);
+    identity.label_built_images = label_built_images;
 
     let plan = plan.ok_or_else(|| {
         DeaconError::Runtime(format!(
