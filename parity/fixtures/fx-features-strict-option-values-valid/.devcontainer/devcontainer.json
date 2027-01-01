@@ -1,0 +1,9 @@
+{
+  // #1026 control: every value matches its option. `version` declares
+  // `proposals`, which allow a free-form value, so "3.12-custom" is accepted
+  // under strict mode too.
+  "image": "debian:bookworm-slim",
+  "features": {
+    "./opt-feature": { "flag": true, "channel": "beta", "version": "3.12-custom" }
+  }
+}

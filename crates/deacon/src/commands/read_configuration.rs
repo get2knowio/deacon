@@ -637,6 +637,14 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
                                 e
                             )
                         })?;
+                    // #1027: the folder name must match the id, and the folder must
+                    // hold install.sh.
+                    deacon_core::feature_strict::check_local_feature_layout(
+                        feature_id,
+                        &canonical_path,
+                        &metadata,
+                        fetcher.strictness(),
+                    )?;
                     let canonical_id = format!("local:{}", canonical_path.display());
                     (canonical_id, feature_id.clone(), metadata, Recorded::Nothing)
                 } else if let deacon_core::feature_ref::RemoteFeatureSource::DirectTarball(tarball) =
@@ -770,6 +778,11 @@ async fn resolve_features_configuration<C: deacon_core::oci::HttpClient>(
     // Same ingress rule as the `features` map keys, applied to the dependency
     // references the resolved Features declare (#505).
     deacon_core::features::validate_feature_dependency_references(&resolved_features)?;
+
+    // #1026: each Feature's options against the options it declares.
+    for feature in &resolved_features {
+        deacon_core::feature_strict::check_feature_options(feature, fetcher.strictness())?;
+    }
 
     // Create dependency resolver
     let override_order = config.override_feature_install_order.clone();

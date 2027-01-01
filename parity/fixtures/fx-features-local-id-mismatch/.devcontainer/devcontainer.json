@@ -1,0 +1,7 @@
+{
+  // #1027: the local Feature's folder is `my-tool`, its id is `mytool`.
+  "image": "debian:bookworm-slim",
+  "features": {
+    "./my-tool": {}
+  }
+}

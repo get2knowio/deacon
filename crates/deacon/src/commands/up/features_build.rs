@@ -1650,6 +1650,15 @@ async fn resolve_and_stage_features(
                     ))
                 })?;
 
+            // #1027: the folder name must match the id, and the folder must hold
+            // install.sh.
+            deacon_core::feature_strict::check_local_feature_layout(
+                feature_id,
+                &canonical_path,
+                &metadata,
+                fetcher.strictness(),
+            )?;
+
             // Canonical id for local features: the absolute resolved path.
             // Stable across re-runs from the same config, and uniquely
             // distinguishes "./foo" from any OCI ref.
@@ -1854,6 +1863,12 @@ async fn resolve_and_stage_features(
                                 e
                             ))
                         })?;
+                    deacon_core::feature_strict::check_local_feature_layout(
+                        &dep_key,
+                        &canonical_path,
+                        &metadata,
+                        fetcher.strictness(),
+                    )?;
                     let digest = dep_canonical.clone();
                     downloaded_features.insert(
                         dep_canonical.clone(),
@@ -2019,6 +2034,11 @@ async fn resolve_and_stage_features(
     // Same ingress rule as the `features` map keys, applied to the dependency
     // references the resolved Features declare (#505).
     deacon_core::features::validate_feature_dependency_references(&resolved_features)?;
+
+    // #1026: each Feature's options against the options it declares.
+    for feature in &resolved_features {
+        deacon_core::feature_strict::check_feature_options(feature, fetcher.strictness())?;
+    }
 
     let resolver = FeatureDependencyResolver::new(override_order);
     crate::commands::shared::feature_resolver::process_unmatched_override_entries(
@@ -3204,6 +3224,91 @@ mod local_feature_resolution_tests {
             Some(feature_staging_root(hash).as_path()),
             "the staging root is outside the declared build context"
         );
+    }
+
+    /// #1026: `up`/`build` staging checks each Feature's options against the
+    /// options it declares. In default mode a finding is only a warning (the
+    /// message itself is asserted in `deacon_core::feature_strict`): staging
+    /// succeeds and the options reach the install plan exactly as authored.
+    #[tokio::test]
+    async fn staging_warns_on_invalid_feature_options_and_keeps_them() {
+        let temp = build_local_feature_workspace();
+        let example = temp.path().join(".devcontainer").join("example");
+        std::fs::write(
+            example
+                .join("feature-alpha")
+                .join("devcontainer-feature.json"),
+            r#"{
+  "id": "feature-alpha",
+  "version": "1.0.0",
+  "name": "Alpha",
+  "options": { "channel": { "type": "string", "enum": ["stable", "beta"] } }
+}
+"#,
+        )
+        .unwrap();
+        let config_path = example.join("devcontainer.json");
+        std::fs::write(
+            &config_path,
+            r#"{
+  "image": "alpine:3.18",
+  "features": { "./feature-alpha": { "channel": "nightly" } }
+}
+"#,
+        )
+        .unwrap();
+        let config: DevContainerConfig =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let identity = ContainerIdentity::new(temp.path(), &config);
+
+        let staged = resolve_and_stage_features(
+            &config,
+            &identity,
+            &config_path,
+            LockfilePolicy::Write,
+            None,
+        )
+        .await
+        .expect("default mode tolerates an invalid option value");
+
+        assert_eq!(
+            staged.plan.features[0].options.get("channel"),
+            Some(&deacon_core::features::OptionValue::String(
+                "nightly".to_string()
+            ))
+        );
+    }
+
+    /// #1027: in default mode a local Feature whose folder name disagrees with
+    /// its `id` still stages (one warning; the message is asserted in
+    /// `deacon_core::feature_strict`), as the reference stages it.
+    #[tokio::test]
+    async fn staging_tolerates_a_local_feature_id_mismatch_by_default() {
+        let temp = build_local_feature_workspace();
+        let example = temp.path().join(".devcontainer").join("example");
+        std::fs::write(
+            example
+                .join("feature-alpha")
+                .join("devcontainer-feature.json"),
+            r#"{ "id": "alpha", "version": "1.0.0", "name": "Alpha" }"#,
+        )
+        .unwrap();
+        let config_path = example.join("devcontainer.json");
+        let config: DevContainerConfig =
+            serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        let identity = ContainerIdentity::new(temp.path(), &config);
+
+        let staged = resolve_and_stage_features(
+            &config,
+            &identity,
+            &config_path,
+            LockfilePolicy::Write,
+            None,
+        )
+        .await
+        .expect("default mode tolerates the id mismatch");
+        assert_eq!(staged.plan.features.len(), 1);
+        assert_eq!(staged.plan.features[0].metadata.id, "alpha");
     }
 
     #[tokio::test]

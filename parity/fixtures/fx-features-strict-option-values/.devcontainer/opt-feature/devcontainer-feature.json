@@ -1,0 +1,10 @@
+{
+  "id": "opt-feature",
+  "version": "1.0.0",
+  "name": "Option values",
+  "options": {
+    "flag": { "type": "boolean", "default": false },
+    "channel": { "type": "string", "enum": ["stable", "beta"], "default": "stable" },
+    "version": { "type": "string", "proposals": ["latest"], "default": "latest" }
+  }
+}

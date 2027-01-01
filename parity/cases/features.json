@@ -338,6 +338,367 @@
       "notes": "Fixes [#1006](https://github.com/get2knowio/deacon/issues/1006). `./features/lib` is declared with the value `false`, and `./features/app` (declared `{}`) `dependsOn` it with `{}`. The reference keys a Feature instance on its id and its options AS AUTHORED (`containerFeaturesOrder.ts`), and its `optionsCompareTo` compares two values of different JSON types by their `typeof` name, so `false` and `{}` are TWO instances, `false` first (`boolean` < `object`). MEASURED 2026-12-30 at oracle 0.93.0 on this fixture: the install order is `./features/lib false`, `./features/lib {}`, `./features/app {}`, and the `-->` edge from `app` points at the `{}` instance, not at the `false` one; deacon now prints the same install-order document byte for byte (diffed), and the Mermaid block apart from the six-hex node hashes, which are matched as `[0-9a-f]{6}` for the reason `case-features-resolve-dependencies-local` records. Before the fix deacon normalized `false` to the same empty option set as `{}` and printed two entries, `lib false` and `app {}`. PERTURBED: with `OptionSetKey`'s authored-type field forced to an object (so `false` keys as `{}`) the case diverges on `chan-stdout`, and it is the only hermetic case that does. Hermetic: local Features need no registry. The install half is `case-up-feature-false-value-installs-both-instances`."
     },
     {
+      "id": "case-features-option-values-enum-warns",
+      "behaviors": [
+        "bhv-features-option-values-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-strict-option-values"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Feature './opt-feature': option `channel`: \"nightly\" is not one of \"stable\", \"beta\""
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1026, default mode. A local Feature's `channel` option declares `enum: [\"stable\", \"beta\"]` and the configuration sets `\"nightly\"`. The reference never consults `enum` (`getFeatureValueObject` merges and exports every key), so deacon resolves and exits 0 as it does, with ONE stderr warning naming the Feature, the option and the allowed values. Local Feature, no registry, no daemon: hermetic. PERTURBED at the input: with `channel` set to `\"beta\"` the warning is absent and the stderr assertion fails."
+    },
+    {
+      "id": "case-features-option-values-enum-strict",
+      "behaviors": [
+        "bhv-features-option-values-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-strict-option-values"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Feature './opt-feature': option `channel`: \"nightly\" is not one of \"stable\", \"beta\" (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1026, strict mode. The same fixture under `DEACON_STRICT=1`: the value is outside the declared `enum`, which the spec makes \"A strict list of allowed string values. Free-form values are **not** allowed.\" (`devcontainer-features.md:99`), so deacon refuses it at resolution. Deacon-only (the reference has no strict mode), so a spec-expectation. PERTURBED: without `DEACON_STRICT` the run exits 0 (the case above)."
+    },
+    {
+      "id": "case-features-option-values-enum-strict-resolve-dependencies",
+      "behaviors": [
+        "bhv-features-option-values-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-strict-option-values"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "Feature './opt-feature': option `channel`: \"nightly\" is not one of \"stable\", \"beta\" (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1026, strict mode on the shared resolver (`feature_resolver::resolve_features_ordered`), which `features resolve-dependencies` and `run-user-commands` use: the same refusal as `read-configuration`'s own resolver, so the two agree. `up`/`build` staging makes the same check (unit-tested; their strict refusal follows the base-image inspection, so it needs a daemon and is not in this lane)."
+    },
+    {
+      "id": "case-features-option-values-valid-strict",
+      "behaviors": [
+        "bhv-features-option-values-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-strict-option-values-valid"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "features": {
+                  "./opt-feature": {
+                    "flag": true,
+                    "channel": "beta",
+                    "version": "3.12-custom"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1026 control. Under `DEACON_STRICT=1`, values that match their options resolve: a boolean for a `boolean` option, an `enum` member, and a free-form value for an option that declares only `proposals` (\"Free-form values **are** allowed\", `devcontainer-features.md:98`). PERTURBED: with `channel` set to `\"nightly\"` the run exits 1."
+    },
+    {
+      "id": "case-features-local-id-mismatch-warns",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-local-id-mismatch"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Local Feature './my-tool': its folder is named 'my-tool' but devcontainer-feature.json declares id 'mytool'; the folder name must match the id (devcontainer-features-distribution.md, Locally Referenced Features)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, default mode. `./my-tool/devcontainer-feature.json` declares `\"id\": \"mytool\"`. The reference takes the id from the folder name (`path.basename(userFeatureId)`, `containerFeaturesConfiguration.ts:838`) and never compares it, so deacon resolves and exits 0 as it does, with ONE stderr warning. Hermetic. PERTURBED at the input: with the id set to `my-tool` the warning is absent and the stderr assertion fails."
+    },
+    {
+      "id": "case-features-local-id-mismatch-strict",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-local-id-mismatch"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Local Feature './my-tool': its folder is named 'my-tool' but devcontainer-feature.json declares id 'mytool'; the folder name must match the id (devcontainer-features-distribution.md, Locally Referenced Features) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, strict mode: \"The sub-folder name **must** match the Feature's `id` field.\" (`devcontainer-features-distribution.md:181`). Deacon-only, so a spec-expectation. PERTURBED: without `DEACON_STRICT` the run exits 0 (the case above)."
+    },
+    {
+      "id": "case-features-local-no-install-sh-warns",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-features-configuration"
+          ],
+          "fixtures": [
+            "fx-features-local-no-install-sh"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "Local Feature './my-tool': the folder has no install.sh; a local Feature must contain devcontainer-feature.json and an install.sh entrypoint script (devcontainer-features-distribution.md, Locally Referenced Features)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, default mode. The local Feature's folder has `devcontainer-feature.json` and no `install.sh`. The reference does not check for it before the build, and `read-configuration` never needs it, so deacon exits 0 as it does, with ONE stderr warning; `up`/`build` still fail later, inside the build, as before. PERTURBED at the input: with an `install.sh` added the warning is absent."
+    },
+    {
+      "id": "case-features-local-no-install-sh-strict-resolve-dependencies",
+      "behaviors": [
+        "bhv-features-local-layout-checked"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-resolve",
+          "subcommand": "features",
+          "argv": [
+            "resolve-dependencies",
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-features-local-no-install-sh"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-resolve",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-resolve",
+          "assertion": {
+            "contains": "Local Feature './my-tool': the folder has no install.sh; a local Feature must contain devcontainer-feature.json and an install.sh entrypoint script (devcontainer-features-distribution.md, Locally Referenced Features) (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1027, strict mode on the shared resolver (`features resolve-dependencies`, `run-user-commands`): \"The local Feature's sub-folder **must** contain at least a `devcontainer-feature.json` file and `install.sh` entrypoint script\" (`devcontainer-features-distribution.md:185`). The same check runs in `read-configuration`'s resolver and in `up`/`build` staging (for a declared Feature and a local `dependsOn` target), so they agree. PERTURBED: without `DEACON_STRICT` the run exits 0."
+    },
+    {
       "id": "case-features-resolve-dependencies-lockfile-unpinned-entry-strict",
       "behaviors": [
         "bhv-lockfile-pin-read-spec-shape"

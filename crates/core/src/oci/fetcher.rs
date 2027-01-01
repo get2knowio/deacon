@@ -596,6 +596,13 @@ impl<C: HttpClient> FeatureFetcher<C> {
         self
     }
 
+    /// The strict mode this fetcher resolves under — the mode the Feature checks
+    /// made once the fetched metadata is in (#1026, #1027) follow too, so one
+    /// resolution never mixes two modes.
+    pub fn strictness(&self) -> crate::strict::Strictness {
+        self.strictness
+    }
+
     /// Fetch a non-local `features` key from wherever it lives: an OCI registry
     /// (optionally pinned to a lockfile digest), or — for the deprecated
     /// `owner/repo/feature[@tag]` form — GitHub Releases (#1012).
