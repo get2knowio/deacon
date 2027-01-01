@@ -1,0 +1,4 @@
+{
+  "image": "alpine:3.20",
+  "postCreateCommand": { "deps": "npm ci", "deps": "pip install -r requirements.txt" }
+}

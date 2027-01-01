@@ -98,6 +98,77 @@ pub(crate) fn check_document(obj: &Map<String, Value>, findings: Findings<'_>) -
     Ok(())
 }
 
+/// The six lifecycle properties of a configuration.
+pub(crate) const CONFIG_LIFECYCLE_PROPERTIES: &[&str] = &[
+    "initializeCommand",
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+];
+
+/// The five lifecycle properties of a Feature's `devcontainer-feature.json`.
+pub(crate) const FEATURE_LIFECYCLE_PROPERTIES: &[&str] = &[
+    "onCreateCommand",
+    "updateContentCommand",
+    "postCreateCommand",
+    "postStartCommand",
+    "postAttachCommand",
+];
+
+/// Repeated keys where the spec requires unique ones (#1024): the `features`
+/// object (`devcontainer-features.md:172`: "Each key in the Feature object must be
+/// unique") and the object form of a lifecycle command (`devcontainer-reference.md:267`,
+/// `parallel-lifecycle-script-execution.md:19`: "a unique name for the command").
+/// `text` is the document as written, because the parsed value has already kept
+/// only the last occurrence (as the reference's parser does, and as default mode
+/// goes on doing). A duplicate anywhere else (the top level, `customizations`, …)
+/// is not reported: the spec does not speak to it.
+pub(crate) fn check_duplicate_keys(
+    text: &str,
+    lifecycle_properties: &[&str],
+    check_features: bool,
+    findings: Findings<'_>,
+) -> Result<()> {
+    for duplicate in crate::jsonc::duplicate_keys(text) {
+        let [property] = duplicate.path.as_slice() else {
+            continue;
+        };
+        let times = match duplicate.count {
+            2 => "twice".to_string(),
+            n => format!("{n} times"),
+        };
+        let problem = if check_features && property == "features" {
+            format!(
+                "`features`: the key {} appears {times}; Feature keys must be unique",
+                shown(&Value::String(duplicate.key.clone()))
+            )
+        } else if lifecycle_properties.contains(&property.as_str()) {
+            format!(
+                "`{property}`: the command name {} appears {times}; parallel command names \
+                 must be unique",
+                shown(&Value::String(duplicate.key.clone()))
+            )
+        } else {
+            continue;
+        };
+        findings.report(problem, "the last one is used, as the reference CLI does")?;
+    }
+    Ok(())
+}
+
+/// The checks a Feature's `devcontainer-feature.json` gets (#1024, #1025, #1030),
+/// at the one place every consumer reads it (`features::parse_feature_metadata`).
+/// `strictness` is the invocation's ([`Strictness::invocation`]): the Feature
+/// reader is shared machinery the mode is not threaded to.
+pub fn check_feature_metadata(text: &str, path: &Path, strictness: Strictness) -> Result<()> {
+    let shown_path = crate::workspace::absolutize(path);
+    let findings = Findings::new(&shown_path, strictness);
+    check_duplicate_keys(text, FEATURE_LIFECYCLE_PROPERTIES, false, findings)?;
+    Ok(())
+}
+
 /// The post-substitution pass over the merged configuration.
 pub(crate) fn check_substituted(config: &DevContainerConfig, findings: Findings<'_>) -> Result<()> {
     check_mount_types(config, findings)?;
@@ -992,6 +1063,76 @@ pub(crate) mod tests {
         accepted_silently(r#"{"image": "a", "shutdownAction": "stopContainer"}"#);
         // A `dockerComposeFile` without `service` is single-container.
         accepted_silently(r#"{"image": "a", "dockerComposeFile": "c.yml", "runArgs": []}"#);
+    }
+
+    #[test]
+    fn duplicate_feature_keys_and_command_names_warn_by_default_and_are_rejected_when_strict() {
+        // #1024.
+        let features = r#"{"image": "a", "features": {
+            "ghcr.io/example/features/tool:1": {"version": "18"},
+            "ghcr.io/example/features/tool:1": {"flag": false}}}"#;
+        let config = one_warning_then_rejected(
+            features,
+            "`features`: the key \"ghcr.io/example/features/tool:1\" appears twice; Feature keys \
+             must be unique",
+        );
+        // Last-wins, as today.
+        assert_eq!(
+            config.features.as_ref().unwrap()["ghcr.io/example/features/tool:1"],
+            serde_json::json!({"flag": false})
+        );
+        let commands = r#"{"image": "a",
+            "postCreateCommand": {"deps": "npm ci", "deps": "pip install -r requirements.txt"}}"#;
+        let config = one_warning_then_rejected(
+            commands,
+            "`postCreateCommand`: the command name \"deps\" appears twice; parallel command names \
+             must be unique",
+        );
+        assert_eq!(
+            config.post_create_command,
+            Some(serde_json::json!({"deps": "pip install -r requirements.txt"}))
+        );
+        one_warning_then_rejected(
+            r#"{"image": "a", "initializeCommand": {"a": "x", "a": "y", "a": "z"}}"#,
+            "`initializeCommand`: the command name \"a\" appears 3 times",
+        );
+        // Control arms: a duplicate top-level key, one inside `customizations`, and a
+        // repeated key deeper in a Feature's options stay silent last-wins.
+        let config = accepted_silently(
+            r#"{"image": "a", "name": "one", "name": "two",
+                "customizations": {"x": 1, "x": 2},
+                "features": {"ghcr.io/example/features/tool:1": {"v": "1", "v": "2"}}}"#,
+        );
+        assert_eq!(config.name.as_deref(), Some("two"));
+    }
+
+    #[test]
+    fn a_feature_metadata_file_is_checked_for_duplicate_command_names() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer-feature.json");
+        std::fs::write(
+            &path,
+            r#"{"id": "tool", "version": "1.0.0",
+                "postStartCommand": {"svc": "a", "svc": "b"}, "options": {"o": {"type": "string", "default": "x"}}}"#,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (result, warnings) =
+            capturing_warnings(|| check_feature_metadata(&text, &path, Strictness::Reference));
+        result.unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("`postStartCommand`: the command name \"svc\" appears twice"),
+            "{warnings:#?}"
+        );
+        let err = check_feature_metadata(&text, &path, Strictness::Strict).unwrap_err();
+        assert!(err.to_string().contains("appears twice"), "{err}");
+        // The parsed metadata is unchanged: last wins.
+        let metadata = crate::features::parse_feature_metadata(&path).unwrap();
+        assert_eq!(
+            metadata.post_start_command,
+            Some(serde_json::json!({"svc": "b"}))
+        );
     }
 
     #[test]

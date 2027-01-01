@@ -7340,6 +7340,94 @@
         "tempdir": true
       },
       "notes": "#1023: `nonComposeBase.shutdownAction` is `enum [\"none\", \"stopContainer\"]` (`parity/spec/c95ffeed/devContainer.base.schema.json:524-529`); `devcontainerjson-reference.md:22`. Default mode keeps the value with one warning; the reference CLI never reads `shutdownAction`."
+    },
+    {
+      "id": "case-readconfig-duplicate-feature-key-strict-rejected",
+      "behaviors": [
+        "bhv-config-duplicate-unique-keys-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-duplicate-feature-key"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`features`: the key \"ghcr.io/devcontainers/features/node:1\" appears twice; Feature keys must be unique (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1024: `parity/spec/c95ffeed/devcontainer-features.md:172` — \"Each key in the Feature object must be unique.\" Both CLIs parse with last-wins semantics, so the first entry's `version` option is silently lost; default mode keeps that, with one warning. A duplicate at the top level stays a warning-free last-wins in both modes (`case-errors-decl-duplicate-keys`)."
+    },
+    {
+      "id": "case-readconfig-duplicate-command-name-strict-rejected",
+      "behaviors": [
+        "bhv-config-duplicate-unique-keys-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-duplicate-command-name"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`postCreateCommand`: the command name \"deps\" appears twice; parallel command names must be unique (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1024: `parity/spec/c95ffeed/devcontainer-reference.md:267` (and `parallel-lifecycle-script-execution.md:19`): \"The key of the `object` will be a unique name for the command\". Default mode runs only the last `deps`, as the reference does, with one warning."
     }
   ]
 }

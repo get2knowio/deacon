@@ -528,6 +528,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: duplicate keys where the spec requires unique ones**
+  ([#1024](https://github.com/get2knowio/deacon/issues/1024)). A Feature key repeated in
+  `features`, or a command name repeated in the object form of a lifecycle command (in
+  `devcontainer.json` or a Feature's `devcontainer-feature.json`), now prints one warning; the
+  last occurrence is still the one used, as in the reference CLI, so the earlier Feature options
+  or command are still dropped. `--strict` / `DEACON_STRICT` rejects it. A repeated key anywhere
+  else (the top level, `customizations`) stays a silent last-wins in both modes.
+
 - **Strict mode: a configuration that mixes configuration types**
   ([#1023](https://github.com/get2knowio/deacon/issues/1023)). A Docker Compose configuration
   that also sets `runArgs`, `appPort` or `workspaceMount` (which only image and Dockerfile

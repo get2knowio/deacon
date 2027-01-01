@@ -827,6 +827,13 @@ pub fn parse_feature_metadata(path: &Path) -> Result<FeatureMetadata> {
 
     // Read file content
     let content = std::fs::read_to_string(path).map_err(FeatureError::Io)?;
+    // The schema checks a Feature's metadata gets, warned once or, under
+    // `--strict`, refused (#1024, #1025, #1030).
+    crate::config_schema::check_feature_metadata(
+        &content,
+        path,
+        crate::strict::Strictness::invocation(),
+    )?;
 
     // Parse JSON. The document is taken as a `Value` first so the v1-era
     // `extensions` / `settings` properties can be migrated into

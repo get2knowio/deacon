@@ -4233,7 +4233,17 @@ impl ConfigLoader {
         strictness: Strictness,
     ) -> Result<serde_json::Value> {
         let error = match crate::jsonc::parse(content) {
-            Ok(value) => return Ok(value),
+            Ok(value) => {
+                // Only a document that parsed cleanly: a recovered one is already
+                // refused under `--strict`, and its syntax tree is not the value.
+                crate::config_schema::check_duplicate_keys(
+                    content,
+                    crate::config_schema::CONFIG_LIFECYCLE_PROPERTIES,
+                    true,
+                    crate::config_schema::Findings::new(path, strictness),
+                )?;
+                return Ok(value);
+            }
             Err(error) => error,
         };
         debug!("Failed to parse configuration file: {}", error);

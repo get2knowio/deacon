@@ -173,6 +173,7 @@ Strict mode also holds `devcontainer.json` to the pinned schema's closed enums, 
 - An unknown key inside an object the schema closes: `hostRequirements` (`"cpu"` for `cpus`), its `gpu` object, `otherPortsAttributes`, a `secrets` entry, and the object form of a `mounts` entry, which allows only `type`, `source` and `target` (write a `readonly` mount as a string); and a `secrets` name that is not an environment-variable name ([#1022](https://github.com/get2knowio/deacon/issues/1022)).
 - An unknown key in `build` (`build.dockerFile` is the usual one: inside `build` it is spelled `dockerfile`), a non-string `build.dockerfile`, `context` or `target`, a non-string `build.args` value (write `"18"`, not `18`) and a `build.cacheFrom` that is not a string or an array of strings ([#1021](https://github.com/get2knowio/deacon/issues/1021)).
 - Properties of another configuration type: `runArgs`, `appPort` or `workspaceMount` on a Docker Compose configuration, and `shutdownAction: "stopCompose"` without Compose or `"stopContainer"` with it ([#1023](https://github.com/get2knowio/deacon/issues/1023)).
+- A key repeated inside `features`, or a command name repeated inside the object form of a lifecycle command; both CLIs keep only the last one ([#1024](https://github.com/get2knowio/deacon/issues/1024)).
 
 ## Intentional differences
 
