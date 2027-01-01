@@ -229,10 +229,16 @@ impl LockfilePins {
 ///   into free text a way to *disable* the very check it exists to perform. The
 ///   reference reaches the same exit code by a slower route — it requests the
 ///   garbage as a manifest reference and fails to resolve it.
-pub async fn read_lockfile_pins(path: &Path) -> Result<LockfilePins> {
+/// - Everything else the reference tolerates is tolerated here too, and reported
+///   in [`LenientLockfilePins::invalid`] rather than failing the read (#1029):
+///   the pins never depend on it, and whether it fails the run is strict mode's
+///   call, made by the caller.
+pub async fn read_lockfile_pins(path: &Path) -> Result<LenientLockfilePins> {
     let contents = match fs::read_to_string(path).await {
         Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LockfilePins::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LenientLockfilePins::default());
+        }
         Err(source) => {
             return Err(LockfileError::Io {
                 path: path.to_path_buf(),
@@ -242,7 +248,7 @@ pub async fn read_lockfile_pins(path: &Path) -> Result<LockfilePins> {
     };
 
     if contents.trim().is_empty() {
-        return Ok(LockfilePins::default());
+        return Ok(LenientLockfilePins::default());
     }
 
     let document: serde_json::Value =
@@ -252,12 +258,36 @@ pub async fn read_lockfile_pins(path: &Path) -> Result<LockfilePins> {
         })?;
 
     let mut pins = HashMap::new();
-    let Some(features) = document.get("features").and_then(|f| f.as_object()) else {
-        return Ok(LockfilePins { pins });
+    let features = match &document {
+        serde_json::Value::Object(map) => match map.get("features") {
+            None | Some(serde_json::Value::Null) => Err("has no `features` member"),
+            Some(serde_json::Value::Object(features)) => Ok(features),
+            Some(_) => Err("has a `features` member that is not an object"),
+        },
+        _ => Err("is not a JSON object"),
+    };
+    let features = match features {
+        Ok(features) => features,
+        Err(problem) => {
+            return Ok(LenientLockfilePins {
+                pins: LockfilePins { pins },
+                invalid: Some(LockfileError::Validation {
+                    message: format!("the document {problem}, so it pins nothing"),
+                }),
+            });
+        }
     };
 
+    // The first entry that records no `integrity` as a string: it installs
+    // unpinned, which is the one thing a lockfile exists to prevent
+    // (`devcontainer-lockfile.md:16`), so it is named in preference to whatever
+    // else the schema check would say.
+    let mut unpinned: Option<String> = None;
     for (feature_id, entry) in features {
         let Some(integrity) = entry.get("integrity").and_then(|i| i.as_str()) else {
+            if unpinned.is_none() {
+                unpinned = Some(feature_id.clone());
+            }
             continue;
         };
         validate_sha256_digest(integrity).map_err(|msg| LockfileError::Validation {
@@ -271,7 +301,50 @@ pub async fn read_lockfile_pins(path: &Path) -> Result<LockfilePins> {
         pins.insert(feature_id.clone(), integrity.to_string());
     }
 
-    Ok(LockfilePins { pins })
+    let invalid = match unpinned {
+        Some(feature_id) => Some(LockfileError::Validation {
+            message: format!(
+                "entry '{feature_id}' has no `integrity`, so that Feature installs unpinned"
+            ),
+        }),
+        None => schema_problem(document, path),
+    };
+
+    Ok(LenientLockfilePins {
+        pins: LockfilePins { pins },
+        invalid,
+    })
+}
+
+/// A lockfile read for its `integrity` pins, the way the reference reads one to
+/// install from (#1029): the pins, plus what the spec-shaped reading of the same
+/// document objects to.
+///
+/// The reference pins from whatever string `integrity` each entry records and
+/// never checks the rest, so `pins` are exactly what it would use. `invalid` is
+/// what [`read_lockfile`] would have rejected the document for — the same check
+/// [`LenientLockfile::invalid`] carries for `outdated` — plus the two shapes the
+/// reference's lookup tolerates as "no pins": a document that is not an object or
+/// has no object `features`, and an entry with no `integrity`, which installs
+/// unpinned. Whether it fails the run is the caller's decision (strict mode).
+#[derive(Debug, Default)]
+pub struct LenientLockfilePins {
+    /// The pins the reference would apply.
+    pub pins: LockfilePins,
+    /// Why the document is not a spec-shaped lockfile, if it is not.
+    pub invalid: Option<LockfileError>,
+}
+
+/// Why `document` fails [`read_lockfile`]'s schema check, if it does: the
+/// strict reading kept as a value rather than returned as an error.
+fn schema_problem(document: serde_json::Value, path: &Path) -> Option<LockfileError> {
+    match serde_json::from_value::<Lockfile>(document) {
+        Ok(lockfile) => validate_lockfile(&lockfile).err(),
+        Err(source) => Some(LockfileError::Json {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
 /// Get lockfile path adjacent to config file
@@ -485,13 +558,7 @@ pub async fn read_lockfile_versions(path: &Path) -> Result<Option<LenientLockfil
 
     // The strict reading of the same document, kept as a value rather than
     // returned as an error: whether it fails the run is the caller's decision.
-    let invalid = match serde_json::from_value::<Lockfile>(document) {
-        Ok(lockfile) => validate_lockfile(&lockfile).err(),
-        Err(source) => Some(LockfileError::Json {
-            path: path.to_path_buf(),
-            source,
-        }),
-    };
+    let invalid = schema_problem(document, path);
 
     Ok(Some(LenientLockfile { versions, invalid }))
 }
@@ -2258,7 +2325,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let pins = read_lockfile_pins(&temp.path().join(".devcontainer-lock.json"))
             .await
-            .unwrap();
+            .unwrap()
+            .pins;
         assert!(pins.is_empty());
     }
 
@@ -2269,7 +2337,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(".devcontainer-lock.json");
         tokio::fs::write(&path, "   \n").await.unwrap();
-        assert!(read_lockfile_pins(&path).await.unwrap().is_empty());
+        assert!(read_lockfile_pins(&path).await.unwrap().pins.is_empty());
     }
 
     #[tokio::test]
@@ -2294,7 +2362,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let pins = read_lockfile_pins(&path).await.unwrap();
+        let pins = read_lockfile_pins(&path).await.unwrap().pins;
         assert_eq!(pins.len(), 1);
         assert_eq!(
             pins.pin_for("ghcr.io/devcontainers/features/git:1.3.2"),
@@ -2323,7 +2391,7 @@ mod tests {
             "the strict read is expected to reject this; if it stops doing so, \
              this test is no longer proving the two reads differ"
         );
-        let pins = read_lockfile_pins(&path).await.unwrap();
+        let pins = read_lockfile_pins(&path).await.unwrap().pins;
         assert_eq!(
             pins.pin_for("https://example.com/devcontainer-feature-foo.tgz"),
             Some("sha256:1111111111111111111111111111111111111111111111111111111111111111")
@@ -2337,7 +2405,7 @@ mod tests {
         tokio::fs::write(&path, r#"{"features":{"foo":{"version":"1.0.0"}}}"#)
             .await
             .unwrap();
-        assert!(read_lockfile_pins(&path).await.unwrap().is_empty());
+        assert!(read_lockfile_pins(&path).await.unwrap().pins.is_empty());
     }
 
     /// An `integrity` that is not a digest is REJECTED, not ignored. It is
@@ -2355,5 +2423,138 @@ mod tests {
         .unwrap();
         let err = read_lockfile_pins(&path).await.unwrap_err().to_string();
         assert!(err.contains("Invalid integrity field"), "unexpected: {err}");
+    }
+
+    // ---- `LenientLockfilePins::invalid` (#1029) ---------------------------
+    //
+    // The pins are what the reference uses; `invalid` is what the spec-shaped
+    // reading objects to. Each case checks BOTH: the pins must not move because
+    // the document is wrong, and the objection must be there.
+
+    const DIGEST: &str = "sha256:63c96e8ac33f5630300d8883e2ec3123278de70d318589af596ea1954846014d";
+
+    async fn pins_of(contents: &str) -> LenientLockfilePins {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("devcontainer-lock.json");
+        tokio::fs::write(&path, contents).await.unwrap();
+        read_lockfile_pins(&path).await.unwrap()
+    }
+
+    fn valid_entry(version: &str) -> String {
+        format!(
+            r#"{{"version":"{version}","resolved":"ghcr.io/x/y/z@{DIGEST}","integrity":"{DIGEST}"}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn a_valid_lockfile_pins_and_reports_nothing_invalid() {
+        let read = pins_of(&format!(
+            r#"{{"features":{{"ghcr.io/x/y/z:1":{}}}}}"#,
+            valid_entry("1.0.0")
+        ))
+        .await;
+        assert_eq!(read.pins.pin_for("ghcr.io/x/y/z:1"), Some(DIGEST));
+        assert!(read.invalid.is_none(), "{:?}", read.invalid);
+    }
+
+    #[tokio::test]
+    async fn absent_and_empty_lockfiles_report_nothing_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let absent = read_lockfile_pins(&temp.path().join("nope.json"))
+            .await
+            .unwrap();
+        assert!(absent.pins.is_empty() && absent.invalid.is_none());
+        let empty = pins_of(" \n").await;
+        assert!(empty.pins.is_empty() && empty.invalid.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_entry_without_integrity_is_named_and_the_others_still_pin() {
+        let read = pins_of(&format!(
+            r#"{{"features":{{"ghcr.io/x/y/z:1":{},"ghcr.io/x/y/w:1":{{"version":"1.0.0","resolved":"ghcr.io/x/y/w@{DIGEST}"}}}}}}"#,
+            valid_entry("1.0.0")
+        ))
+        .await;
+        assert_eq!(read.pins.len(), 1);
+        assert_eq!(read.pins.pin_for("ghcr.io/x/y/z:1"), Some(DIGEST));
+        let problem = read
+            .invalid
+            .expect("a missing integrity is invalid")
+            .to_string();
+        assert!(
+            problem.contains("entry 'ghcr.io/x/y/w:1' has no `integrity`")
+                && problem.contains("installs unpinned"),
+            "{problem}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_non_object_document_or_features_pins_nothing_and_is_invalid() {
+        for (contents, says) in [
+            ("null", "is not a JSON object"),
+            ("[1]", "is not a JSON object"),
+            ("{}", "has no `features` member"),
+            (r#"{"features":null}"#, "has no `features` member"),
+            (
+                r#"{"features":[]}"#,
+                "`features` member that is not an object",
+            ),
+            (
+                r#"{"features":"s"}"#,
+                "`features` member that is not an object",
+            ),
+        ] {
+            let read = pins_of(contents).await;
+            assert!(read.pins.is_empty(), "{contents:?}");
+            let problem = read.invalid.expect(contents).to_string();
+            assert!(problem.contains(says), "{contents:?}: {problem}");
+        }
+    }
+
+    /// The fields the pin read never looks at are held to the spec by the same
+    /// check `outdated` makes (`read_lockfile`'s schema and `validate_lockfile`).
+    #[tokio::test]
+    async fn invalid_version_resolved_or_depends_on_is_reported_without_moving_the_pins() {
+        for (entry, says) in [
+            (
+                format!(r#"{{"resolved":"ghcr.io/x/y/z@{DIGEST}","integrity":"{DIGEST}"}}"#),
+                "version",
+            ),
+            (valid_entry("not-semver"), "Invalid version field"),
+            (
+                format!(r#"{{"version":"1.0.0","resolved":"x","integrity":"{DIGEST}"}}"#),
+                "Invalid resolved field",
+            ),
+            (
+                format!(
+                    r#"{{"version":"1.0.0","resolved":"ghcr.io/x/y/z@{DIGEST}","integrity":"{DIGEST}","dependsOn":["ghcr.io/x/y/absent:1"]}}"#
+                ),
+                "not present in the lockfile",
+            ),
+        ] {
+            let read = pins_of(&format!(r#"{{"features":{{"ghcr.io/x/y/z:1":{entry}}}}}"#)).await;
+            assert_eq!(
+                read.pins.pin_for("ghcr.io/x/y/z:1"),
+                Some(DIGEST),
+                "{entry}"
+            );
+            let problem = read.invalid.expect(&entry).to_string();
+            assert!(problem.contains(says), "{entry}: {problem}");
+        }
+    }
+
+    /// An `integrity` that is present but not a digest stays an error in both
+    /// modes: it is never downgraded to `invalid`.
+    #[tokio::test]
+    async fn a_malformed_integrity_is_still_an_error_not_a_tolerance() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("devcontainer-lock.json");
+        tokio::fs::write(
+            &path,
+            r#"{"features":{"ghcr.io/x/y/z:1":{"version":"1.0.0","resolved":"ghcr.io/x/y/z@sha256:y","integrity":"sha256:not-hex"}}}"#,
+        )
+        .await
+        .unwrap();
+        assert!(read_lockfile_pins(&path).await.is_err());
     }
 }

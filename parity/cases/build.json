@@ -4285,6 +4285,58 @@
         "tempdir": true
       },
       "notes": "A Compose `build:` configuration on a docker without the Compose plugin (`no-compose-docker` fails every `compose` call) with `--docker-compose-path` naming a standalone Compose. The reference tries `<docker> compose version --short`, and when it fails runs every Compose call through `--docker-compose-path` with no `compose` subcommand (`dockerComposeCLIConfig`, `src/spec-node/dockerCompose.ts`); MEASURED at oracle 0.93.0: exit 0. deacon used to never read `--docker-compose-path` and exited 1 with `Docker compose command failed: docker: unknown command: docker compose` ([#951](https://github.com/get2knowio/deacon/issues/951)); it now selects Compose with the reference's rule. Absolute paths on purpose, so the case is about the selection and not about where a relative path resolves. Exit code only. PERTURBED by always selecting the plugin: deacon exits 1 and the case diverges."
+    },
+    {
+      "id": "case-build-lockfile-unpinned-entry-strict",
+      "behaviors": [
+        "bhv-lockfile-pin-read-spec-shape"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "fs-heavy",
+      "operations": [
+        {
+          "id": "op",
+          "subcommand": "build",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-lockfile-entry-without-integrity"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op",
+          "assertion": {
+            "equals": 1
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "entry 'ghcr.io/devcontainers/features/git:1' has no `integrity`"
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op",
+          "assertion": {
+            "contains": "rejected because strict mode is on"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1029. `build` under `DEACON_STRICT=1` refuses a lockfile with an entry that records no `integrity`, from the same pre-build gate (`ensure_lockfile_usable`) that `up` shares, before any daemon or registry is touched. The exit code alone would prove nothing here — a hermetic `build` exits 1 anyway, for want of a daemon — so the two stderr sentences are the subject: only the strict refusal produces them. `spec-expectation` necessarily: a `DEACON_`-prefixed variable is refused on a live differential, because the reference cannot honour one. PERTURBED at the input: without `DEACON_STRICT` the stderr carries the default-mode warning instead and both `contains` assertions on the refusal fail. `fs-heavy` so a `build` never runs against the committed fixture."
     }
   ]
 }
