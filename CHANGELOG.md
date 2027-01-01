@@ -510,6 +510,12 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `ghcr.io` Features with `--include-features-configuration --include-merged-configuration`:
   about 10 s before, about 5 s after.
 
+- **A host `initializeCommand` is killed when `up` is cancelled**
+  ([#1088](https://github.com/get2knowio/deacon/issues/1088)). It used to run through
+  `std::process` on a blocking thread, which nothing could stop once `up` gave up on it; it now
+  runs as an async child process that is killed if `up` stops waiting. Its output is still
+  captured as before.
+
 ### Added
 
 - **`run-user-commands` takes `--mount-git-worktree-common-dir`, and `run-user-commands` and
