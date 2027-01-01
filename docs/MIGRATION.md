@@ -166,6 +166,10 @@ Where the reference itself fails on a mistake, the default fails too. An object 
 
 `templates apply` follows it as well ([#1036](https://github.com/get2knowio/deacon/issues/1036)). Like the reference, it substitutes any option value it is given, warning about an undeclared option, a value outside the option's `enum` and a non-`true`/`false` value for a boolean option, and it leaves an option with no value and no default empty. Strict mode refuses the out-of-`enum` and non-boolean values, which the templates spec forbids.
 
+Strict mode also holds `devcontainer.json` to the pinned schema's closed enums, patterns and closed objects where the reference reads whatever it finds; each of these is one warning by default and an error under strict mode, naming the property:
+
+- A `protocol` other than `http`/`https` in `portsAttributes` or `otherPortsAttributes`, `otherPortsAttributes.onAutoForward: "openBrowserOnce"`, an object-form `mounts` entry whose `type` is not `bind` or `volume` (write a `tmpfs` mount as a string), a `forwardPorts` string that is not `host:port` (write `3000` as a number), and `waitFor: "postAttachCommand"` ([#1019](https://github.com/get2knowio/deacon/issues/1019)).
+
 ## Intentional differences
 
 Deacon fails fast on malformed config where the reference CLI's `read-configuration` echoes what it could parse. That is deliberate, and it is moving behind `--strict` under [#916](https://github.com/get2knowio/deacon/issues/916). The write-up is [DIFFERENTIATORS.md](DIFFERENTIATORS.md). Rows in [../parity/SPEC_STATUS.md](../parity/SPEC_STATUS.md) marked as intentional divergences are the case-by-case list.

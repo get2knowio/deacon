@@ -6812,6 +6812,226 @@
         "tempdir": true
       },
       "notes": "#1100: a Feature's declared `options` schema is echoed under `featuresConfiguration.featureSets[].features[].options` in the order `devcontainer-feature.json` declares it, as the reference does (it keeps the `JSON.parse`d object as is). deacon held the schema in a `HashMap`, whose per-process `RandomState` reordered the keys on every run. The order is asserted on raw stdout because `jsonEquals`/`jsonSubset` compare `serde_json::Map`s, whose equality ignores key order even under `preserve_order`. Eight options in a non-alphabetical order make a chance pass of an unordered map about 1/8! (0.0025%), and the authored value is `{}` so the option names appear only inside `options`."
+    },
+    {
+      "id": "case-readconfig-ports-attributes-protocol-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-enum-pattern-values-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-ports-attributes-protocol-tcp"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`portsAttributes.3000.protocol`: \"tcp\" is not one of \"http\", \"https\" (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1019: `parity/spec/c95ffeed/devContainer.base.schema.json:137-143` types `portsAttributes.<port>.protocol` as `enum [\"http\", \"https\"]` (`devcontainerjson-reference.md:99`). Default mode keeps the value with one warning, as the reference (which never validates it) does."
+    },
+    {
+      "id": "case-readconfig-other-ports-open-browser-once-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-enum-pattern-values-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-other-ports-open-browser-once"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`otherPortsAttributes.onAutoForward`: \"openBrowserOnce\" is only valid in `portsAttributes` (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1019: `parity/spec/c95ffeed/devContainer.base.schema.json:168-176` gives `otherPortsAttributes.onAutoForward` the enum `notify, openBrowser, openPreview, silent, ignore`; only `portsAttributes` (`:102-109`) has `openBrowserOnce`."
+    },
+    {
+      "id": "case-readconfig-wait-for-post-attach-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-enum-pattern-values-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-wait-for-post-attach"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`waitFor`: \"postAttachCommand\" is not one of initializeCommand, onCreateCommand, updateContentCommand, postCreateCommand, postStartCommand (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1019: `parity/spec/c95ffeed/devContainer.base.schema.json:412-421` — `postAttachCommand` is not in the `waitFor` enum. Strict mode refuses it at load, before any container work; default mode warns once where `up`/`run-user-commands` read it and runs every lifecycle command, as the reference (whose `waitFor` matches no phase then) does."
+    },
+    {
+      "id": "case-readconfig-object-mount-tmpfs-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-enum-pattern-values-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-object-mount-tmpfs"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`mounts[1].type`: \"tmpfs\" is not \"bind\" or \"volume\" in the object form; write it as a mount string (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1019: the schema's `Mount` (`parity/spec/c95ffeed/devContainer.base.schema.json:705-729`) types `type` as `enum [\"bind\", \"volume\"]`; `mounts` items are `anyOf [Mount, string]` (`:236-248`), so the string form at index 0 is accepted. Checked after substitution."
+    },
+    {
+      "id": "case-readconfig-forward-ports-bare-string-strict-rejected",
+      "behaviors": [
+        "bhv-config-closed-enum-pattern-values-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-forward-ports-bare-string"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`forwardPorts[2]`: \"3000\" is neither a port number nor a \"host:port\" string (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1019: a `forwardPorts` string must match `^([a-z0-9-]+):(\\d{1,5})$` (`parity/spec/c95ffeed/devContainer.base.schema.json:77-92`; `devcontainerjson-reference.md:12`). Indices 0 and 1 are schema-valid."
     }
   ]
 }

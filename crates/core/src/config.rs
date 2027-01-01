@@ -192,7 +192,7 @@ pub const DEACON_TOP_LEVEL_EXTENSIONS: &[&str] = &["extends"];
 /// A subcommand can read the same document more than once (`read-configuration`
 /// re-reads the entry file for its `configuration` block; an extends chain can
 /// reach one file twice), and the contract is ONE warning per mistake (#916).
-fn tolerate_once(
+pub(crate) fn tolerate_once(
     strictness: Strictness,
     message: String,
 ) -> std::result::Result<(), crate::strict::StrictViolation> {
@@ -3461,6 +3461,12 @@ impl ConfigLoader {
         // authored nulls are set aside, so `"typo": null` is still named.
         if let serde_json::Value::Object(obj) = &raw_value {
             Self::check_unknown_properties(obj, &shown_path, strictness)?;
+            // The schema's closed enums, patterns and closed nested objects that typing
+            // does not check (#1019-#1025, #1030): one warning each, strict rejects.
+            crate::config_schema::check_document(
+                obj,
+                crate::config_schema::Findings::new(&shown_path, strictness),
+            )?;
         }
 
         // Set aside every top-level property authored as `null` before typing (#916),
@@ -4423,6 +4429,10 @@ impl ConfigLoader {
         path: &Path,
         strictness: Strictness,
     ) -> Result<()> {
+        // Named as the loader's first pass names it, so a value both passes see is
+        // warned about once (the one-warning contract dedupes on the message).
+        let shown_path = crate::workspace::absolutize(path);
+        let path = shown_path.as_path();
         Self::check_shutdown_action(config, path, strictness, true)?;
         if let Some(probe) = config.extra.get("userEnvProbe").and_then(|v| v.as_str()) {
             let message = format!(
@@ -4438,6 +4448,10 @@ impl ConfigLoader {
             )
             .map_err(|_| DeaconError::Config(ConfigError::Validation { message }))?;
         }
+        crate::config_schema::check_substituted(
+            config,
+            crate::config_schema::Findings::new(path, strictness),
+        )?;
         Ok(())
     }
 
@@ -6766,8 +6780,15 @@ mod tests {
 
         let (_temp_dir, config_path) = write_devcontainer_json(config_content);
 
-        let config = ConfigLoader::load_from_path(&config_path, Strictness::Strict).await?;
+        // `"8080"` is not a schema-valid `forwardPorts` string (#1019), so this loads
+        // in default mode; strict mode rejects it.
+        let config = ConfigLoader::load_from_path(&config_path, Strictness::Reference).await?;
         assert_eq!(config.ports_attributes().len(), 2);
+        assert!(
+            ConfigLoader::load_from_path(&config_path, Strictness::Strict)
+                .await
+                .is_err()
+        );
 
         Ok(())
     }

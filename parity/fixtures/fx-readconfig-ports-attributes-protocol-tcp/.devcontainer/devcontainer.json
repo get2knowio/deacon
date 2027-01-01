@@ -1,0 +1,11 @@
+{
+  "image": "alpine:3.20",
+  "forwardPorts": [
+    3000
+  ],
+  "portsAttributes": {
+    "3000": {
+      "protocol": "tcp"
+    }
+  }
+}

@@ -528,6 +528,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: closed enums and patterns the typing step did not check**
+  ([#1019](https://github.com/get2knowio/deacon/issues/1019)). A `portsAttributes.<port>.protocol`
+  or `otherPortsAttributes.protocol` other than `http`/`https`, `otherPortsAttributes.onAutoForward:
+  "openBrowserOnce"` (valid only in `portsAttributes`), an object-form `mounts` entry whose `type`
+  is not `bind`/`volume`, and a `forwardPorts` string that is not `host:port` (such as `"3000"`)
+  each print one warning and are kept as written, as the reference CLI keeps them. `--strict` /
+  `DEACON_STRICT` rejects each, naming the property, per the pinned schema. `waitFor:
+  "postAttachCommand"`, which is not in the schema's `waitFor` enum, warns once where `up` and
+  `run-user-commands` read it and still runs every lifecycle command; under `--strict` it, and
+  any other `waitFor` outside the enum, is now refused when the configuration is loaded, before
+  any container work. A mount `type` is judged after substitution. An invalid `shutdownAction`
+  is now warned about once, not twice.
+
 - **Every image deacon builds carries an `org.deacon.localFolder` label** naming the workspace
   folder it was built for, in the normalized form `devcontainer.local_folder` uses: `up`'s and
   `build`'s Dockerfile and Feature images (including `deacon-build:<hash>`), the

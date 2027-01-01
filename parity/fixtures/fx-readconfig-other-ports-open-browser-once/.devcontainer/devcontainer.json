@@ -1,0 +1,6 @@
+{
+  "image": "alpine:3.20",
+  "otherPortsAttributes": {
+    "onAutoForward": "openBrowserOnce"
+  }
+}
