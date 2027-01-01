@@ -1,10 +1,10 @@
-//! Integration tests for OCI feature fetch and install functionality
+//! Integration tests for OCI feature fetch functionality
 //!
 //! Note: These tests use Unix-specific APIs and are only compiled on Unix systems.
 #![cfg(unix)]
 
 use bytes::Bytes;
-use deacon_core::oci::{CredentialEnv, FeatureFetcher, FeatureRef, MockHttpClient, ReqwestClient};
+use deacon_core::oci::{FeatureFetcher, FeatureRef, MockHttpClient};
 use tempfile::TempDir;
 
 /// Create a minimal valid tar archive containing a devcontainer feature
@@ -222,117 +222,6 @@ async fn test_oci_feature_fetch_rejects_tampered_blob() {
     assert!(
         msg.contains("Integrity verification failed"),
         "expected integrity error, got: {msg}"
-    );
-}
-
-#[tokio::test]
-async fn test_oci_feature_install() {
-    // Create a test feature manually
-    let temp_dir = TempDir::new().unwrap();
-    let feature_dir = temp_dir.path().join("test-feature");
-    std::fs::create_dir_all(&feature_dir).unwrap();
-
-    // Create devcontainer-feature.json
-    let feature_json = r#"
-    {
-        "id": "test-install-feature",
-        "name": "Test Install Feature",
-        "version": "1.0.0"
-    }
-    "#;
-    std::fs::write(feature_dir.join("devcontainer-feature.json"), feature_json).unwrap();
-
-    // Create install.sh script
-    let install_script = r#"#!/bin/bash
-echo "Feature ID: $FEATURE_ID"
-echo "Feature Version: $FEATURE_VERSION"
-echo "Installation completed"
-"#;
-    std::fs::write(feature_dir.join("install.sh"), install_script).unwrap();
-
-    // Make install.sh executable
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(feature_dir.join("install.sh"))
-            .unwrap()
-            .permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(feature_dir.join("install.sh"), perms).unwrap();
-    }
-
-    // Parse the metadata
-    let metadata = deacon_core::features::parse_feature_metadata(
-        &feature_dir.join("devcontainer-feature.json"),
-    )
-    .unwrap();
-
-    // Create a DownloadedFeature
-    let downloaded_feature = deacon_core::oci::DownloadedFeature {
-        path: feature_dir,
-        metadata,
-        digest: "test-digest".to_string(),
-        manifest_digest: "sha256:test-manifest-digest".to_string(),
-    };
-
-    // Create fetcher and test installation
-    let client = ReqwestClient::with_timeout_and_env(
-        Some(std::time::Duration::from_secs(300)),
-        CredentialEnv::empty(),
-    )
-    .unwrap();
-    let fetcher = FeatureFetcher::new(client).unwrap();
-
-    // Test the install operation
-    let result = fetcher.install_feature(&downloaded_feature).await;
-    assert!(result.is_ok(), "Installation should succeed: {:?}", result);
-}
-
-#[tokio::test]
-async fn test_oci_feature_install_no_script() {
-    // Create a test feature without install.sh
-    let temp_dir = TempDir::new().unwrap();
-    let feature_dir = temp_dir.path().join("test-feature-no-script");
-    std::fs::create_dir_all(&feature_dir).unwrap();
-
-    // Create devcontainer-feature.json
-    let feature_json = r#"
-    {
-        "id": "test-no-script-feature",
-        "name": "Test No Script Feature",
-        "version": "1.0.0"
-    }
-    "#;
-    std::fs::write(feature_dir.join("devcontainer-feature.json"), feature_json).unwrap();
-
-    // Parse the metadata
-    let metadata = deacon_core::features::parse_feature_metadata(
-        &feature_dir.join("devcontainer-feature.json"),
-    )
-    .unwrap();
-
-    // Create a DownloadedFeature
-    let downloaded_feature = deacon_core::oci::DownloadedFeature {
-        path: feature_dir,
-        metadata,
-        digest: "test-digest".to_string(),
-        manifest_digest: "sha256:test-manifest-digest".to_string(),
-    };
-
-    // Create fetcher and test installation
-    let client = ReqwestClient::with_timeout_and_env(
-        Some(std::time::Duration::from_secs(300)),
-        CredentialEnv::empty(),
-    )
-    .unwrap();
-    let fetcher = FeatureFetcher::new(client).unwrap();
-
-    // Test the install operation - should succeed even without install.sh
-    let result = fetcher.install_feature(&downloaded_feature).await;
-    assert!(
-        result.is_ok(),
-        "Installation should succeed without script: {:?}",
-        result
     );
 }
 

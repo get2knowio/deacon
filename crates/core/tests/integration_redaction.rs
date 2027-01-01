@@ -1183,112 +1183,108 @@ mod redacting_buffer {
     }
 }
 
-/// End-to-end: a secret registered in `SecretRegistry` and surfaced through the OCI
-/// feature installer's logging path must never appear verbatim in formatted tracing
-/// output. Exercises the wiring in `init_with_redaction` via an equivalent in-process
-/// subscriber so the integration test stays hermetic (no real registry, no global
-/// subscriber install).
-// Unix-only: installs a feature whose `install.sh` is a bash script (shebang
-// `#!/bin/sh`), which cannot execute on Windows.
-#[cfg(unix)]
-#[tokio::test]
-async fn test_oci_install_env_secret_not_in_logs() {
-    use deacon_core::oci::{DownloadedFeature, FeatureFetcher, ReqwestClient};
+/// A secret carried by a Feature's install environment must never appear in the
+/// formatted tracing output of the Feature-install path.
+///
+/// Features install in the IMAGE BUILD: `DockerfileGenerator` writes each Feature's
+/// option values and the spec's install variables into the `RUN … ./install.sh` step,
+/// and `up`/`build` hand that document to BuildKit. That step is the real install path,
+/// so it is what this test drives. (It used to drive `FeatureFetcher::install_feature`,
+/// a host-side installer nothing in the binary called; it was removed in #1087 because
+/// it ran a Feature's `install.sh` on the host, outside the workspace-trust gate.)
+///
+/// Both halves are checked: with the secret UNREGISTERED the path must not emit it in
+/// the first place (call-site hygiene — `generate` skips the plan in its span), and
+/// with it registered the redacting writer must keep it out as well. The Dockerfile
+/// itself must carry the value — `install.sh` needs it — which proves the secret really
+/// went through the path rather than being dropped before it.
+#[test]
+fn test_feature_install_env_secret_not_in_logs() {
+    use deacon_core::dockerfile_generator::{DockerfileConfig, DockerfileGenerator};
+    use deacon_core::features::{
+        FeatureMetadata, FeatureOption, InstallationPlan, OptionValue, OptionsForm, ResolvedFeature,
+    };
     use std::sync::{Arc, Mutex as StdMutex};
-    use tempfile::TempDir;
     use tracing_subscriber::layer::SubscriberExt;
 
-    // The literal secret value that will be passed to the install script as
-    // FEATURE_VERSION. The installer used to log this verbatim; now both the call
-    // site and the redaction layer should keep it out of the byte stream.
     let secret_value = "oci-install-hunter2-token";
 
-    // Per-test registry + redaction config (no reliance on the global registry).
-    let registry = SecretRegistry::new();
-    registry.add_secret(secret_value);
-    let config = RedactionConfig::with_custom_registry(registry.clone());
-
-    // Build a feature on disk whose version IS the secret. install_feature will
-    // marshal this into the FEATURE_VERSION env var for the install script.
-    let temp_dir = TempDir::new().unwrap();
-    let feature_dir = temp_dir.path().join("redact-feature");
-    std::fs::create_dir_all(&feature_dir).unwrap();
-    let feature_json = format!(
-        r#"{{
-            "id": "redact-feature",
-            "name": "Redaction Test Feature",
-            "version": "{}"
-        }}"#,
-        secret_value
-    );
-    std::fs::write(
-        feature_dir.join("devcontainer-feature.json"),
-        feature_json.as_bytes(),
-    )
-    .unwrap();
-    let install_script = b"#!/bin/bash\necho \"installing\"\n";
-    std::fs::write(feature_dir.join("install.sh"), install_script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(feature_dir.join("install.sh"))
-            .unwrap()
-            .permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(feature_dir.join("install.sh"), perms).unwrap();
-    }
-
-    let metadata = deacon_core::features::parse_feature_metadata(
-        &feature_dir.join("devcontainer-feature.json"),
-    )
-    .unwrap();
-    let downloaded_feature = DownloadedFeature {
-        path: feature_dir,
+    let token_option: FeatureOption =
+        serde_json::from_value(json!({ "type": "string", "default": "" }))
+            .expect("option definition");
+    let mut metadata = FeatureMetadata {
+        id: "redact-feature".to_string(),
+        name: Some("Redaction Test Feature".to_string()),
+        // The version is the secret too, as it was for the old host installer.
+        version: Some(secret_value.to_string()),
+        ..Default::default()
+    };
+    metadata.options.insert("token".to_string(), token_option);
+    let feature = ResolvedFeature {
+        id: "ghcr.io/example/features/redact-feature".to_string(),
+        source: "ghcr.io/example/features/redact-feature:1".to_string(),
+        options: HashMap::from([(
+            "token".to_string(),
+            OptionValue::String(secret_value.to_string()),
+        )]),
+        options_form: OptionsForm::Object,
         metadata,
-        digest: "test-digest".to_string(),
-        manifest_digest: "sha256:test-manifest-digest".to_string(),
     };
+    let plan = InstallationPlan::new(vec![feature]);
+    let generator = DockerfileGenerator::new(DockerfileConfig {
+        base_image: "ubuntu:22.04".to_string(),
+        features_source_dir: "/tmp/features".to_string(),
+        ..Default::default()
+    });
 
-    let client = ReqwestClient::with_timeout_and_env(
-        Some(std::time::Duration::from_secs(300)),
-        deacon_core::oci::CredentialEnv::empty(),
-    )
-    .unwrap();
-    let fetcher = FeatureFetcher::new(client).unwrap();
+    let unregistered = SecretRegistry::new();
+    let registered = SecretRegistry::new();
+    registered.add_secret(secret_value);
 
-    // Capture all formatted tracing output through the same RedactingWriter pipeline
-    // that the production fmt layer uses.
-    let buffer: Arc<StdMutex<Vec<u8>>> = Arc::new(StdMutex::new(Vec::new()));
-    let make_writer = redacting_buffer::BufferMakeWriter {
-        buffer: Arc::clone(&buffer),
-        config: config.clone(),
-        registry: registry.clone(),
-    };
-    let subscriber = tracing_subscriber::registry()
-        .with(tracing_subscriber::EnvFilter::new("trace"))
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_target(true)
-                .with_writer(make_writer),
+    for (label, registry) in [("unregistered", unregistered), ("registered", registered)] {
+        let config = RedactionConfig::with_custom_registry(registry.clone());
+        let buffer: Arc<StdMutex<Vec<u8>>> = Arc::new(StdMutex::new(Vec::new()));
+        let make_writer = redacting_buffer::BufferMakeWriter {
+            buffer: Arc::clone(&buffer),
+            config,
+            registry,
+        };
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new("trace"))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_target(true)
+                    .with_writer(make_writer),
+            );
+        let dispatch = tracing::Dispatch::new(subscriber);
+
+        let (full, stage) = tracing::dispatcher::with_default(&dispatch, || {
+            (
+                generator.generate(&plan).expect("generate"),
+                generator
+                    .generate_install_stage_from(&plan, "base_stage")
+                    .expect("generate_install_stage_from"),
+            )
+        });
+
+        for (entry, dockerfile) in [("generate", &full), ("install stage", &stage)] {
+            assert!(
+                dockerfile.contains(secret_value),
+                "{entry}: the option value must reach install.sh, or this test covers nothing:\n{dockerfile}"
+            );
+        }
+
+        let captured = String::from_utf8(buffer.lock().expect("buffer mutex poisoned").clone())
+            .expect("captured output must be utf-8");
+        assert!(
+            !captured.is_empty(),
+            "{label}: the subscriber captured nothing, so the assertion below proves nothing"
         );
-
-    // `set_default` returns a thread-local guard that drops on scope exit, which is
-    // safe to hold across `.await` on a single-threaded tokio runtime.
-    let dispatch = tracing::Dispatch::new(subscriber);
-    let _guard = tracing::dispatcher::set_default(&dispatch);
-
-    let result = fetcher.install_feature(&downloaded_feature).await;
-    assert!(result.is_ok(), "install_feature failed: {result:?}");
-
-    drop(_guard);
-
-    let captured = String::from_utf8(buffer.lock().expect("buffer mutex poisoned").clone())
-        .expect("captured output must be utf-8");
-
-    assert!(
-        !captured.contains(secret_value),
-        "OCI install logs leaked the registered secret: {captured:?}"
-    );
+        assert!(
+            !captured.contains(secret_value),
+            "{label}: the Feature-install path logged the secret: {captured:?}"
+        );
+    }
 }
 
 /// Lowercase hex of digest bytes (`sha2` 0.11 output no longer implements `LowerHex`).

@@ -909,6 +909,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
   the crate's `test-support` feature, which only test builds enable. A library user of
   `deacon-core` that used them in its own tests enables `test-support` on its dev-dependency.
 
+- **`deacon-core` no longer exposes APIs that run host shell outside the workspace-trust gate**
+  ([#1087](https://github.com/get2knowio/deacon/issues/1087)). The binary called none of them.
+  `FeatureFetcher::install_feature` (which ran a Feature's `install.sh` on the host; Features
+  install in the image build) is removed; the synchronous host-side `lifecycle::run_phase` is
+  compiled only for tests (`test-support`); and `dotfiles::apply_dotfiles` is crate-private, so
+  dotfiles reach the host only through the trust-gated `execute_dotfiles_phase`. A library user of
+  `deacon-core` that called any of them must move to those paths.
+
 - **Under `--strict`, the Compose override quotes service names, volume names and mount paths**
   ([#1087](https://github.com/get2knowio/deacon/issues/1087)). They are written raw, as the
   reference CLI writes them, so a mount path holding `: ` or ` #` rendered a broken document or

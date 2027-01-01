@@ -7,15 +7,11 @@
 //! References: the containers.dev spec / reference CLI "Container Lifecycle Management"
 
 use crate::errors::{ConfigError, DeaconError, Result};
-use crate::redaction::{RedactionConfig, redact_if_enabled};
+use crate::redaction::RedactionConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::Instant;
-use tracing::{debug, error, info, instrument};
 
 /// Lifecycle phases representing different stages of container setup
 ///
@@ -1373,170 +1369,191 @@ impl Default for LifecycleResult {
     }
 }
 
-/// Execute a lifecycle phase with the given commands and context
+/// The synchronous, HOST-side lifecycle runner.
 ///
-/// This function runs commands sequentially and captures their output.
-/// If any command fails, execution halts and returns an error with phase context.
-/// This version only supports host execution.
-#[instrument(skip(commands, ctx), fields(phase = %phase.as_str()))]
-pub fn run_phase(
-    phase: LifecyclePhase,
-    commands: &LifecycleCommands,
-    ctx: &ExecutionContext,
-) -> Result<LifecycleResult> {
-    match &ctx.execution_mode {
-        ExecutionMode::Host => run_phase_host_sync(phase, commands, ctx),
-        ExecutionMode::Container { .. } => Err(DeaconError::Lifecycle(
-            "Container execution not supported in sync version - use container_lifecycle module"
-                .to_string(),
-        )),
+/// Test-only (#1087): it runs a command on the HOST with no workspace-trust check,
+/// so the product build does not contain it. The binary runs its one host-side
+/// lifecycle command (`initializeCommand`) through the trust-gated path in
+/// `deacon::commands::up::lifecycle`, and every other phase in the container.
+#[cfg(any(test, feature = "test-support"))]
+mod host_sync {
+    use super::*;
+    use crate::redaction::redact_if_enabled;
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    use tracing::{debug, error, info, instrument};
+
+    /// Execute a lifecycle phase with the given commands and context
+    ///
+    /// This function runs commands sequentially and captures their output.
+    /// If any command fails, execution halts and returns an error with phase context.
+    /// This version only supports host execution.
+    #[instrument(skip(commands, ctx), fields(phase = %phase.as_str()))]
+    pub fn run_phase(
+        phase: LifecyclePhase,
+        commands: &LifecycleCommands,
+        ctx: &ExecutionContext,
+    ) -> Result<LifecycleResult> {
+        match &ctx.execution_mode {
+            ExecutionMode::Host => run_phase_host_sync(phase, commands, ctx),
+            ExecutionMode::Container { .. } => Err(DeaconError::Lifecycle(
+                "Container execution not supported in sync version - use container_lifecycle module"
+                    .to_string(),
+            )),
+        }
     }
-}
 
-/// Execute a lifecycle phase on the host system (synchronous)
-#[instrument(skip(commands, ctx), fields(phase = %phase.as_str()))]
-fn run_phase_host_sync(
-    phase: LifecyclePhase,
-    commands: &LifecycleCommands,
-    ctx: &ExecutionContext,
-) -> Result<LifecycleResult> {
-    let mut result = LifecycleResult::new();
+    /// Execute a lifecycle phase on the host system (synchronous)
+    #[instrument(skip(commands, ctx), fields(phase = %phase.as_str()))]
+    fn run_phase_host_sync(
+        phase: LifecyclePhase,
+        commands: &LifecycleCommands,
+        ctx: &ExecutionContext,
+    ) -> Result<LifecycleResult> {
+        let mut result = LifecycleResult::new();
 
-    for (i, command_template) in commands.commands.iter().enumerate() {
-        debug!(
-            "Executing command {} of {} for phase {}: {}",
-            i + 1,
-            commands.commands.len(),
-            phase.as_str(),
-            command_template.command
-        );
-
-        let start_time = Instant::now();
-
-        // Create the actual command from the template
-        let mut command = if cfg!(target_os = "windows") {
-            let mut cmd = Command::new("cmd");
-            cmd.args(["/C", &command_template.command]);
-            cmd
-        } else {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", &command_template.command]);
-            cmd
-        };
-
-        // Set working directory if specified
-        if let Some(ref dir) = ctx.working_directory {
-            command.current_dir(dir);
-        }
-
-        // Execute command in blocking task to use sync stdio handling
-        // Add environment variables from template and context
-        for (key, value) in &command_template.env_vars {
-            command.env(key, value);
-        }
-        for (key, value) in &ctx.environment {
-            command.env(key, value);
-        }
-
-        // Configure stdio
-        command.stdout(Stdio::piped());
-        command.stderr(Stdio::piped());
-
-        // Execute command
-        let mut child = command.spawn().map_err(|e| {
-            DeaconError::Lifecycle(format!(
-                "Failed to spawn command for phase {}: {}",
+        for (i, command_template) in commands.commands.iter().enumerate() {
+            debug!(
+                "Executing command {} of {} for phase {}: {}",
+                i + 1,
+                commands.commands.len(),
                 phase.as_str(),
-                e
-            ))
-        })?;
-
-        let (Some(stdout_pipe), Some(stderr_pipe)) = (child.stdout.take(), child.stderr.take())
-        else {
-            return Err(DeaconError::Lifecycle(format!(
-                "Failed to capture output of command for phase {}",
-                phase.as_str()
-            )));
-        };
-
-        // Drain stderr on its own thread while stdout is read here. Reading one
-        // pipe to EOF before touching the other deadlocks as soon as the command
-        // writes more to the unread one than its pipe buffer holds (#1087): the
-        // child blocks on that write and never closes the pipe being read.
-        let stderr_reader = std::thread::spawn(move || {
-            BufReader::new(stderr_pipe)
-                .lines()
-                .collect::<std::io::Result<Vec<String>>>()
-        });
-
-        let mut stdout_lines = Vec::new();
-
-        // Read stdout
-        for line in BufReader::new(stdout_pipe).lines() {
-            let line =
-                line.map_err(|e| DeaconError::Lifecycle(format!("Failed to read stdout: {}", e)))?;
-
-            // Apply redaction to the line before logging
-            let redacted_line = redact_if_enabled(&line, &ctx.redaction_config);
-            info!("[{}] stdout: {}", phase.as_str(), redacted_line);
-            stdout_lines.push(line); // Store original for result, log redacted
-        }
-
-        // Collect stderr
-        let stderr_lines = stderr_reader
-            .join()
-            .map_err(|_| DeaconError::Lifecycle("The stderr reader thread panicked".to_string()))?
-            .map_err(|e| DeaconError::Lifecycle(format!("Failed to read stderr: {}", e)))?;
-        for line in &stderr_lines {
-            // Apply redaction to the line before logging
-            let redacted_line = redact_if_enabled(line, &ctx.redaction_config);
-            info!("[{}] stderr: {}", phase.as_str(), redacted_line);
-        }
-
-        // Wait for command to complete
-        let exit_status = child.wait().map_err(|e| {
-            DeaconError::Lifecycle(format!(
-                "Failed to wait for command in phase {}: {}",
-                phase.as_str(),
-                e
-            ))
-        })?;
-
-        let exit_code = exit_status.code().unwrap_or(-1);
-        let duration = start_time.elapsed();
-        let stdout = stdout_lines.join("\n");
-        let stderr = stderr_lines.join("\n");
-
-        // Apply redaction to the combined output for the result
-        let redacted_stdout = redact_if_enabled(&stdout, &ctx.redaction_config);
-        let redacted_stderr = redact_if_enabled(&stderr, &ctx.redaction_config);
-
-        debug!(
-            "Command completed with exit code: {} in {:?}",
-            exit_code, duration
-        );
-
-        result.add_command_result(exit_code, redacted_stdout, redacted_stderr, duration);
-
-        // If command failed, halt execution and return error with phase context
-        if exit_code != 0 {
-            error!(
-                "Command failed in phase {} with exit code {}",
-                phase.as_str(),
-                exit_code
-            );
-            return Err(DeaconError::Lifecycle(format!(
-                "Command failed in phase {} with exit code {}: Command: {}",
-                phase.as_str(),
-                exit_code,
                 command_template.command
-            )));
-        }
-    }
+            );
 
-    info!("Completed lifecycle phase: {}", phase.as_str());
-    Ok(result)
+            let start_time = Instant::now();
+
+            // Create the actual command from the template
+            let mut command = if cfg!(target_os = "windows") {
+                let mut cmd = Command::new("cmd");
+                cmd.args(["/C", &command_template.command]);
+                cmd
+            } else {
+                let mut cmd = Command::new("sh");
+                cmd.args(["-c", &command_template.command]);
+                cmd
+            };
+
+            // Set working directory if specified
+            if let Some(ref dir) = ctx.working_directory {
+                command.current_dir(dir);
+            }
+
+            // Execute command in blocking task to use sync stdio handling
+            // Add environment variables from template and context
+            for (key, value) in &command_template.env_vars {
+                command.env(key, value);
+            }
+            for (key, value) in &ctx.environment {
+                command.env(key, value);
+            }
+
+            // Configure stdio
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+
+            // Execute command
+            let mut child = command.spawn().map_err(|e| {
+                DeaconError::Lifecycle(format!(
+                    "Failed to spawn command for phase {}: {}",
+                    phase.as_str(),
+                    e
+                ))
+            })?;
+
+            let (Some(stdout_pipe), Some(stderr_pipe)) = (child.stdout.take(), child.stderr.take())
+            else {
+                return Err(DeaconError::Lifecycle(format!(
+                    "Failed to capture output of command for phase {}",
+                    phase.as_str()
+                )));
+            };
+
+            // Drain stderr on its own thread while stdout is read here. Reading one
+            // pipe to EOF before touching the other deadlocks as soon as the command
+            // writes more to the unread one than its pipe buffer holds (#1087): the
+            // child blocks on that write and never closes the pipe being read.
+            let stderr_reader = std::thread::spawn(move || {
+                BufReader::new(stderr_pipe)
+                    .lines()
+                    .collect::<std::io::Result<Vec<String>>>()
+            });
+
+            let mut stdout_lines = Vec::new();
+
+            // Read stdout
+            for line in BufReader::new(stdout_pipe).lines() {
+                let line = line
+                    .map_err(|e| DeaconError::Lifecycle(format!("Failed to read stdout: {}", e)))?;
+
+                // Apply redaction to the line before logging
+                let redacted_line = redact_if_enabled(&line, &ctx.redaction_config);
+                info!("[{}] stdout: {}", phase.as_str(), redacted_line);
+                stdout_lines.push(line); // Store original for result, log redacted
+            }
+
+            // Collect stderr
+            let stderr_lines = stderr_reader
+                .join()
+                .map_err(|_| {
+                    DeaconError::Lifecycle("The stderr reader thread panicked".to_string())
+                })?
+                .map_err(|e| DeaconError::Lifecycle(format!("Failed to read stderr: {}", e)))?;
+            for line in &stderr_lines {
+                // Apply redaction to the line before logging
+                let redacted_line = redact_if_enabled(line, &ctx.redaction_config);
+                info!("[{}] stderr: {}", phase.as_str(), redacted_line);
+            }
+
+            // Wait for command to complete
+            let exit_status = child.wait().map_err(|e| {
+                DeaconError::Lifecycle(format!(
+                    "Failed to wait for command in phase {}: {}",
+                    phase.as_str(),
+                    e
+                ))
+            })?;
+
+            let exit_code = exit_status.code().unwrap_or(-1);
+            let duration = start_time.elapsed();
+            let stdout = stdout_lines.join("\n");
+            let stderr = stderr_lines.join("\n");
+
+            // Apply redaction to the combined output for the result
+            let redacted_stdout = redact_if_enabled(&stdout, &ctx.redaction_config);
+            let redacted_stderr = redact_if_enabled(&stderr, &ctx.redaction_config);
+
+            debug!(
+                "Command completed with exit code: {} in {:?}",
+                exit_code, duration
+            );
+
+            result.add_command_result(exit_code, redacted_stdout, redacted_stderr, duration);
+
+            // If command failed, halt execution and return error with phase context
+            if exit_code != 0 {
+                error!(
+                    "Command failed in phase {} with exit code {}",
+                    phase.as_str(),
+                    exit_code
+                );
+                return Err(DeaconError::Lifecycle(format!(
+                    "Command failed in phase {} with exit code {}: Command: {}",
+                    phase.as_str(),
+                    exit_code,
+                    command_template.command
+                )));
+            }
+        }
+
+        info!("Completed lifecycle phase: {}", phase.as_str());
+        Ok(result)
+    }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub use host_sync::run_phase;
 
 #[cfg(test)]
 mod tests {
