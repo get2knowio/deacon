@@ -528,6 +528,14 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Added
 
+- **Strict mode: object-form lifecycle command entries that are not commands**
+  ([#1025](https://github.com/get2knowio/deacon/issues/1025)). An entry of a lifecycle
+  command's object form that is `null`, a number, a boolean or a nested object is still skipped,
+  and the other entries still run, but the warning now names it (`postCreateCommand.x: expected
+  a string or an array of strings, found null`) and is given once, when the configuration or
+  the Feature's `devcontainer-feature.json` is read. `--strict` / `DEACON_STRICT` refuses it
+  there, before any hook runs, so a strict failure never leaves a phase half-run.
+
 - **Strict mode: duplicate keys where the spec requires unique ones**
   ([#1024](https://github.com/get2knowio/deacon/issues/1024)). A Feature key repeated in
   `features`, or a command name repeated in the object form of a lifecycle command (in

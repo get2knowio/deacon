@@ -8724,6 +8724,51 @@
         "tempdir": true
       },
       "notes": "#1023: `up` refuses a document that is both an image and a Dockerfile configuration when the configuration is read, before any Docker call. The schema's root `oneOf [dockerfileContainer, imageContainer]` (`parity/spec/c95ffeed/devContainer.base.schema.json:732-770`) admits no document matching both. Default mode builds the Dockerfile, as the reference does (#1034)."
+    },
+    {
+      "id": "case-up-lifecycle-object-null-entry-strict-rejected",
+      "behaviors": [
+        "bhv-config-lifecycle-object-entry-shape-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-config-lifecycle-object-null-entry"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          },
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`postCreateCommand.b`: expected a string or an array of strings, found null (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1025: each entry of a lifecycle command's object form is `{\"type\": [\"string\", \"array\"], \"items\": {\"type\": \"string\"}}` (`parity/spec/c95ffeed/devContainer.base.schema.json:312-331`; `devcontainer-reference.md:267`). Strict mode refuses the configuration when it is read, before any container exists, so neither command can run and no phase is left half-run; the case needs no daemon. Default mode skips the entry with one warning and runs `a`."
     }
   ]
 }

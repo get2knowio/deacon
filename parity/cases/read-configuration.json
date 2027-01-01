@@ -7428,6 +7428,50 @@
         "tempdir": true
       },
       "notes": "#1024: `parity/spec/c95ffeed/devcontainer-reference.md:267` (and `parallel-lifecycle-script-execution.md:19`): \"The key of the `object` will be a unique name for the command\". Default mode runs only the last `deps`, as the reference does, with one warning."
+    },
+    {
+      "id": "case-readconfig-lifecycle-object-nested-entry-strict-rejected",
+      "behaviors": [
+        "bhv-config-lifecycle-object-entry-shape-strict-rejected"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-run",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-lifecycle-object-nested-entry"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-run",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-run",
+          "assertion": {
+            "contains": "`postStartCommand.svc`: nested command objects are not supported (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "#1025: `devcontainerjson-reference.md:109-112` defines three forms and no nesting; schema `parity/spec/c95ffeed/devContainer.base.schema.json:312-331` (and each lifecycle property)."
     }
   ]
 }

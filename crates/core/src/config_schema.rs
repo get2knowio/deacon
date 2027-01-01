@@ -95,6 +95,7 @@ pub(crate) fn check_document(obj: &Map<String, Value>, findings: Findings<'_>) -
     check_host_requirements(obj, findings)?;
     check_closed_objects(obj, findings)?;
     check_build(obj, findings)?;
+    check_lifecycle_entries(obj, CONFIG_LIFECYCLE_PROPERTIES, findings)?;
     Ok(())
 }
 
@@ -166,6 +167,48 @@ pub fn check_feature_metadata(text: &str, path: &Path, strictness: Strictness) -
     let shown_path = crate::workspace::absolutize(path);
     let findings = Findings::new(&shown_path, strictness);
     check_duplicate_keys(text, FEATURE_LIFECYCLE_PROPERTIES, false, findings)?;
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) {
+        check_lifecycle_entries(&obj, FEATURE_LIFECYCLE_PROPERTIES, findings)?;
+    }
+    Ok(())
+}
+
+/// Each entry of a lifecycle command's object (parallel) form must be a string or
+/// an array of strings (#1025): `devContainer.base.schema.json:312-331` and the
+/// same for every lifecycle property, `"additionalProperties": {"type": ["string",
+/// "array"], "items": {"type": "string"}}`; `devcontainer-reference.md:267`,
+/// `devcontainerjson-reference.md:109-112` (three forms, no nesting). Default mode
+/// skips such an entry, as deacon always has
+/// (`LifecycleCommandValue::from_json_value`), with this one warning; strict mode
+/// refuses the configuration before any hook runs. A non-string array element is
+/// already an error in both modes, and an empty string or array is schema-valid.
+fn check_lifecycle_entries(
+    obj: &Map<String, Value>,
+    properties: &[&str],
+    findings: Findings<'_>,
+) -> Result<()> {
+    for property in properties {
+        let Some(Value::Object(commands)) = obj.get(*property) else {
+            continue;
+        };
+        for (name, command) in commands {
+            let problem = match command {
+                Value::String(_) | Value::Array(_) => continue,
+                Value::Object(_) => "nested command objects are not supported".to_string(),
+                Value::Null => "expected a string or an array of strings, found null".to_string(),
+                Value::Bool(_) => {
+                    "expected a string or an array of strings, found a boolean".to_string()
+                }
+                Value::Number(_) => {
+                    "expected a string or an array of strings, found a number".to_string()
+                }
+            };
+            findings.report(
+                format!("`{property}.{name}`: {problem}"),
+                "the entry is skipped",
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -1133,6 +1176,71 @@ pub(crate) mod tests {
             metadata.post_start_command,
             Some(serde_json::json!({"svc": "b"}))
         );
+    }
+
+    #[test]
+    fn lifecycle_object_entries_that_are_not_commands_warn_by_default_and_are_rejected_when_strict()
+    {
+        // #1025.
+        for (value, needle) in [
+            (
+                "null",
+                "`postCreateCommand.x`: expected a string or an array of strings, found null",
+            ),
+            (
+                "3",
+                "`postCreateCommand.x`: expected a string or an array of strings, found a number",
+            ),
+            (
+                "true",
+                "`postCreateCommand.x`: expected a string or an array of strings, found a boolean",
+            ),
+            (
+                "{}",
+                "`postCreateCommand.x`: nested command objects are not supported",
+            ),
+            (
+                r#"{"y": "cmd"}"#,
+                "`postCreateCommand.x`: nested command objects are not supported",
+            ),
+        ] {
+            let text =
+                format!(r#"{{"image": "a", "postCreateCommand": {{"a": "true", "x": {value}}}}}"#);
+            let config = one_warning_then_rejected(&text, needle);
+            // Default mode skips the entry, as before, and keeps the other one.
+            let parsed = crate::container_lifecycle::LifecycleCommandValue::from_json_value(
+                config.post_create_command.as_ref().unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+            let crate::container_lifecycle::LifecycleCommandValue::Parallel(entries) = parsed
+            else {
+                panic!("expected the object form");
+            };
+            assert_eq!(entries.keys().collect::<Vec<_>>(), ["a"]);
+        }
+        one_warning_then_rejected(
+            r#"{"image": "a", "initializeCommand": {"h": 1}}"#,
+            "`initializeCommand.h`: expected a string or an array of strings, found a number",
+        );
+        // Schema-valid entries, the empty ones included.
+        accepted_silently(
+            r#"{"image": "a", "postStartCommand": {"s": "x", "e": "", "a": ["ls", "-l"], "z": []},
+                "onCreateCommand": "echo", "updateContentCommand": ["a", "b"]}"#,
+        );
+        // A Feature's hooks.
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("devcontainer-feature.json");
+        let text = r#"{"id": "t", "version": "1.0.0", "onCreateCommand": {"n": null}}"#;
+        let (result, warnings) =
+            capturing_warnings(|| check_feature_metadata(text, &path, Strictness::Reference));
+        result.unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("`onCreateCommand.n`: expected a string"),
+            "{warnings:#?}"
+        );
+        assert!(check_feature_metadata(text, &path, Strictness::Strict).is_err());
     }
 
     #[test]

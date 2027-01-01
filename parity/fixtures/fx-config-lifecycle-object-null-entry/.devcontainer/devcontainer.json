@@ -1,0 +1,7 @@
+{
+  "image": "alpine:3.20",
+  "postCreateCommand": {
+    "a": "true",
+    "b": null
+  }
+}
