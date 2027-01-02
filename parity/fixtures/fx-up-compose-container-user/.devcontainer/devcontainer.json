@@ -4,5 +4,11 @@
 	"service": "app",
 	"workspaceFolder": "/workspace",
 	"shutdownAction": "stopCompose",
-	"containerUser": "root"
+	"containerUser": "root",
+	// Off on purpose. With no remoteUser, both the reference and deacon pick the
+	// service's own `user: nobody` as the user to remap (dockerCompose.ts:413
+	// passes `service.user` as runArgsUser to getRemoteUserUIDUpdateDetails), and
+	// remapping alpine's `nobody`, whose home is `/`, runs `chown -R /` and fails
+	// the build. That step is not what this case measures.
+	"updateRemoteUserUID": false
 }
