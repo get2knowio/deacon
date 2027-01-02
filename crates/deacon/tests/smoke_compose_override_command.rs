@@ -426,3 +426,79 @@ fn test_compose_override_command_lifecycle_runs() {
         stderr
     );
 }
+
+/// The configuration's `containerUser` is the user the primary service's container RUNS
+/// as, over the service's own `user:` — the reference writes it into its start override
+/// (`dockerCompose.ts:525`, `:563`, 0.93.0), which Compose reads last. deacon wrote no
+/// `user:` at all, so the container ran as the compose file's `root`.
+///
+/// `updateRemoteUserUID: false` keeps the uid the image gave `nobody` (65534 on Alpine):
+/// the remap would otherwise move it to the host's uid and the assertion would depend on
+/// the runner.
+#[test]
+fn test_compose_container_user_overrides_the_service_user() {
+    if !is_docker_available() {
+        eprintln!("Skipping: Docker not available");
+        return;
+    }
+    let temp_dir = TempDir::new().unwrap();
+    let workspace = temp_dir.path();
+
+    let compose_yml = r#"services:
+  app:
+    image: alpine:3.18
+    user: root
+    command: ["sleep", "infinity"]
+"#;
+    let devcontainer_json = r#"{
+  "name": "Compose containerUser",
+  "dockerComposeFile": "../docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "containerUser": "nobody",
+  "updateRemoteUserUID": false
+}"#;
+
+    fs::write(workspace.join("docker-compose.yml"), compose_yml).unwrap();
+    fs::create_dir(workspace.join(".devcontainer")).unwrap();
+    fs::write(
+        workspace.join(".devcontainer/devcontainer.json"),
+        devcontainer_json,
+    )
+    .unwrap();
+
+    let up_output = support::deacon_command()
+        .current_dir(workspace)
+        .arg("up")
+        .arg("--workspace-folder")
+        .arg(workspace)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&up_output.stderr).to_string();
+    if !up_output.status.success() {
+        let state = support::runtime_state_dump(workspace);
+        deacon_down(workspace);
+        panic!(
+            "deacon up failed: {}\n\n=== runtime state at failure ===\n{}",
+            stderr, state
+        );
+    }
+
+    let container_id = up_container_id(&up_output).expect("deacon up should report a containerId");
+    // `exec` with no `--user` runs as the container's configured user, which is what
+    // `user:` sets.
+    let id = std::process::Command::new(support::runtime_bin())
+        .args(["exec", &container_id, "id", "-u"])
+        .output()
+        .unwrap();
+
+    deacon_down(workspace);
+
+    assert!(id.status.success(), "id -u failed: {id:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&id.stdout).trim(),
+        "65534",
+        "the container must run as containerUser `nobody`, not the service's `root`; \
+         stderr from up: {stderr}"
+    );
+}

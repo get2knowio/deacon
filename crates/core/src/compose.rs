@@ -2223,6 +2223,11 @@ pub struct ComposeServiceOptions {
     pub privileged: bool,
     /// `init: true`, when the configuration or any Feature asks for it.
     pub init: bool,
+    /// `user:`, the merged configuration's `containerUser` as the reference reads it
+    /// (`dockerCompose.ts:525`, `mergedConfig.containerUser`), written only when it is
+    /// truthy (`:563`). It overrides the service's own `user:`: the start override is the
+    /// last file Compose reads.
+    pub user: Option<String>,
     /// `cap_add:`, the union of the configuration's and the Features' `capAdd`.
     pub cap_add: Vec<String>,
     /// `security_opt:`, the union of the configuration's and the Features' `securityOpt`.
@@ -2463,6 +2468,13 @@ impl ComposeProject {
 
         if options.init {
             yaml.push_str("    init: true\n");
+        }
+        // After `init:` and before `environment:`, as the reference orders it
+        // (`dockerCompose.ts:562-564`): raw by default — so a numeric user renders as the
+        // YAML integer Compose rejects, as it rejects the reference's — and a quoted
+        // scalar under `--strict`, which makes it the string it names.
+        if let Some(user) = options.user.as_deref() {
+            yaml.push_str(&format!("    user: {}\n", scalar(user)));
         }
         if options.privileged {
             yaml.push_str("    privileged: true\n");
@@ -3886,6 +3898,7 @@ mod tests {
                 "/usr/local/share/docker-init.sh".to_string(),
                 "/opt/other/$init.sh".to_string(),
             ],
+            user: None,
         };
         let yaml = bare_project()
             .generate_injection_override_with_options(None, false, &options, Strictness::default())
@@ -3930,7 +3943,7 @@ mod tests {
                 Strictness::default(),
             )
             .unwrap();
-        for key in ["privileged", "init:", "cap_add", "security_opt"] {
+        for key in ["privileged", "init:", "user:", "cap_add", "security_opt"] {
             assert!(!yaml.contains(key), "{key} in:\n{yaml}");
         }
         assert!(
@@ -3946,6 +3959,62 @@ mod tests {
             bare_project().generate_injection_override(None),
             "the plain entry point renders the same document"
         );
+    }
+
+    /// The merged configuration's `containerUser` becomes the primary service's `user:`,
+    /// written raw right after `init:` as the reference writes it
+    /// (`dockerCompose.ts:525` and `:563`, 0.93.0: `${user ? `\n    user: ${user}` : ''}`).
+    #[test]
+    fn the_override_names_the_container_user_as_the_service_user() {
+        let options = ComposeServiceOptions {
+            init: true,
+            user: Some("vscode".to_string()),
+            ..Default::default()
+        };
+        let yaml = bare_project()
+            .generate_injection_override_with_options(None, false, &options, Strictness::default())
+            .unwrap();
+        assert!(
+            yaml.contains("    init: true\n    user: vscode\n"),
+            "user: must follow init: as in the reference:\n{yaml}"
+        );
+        assert_eq!(yaml.matches("user:").count(), 1, "{yaml}");
+    }
+
+    /// No `containerUser` (or a falsy one) writes no `user:` key, so the service keeps
+    /// whatever its own compose file (or its image) says.
+    #[test]
+    fn the_override_without_a_container_user_writes_no_user_key() {
+        let yaml = bare_project()
+            .generate_injection_override_with_options(
+                None,
+                false,
+                &ComposeServiceOptions::default(),
+                Strictness::default(),
+            )
+            .unwrap();
+        assert!(!yaml.contains("user:"), "{yaml}");
+    }
+
+    /// A set-aside numeric `containerUser` arrives here already stringified
+    /// (`DevContainerConfig::effective_container_user`). By default it is written raw, as
+    /// the reference interpolates it — `user: 1000`, which Compose reads as an integer and
+    /// rejects ("services.app.user must be a string") exactly as it rejects the
+    /// reference's. `--strict` quotes it, so the value is the string it names.
+    #[test]
+    fn a_numeric_container_user_is_raw_by_default_and_quoted_under_strict() {
+        let options = ComposeServiceOptions {
+            user: Some("1000".to_string()),
+            ..Default::default()
+        };
+        let default = bare_project()
+            .generate_injection_override_with_options(None, false, &options, Strictness::default())
+            .unwrap();
+        assert!(default.contains("    user: 1000\n"), "{default}");
+        let strict = bare_project()
+            .generate_injection_override_with_options(None, false, &options, Strictness::Strict)
+            .unwrap();
+        assert!(strict.contains("    user: \"1000\"\n"), "{strict}");
     }
 
     #[test]
