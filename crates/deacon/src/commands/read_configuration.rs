@@ -6246,3 +6246,319 @@ API_KEY=another-secret
         );
     }
 }
+
+/// `read-configuration` fetches Features concurrently (#1088). These pin what that
+/// must not change: every Feature is reported with its OWN authored value and id
+/// however the fetches complete, the fetches overlap at most
+/// `FEATURE_FETCH_CONCURRENCY` at a time, and the error reported when several
+/// Features fail is the first failing one in declaration order, not the first to fail.
+#[cfg(test)]
+mod concurrent_fetch_tests {
+    use super::*;
+    use crate::commands::shared::feature_resolver::FEATURE_FETCH_CONCURRENCY;
+    use deacon_core::oci::{FeatureFetcher, HttpClient, HttpResponse, MockHttpClient};
+    use deacon_core::retry::{JitterStrategy, RetryConfig};
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    type HttpResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    /// A registry serving `ghcr.io/acme/f<i>:1` Features from a [`MockHttpClient`],
+    /// delaying every answer per Feature and recording how many requests were in
+    /// flight at once. An unserved Feature answers with an error, after its delay.
+    struct DelayedRegistry {
+        inner: MockHttpClient,
+        /// `(url fragment, delay in ms)`; unmatched URLs answer after 20 ms.
+        delays: Vec<(String, u64)>,
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+    }
+
+    impl DelayedRegistry {
+        async fn wait(&self, url: &str) {
+            let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+            let delay = self
+                .delays
+                .iter()
+                .find(|(fragment, _)| url.contains(fragment.as_str()))
+                .map_or(20, |(_, ms)| *ms);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HttpClient for DelayedRegistry {
+        async fn get(&self, url: &str) -> HttpResult<bytes::Bytes> {
+            self.wait(url).await;
+            self.inner.get(url).await
+        }
+        async fn get_with_headers(
+            &self,
+            url: &str,
+            headers: HashMap<String, String>,
+        ) -> HttpResult<bytes::Bytes> {
+            self.wait(url).await;
+            self.inner.get_with_headers(url, headers).await
+        }
+        async fn get_with_headers_and_response(
+            &self,
+            url: &str,
+            headers: HashMap<String, String>,
+        ) -> HttpResult<HttpResponse> {
+            self.wait(url).await;
+            self.inner.get_with_headers_and_response(url, headers).await
+        }
+        async fn head(&self, url: &str, headers: HashMap<String, String>) -> HttpResult<u16> {
+            self.wait(url).await;
+            self.inner.head(url, headers).await
+        }
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        let hex: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        format!("sha256:{hex}")
+    }
+
+    /// The layer of Feature `f<i>`: metadata declaring a `marker` option, and an
+    /// install script.
+    fn feature_layer(i: usize) -> Vec<u8> {
+        let metadata = format!(
+            r#"{{ "id": "f{i}", "version": "1.0.0", "name": "F{i}",
+                 "options": {{ "marker": {{ "type": "string", "default": "" }} }} }}"#
+        );
+        let install = "#!/bin/sh\nexit 0\n";
+        let mut tar_data = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_data);
+            for (path, body, mode) in [
+                ("devcontainer-feature.json", metadata.as_str(), 0o644),
+                ("install.sh", install, 0o755),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_path(path).unwrap();
+                header.set_size(body.len() as u64);
+                header.set_mode(mode);
+                header.set_cksum();
+                builder.append(&header, body.as_bytes()).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        tar_data
+    }
+
+    async fn serve_feature(client: &MockHttpClient, i: usize) {
+        let layer = feature_layer(i);
+        let layer_digest = sha256(&layer);
+        let manifest = format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"application/vnd.devcontainers.layer.v1+tar","size":{},"digest":"{}"}}]}}"#,
+            layer.len(),
+            layer_digest
+        );
+        client
+            .add_response(
+                format!("https://ghcr.io/v2/acme/f{i}/manifests/1"),
+                bytes::Bytes::from(manifest),
+            )
+            .await;
+        client
+            .add_response(
+                format!("https://ghcr.io/v2/acme/f{i}/blobs/{layer_digest}"),
+                bytes::Bytes::from(layer),
+            )
+            .await;
+    }
+
+    async fn fetcher(
+        served: impl IntoIterator<Item = usize>,
+        delays: &[(&str, u64)],
+        cache: &Path,
+    ) -> FeatureFetcher<DelayedRegistry> {
+        let inner = MockHttpClient::new();
+        for i in served {
+            serve_feature(&inner, i).await;
+        }
+        let registry = DelayedRegistry {
+            inner,
+            delays: delays.iter().map(|(f, ms)| (f.to_string(), *ms)).collect(),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+        };
+        let no_retries = RetryConfig::new(
+            0,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+            JitterStrategy::default(),
+        );
+        FeatureFetcher::with_retry_config(registry, cache.to_path_buf(), no_retries)
+    }
+
+    async fn resolve(
+        features: serde_json::Value,
+        fetcher: &FeatureFetcher<DelayedRegistry>,
+        workspace: &Path,
+    ) -> Result<FeaturesConfiguration> {
+        let config: deacon_core::config::DevContainerConfig =
+            serde_json::from_value(serde_json::json!({
+                "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+                "features": features,
+            }))
+            .unwrap();
+        resolve_features_configuration(
+            &config,
+            None,
+            false,
+            fetcher,
+            &workspace.join(".devcontainer"),
+            workspace,
+            &workspace.join("staging"),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn features_fetched_out_of_order_keep_their_own_values_and_ids() {
+        let temp = tempfile::tempdir().unwrap();
+        // The FIRST declared Feature is by far the slowest, so it completes last.
+        let fetcher = fetcher(0..12, &[("/acme/f0/", 300)], &temp.path().join("cache")).await;
+        let mut features = serde_json::Map::new();
+        for i in 0..12 {
+            features.insert(
+                format!("ghcr.io/acme/f{i}:1"),
+                serde_json::json!({ "marker": format!("v{i}") }),
+            );
+        }
+
+        let resolved = resolve(serde_json::Value::Object(features), &fetcher, temp.path())
+            .await
+            .expect("every Feature is served");
+
+        assert_eq!(resolved.feature_sets.len(), 12);
+        for set in &resolved.feature_sets {
+            let feature = &set.features[0];
+            let i = feature.id.trim_start_matches('f');
+            assert_eq!(
+                feature.value,
+                Some(serde_json::json!({ "marker": format!("v{i}") })),
+                "Feature {} must report its own authored value",
+                feature.id
+            );
+            match &set.source_information {
+                SourceInformation::Oci {
+                    user_feature_id, ..
+                } => assert_eq!(user_feature_id, &format!("ghcr.io/acme/f{i}:1")),
+                other => panic!("expected an OCI source, got {other:?}"),
+            }
+        }
+        let max = fetcher.client().max_in_flight.load(Ordering::SeqCst);
+        assert!(max > 1, "fetches must overlap, max in flight was {max}");
+        assert!(
+            max <= FEATURE_FETCH_CONCURRENCY,
+            "at most {FEATURE_FETCH_CONCURRENCY} at once, max in flight was {max}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_failing_feature_in_declaration_order_is_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        // f1 and f3 are not served. f1 fails LAST (slow), f3 fails first (fast).
+        let fetcher = fetcher(
+            [0, 2, 4],
+            &[("/acme/f1/", 300), ("/acme/f3/", 1)],
+            &temp.path().join("cache"),
+        )
+        .await;
+        let features = serde_json::json!({
+            "ghcr.io/acme/f0:1": {},
+            "ghcr.io/acme/f1:1": {},
+            "ghcr.io/acme/f2:1": {},
+            "ghcr.io/acme/f3:1": {},
+            "ghcr.io/acme/f4:1": {},
+        });
+
+        for _ in 0..3 {
+            let err = resolve(features.clone(), &fetcher, temp.path())
+                .await
+                .expect_err("two Features are missing");
+            let msg = format!("{err:#}");
+            assert!(
+                msg.contains("Failed to fetch feature 'ghcr.io/acme/f1:1'"),
+                "the first failing Feature in declaration order is reported, got: {msg}"
+            );
+            assert!(
+                !msg.contains("acme/f3"),
+                "f3 failed first but is not first: {msg}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_first_failing_depends_on_target_in_key_order_is_reported() {
+        let temp = tempfile::tempdir().unwrap();
+        // f0 is served and depends on f1 and f2, neither served. Dependencies are
+        // resolved in sorted key order, so f1 is first; it fails last.
+        let inner_layer_dep = r#"{ "id": "f0", "version": "1.0.0", "name": "F0",
+            "dependsOn": { "ghcr.io/acme/f2:1": {}, "ghcr.io/acme/f1:1": {} } }"#;
+        let fetcher = fetcher(
+            [],
+            &[("/acme/f1/", 300), ("/acme/f2/", 1)],
+            &temp.path().join("cache"),
+        )
+        .await;
+        let layer = {
+            let mut tar_data = Vec::new();
+            {
+                let mut builder = tar::Builder::new(&mut tar_data);
+                let mut header = tar::Header::new_gnu();
+                header.set_path("devcontainer-feature.json").unwrap();
+                header.set_size(inner_layer_dep.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append(&header, inner_layer_dep.as_bytes()).unwrap();
+                builder.finish().unwrap();
+            }
+            tar_data
+        };
+        let layer_digest = sha256(&layer);
+        let manifest = format!(
+            r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{{"mediaType":"application/vnd.devcontainers.layer.v1+tar","size":{},"digest":"{}"}}]}}"#,
+            layer.len(),
+            layer_digest
+        );
+        let inner = &fetcher.client().inner;
+        inner
+            .add_response(
+                "https://ghcr.io/v2/acme/f0/manifests/1".to_string(),
+                bytes::Bytes::from(manifest),
+            )
+            .await;
+        inner
+            .add_response(
+                format!("https://ghcr.io/v2/acme/f0/blobs/{layer_digest}"),
+                bytes::Bytes::from(layer),
+            )
+            .await;
+
+        let err = resolve(
+            serde_json::json!({ "ghcr.io/acme/f0:1": {} }),
+            &fetcher,
+            temp.path(),
+        )
+        .await
+        .expect_err("both dependencies are missing");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("Failed to fetch feature 'ghcr.io/acme/f1:1'"),
+            "the first dependency in key order is reported, got: {msg}"
+        );
+        assert!(
+            !msg.contains("acme/f2"),
+            "f2 failed first but is not first: {msg}"
+        );
+    }
+}
