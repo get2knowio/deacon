@@ -1303,8 +1303,9 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
 /// value behind it is left alone.
 ///
 /// A `forwardPorts` holding an object fails, as the reference's merge does (#955), and
-/// a set-aside `containerEnv` is merged with `Object.assign`, so a string spreads to
-/// index keys (#954).
+/// a set-aside `containerEnv` (#954), `remoteEnv` or `portsAttributes` (#1120) is merged
+/// with `Object.assign`, so a string spreads to index keys beside another entry's
+/// object.
 pub(crate) fn merge_set_aside_array_properties(
     document: &mut serde_json::Value,
     config: &deacon_core::config::DevContainerConfig,
@@ -1315,13 +1316,18 @@ pub(crate) fn merge_set_aside_array_properties(
     let Some(obj) = document.as_object_mut() else {
         return Ok(());
     };
-    if let Some(set_aside) = config.extra.get("containerEnv") {
-        let entries: Vec<serde_json::Value> = match obj.get("containerEnv") {
+    // `Object.assign({}, ...imageMetadata.map(entry => entry.X))` for all three
+    // (`src/spec-node/imageMetadata.ts:189-192`, 0.93.0), the configuration's entry last.
+    for key in ["containerEnv", "remoteEnv", "portsAttributes"] {
+        let Some(set_aside) = config.extra.get(key) else {
+            continue;
+        };
+        let entries: Vec<serde_json::Value> = match obj.get(key) {
             Some(current) if current != set_aside => vec![current.clone(), set_aside.clone()],
             _ => vec![set_aside.clone()],
         };
         obj.insert(
-            "containerEnv".to_string(),
+            key.to_string(),
             serde_json::Value::Object(merge_container_env(&entries)),
         );
     }
@@ -3557,6 +3563,39 @@ mod tests {
         let mut merged = serde_json::json!({ "forwardPorts": [[3000]] });
         merge_set_aside_array_properties(&mut merged, &config).unwrap();
         assert_eq!(merged, serde_json::json!({ "forwardPorts": [[3000]] }));
+    }
+
+    /// #1120: a set-aside `remoteEnv` / `portsAttributes` beside another entry's object
+    /// is merged with `Object.assign` (`imageMetadata.ts:189,192`), so a string spreads
+    /// to index keys over the image's names instead of replacing them.
+    #[test]
+    fn test_set_aside_remote_env_and_ports_attributes_assign_over_the_image_object() {
+        for key in ["remoteEnv", "portsAttributes"] {
+            let image = if key == "remoteEnv" {
+                serde_json::json!({"A": "1"})
+            } else {
+                serde_json::json!({"3000": {"label": "web"}})
+            };
+            let mut config = deacon_core::config::DevContainerConfig::default();
+            config
+                .extra
+                .insert(key.to_string(), serde_json::json!("ab"));
+            let mut merged = serde_json::json!({ key: image.clone() });
+            merge_set_aside_array_properties(&mut merged, &config).unwrap();
+            let mut expected = image.as_object().unwrap().clone();
+            expected.insert("0".to_string(), serde_json::json!("a"));
+            expected.insert("1".to_string(), serde_json::json!("b"));
+            assert_eq!(merged[key], serde_json::Value::Object(expected), "{key}");
+
+            // Alone, and a number contributes nothing.
+            let mut alone = serde_json::json!({ key: "ab" });
+            merge_set_aside_array_properties(&mut alone, &config).unwrap();
+            assert_eq!(alone[key], serde_json::json!({"0": "a", "1": "b"}), "{key}");
+            config.extra.insert(key.to_string(), serde_json::json!(7));
+            let mut merged = serde_json::json!({ key: image.clone() });
+            merge_set_aside_array_properties(&mut merged, &config).unwrap();
+            assert_eq!(merged[key], image, "{key}");
+        }
     }
 
     #[test]

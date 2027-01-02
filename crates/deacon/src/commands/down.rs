@@ -4,6 +4,7 @@
 //! and compose projects according to their shutdown actions.
 
 use crate::commands::shared::canonical_reconnect_identity;
+use crate::commands::shared::config_loader::{ConfigLoadArgs, ConfigLoadResult, load_config};
 use anyhow::Result;
 use deacon_core::compose::{ComposeManager, ComposeProject};
 use deacon_core::config::{ConfigLoader, DevContainerConfig, DiscoveryResult};
@@ -78,19 +79,13 @@ pub async fn execute_down(
 
     let workspace_folder = args.workspace_folder.as_deref().unwrap_or(Path::new("."));
 
-    // Try to load configuration, remembering WHICH document it was: the label
-    // fallback below must not reach into a container stamped with another one.
-    let (config_file, config_result) = if let Some(config_path) = args.config_path.as_ref() {
-        (
-            config_path.clone(),
-            ConfigLoader::load_from_path(config_path, args.strictness).await,
-        )
+    // Find the document first, remembering WHICH one it was: the label fallback
+    // below must not reach into a container stamped with another one.
+    let config_file = if let Some(config_path) = args.config_path.as_ref() {
+        config_path.clone()
     } else {
         match ConfigLoader::discover_config(workspace_folder).await? {
-            DiscoveryResult::Single(path) => {
-                let loaded = ConfigLoader::load_from_path(&path, args.strictness).await;
-                (path, loaded)
-            }
+            DiscoveryResult::Single(path) => path,
             DiscoveryResult::Multiple(paths) => {
                 let display_paths: Vec<String> = paths
                     .iter()
@@ -113,23 +108,36 @@ pub async fn execute_down(
         }
     };
 
-    // A configuration was NAMED but could not be loaded — either discovery found a
-    // document that will not parse, or `--config-path` names a file that is missing or
-    // unreadable. Both are developer mistakes, not an absent configuration (that case
-    // took the `DiscoveryResult::None` branch above), so it fails here rather than
-    // falling through to auto-discovery (constitution IV, "strict on mistakes").
-    // Tolerating it was worse than merely quiet: auto-discovery re-derives the identity
-    // from a DEFAULT config, so a `down` over an unparseable document silently scoped
-    // the teardown differently from the `up` that created the container and then exited
-    // 0 having removed nothing. This matches `up`/`exec`, which pass an explicit
-    // `--config` straight to the loader and surface the same `NotFound`/parse errors
-    // (`commands/shared/config_loader.rs`); `down` was the one subcommand that did not.
-    let config = config_result?;
-    // The post-substitution checks every command that loads a configuration runs
-    // (#1116 follow-up). Under `--strict` a finding fails `down` here, as a load-time
-    // finding already does above: strict mode is opt-in, and the same `down` without
-    // it reports the finding as a warning and tears down.
-    ConfigLoader::validate_loaded(&config, &config_file, workspace_folder, args.strictness)?;
+    // Then load it the way every other command does (#1120): the shared loader
+    // resolves the `extends` chain, substitutes, and runs the post-substitution
+    // checks, so `down` reads the same configuration `up` acted on and hashes the
+    // same identity `up` stamped (`devcontainer.configHash` is computed over the
+    // loaded, substituted configuration). It used to load the one document with
+    // `load_from_path`, which never read a base configuration.
+    //
+    // A configuration that was NAMED but cannot be loaded fails here rather than
+    // falling through to auto-discovery (constitution IV, "strict on mistakes"):
+    // auto-discovery re-derives the identity from a DEFAULT config, so a `down` over
+    // an unparseable document would scope the teardown differently from the `up`
+    // that created the container and exit 0 having removed nothing. Under `--strict`
+    // a post-substitution finding fails `down` too; without it, it is a warning.
+    let ConfigLoadResult {
+        config,
+        identity_config_path,
+        ..
+    } = load_config(ConfigLoadArgs {
+        strictness: args.strictness,
+        workspace_folder: args.workspace_folder.as_deref(),
+        config_path: Some(config_file.as_path()),
+        settings_merge_paths: &[],
+        cli_merge_paths: &[],
+        override_config_path: None,
+        secrets_files: &[],
+        resolve_devcontainer_id: true,
+        id_labels: &[],
+    })
+    .await?;
+    let config_file = identity_config_path;
 
     debug!("Loaded configuration: {:?}", config.name);
 

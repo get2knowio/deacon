@@ -522,8 +522,8 @@ pub(crate) fn resolve_feature_install_env_from_image(
     let effective = apply_metadata_label(&format!("Image '{}'", base_image), label, config.clone());
 
     FeatureInstallEnv::resolve(
-        effective.remote_user.as_deref(),
-        effective.container_user.as_deref(),
+        effective.effective_remote_user().as_deref(),
+        effective.effective_container_user().as_deref(),
         image_user,
     )
 }

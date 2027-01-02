@@ -2983,8 +2983,8 @@ async fn execute_single_container_build(
             // has already failed the run above):
             // the config and whatever the Dockerfile itself declares are all there is.
             None => deacon_core::dockerfile_generator::FeatureInstallEnv::resolve(
-                config.remote_user.as_deref(),
-                config.container_user.as_deref(),
+                config.effective_remote_user().as_deref(),
+                config.effective_container_user().as_deref(),
                 dockerfile_user.as_deref(),
             ),
         };

@@ -825,7 +825,7 @@ pub(crate) async fn execute_container_up(
             let config_for_create: &DevContainerConfig = match config.image.as_deref() {
                 Some(image_ref) => {
                     let run_args_user = deacon_core::user_mapping::find_user_arg(config.run_args())
-                        .or_else(|| config.container_user.clone());
+                        .or_else(|| config.effective_container_user());
                     match super::helpers::update_remote_user_uid(
                         &runtime.cli_docker(),
                         &config,
@@ -1013,9 +1013,8 @@ pub(crate) async fn execute_container_up(
     .await?;
 
     let config_user = config
-        .remote_user
-        .clone()
-        .or_else(|| config.container_user.clone());
+        .effective_remote_user()
+        .or_else(|| config.effective_container_user());
     let env_user_resolution = resolve_env_and_user_with_inspect(
         runtime,
         &container_result.container_id,

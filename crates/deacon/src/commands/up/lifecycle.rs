@@ -16,8 +16,8 @@ use deacon_core::container_lifecycle::{
 };
 use deacon_core::features::ResolvedFeature;
 use deacon_core::lifecycle::{
-    InvocationContext, InvocationFlags, LifecyclePhase, should_queue_phase_for_wait_for,
-    should_run_dotfiles_for_wait_for, wait_for_phase_with,
+    InvocationContext, InvocationFlags, LifecyclePhase, config_wait_for_phase,
+    should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -208,7 +208,7 @@ pub(crate) async fn execute_lifecycle_commands(
         force_pty, json_mode, args.force_tty_if_json,
     );
 
-    let wait_for = wait_for_phase_with(config.wait_for.as_deref(), args.strictness)?;
+    let wait_for = config_wait_for_phase(config, args.strictness)?;
     if args.skip_non_blocking_commands {
         debug!(
             "Lifecycle will stop after waitFor phase {} because --skip-non-blocking-commands is set",

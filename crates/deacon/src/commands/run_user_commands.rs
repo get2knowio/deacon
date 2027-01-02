@@ -16,8 +16,8 @@ use deacon_core::container_lifecycle::{
 };
 use deacon_core::docker::CliRuntime;
 use deacon_core::lifecycle::{
-    LifecyclePhase, should_queue_phase_for_wait_for, should_run_dotfiles_for_wait_for,
-    wait_for_phase_with,
+    LifecyclePhase, config_wait_for_phase, should_queue_phase_for_wait_for,
+    should_run_dotfiles_for_wait_for,
 };
 use deacon_core::runtime::RuntimeKind;
 use deacon_core::variable::SubstitutionContext;
@@ -852,9 +852,9 @@ async fn execute_lifecycle_commands(
                 cli,
                 container_id,
                 config
-                    .remote_user
-                    .as_deref()
-                    .or(config.container_user.as_deref()),
+                    .effective_remote_user()
+                    .or_else(|| config.effective_container_user())
+                    .as_deref(),
                 &config
                     .container_env()
                     .iter()
@@ -867,7 +867,7 @@ async fn execute_lifecycle_commands(
 
     // containerEnv < --remote-env < config remoteEnv < secrets, the reference's layering.
     let lifecycle_env = lifecycle_environment(config, &args.remote_env, secrets);
-    let wait_for = wait_for_phase_with(config.wait_for.as_deref(), args.strictness)?;
+    let wait_for = config_wait_for_phase(config, args.strictness)?;
 
     // Create container lifecycle configuration
     let lifecycle_config = ContainerLifecycleConfig {
@@ -878,9 +878,8 @@ async fn execute_lifecycle_commands(
         capture_output: false,
         container_id: container_id.to_string(),
         user: config
-            .remote_user
-            .clone()
-            .or_else(|| config.container_user.clone()),
+            .effective_remote_user()
+            .or_else(|| config.effective_container_user()),
         // `${containerWorkspaceFolder}` is the WORKSPACE, not the cwd — so it stays
         // absent when the target has none, leaving the token literal rather than
         // resolving it to a home directory that is not a workspace (#513 set the

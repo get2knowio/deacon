@@ -8332,6 +8332,65 @@
         "tempdir": true
       },
       "notes": "#1030: `parity/spec/c95ffeed/devcontainer-id-variable.md:17` (also `devcontainer-features.md:115`, `devcontainerjson-reference.md:161`): `${devcontainerId}` \"should only be used in parts of the configuration and metadata that is not used for building the image\", followed by the closed list of supporting properties. `containerEnv` is on the list, so the fixture's `containerEnv.ID` is not reported. Default mode substitutes it, as the reference does, with one warning."
+    },
+    {
+      "id": "case-readconfig-image-metadata-set-aside-env-differential",
+      "behaviors": [
+        "bhv-readconfig-image-metadata-set-aside-object-assign"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-metadata-set-aside-env"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "remoteEnv": {
+                  "IMAGE": "1",
+                  "0": "a",
+                  "1": "b"
+                },
+                "portsAttributes": {
+                  "3000": {
+                    "label": "web"
+                  },
+                  "0": "a",
+                  "1": "b"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "[#1120](https://github.com/get2knowio/deacon/issues/1120): a configuration's SET-ASIDE `remoteEnv` and `portsAttributes` (#916), both the string `\"ab\"`, beside the image's `devcontainer.metadata` objects. NOT RUN LOCALLY: written in a container with no Docker daemon, so neither side has been measured on this fixture; the first nightly run is the measurement.\n\nThe expected values are read off the reference's source at 0.93.0, `src/spec-node/imageMetadata.ts` `mergeConfiguration`: `remoteEnv: Object.assign({}, ...imageMetadata.map(entry => entry.remoteEnv))` (line 189) and the same for `portsAttributes` (line 192), the configuration's own entry last (`getDevcontainerMetadata`, line 291). A string source spreads to its index keys, checked with `node -e` on the expression: `Object.assign({}, {\"IMAGE\": \"1\"}, \"ab\")` is `{\"0\": \"a\", \"1\": \"b\", \"IMAGE\": \"1\"}`. deacon reported the image's object alone, dropping the string. The `assertion` pins deacon's side to those values on top of the comparison; `jsonSubset` does not compare key order, which JavaScript sorts integer keys first in (an open question on #1120). Perturbed (unit test `test_set_aside_remote_env_and_ports_attributes_assign_over_the_image_object`, and by hand through a `docker` stub answering `inspect` with this label): with the two properties removed from `merge_set_aside_array_properties`' `Object.assign` loop, `mergedConfiguration` loses `0` and `1`.\n\nDifferential only, for the reason `case-readconfig-image-metadata-set-aside-differential` gives: the base is a `:local` image built from the sibling Dockerfile by `scripts/parity/prepull-fixture-images.sh`, which only the nightly and release lanes run. Default mode only: `--strict` rejects each set-aside value at load, which other cases cover."
     }
   ]
 }

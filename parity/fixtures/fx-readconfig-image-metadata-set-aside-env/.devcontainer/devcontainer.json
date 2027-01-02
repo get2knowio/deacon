@@ -1,0 +1,7 @@
+{
+	"name": "image-metadata-set-aside-env",
+	"image": "deacon-parity-image-metadata-set-aside-env:local",
+	"forwardPorts": [3000],
+	"remoteEnv": "ab",
+	"portsAttributes": "ab"
+}

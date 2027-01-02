@@ -246,11 +246,14 @@ pub(crate) async fn update_remote_user_uid(
     // The target first, as the reference does: a root or numeric target builds nothing,
     // so the host's ids are not even asked for. Under `--strict` the spec's gate comes
     // with it: no remap unless `containerUser` or `remoteUser` is configured (#1049).
+    // A set-aside `remoteUser` / `containerUser` counts as the reference reads it (#1120).
+    let remote_user = config.effective_remote_user();
+    let container_user = config.effective_container_user();
     let target = deacon_core::user_mapping::select_remap_target(
         args.strictness,
         &deacon_core::user_mapping::RemapUsers {
-            remote_user: config.remote_user.as_deref(),
-            container_user: config.container_user.as_deref(),
+            remote_user: remote_user.as_deref(),
+            container_user: container_user.as_deref(),
             run_args_user,
             image_user: image.user.as_deref(),
         },
@@ -272,7 +275,7 @@ pub(crate) async fn update_remote_user_uid(
     let mut build = match plan_uid_image(&UidRemapInputs {
         image_name,
         folder_image_name: &folder_image_name,
-        remote_user: config.remote_user.as_deref(),
+        remote_user: remote_user.as_deref(),
         run_args_user,
         image_user: image.user.as_deref(),
         image_platform: image.platform.as_deref(),

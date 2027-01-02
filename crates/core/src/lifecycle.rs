@@ -197,6 +197,21 @@ pub fn wait_for_phase_with(
     }
 }
 
+/// The `waitFor` phase of `config`, as the reference reads it: [`wait_for_phase_with`]
+/// on the typed value, or `postAttachCommand` (every lifecycle command runs) for a
+/// truthy value that did not type and was set aside by default (#916, #1120). The
+/// reference compares that value with each phase name by `===`, so it matches none;
+/// the load already warned once about it, so nothing more is said here.
+pub fn config_wait_for_phase(
+    config: &crate::config::DevContainerConfig,
+    strictness: crate::strict::Strictness,
+) -> Result<LifecyclePhase> {
+    if config.wait_for_set_aside_matches_no_phase() {
+        return Ok(LifecyclePhase::PostAttach);
+    }
+    wait_for_phase_with(config.wait_for.as_deref(), strictness)
+}
+
 fn lifecycle_wait_rank(phase: LifecyclePhase) -> u8 {
     match phase {
         LifecyclePhase::Initialize => 0,

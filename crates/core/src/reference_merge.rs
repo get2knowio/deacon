@@ -111,7 +111,8 @@ pub fn object_assign_source(value: &Value) -> serde_json::Map<String, Value> {
     out
 }
 
-/// The reference's merge of `containerEnv` across entries:
+/// The reference's merge of `containerEnv` across entries, and of `remoteEnv` and
+/// `portsAttributes`, which it merges the same way (#1120):
 /// `Object.assign({}, ...entries)`, later entries overwriting earlier keys in place.
 pub fn merge_container_env<'a>(
     entries: impl IntoIterator<Item = &'a Value>,

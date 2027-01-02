@@ -1,0 +1,4 @@
+{
+	"image": "alpine:3.20",
+	"portsAttributes": {"3000": {"onAutoForward": "bogus"}}
+}
