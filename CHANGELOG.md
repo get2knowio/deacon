@@ -19,6 +19,17 @@ The 1.0 release is being assembled across a series of PRs tracked in
   refuses the object form with extra keys, as the spec's schema does (`Mount` allows only the three).
   A Feature object mount with a boolean `readonly` used to fail outright ("Mount object values must
   be strings"); it now takes the same shape.
+- **`forwardPorts`, `portsAttributes`, `otherPortsAttributes` and `hostRequirements` are
+  variable-substituted** ([#1110](https://github.com/get2knowio/deacon/issues/1110)), as in the
+  reference CLI. A `${localEnv:…}`, `${localWorkspaceFolderBasename}` or
+  `${containerWorkspaceFolder}` in them used to reach `read-configuration`'s output, `up` and
+  the strict checks as literal text. Only string values change: a `portsAttributes` key stays as
+  written, a number stays a number, and a string that substitutes to digits stays a string, all
+  as the reference does. The schema checks on these properties (#1019, #1020) and the warning
+  about a `portsAttributes` port missing from `forwardPorts` now judge the substituted value, so
+  a template can be valid or draw a warning (or, under `--strict`, an error) by what it becomes.
+  `mergedConfiguration` also reports a string `hostRequirements.cpus` as the reference does
+  (`"2"` becomes `2`), where deacon reported `0`.
 
 - **`up`, `build` and `features resolve-dependencies` check `devcontainer-lock.json` the way
   `outdated` does** ([#1029](https://github.com/get2knowio/deacon/issues/1029)). These commands

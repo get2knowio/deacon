@@ -1235,14 +1235,26 @@ pub(crate) fn normalize_merged_configuration_shape(value: &mut serde_json::Value
     // counts as zero); `gpu` survives only when truthy; and when all four come out
     // falsy the property is omitted entirely (`{}`, `{"cpus": 0}`, `{"gpu": false}`).
     // So `"8gb"` becomes `"8589934592"`, matching upstream's binary units.
+    // A string `cpus` (what `"${localEnv:CPUS}"` substitutes to, #1110) goes through
+    // `Math.max`, which converts it with `Number()`: `"2"` is `2`, `""` is `0`, text
+    // that is no number is `NaN` (falsy), and `"Infinity"` is truthy; JSON prints both
+    // of those as `null` (MEASURED at oracle 0.93.0).
     let mut drop_host_requirements = false;
     if let Some(serde_json::Value::Object(hr)) = obj.get_mut("hostRequirements") {
-        let cpus = hr
-            .get("cpus")
-            .filter(|v| v.as_f64().is_some_and(|n| n != 0.0))
-            .cloned()
-            .unwrap_or_else(|| serde_json::Value::from(0));
-        let cpus_truthy = cpus.as_f64().is_some_and(|n| n != 0.0);
+        let (cpus, cpus_truthy) = match hr.get("cpus") {
+            Some(serde_json::Value::Number(n)) if n.as_f64().is_some_and(|n| n != 0.0) => {
+                (serde_json::Value::Number(n.clone()), true)
+            }
+            Some(serde_json::Value::String(text)) => {
+                let n = js_number_of_string(text);
+                if n == 0.0 {
+                    (serde_json::Value::from(0), false)
+                } else {
+                    (json_number(n), !n.is_nan())
+                }
+            }
+            _ => (serde_json::Value::from(0), false),
+        };
         hr.insert("cpus".to_string(), cpus);
         let mut any_resource = false;
         for key in ["memory", "storage"] {
@@ -1512,6 +1524,55 @@ pub(crate) fn insert_host_requirements_of_no_entries(
                 "storage": "-Infinity",
             })
         });
+    }
+}
+
+/// JavaScript's `Number(text)` for a `cpus` string. Surrounding whitespace is
+/// ignored, an empty string is `0`, a `0x`/`0o`/`0b` prefix reads the digits in that
+/// radix, `Infinity` may carry a sign, and anything else that is not a decimal
+/// number is `NaN`.
+fn js_number_of_string(text: &str) -> f64 {
+    let text = text.trim();
+    if text.is_empty() {
+        return 0.0;
+    }
+    match text {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = text.strip_prefix(prefix) {
+            return u64::from_str_radix(digits, radix).map_or(f64::NAN, |n| n as f64);
+        }
+    }
+    // Rust also reads `inf`, `nan` and `infinity`, which JavaScript does not, so
+    // anything alphabetic other than an exponent is `NaN`.
+    let decimal = text
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'));
+    if !decimal {
+        return f64::NAN;
+    }
+    text.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// `n` as `JSON.stringify` prints it: an integral value without a fraction, and
+/// `null` for `NaN` and the infinities.
+fn json_number(n: f64) -> serde_json::Value {
+    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+        serde_json::Value::from(n as i64)
+    } else {
+        serde_json::Number::from_f64(n)
+            .map(serde_json::Value::Number)
+            .unwrap_or(serde_json::Value::Null)
     }
 }
 
@@ -3218,6 +3279,37 @@ mod tests {
         assert_eq!(hr["memory"], json!("8589934592"));
         assert_eq!(hr["storage"], json!("34359738368"));
         assert_eq!(hr["cpus"], json!(4));
+    }
+
+    /// A string `cpus` (what a `${localEnv:…}` template substitutes to, #1110) is
+    /// converted as JavaScript's `Number()` converts it inside `Math.max` (MEASURED at
+    /// oracle 0.93.0): `NaN` prints as `null`, and a lone falsy `cpus` drops the
+    /// property.
+    #[test]
+    fn test_normalize_merged_shape_host_requirements_string_cpus() {
+        for (cpus, expected) in [
+            (json!("2"), Some(json!({"cpus": 2}))),
+            (json!(" 3 "), Some(json!({"cpus": 3}))),
+            (json!("2.5"), Some(json!({"cpus": 2.5}))),
+            (json!("1e1"), Some(json!({"cpus": 10}))),
+            (json!("0x10"), Some(json!({"cpus": 16}))),
+            (json!("abc"), None),
+            (json!("Infinity"), Some(json!({"cpus": null}))),
+            (json!(""), None),
+        ] {
+            let mut v = json!({"hostRequirements": {"cpus": cpus.clone()}});
+            normalize_merged_configuration_shape(&mut v);
+            assert_eq!(v.get("hostRequirements"), expected.as_ref(), "{cpus}");
+        }
+        for (cpus, expected) in [(json!("abc"), json!(null)), (json!(""), json!(0))] {
+            let mut v = json!({"hostRequirements": {"cpus": cpus.clone(), "memory": "1gb"}});
+            normalize_merged_configuration_shape(&mut v);
+            assert_eq!(
+                v["hostRequirements"],
+                json!({"cpus": expected, "memory": "1073741824"}),
+                "{cpus}"
+            );
+        }
     }
 
     #[test]

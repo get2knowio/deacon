@@ -15,8 +15,10 @@
 //! - [`check_document`] runs on each raw document of an extends chain, before typing
 //!   and before substitution. It skips a string containing `${`.
 //! - [`check_substituted`] runs on the merged, substituted configuration, for the
-//!   properties deacon substitutes (`mounts`) and for the checks that need the whole
-//!   chain.
+//!   properties deacon substitutes (`mounts`, the port properties and
+//!   `hostRequirements`, #1110) and for the checks that need the whole chain. A value
+//!   both passes see unchanged is warned about once: the messages are the same, and
+//!   the one-warning contract dedupes on the message.
 
 use std::path::Path;
 
@@ -298,6 +300,7 @@ fn check_lifecycle_entries(
 /// The post-substitution pass over the merged configuration.
 pub(crate) fn check_substituted(config: &DevContainerConfig, findings: Findings<'_>) -> Result<()> {
     check_mount_types(config, findings)?;
+    check_substituted_ports_and_host(config, findings)?;
     check_configuration_type(config, findings)?;
     check_wait_for(config, findings)?;
     Ok(())
@@ -352,9 +355,68 @@ fn check_configuration_type(config: &DevContainerConfig, findings: Findings<'_>)
     Ok(())
 }
 
+/// [`check_ports`] and [`check_host_requirements`] on the substituted values (#1110).
+///
+/// deacon substitutes these four properties as the reference does, so a template
+/// the raw pass skipped is judged here by what it substituted to. Each property is
+/// read as it would be written in JSON: the typed field, or the verbatim copy in
+/// `extra` when the property did not type and was set aside (#916). A string that
+/// still holds `${` after substitution (a `${containerEnv:…}` this pass does not
+/// resolve) is still skipped.
+fn check_substituted_ports_and_host(
+    config: &DevContainerConfig,
+    findings: Findings<'_>,
+) -> Result<()> {
+    fn written<T: serde::Serialize>(
+        typed: Option<&T>,
+        key: &str,
+        config: &DevContainerConfig,
+    ) -> Option<Value> {
+        match typed {
+            Some(value) => serde_json::to_value(value).ok(),
+            None => config.extra.get(key).cloned(),
+        }
+    }
+    let mut obj = Map::new();
+    let properties = [
+        (
+            "forwardPorts",
+            written(config.forward_ports.as_ref(), "forwardPorts", config),
+        ),
+        (
+            "portsAttributes",
+            written(config.ports_attributes.as_ref(), "portsAttributes", config),
+        ),
+        (
+            "otherPortsAttributes",
+            written(
+                config.other_ports_attributes.as_ref(),
+                "otherPortsAttributes",
+                config,
+            ),
+        ),
+        (
+            "hostRequirements",
+            written(
+                config.host_requirements.as_ref(),
+                "hostRequirements",
+                config,
+            ),
+        ),
+    ];
+    for (key, value) in properties {
+        if let Some(value) = value {
+            obj.insert(key.to_string(), value);
+        }
+    }
+    check_ports(&obj, findings)?;
+    check_host_requirements(&obj, findings)
+}
+
 /// `forwardPorts` strings, `portsAttributes.*.protocol`, `otherPortsAttributes`'
-/// `protocol` and `onAutoForward` (#1019). deacon does not substitute these
-/// properties, so a template is skipped rather than judged by its literal text.
+/// `protocol` and `onAutoForward` (#1019). Run on each raw document, where a
+/// template is skipped rather than judged by its literal text, and again on the
+/// substituted configuration (#1110), where it is judged by its value.
 fn check_ports(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
     // `forwardPorts` items: an integer, or a string matching `host:port`
     // (`devContainer.base.schema.json:77-92`; `devcontainerjson-reference.md:12`).
@@ -497,8 +559,8 @@ fn check_size(at: &str, value: &Value, findings: Findings<'_>) -> Result<()> {
 /// `"unevaluatedProperties": false` (`:486`). Prose:
 /// `devcontainerjson-reference.md:89-91`, `gpu-host-requirement.md:28`. The
 /// `gpu` value's own shape (boolean, `"optional"` or object) is checked where it
-/// is read (`GpuRequirement::from_config`). deacon does not substitute
-/// `hostRequirements`, so a `${…}` value is not judged.
+/// is read (`GpuRequirement::from_config`). As for [`check_ports`], a `${…}` value
+/// is skipped in the raw pass and judged after substitution (#1110).
 fn check_host_requirements(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
     let Some(Value::Object(requirements)) = obj.get("hostRequirements") else {
         return Ok(());
@@ -970,9 +1032,77 @@ pub(crate) mod tests {
                 "portsAttributes": {{"3000": {{"protocol": "${{localEnv:{var}}}"}}}},
                 "forwardPorts": [3000]}}"#
         );
-        // Unset: substitutes to "", which is not a mount type. The `protocol`
-        // template is not substituted by deacon, so it is not judged.
-        one_warning_then_rejected(&text, "`mounts[0].type`: \"\"");
+        // Unset: substitutes to "", which is not a mount type. The `protocol` template
+        // is substituted too (#1110), to "", which is not a protocol.
+        let (config, warnings) = load(&text, Strictness::Reference);
+        config.unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("`mounts[0].type`: \"\""),
+            "{warnings:#?}"
+        );
+        assert!(
+            warnings[1].contains("`portsAttributes.3000.protocol`: \"\" is not one of"),
+            "{warnings:#?}"
+        );
+    }
+
+    /// #1110: deacon substitutes `forwardPorts`, `portsAttributes`,
+    /// `otherPortsAttributes` and `hostRequirements`, so a template in them is judged
+    /// by what it substitutes to. `DEACON_TEST_1110_UNSET` is never set, so
+    /// `${localEnv:DEACON_TEST_1110_UNSET}` substitutes to "".
+    #[test]
+    fn port_and_host_requirement_templates_are_judged_after_substitution() {
+        const UNSET: &str = "${localEnv:DEACON_TEST_1110_UNSET}";
+        for (text, needle) in [
+            (
+                format!(r#"{{"image": "a", "forwardPorts": ["{UNSET}"]}}"#),
+                "`forwardPorts[0]`: \"\" is neither a port number nor a \"host:port\" string",
+            ),
+            (
+                format!(
+                    r#"{{"image": "a", "forwardPorts": [3000],
+                        "portsAttributes": {{"3000": {{"protocol": "{UNSET}ftp"}}}}}}"#
+                ),
+                "`portsAttributes.3000.protocol`: \"ftp\" is not one of",
+            ),
+            (
+                format!(r#"{{"image": "a", "otherPortsAttributes": {{"protocol": "{UNSET}"}}}}"#),
+                "`otherPortsAttributes.protocol`: \"\" is not one of",
+            ),
+            (
+                format!(r#"{{"image": "a", "hostRequirements": {{"memory": "{UNSET}4GB"}}}}"#),
+                "`hostRequirements.memory`: \"4GB\" does not match",
+            ),
+            (
+                format!(r#"{{"image": "a", "hostRequirements": {{"cpus": "{UNSET}2"}}}}"#),
+                "`hostRequirements.cpus`: \"2\" is not an integer of at least 1",
+            ),
+            (
+                format!(
+                    r#"{{"image": "a", "hostRequirements": {{"gpu": {{"memory": "{UNSET}"}}}}}}"#
+                ),
+                "`hostRequirements.gpu.memory`: \"\" does not match",
+            ),
+        ] {
+            one_warning_then_rejected(&text, needle);
+        }
+        // A template that substitutes to a schema-valid value passes in both modes.
+        let config = accepted_silently(&format!(
+            r#"{{"image": "a", "forwardPorts": ["db{UNSET}:3000"],
+                "portsAttributes": {{"db:3000": {{"protocol": "{UNSET}https"}}}},
+                "otherPortsAttributes": {{"protocol": "http{UNSET}"}},
+                "hostRequirements": {{"memory": "{UNSET}4gb", "gpu": {{"memory": "8gb{UNSET}"}}}}}}"#
+        ));
+        assert_eq!(
+            config.forward_ports(),
+            &[crate::config::PortSpec::String("db:3000".to_string())]
+        );
+        // What this pass does not resolve (`${containerEnv:…}`) is still not judged.
+        accepted_silently(
+            r#"{"image": "a", "forwardPorts": ["${containerEnv:PORT}"],
+                "hostRequirements": {"memory": "${containerEnv:MEM}"}}"#,
+        );
     }
 
     #[test]
@@ -1049,8 +1179,8 @@ pub(crate) mod tests {
         accepted_silently(
             r#"{"image": "a", "hostRequirements": {"memory": "1024", "gpu": "optional"}}"#,
         );
-        // A template is not judged: deacon does not substitute `hostRequirements`.
-        accepted_silently(r#"{"image": "a", "hostRequirements": {"memory": "${localEnv:MEM}"}}"#);
+        // A template is judged by what it substitutes to (#1110): see
+        // `port_and_host_requirement_templates_are_judged_after_substitution`.
     }
 
     /// The default-mode warning for an object-form `readonly` says the mount is
