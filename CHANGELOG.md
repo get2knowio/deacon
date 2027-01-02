@@ -11,6 +11,16 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **An empty `remoteUser`, `containerUser`, `waitFor` or `shutdownAction` no longer hides the
+  image's value** ([#1124](https://github.com/get2knowio/deacon/issues/1124)). The merge with
+  the image's and Features' `devcontainer.metadata` skips a typed `""` for these properties, as
+  the reference CLI does, so `"containerUser": ""` beside an image's `vscode` now creates the
+  container as `vscode`, where deacon used `""`. An empty user is also read as no user, and an
+  empty `waitFor` as the default phase, wherever deacon reads a configuration outside that
+  merge. `otherPortsAttributes: {}` still wins, because an empty object is truthy in JavaScript.
+  An `extends` overlay's `""` still replaces its base's value, and the result then meets the
+  image-metadata merge like any configuration.
+
 - **Commands act on a configuration value that does not type as the reference CLI does, and
   `down` and `config substitute` resolve `extends`**
   ([#1120](https://github.com/get2knowio/deacon/issues/1120)). A `remoteUser` or
