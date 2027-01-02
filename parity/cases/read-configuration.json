@@ -2583,6 +2583,103 @@
       "notes": "`extends` is a deacon extension (`ext-extends-resolution`), so there is no reference to compare against. The chain is merged BEFORE it is substituted, and a templated value in the child must still be merged by what it substitutes to. `hostRequirements` merges by taking each resource's maximum: the child's `memory` / `gpu.memory` template (`8gb`) beats the base's `2gb` / `1gb`, and its `storage` template survives beside the base's `cpus`; deacon used to count each template as zero, so the base's smaller values won and `storage` disappeared. `userEnvProbe` and `onAutoForward` are last-wins: the child's template (`loginShell`, `silent`) beats the base's literal `none` / `notify`; deacon used to keep the base's. Both modes: every substituted value is valid, so `--strict` accepts it too."
     },
     {
+      "id": "case-readconfig-extends-set-aside-overlay-wins",
+      "behaviors": [
+        "bhv-readconfig-extends-set-aside-overlay-wins"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration",
+            "--docker-path",
+            "/nonexistent/deacon-parity-no-container-runtime"
+          ],
+          "fixtures": [
+            "fx-readconfig-extends-set-aside"
+          ]
+        },
+        {
+          "id": "op-read-strict",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration",
+            "--docker-path",
+            "/nonexistent/deacon-parity-no-container-runtime"
+          ],
+          "fixtures": [
+            "fx-readconfig-extends-set-aside"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "forwardPorts": [
+                  "3000"
+                ],
+                "shutdownAction": 5,
+                "runArgs": "--overlay",
+                "remoteUser": 7,
+                "portsAttributes": {
+                  "3000": {
+                    "label": 5
+                  }
+                },
+                "waitFor": "postCreateCommand"
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read",
+          "assertion": {
+            "contains": "`shutdownAction`: invalid type: integer `5`, expected a string; kept as written, as the reference CLI does"
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-strict",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-read-strict",
+          "assertion": {
+            "contains": "invalid type: string \"3000\", expected a sequence"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`extends` is a deacon extension (`ext-extends-resolution`), so there is no reference to compare against; the semantics kept are overlay-wins. The child sets aside (#916) `forwardPorts: \"3000\"`, `shutdownAction: 5`, `runArgs: \"--overlay\"`, `remoteUser: 7` and `portsAttributes` with a number label, over a base that types each of them; the base sets aside `waitFor: 5` under a child that types it, and both set aside `otherPortsAttributes`. MEASURED on deacon before the fix: `mergedConfiguration` carried the BASE's typed `[8080]`, `none`, `[\"--base\"]`, `base` and `{\"8080\": …}`, because `drop_shadowed_extra` discarded the child's set-aside value beside the base's typed one (only `userEnvProbe` had been fixed, by #1114). The reverse direction already held. Each set-aside value still draws its one warning, and strict mode still refuses the document. With the fix reverted `op-read`'s structured-output assertion fails."
+    },
+    {
       "id": "case-readconfig-lockfile-present",
       "behaviors": [
         "bhv-readconfig-basic-parse"
@@ -6662,6 +6759,157 @@
         "tempdir": true
       },
       "notes": "Default mode of `case-readconfig-on-auto-forward-template-strict`. MEASURED at oracle 0.93.0: the reference reports the substituted `onAutoForward` in `configuration` (`openBrowserOnce`, `silent`; and `bogus`, kept as written, exit 0). deacon's output already matched, because the template failed typing and the whole `portsAttributes` was set aside into the substituted passthrough; what changed is that it is now typed after substitution, so a valid value draws no spurious `unknown variant` warning (stderr is not compared) and the typed `portsAttributes` reaches `up`. A value that substitutes to no action draws one warning. No tolerance."
+    },
+    {
+      "id": "case-readconfig-on-auto-forward-literal",
+      "behaviors": [
+        "bhv-readconfig-on-auto-forward-literal-keeps-typed-attributes"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-default",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-literal"
+          ]
+        },
+        {
+          "id": "op-strict",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-literal"
+          ],
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-default",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-default",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "portsAttributes": {
+                  "3000": {
+                    "label": "web",
+                    "onAutoForward": "bogus"
+                  },
+                  "4000": {
+                    "label": "api",
+                    "onAutoForward": "silent"
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": "other",
+                  "onAutoForward": "bogus"
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-default",
+          "assertion": {
+            "contains": "`portsAttributes.3000.onAutoForward`: \"bogus\" is not one of \"silent\", \"notify\", \"openBrowser\", \"openBrowserOnce\", \"openPreview\", \"ignore\" (kept as written, as the reference CLI does)"
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-strict",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-strict",
+          "assertion": {
+            "contains": "`portsAttributes.3000.onAutoForward`: \"bogus\" is not one of \"silent\", \"notify\", \"openBrowser\", \"openBrowserOnce\", \"openPreview\", \"ignore\" (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "A literal `onAutoForward` outside the closed enum (`parity/spec/c95ffeed/devContainer.base.schema.json:102-109`, `:168-176`) leaves only that VALUE unrecognized: it types as `OnAutoForward::Unresolved`, the rest of `portsAttributes` / `otherPortsAttributes` stays typed for `up`, and the value gets the one post-substitution finding a template that substitutes to it gets — a warning by default, a rejection under `DEACON_STRICT=1`. deacon used to fail typing on it and set the WHOLE typed `portsAttributes` aside into the passthrough, warning `` `portsAttributes`: unknown variant `bogus` ``, so typed consumers (port labels, `up`'s port handling) lost every entry; with the fix reverted `op-default`'s stderr assertion and `op-strict`'s stderr assertion both fail. The output matches the reference either way: `case-readconfig-on-auto-forward-literal-differential`."
+    },
+    {
+      "id": "case-readconfig-on-auto-forward-literal-differential",
+      "behaviors": [
+        "bhv-readconfig-on-auto-forward-literal-keeps-typed-attributes"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-literal"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "portsAttributes": {
+                  "3000": {
+                    "label": "web",
+                    "onAutoForward": "bogus"
+                  },
+                  "4000": {
+                    "label": "api",
+                    "onAutoForward": "silent"
+                  }
+                },
+                "otherPortsAttributes": {
+                  "label": "other",
+                  "onAutoForward": "bogus"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode of `case-readconfig-on-auto-forward-literal`. MEASURED at oracle 0.93.0 (with a `docker` stub that exits 0 on PATH): the reference echoes `bogus` in `configuration` and `mergedConfiguration`, with the other port's attributes intact, and exits 0; deacon's `configuration` and `mergedConfiguration` were identical to it before the fix (the set-aside passthrough is echoed verbatim) and are identical after it. This case keeps the echo honest now that the value is typed. No tolerance."
     },
     {
       "id": "case-readconfig-compose-service-substituted-differential",

@@ -566,10 +566,17 @@ fn resolve_attributes(cfg: Option<&DevContainerConfig>, port: u16) -> ResolvedPo
 /// Convert a [`PortAttributes`] into [`ResolvedPortAttributes`], preserving the
 /// real `onAutoForward` action (so `openBrowser`/`openBrowserOnce` can drive
 /// auto-open) and carrying the `protocol` hint for the URL/PORT_EVENT scheme.
+///
+/// An `onAutoForward` that names no action ([`OnAutoForward::Unresolved`], already
+/// reported when the configuration was substituted) is treated as unset: it neither
+/// ignores, silences nor opens the port.
 fn to_resolved(pa: &PortAttributes) -> ResolvedPortAttributes {
     ResolvedPortAttributes {
         label: pa.label.clone(),
-        on_auto_forward: pa.on_auto_forward.clone().unwrap_or(OnAutoForward::Notify),
+        on_auto_forward: match &pa.on_auto_forward {
+            None | Some(OnAutoForward::Unresolved(_)) => OnAutoForward::Notify,
+            Some(action) => action.clone(),
+        },
         protocol: pa.protocol.clone(),
     }
 }
@@ -784,6 +791,23 @@ mod tests {
         assert_eq!(
             resolve_attributes(None, 9999).on_auto_forward,
             OnAutoForward::Notify
+        );
+    }
+
+    /// An `onAutoForward` outside the enum causes no action: the port is forwarded
+    /// and reported as for an unset one, never ignored, silenced or opened.
+    #[test]
+    fn an_unresolved_on_auto_forward_acts_as_unset() {
+        let bogus = OnAutoForward::Unresolved("bogus".to_string());
+        let cfg = config_with_attrs(vec![("3000", bogus.clone())], Some(bogus));
+        for port in [3000, 9999] {
+            let action = resolve_attributes(Some(&cfg), port).on_auto_forward;
+            assert_eq!(action, OnAutoForward::Notify, "port {port}");
+            assert!(!should_open(&action, false));
+        }
+        assert_eq!(
+            resolve_attributes(Some(&cfg), 3000).label.as_deref(),
+            Some("label-3000")
         );
     }
 

@@ -1,0 +1,10 @@
+{
+  "name": "ConformanceOnAutoForwardLiteral",
+  "image": "alpine:3.19",
+  "forwardPorts": [3000, 4000],
+  "portsAttributes": {
+    "3000": {"label": "web", "onAutoForward": "bogus"},
+    "4000": {"label": "api", "onAutoForward": "silent"}
+  },
+  "otherPortsAttributes": {"label": "other", "onAutoForward": "bogus"}
+}

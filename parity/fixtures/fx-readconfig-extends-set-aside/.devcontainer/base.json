@@ -1,0 +1,10 @@
+{
+  "image": "alpine:3.19",
+  "forwardPorts": [8080],
+  "shutdownAction": "none",
+  "runArgs": ["--base"],
+  "remoteUser": "base",
+  "portsAttributes": {"8080": {"label": "base"}},
+  "otherPortsAttributes": {"label": 5},
+  "waitFor": 5
+}

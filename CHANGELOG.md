@@ -43,6 +43,19 @@ The 1.0 release is being assembled across a series of PRs tracked in
   value won or the key disappeared. A later document's templated `userEnvProbe` or
   `onAutoForward` now wins over an earlier literal, which used to be kept.
 
+- **An unknown `onAutoForward` no longer costs the rest of `portsAttributes`, and a value an
+  `extends` overlay sets aside wins over the base's** ([#1116](https://github.com/get2knowio/deacon/issues/1116)).
+  A literal `onAutoForward` outside the enum (`"bogus"`) used to fail typing, so the whole
+  `portsAttributes` or `otherPortsAttributes` was set aside and `up` lost every port's attributes,
+  labels included. Now only that value is unrecognized: it is echoed as written, as the reference
+  CLI echoes it, no action is taken for it, and it draws one warning naming it
+  (`` `portsAttributes.3000.onAutoForward`: "bogus" is not one of … ``), an error under `--strict`.
+  A value that is not a string is still a typing error. Across `extends`, a top-level property
+  that a later document sets aside because it does not type (`"forwardPorts": "3000"`,
+  `"shutdownAction": 5`) used to lose to an earlier document's typed value; the later document
+  now wins for every such property, as it does for typed values, and two set-aside values are no
+  longer deep-merged. Each set-aside value still draws its warning, and `--strict` still rejects it.
+
 - **`up`, `build` and `features resolve-dependencies` check `devcontainer-lock.json` the way
   `outdated` does** ([#1029](https://github.com/get2knowio/deacon/issues/1029)). These commands
   read the lockfile only for its `integrity` pins, as the reference CLI does, so a lockfile that
