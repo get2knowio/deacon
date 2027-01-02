@@ -1,0 +1,15 @@
+{
+  "name": "ConformancePortHostFieldsSubstituted",
+  "image": "alpine:3.19",
+  "forwardPorts": ["${localEnv:CONFORMANCE_APP_PORT}", 8080, "db:${localEnv:CONFORMANCE_APP_PORT}"],
+  "portsAttributes": {
+    "3000": {"label": "${localWorkspaceFolderBasename}", "protocol": "${localEnv:CONFORMANCE_PROTOCOL}"},
+    "${localEnv:CONFORMANCE_APP_PORT}": {"label": "key-${localEnv:CONFORMANCE_OTHER}"}
+  },
+  "otherPortsAttributes": {"label": "${localEnv:CONFORMANCE_OTHER}"},
+  "hostRequirements": {
+    "cpus": "${localEnv:CONFORMANCE_CPUS}",
+    "memory": "${localEnv:CONFORMANCE_MEM}",
+    "gpu": {"memory": "${localEnv:CONFORMANCE_MEM}"}
+  }
+}
