@@ -210,6 +210,64 @@ pub(crate) fn tolerate_once(
     strictness.tolerate(message)
 }
 
+/// How the reference's `mergeConfiguration` (`src/spec-node/imageMetadata.ts`, 0.93.0)
+/// reads one top-level property off the `devcontainer.metadata` entries, the
+/// configuration's own entry last (#1116). It never types an entry, so these rules
+/// apply to a wrong-typed value as written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataMergeRule {
+    /// `imageMetadata.some(entry => entry.X)`: `init`, `privileged`.
+    Any,
+    /// `reversed.find(entry => typeof entry.X === 'boolean')`: `overrideCommand`,
+    /// `updateRemoteUserUID`.
+    LastBoolean,
+    /// `reversed.find(entry => entry.X)`, the last truthy value: `waitFor`,
+    /// `remoteUser`, `containerUser`, `userEnvProbe`, `otherPortsAttributes`,
+    /// `shutdownAction`.
+    LastTruthy,
+    /// Combined or collected from every entry (`[].concat`, `Object.assign`, the
+    /// plural lifecycle arrays, `customizations`, `mergeHostRequirements`). A
+    /// configuration's set-aside value is folded in by the reporting layer
+    /// (`merge_set_aside_array_properties`), which needs the other entries' values kept.
+    Combined,
+    /// Not read off the entries: the `{...config}` spread, so the configuration's own
+    /// value stands whole.
+    ConfigOnly,
+}
+
+impl MetadataMergeRule {
+    /// The rule for the modelled top-level property `key`; `None` for an unmodelled key,
+    /// which is passthrough data and deep-merges.
+    fn of(key: &str) -> Option<Self> {
+        Some(match key {
+            "init" | "privileged" => Self::Any,
+            "overrideCommand" | "updateRemoteUserUID" => Self::LastBoolean,
+            "waitFor"
+            | "remoteUser"
+            | "containerUser"
+            | "userEnvProbe"
+            | "otherPortsAttributes"
+            | "shutdownAction" => Self::LastTruthy,
+            "forwardPorts"
+            | "capAdd"
+            | "securityOpt"
+            | "mounts"
+            | "containerEnv"
+            | "remoteEnv"
+            | "portsAttributes"
+            | "customizations"
+            | "hostRequirements"
+            | "onCreateCommand"
+            | "updateContentCommand"
+            | "postCreateCommand"
+            | "postStartCommand"
+            | "postAttachCommand" => Self::Combined,
+            _ if SCHEMA_TOP_LEVEL_PROPERTIES.contains(&key) => Self::ConfigOnly,
+            _ => return None,
+        })
+    }
+}
+
 /// Drop a passthrough entry that a typed property of the same name now shadows.
 ///
 /// In default mode a modelled property that does not type is kept verbatim in
@@ -1537,6 +1595,96 @@ impl DevContainerConfig {
             };
             if set_aside_here {
                 self.clear_modelled_property(&key);
+            }
+        }
+    }
+
+    /// Rewrite this `devcontainer.metadata` entry's set-aside values (#916) the way the
+    /// reference's `mergeConfiguration` reads them, before the entry is merged
+    /// ([`ConfigMerger::merge_image_metadata`], #1116).
+    ///
+    /// The reference never types an entry, so a wrong-typed value takes part in its
+    /// merge as written (`src/spec-node/imageMetadata.ts`, `mergeConfiguration`, 0.93.0):
+    /// - `init` and `privileged` are `imageMetadata.some(entry => entry.X)`, so a
+    ///   set-aside value counts as its truthiness and becomes that boolean;
+    /// - `overrideCommand` and `updateRemoteUserUID` are
+    ///   `reversed.find(entry => typeof entry.X === 'boolean')`, so a set-aside value is
+    ///   never picked and is dropped;
+    /// - the last-truthy-wins properties (see [`MetadataMergeRule::LastTruthy`]) are
+    ///   `reversed.find(entry => entry.X)`, so a falsy set-aside value is skipped and is
+    ///   dropped here; a truthy one is kept to win in [`Self::shadow_for_metadata_entry`].
+    fn canonicalize_for_metadata_merge(&mut self) {
+        let keys: Vec<String> = self.extra.keys().cloned().collect();
+        for key in keys {
+            let Some(rule) = MetadataMergeRule::of(&key) else {
+                continue;
+            };
+            let truthy = self
+                .extra
+                .get(&key)
+                .is_some_and(crate::reference_merge::is_truthy);
+            match rule {
+                MetadataMergeRule::Any => {
+                    self.extra.remove(&key);
+                    if key == "init" {
+                        self.init = Some(truthy);
+                    } else {
+                        self.privileged = Some(truthy);
+                    }
+                }
+                MetadataMergeRule::LastBoolean => {
+                    self.extra.remove(&key);
+                }
+                MetadataMergeRule::LastTruthy if !truthy => {
+                    self.extra.remove(&key);
+                }
+                MetadataMergeRule::LastTruthy
+                | MetadataMergeRule::Combined
+                | MetadataMergeRule::ConfigOnly => {}
+            }
+        }
+    }
+
+    /// Forget every value of this merge result that the next `devcontainer.metadata`
+    /// entry `overlay` shadows outright, as the reference's `mergeConfiguration` reads
+    /// the entries (#1116). `overlay` has been through
+    /// [`Self::canonicalize_for_metadata_merge`], so each set-aside value it still holds
+    /// wins the reference's merge.
+    ///
+    /// This is [`Self::shadow_for_overlay`] except for the properties the reference
+    /// COMBINES across entries ([`MetadataMergeRule::Combined`]): those keep every
+    /// entry's value, and `merge_set_aside_array_properties` folds the configuration's
+    /// set-aside one into the merged value afterwards.
+    fn shadow_for_metadata_entry(&mut self, overlay: &DevContainerConfig) {
+        let shadows = |key: &str| MetadataMergeRule::of(key) != Some(MetadataMergeRule::Combined);
+        let set_aside_by_overlay: Vec<String> = overlay
+            .extra
+            .keys()
+            .filter(|key| shadows(key))
+            .cloned()
+            .chain(
+                overlay
+                    .features
+                    .as_ref()
+                    .filter(|features| !features.is_object())
+                    .map(|_| "features".to_string()),
+            )
+            .collect();
+        for key in set_aside_by_overlay {
+            self.clear_modelled_property(&key);
+        }
+        let authored_by_overlay: Vec<String> = match serde_json::to_value(overlay) {
+            Ok(serde_json::Value::Object(document)) => document.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        for key in authored_by_overlay.iter().filter(|key| shadows(key)) {
+            let set_aside_here = if key == "features" {
+                self.features.as_ref().is_some_and(|f| !f.is_object())
+            } else {
+                self.extra.contains_key(key)
+            };
+            if set_aside_here {
+                self.clear_modelled_property(key);
             }
         }
     }
@@ -2870,10 +3018,8 @@ impl ConfigMerger {
     /// the later set-aside one be dropped. `extends` is a deacon extension
     /// (`ext-extends-resolution`), so this follows deacon's overlay-wins semantics.
     ///
-    /// Image-metadata merges keep [`ConfigMerger::merge_configs`]: there the
-    /// reference folds a set-aside `forwardPorts`/`capAdd`/`securityOpt`/`mounts`/
-    /// `containerEnv` into the earlier entries' values
-    /// (`merge_set_aside_array_properties`), which needs those values kept.
+    /// Image-metadata merges use [`ConfigMerger::merge_image_metadata`], which follows
+    /// the reference's `mergeConfiguration` instead.
     pub fn merge_documents(configs: &[DevContainerConfig]) -> DevContainerConfig {
         // One document is taken as it is, as `merge_configs` takes it: merging it into
         // an empty configuration would, for one, fold two versions of one Feature.
@@ -2885,6 +3031,39 @@ impl ConfigMerger {
             let mut base = result;
             base.shadow_for_overlay(config);
             result = Self::merge_two_configs(&base, config);
+        }
+        result
+    }
+
+    /// Merge `devcontainer.metadata` entries in order, the configuration's own entry
+    /// (when there is one) last, as the reference's `mergeConfiguration` reads them
+    /// (`src/spec-node/imageMetadata.ts`, 0.93.0).
+    ///
+    /// This is [`ConfigMerger::merge_configs`] plus the reference's rules for a value an
+    /// entry set aside because it did not type (#916, #1116): a truthy set-aside
+    /// `remoteUser`, `shutdownAction`, … wins over an earlier entry's typed value as the
+    /// reference's `reversed.find(entry => entry.X)` picks it, a falsy one is skipped, a
+    /// set-aside `init`/`privileged` counts as its truthiness, and a set-aside
+    /// `overrideCommand`/`updateRemoteUserUID` is never picked. Properties the
+    /// reference combines across entries keep every entry's value (see
+    /// `MetadataMergeRule::Combined`).
+    pub fn merge_image_metadata(configs: &[DevContainerConfig]) -> DevContainerConfig {
+        let canonical = |config: &DevContainerConfig| {
+            let mut config = config.clone();
+            config.canonicalize_for_metadata_merge();
+            config
+        };
+        // One entry is taken as it is, as `merge_configs` takes it: merging it into an
+        // empty configuration would, for one, fold two versions of one Feature.
+        if let [only] = configs {
+            return canonical(only);
+        }
+        let mut result = DevContainerConfig::default();
+        for config in configs {
+            let overlay = canonical(config);
+            let mut base = result;
+            base.shadow_for_metadata_entry(&overlay);
+            result = Self::merge_two_configs(&base, &overlay);
         }
         result
     }
@@ -4492,6 +4671,33 @@ impl ConfigLoader {
         let merged = ConfigMerger::merge_documents(&configs);
 
         // Apply variable substitution with secrets
+        let substitution_context = Self::load_substitution_context(
+            &merged,
+            path,
+            workspace_path,
+            resolve_devcontainer_id,
+            id_labels,
+            secrets,
+        )?;
+        let (substituted_config, substitution_report) =
+            merged.apply_variable_substitution(&substitution_context);
+        substitution_report.ensure_variable_names_given(Some(path))?;
+        Self::validate_substituted(&substituted_config, path, strictness)?;
+
+        debug!("Configuration loading with overrides and substitution complete");
+        Ok((merged, substituted_config, substitution_report))
+    }
+
+    /// The substitution context a configuration load substitutes `config`, the merged
+    /// documents at `path`, with.
+    fn load_substitution_context(
+        config: &DevContainerConfig,
+        path: &Path,
+        workspace_path: &Path,
+        resolve_devcontainer_id: bool,
+        id_labels: &[(String, String)],
+        secrets: Option<&crate::secrets::SecretsCollection>,
+    ) -> Result<crate::variable::SubstitutionContext> {
         let mut substitution_context = crate::variable::SubstitutionContext::new(workspace_path)?;
         // `read-configuration` defers `${devcontainerId}` to a container-aware
         // pass (it has no container identity yet), so it asks us to leave the
@@ -4515,7 +4721,7 @@ impl ConfigLoader {
         // configured folder). When unset we leave it for the container-aware
         // pass during `up` (derived from the real mount target), so we don't
         // bake a wrong default here.
-        if let Some(ref wf) = merged.workspace_folder {
+        if let Some(ref wf) = config.workspace_folder {
             // A templated `workspaceFolder` is RESOLVED and then seeded, not
             // skipped — the reference resolves this one value before it
             // substitutes the document (#669). See
@@ -4532,13 +4738,25 @@ impl ConfigLoader {
             }
         }
 
-        let (substituted_config, substitution_report) =
-            merged.apply_variable_substitution(&substitution_context);
-        substitution_report.ensure_variable_names_given(Some(path))?;
-        Self::validate_substituted(&substituted_config, path, strictness)?;
+        Ok(substitution_context)
+    }
 
-        debug!("Configuration loading with overrides and substitution complete");
-        Ok((merged, substituted_config, substitution_report))
+    /// Run the post-substitution checks ([`Self::validate_substituted`]) for a command
+    /// that loads `config`, the merged documents at `path`, without substituting it
+    /// itself (`down`, `outdated`, `features resolve-dependencies`): substitute it as
+    /// the shared loader does, then check the result. Every command that loads a
+    /// configuration document so reports the same findings (#1116 follow-up), once
+    /// each: a finding the load already reported is not repeated.
+    pub fn validate_loaded(
+        config: &DevContainerConfig,
+        path: &Path,
+        workspace_path: &Path,
+        strictness: Strictness,
+    ) -> Result<()> {
+        let context =
+            Self::load_substitution_context(config, path, workspace_path, true, &[], None)?;
+        let (substituted, _) = config.apply_variable_substitution(&context);
+        Self::validate_substituted(&substituted, path, strictness)
     }
 
     /// Load configuration with variable substitution applied
@@ -6980,6 +7198,92 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `merge_image_metadata` over `[image entry, configuration entry]`, as a document.
+    fn merged_image_metadata(entries: &[serde_json::Value]) -> serde_json::Value {
+        let typed: Vec<DevContainerConfig> = entries
+            .iter()
+            .map(|entry| type_metadata_entry(entry.clone()).unwrap())
+            .collect();
+        serde_json::to_value(ConfigMerger::merge_image_metadata(&typed)).unwrap()
+    }
+
+    /// A configuration's truthy set-aside value for a last-truthy-wins property beats
+    /// an image entry's typed one, as the reference's `reversed.find(entry => entry.X)`
+    /// picks the configuration's entry, the last (#1116); a falsy one is skipped.
+    #[test]
+    fn a_set_aside_scalar_wins_the_image_metadata_merge_when_truthy() {
+        use serde_json::json;
+        for (key, typed) in [
+            ("remoteUser", json!("vscode")),
+            ("containerUser", json!("vscode")),
+            ("shutdownAction", json!("none")),
+            ("waitFor", json!("postCreateCommand")),
+            ("userEnvProbe", json!("loginShell")),
+            ("otherPortsAttributes", json!({"onAutoForward": "silent"})),
+        ] {
+            for set_aside in [json!(7), json!(true), json!(["a"])] {
+                let merged =
+                    merged_image_metadata(&[json!({ key: typed }), json!({ key: set_aside })]);
+                assert_eq!(merged[key], set_aside, "`{key}`: {typed} <- {set_aside}");
+            }
+            for falsy in [json!(0), json!(false)] {
+                let merged = merged_image_metadata(&[json!({ key: typed }), json!({ key: falsy })]);
+                assert_eq!(merged[key], typed, "`{key}`: {typed} <- {falsy}");
+                let alone = merged_image_metadata(&[json!({}), json!({ key: falsy })]);
+                assert!(alone.get(key).is_none(), "`{key}`: {falsy} alone");
+            }
+            // The other direction is unchanged: a later typed value wins.
+            let merged = merged_image_metadata(&[json!({ key: 7 }), json!({ key: typed })]);
+            assert_eq!(merged[key], typed, "`{key}`: 7 <- {typed}");
+        }
+    }
+
+    /// `init` / `privileged` are `some(entry => entry.X)`, so a set-aside value counts
+    /// as its truthiness; `overrideCommand` / `updateRemoteUserUID` take the last
+    /// BOOLEAN, so a set-aside value is never picked (#1116).
+    #[test]
+    fn set_aside_booleans_merge_image_metadata_as_the_reference_reads_them() {
+        use serde_json::json;
+        for key in ["init", "privileged"] {
+            let merged = merged_image_metadata(&[json!({ key: false }), json!({ key: "yes" })]);
+            assert_eq!(merged[key], json!(true), "`{key}`: false <- yes");
+            let merged = merged_image_metadata(&[json!({ key: true }), json!({ key: 0 })]);
+            assert_eq!(merged[key], json!(true), "`{key}`: true <- 0");
+            let merged = merged_image_metadata(&[json!({ key: "yes" }), json!({ key: false })]);
+            assert_eq!(merged[key], json!(true), "`{key}`: yes <- false");
+            let merged = merged_image_metadata(&[json!({}), json!({ key: "" })]);
+            assert_eq!(merged[key], json!(false), "`{key}`: \"\" alone");
+        }
+        for key in ["overrideCommand", "updateRemoteUserUID"] {
+            let merged = merged_image_metadata(&[json!({ key: false }), json!({ key: "yes" })]);
+            assert_eq!(merged[key], json!(false), "`{key}`: false <- yes");
+            let merged = merged_image_metadata(&[json!({ key: "yes" }), json!({ key: true })]);
+            assert_eq!(merged[key], json!(true), "`{key}`: yes <- true");
+            let alone = merged_image_metadata(&[json!({}), json!({ key: "yes" })]);
+            assert!(alone.get(key).is_none(), "`{key}`: yes alone");
+        }
+    }
+
+    /// A property the reference combines across entries keeps the image entry's value
+    /// beside the configuration's set-aside one, for the reporting layer to fold
+    /// together (`merge_set_aside_array_properties`); a property it does not read off
+    /// the entries is the configuration's own, whole (#1116).
+    #[test]
+    fn image_metadata_merge_keeps_combined_values_and_the_config_own_ones() {
+        use serde_json::json;
+        let merged = merged_image_metadata(&[
+            json!({"capAdd": ["SYS_PTRACE"], "forwardPorts": [3000]}),
+            json!({"capAdd": "NET_ADMIN", "forwardPorts": "4000"}),
+        ]);
+        assert_eq!(merged["capAdd"], json!(["SYS_PTRACE"]));
+        assert_eq!(merged["forwardPorts"], json!([3000]));
+        let merged = merged_image_metadata(&[
+            json!({"workspaceFolder": "/image"}),
+            json!({"workspaceFolder": 5}),
+        ]);
+        assert_eq!(merged["workspaceFolder"], json!(5));
     }
 
     /// When both documents set one property aside, the overlay's value replaces the

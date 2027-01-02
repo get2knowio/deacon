@@ -183,6 +183,9 @@ async fn execute_config_substitute(args: ConfigSubstituteArgs) -> Result<()> {
 
         (substituted_config, report)
     };
+    // The post-substitution checks every command that loads a configuration runs
+    // (#1116 follow-up), on the configuration this command substituted.
+    ConfigLoader::validate_substituted(&config, &base_path, args.strictness)?;
 
     // Prepare output data
     let output_data = ConfigSubstituteOutput {

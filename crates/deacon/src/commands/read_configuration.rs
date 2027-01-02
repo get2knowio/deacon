@@ -1999,7 +1999,7 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
             }
         }
 
-        let merged = deacon_core::config::ConfigMerger::merge_configs(&chain);
+        let merged = deacon_core::config::ConfigMerger::merge_image_metadata(&chain);
         let mut base_json = serde_json::to_value(&merged)?;
         // A label entry's `containerEnv` `null` is typed as `"null"`; report it as the
         // `null` the reference's `Object.assign` keeps (#932).
@@ -2162,7 +2162,7 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
         chain.extend(image_metadata_entries.iter().cloned());
         chain.push(base_config.clone());
         chain.push(substituted_derived);
-        let merged = deacon_core::config::ConfigMerger::merge_configs(&chain);
+        let merged = deacon_core::config::ConfigMerger::merge_image_metadata(&chain);
         let merged_json = serde_json::to_value(&merged)?;
 
         // Surface image-metadata entries in the plural-collected-arrays
@@ -2215,7 +2215,7 @@ async fn compute_merged_configuration<C: deacon_core::oci::HttpClient>(
         let mut chain: Vec<deacon_core::config::DevContainerConfig> = Vec::new();
         chain.extend(image_metadata_entries.iter().cloned());
         chain.push(base_config.clone());
-        let merged = deacon_core::config::ConfigMerger::merge_configs(&chain);
+        let merged = deacon_core::config::ConfigMerger::merge_image_metadata(&chain);
         let merged_json = serde_json::to_value(&merged)?;
 
         let mut entries: Vec<serde_json::Map<String, serde_json::Value>> = Vec::new();

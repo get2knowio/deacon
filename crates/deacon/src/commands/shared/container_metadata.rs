@@ -99,7 +99,7 @@ pub fn config_from_metadata_label(container: &ContainerInfo) -> Result<Option<De
         .cloned()
         .collect();
 
-    let mut merged = ConfigMerger::merge_configs(&configs);
+    let mut merged = ConfigMerger::merge_image_metadata(&configs);
 
     // One home per hook: clear the five singular fields the fold just last-won,
     // since every one of their values is now carried as a layer. Leaving a copy

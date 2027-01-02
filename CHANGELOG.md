@@ -43,6 +43,20 @@ The 1.0 release is being assembled across a series of PRs tracked in
   value won or the key disappeared. A later document's templated `userEnvProbe` or
   `onAutoForward` now wins over an earlier literal, which used to be kept.
 
+- **A configuration value that does not type merges with the image's metadata as the reference
+  merges it, and every command that loads a configuration reports the same findings**
+  ([#1118](https://github.com/get2knowio/deacon/issues/1118)). Beside an image whose
+  `devcontainer.metadata` types `remoteUser`, `shutdownAction`, `init` or `overrideCommand`, a
+  configuration value kept as written because it does not type (`"remoteUser": 7`) used to lose
+  to the image's. It now follows the reference CLI's `mergeConfiguration`: a truthy value wins
+  and a falsy one is skipped, a wrong-typed `init` / `privileged` counts as true or false, and a
+  wrong-typed `overrideCommand` / `updateRemoteUserUID` is ignored. This applies to
+  `mergedConfiguration`, `up`, `set-up`, `exec` and `run-user-commands`. `down`, `outdated`,
+  `features resolve-dependencies` and `config substitute` now run the checks that follow
+  variable substitution, as the other commands do, so they too report a literal `onAutoForward`
+  outside the enum (one warning, an error under `--strict`, which `down` honours as it already
+  did for the other findings).
+
 - **An unknown `onAutoForward` no longer costs the rest of `portsAttributes`, and a value an
   `extends` overlay sets aside wins over the base's** ([#1116](https://github.com/get2knowio/deacon/issues/1116)).
   A literal `onAutoForward` outside the enum (`"bogus"`) used to fail typing, so the whole

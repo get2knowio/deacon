@@ -108,6 +108,9 @@ async fn resolve_dependencies(
         Err(DeaconError::Config(ConfigError::NotFound { .. })) => return Err(not_found()),
         Err(e) => return Err(e.into()),
     };
+    // The post-substitution checks every command that loads a configuration runs
+    // (#1116 follow-up).
+    ConfigLoader::validate_loaded(&config, &config_path, &workspace, strictness)?;
 
     // The reference's `userFeaturesToArray` returns `undefined` for an absent or
     // empty `features` object, and the command exits 1 on it.
