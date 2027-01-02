@@ -859,7 +859,8 @@ pub(crate) async fn execute_compose_up(
 
         // What the merged configuration asks of the primary service's container —
         // `privileged`, `init`, `capAdd`, `securityOpt` from the configuration and every
-        // Feature, and the Features' entrypoints — rendered into the override exactly as
+        // Feature, the Features' entrypoints, and `containerUser` as the service's
+        // `user:` (`dockerCompose.ts:525`, image metadata included) — rendered into the override exactly as
         // the reference renders `mergedConfig`'s into its own (`dockerCompose.ts:534-573`).
         // The same merge the single-container path applies (`up/container.rs`).
         let service_options = compose_service_options(
@@ -2189,6 +2190,10 @@ fn compose_service_options(
         cap_add: security.cap_add,
         security_opt: security.security_opt,
         entrypoints,
+        // `${user ? … : ''}`: an empty string writes nothing, as any other falsy value.
+        user: config
+            .effective_container_user()
+            .filter(|user| !user.is_empty()),
     })
 }
 
@@ -2583,6 +2588,84 @@ mod tests {
             compose_service_options(&DevContainerConfig::default(), &[], temp.path(), &identity)
                 .unwrap();
         assert_eq!(none, deacon_core::compose::ComposeServiceOptions::default());
+    }
+
+    /// The primary service's `user:` is the merged configuration's `containerUser` as the
+    /// reference reads it (`dockerCompose.ts:525`, `mergedConfig.containerUser`): a typed
+    /// string, a set-aside truthy value stringified (#1121), and nothing for an unset or
+    /// falsy one (`${user ? … : ''}`).
+    #[test]
+    fn compose_service_options_take_the_container_user() {
+        let temp = tempfile::tempdir().unwrap();
+        let user_of = |config: DevContainerConfig| {
+            let identity = ContainerIdentity::new(temp.path(), &config);
+            compose_service_options(&config, &[], temp.path(), &identity)
+                .unwrap()
+                .user
+        };
+        assert_eq!(user_of(DevContainerConfig::default()), None);
+        assert_eq!(
+            user_of(DevContainerConfig {
+                container_user: Some("vscode".to_string()),
+                ..Default::default()
+            })
+            .as_deref(),
+            Some("vscode")
+        );
+        // An empty string is falsy to the reference's `user ?` test.
+        assert_eq!(
+            user_of(DevContainerConfig {
+                container_user: Some(String::new()),
+                ..Default::default()
+            }),
+            None
+        );
+        let set_aside = |value: serde_json::Value| DevContainerConfig {
+            extra: [("containerUser".to_string(), value)].into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            user_of(set_aside(serde_json::json!(1000))).as_deref(),
+            Some("1000")
+        );
+        assert_eq!(user_of(set_aside(serde_json::json!(0))), None);
+        assert_eq!(user_of(set_aside(serde_json::json!(false))), None);
+    }
+
+    /// A service that declares its own `user:` is overridden: the override's `user:` is
+    /// the configuration's `containerUser` whatever the service says, and the override is
+    /// the last `-f` Compose reads, so it wins — the reference's order (`dockerCompose.ts`
+    /// :419-426 push the start override after the user's files). With no `containerUser`
+    /// the override says nothing and the service's own `user:` stands.
+    #[test]
+    fn the_container_user_overrides_a_service_user() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("docker-compose.yml"),
+            "services:\n  app:\n    image: alpine:3.20\n    user: root\n",
+        )
+        .unwrap();
+        let project = project_in(temp.path());
+        let render = |config: DevContainerConfig| {
+            let identity = ContainerIdentity::new(temp.path(), &config);
+            let options = compose_service_options(&config, &[], temp.path(), &identity).unwrap();
+            project
+                .generate_injection_override_with_options(
+                    None,
+                    false,
+                    &options,
+                    deacon_core::strict::Strictness::default(),
+                )
+                .unwrap()
+        };
+        let yaml = render(DevContainerConfig {
+            container_user: Some("node".to_string()),
+            ..Default::default()
+        });
+        assert!(yaml.contains("    user: node\n"), "{yaml}");
+        assert!(!yaml.contains("user: root"), "{yaml}");
+        let yaml = render(DevContainerConfig::default());
+        assert!(!yaml.contains("user:"), "{yaml}");
     }
 
     /// Bead 14b: confirms compose `build.context` and `build.dockerfile` paths
