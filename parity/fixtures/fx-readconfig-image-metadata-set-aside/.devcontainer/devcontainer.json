@@ -1,0 +1,9 @@
+{
+	"name": "image-metadata-set-aside",
+	"image": "deacon-parity-image-metadata-set-aside:local",
+	"remoteUser": 7,
+	"containerUser": 0,
+	"shutdownAction": 5,
+	"overrideCommand": "yes",
+	"init": "yes"
+}

@@ -680,9 +680,9 @@ fn restrict_to_metadata_properties(metadata: &DevContainerConfig) -> Result<DevC
 ///
 /// Order matters: per spec §4 `mergeConfiguration(config.config, imageMetadata)`
 /// puts the file config FIRST so its scalar values win and its lists go
-/// before image-metadata lists. `ConfigMerger::merge_configs` folds left to
-/// right with later entries winning, so we pass `[metadata, file_config]` to
-/// preserve that semantics.
+/// before image-metadata lists. `ConfigMerger::merge_image_metadata` folds left to
+/// right with later entries winning, as the reference reads them (a set-aside value
+/// included, #1116), so we pass `[metadata, file_config]` to preserve that semantics.
 ///
 /// The metadata side is first projected through [`restrict_to_metadata_properties`], so
 /// only the properties upstream's `mergeConfiguration` reads off a metadata entry can
@@ -695,12 +695,14 @@ fn merge_configs(
     match metadata_config {
         Some(meta) => {
             let restricted = restrict_to_metadata_properties(meta)?;
-            Ok(deacon_core::config::ConfigMerger::merge_configs(&[
+            Ok(deacon_core::config::ConfigMerger::merge_image_metadata(&[
                 restricted,
                 file_config.clone(),
             ]))
         }
-        None => Ok(file_config.clone()),
+        None => Ok(deacon_core::config::ConfigMerger::merge_image_metadata(
+            std::slice::from_ref(file_config),
+        )),
     }
 }
 
@@ -1229,6 +1231,27 @@ mod tests {
             merged.container_env().get("META_VAR").map(|s| s.as_str()),
             Some("meta")
         );
+    }
+
+    /// A `--config` value set aside because it does not type (#916) takes part in the
+    /// merge as the reference's `mergeConfiguration` reads it (#1116): a truthy
+    /// `remoteUser` beats the label's typed one, a set-aside `init` counts as its
+    /// truthiness, and a set-aside `overrideCommand` is never picked.
+    #[test]
+    fn merge_configs_lets_a_set_aside_config_value_win_as_the_reference_does() {
+        let file_cfg = deacon_core::config::type_metadata_entry(serde_json::json!({
+            "remoteUser": 7, "init": "yes", "overrideCommand": "yes"
+        }))
+        .unwrap();
+        let meta_cfg = deacon_core::config::type_metadata_entry(serde_json::json!({
+            "remoteUser": "meta-user", "init": false, "overrideCommand": false
+        }))
+        .unwrap();
+        let merged =
+            serde_json::to_value(merge_configs(&file_cfg, Some(&meta_cfg)).unwrap()).unwrap();
+        assert_eq!(merged["remoteUser"], serde_json::json!(7));
+        assert_eq!(merged["init"], serde_json::json!(true));
+        assert_eq!(merged["overrideCommand"], serde_json::json!(false));
     }
 
     #[test]

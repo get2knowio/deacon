@@ -125,6 +125,11 @@ pub async fn execute_down(
     // `--config` straight to the loader and surface the same `NotFound`/parse errors
     // (`commands/shared/config_loader.rs`); `down` was the one subcommand that did not.
     let config = config_result?;
+    // The post-substitution checks every command that loads a configuration runs
+    // (#1116 follow-up). Under `--strict` a finding fails `down` here, as a load-time
+    // finding already does above: strict mode is opt-in, and the same `down` without
+    // it reports the finding as a warning and tears down.
+    ConfigLoader::validate_loaded(&config, &config_file, workspace_folder, args.strictness)?;
 
     debug!("Loaded configuration: {:?}", config.name);
 

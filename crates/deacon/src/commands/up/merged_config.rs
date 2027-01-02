@@ -597,11 +597,11 @@ pub(crate) fn apply_metadata_label(
     let config_own_hooks = LifecycleHookLayer::of(&user_config);
 
     // Spec ordering: image metadata is lower precedence, user config is
-    // higher. ConfigMerger::merge_configs folds left-to-right with later
+    // higher. ConfigMerger::merge_image_metadata folds left-to-right with later
     // entries winning, so push image entries first then the user config.
     let mut chain: Vec<DevContainerConfig> = entries;
     chain.push(user_config);
-    let mut merged = ConfigMerger::merge_configs(&chain);
+    let mut merged = ConfigMerger::merge_image_metadata(&chain);
 
     // Each hook now has exactly one home. The five singular fields carry only
     // what the devcontainer.json itself declared — restored here because the

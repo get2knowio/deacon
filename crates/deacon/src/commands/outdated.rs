@@ -128,6 +128,14 @@ pub async fn run(args: OutdatedArgs) -> Result<()> {
         if args.settings_merge_paths.is_empty() && args.cli_merge_paths.is_empty() {
             let config_location = resolve_config_path(&workspace_folder, &args).await?;
             let config = load_config(&config_location, args.strictness).await?;
+            // The post-substitution checks the merge-fragment path gets from the shared
+            // loader (#1116 follow-up).
+            ConfigLoader::validate_loaded(
+                &config,
+                config_location.path(),
+                &workspace_folder,
+                args.strictness,
+            )?;
             let base = config_location.path().to_path_buf();
             (config, base)
         } else {
