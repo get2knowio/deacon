@@ -20,6 +20,13 @@ The 1.0 release is being assembled across a series of PRs tracked in
   merge. `otherPortsAttributes: {}` still wins, because an empty object is truthy in JavaScript.
   An `extends` overlay's `""` still replaces its base's value, and the result then meets the
   image-metadata merge like any configuration.
+- **A Compose devcontainer's primary service runs as `containerUser`**
+  ([#1122](https://github.com/get2knowio/deacon/issues/1122)). The override deacon hands
+  `docker compose up` now writes the merged configuration's `containerUser` (image and Feature
+  metadata included) as the service's `user:`, as the reference CLI does, so it overrides a
+  `user:` in the compose file. deacon used to leave the service's own user in place. A numeric
+  `containerUser` such as `"1000"` is written unquoted, as the reference writes it, and Compose
+  rejects that (`user must be a string`); use a name, `uid:gid`, or `--strict`, which quotes it.
 
 - **Commands act on a configuration value that does not type as the reference CLI does, and
   `down` and `config substitute` resolve `extends`**

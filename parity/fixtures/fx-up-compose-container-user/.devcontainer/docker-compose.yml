@@ -1,0 +1,14 @@
+# Compose project for the Compose containerUser case.
+#
+# The service declares `user: nobody`, and its own command records the uid it
+# runs as. `containerUser: "root"` in devcontainer.json must win: the reference
+# writes it as the service's `user:` into the override it hands `compose up`
+# last. As `nobody` the command cannot write into the workspace (owned by the
+# runner, mode 0755), so no file at all means the service's own user won.
+services:
+  app:
+    image: alpine:3.19
+    user: nobody
+    volumes:
+      - ..:/workspace
+    command: ["sh", "-c", "id -u > /workspace/container-user.txt 2>/dev/null; exec sleep infinity"]

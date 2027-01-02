@@ -8251,6 +8251,100 @@
       "notes": "The cross-CLI half of `case-up-compose-feature-container-settings` (#1065): both CLIs must leave the same marker files — `privileged`, written by the Feature's entrypoint, and the postCreate marker."
     },
     {
+      "id": "case-up-compose-container-user",
+      "behaviors": [
+        "bhv-up-compose-container-user"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-container-user"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up",
+          "assertion": {
+            "jsonSubset": {
+              "container-user.txt": "0\n"
+            }
+          }
+        }
+      ],
+      "fsAllowlist": [
+        "container-user.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "On Compose the configuration's `containerUser` is the user the primary service's container runs as, over the service's own `user:`. The reference writes `user: ${mergedConfig.containerUser}` into the start override it hands `compose up` after the user's files (`src/spec-node/dockerCompose.ts:525`, `:563`, 0.93.0); deacon wrote no `user:`, so the service ran as its compose file's `nobody`. The service's OWN command records `id -u` (a lifecycle hook would not do: hooks run as `remoteUser || containerUser` whatever the container's user is), and as `nobody` it cannot write into the workspace, so the file exists only when `root` won. The spec-expectation half, on the Docker lane; its differential twin adds the comparison. Same in strict mode."
+    },
+    {
+      "id": "case-up-compose-container-user-differential",
+      "behaviors": [
+        "bhv-up-compose-container-user"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-up",
+          "subcommand": "up",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-up-compose-container-user"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-up"
+        },
+        {
+          "channel": "chan-file-content",
+          "operation": "op-up"
+        }
+      ],
+      "fsAllowlist": [
+        "container-user.txt"
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "The cross-CLI half of `case-up-compose-container-user`: both CLIs must leave the same `container-user.txt`, written by the service's own command as the user `containerUser` names."
+    },
+    {
       "id": "case-up-lifecycle-hook-headers-object-form",
       "behaviors": [
         "bhv-up-lifecycle-hook-headers"
