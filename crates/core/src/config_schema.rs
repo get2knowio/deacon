@@ -173,6 +173,7 @@ pub fn check_feature_metadata(text: &str, path: &Path, strictness: Strictness) -
     if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(text) {
         check_lifecycle_entries(&obj, FEATURE_LIFECYCLE_PROPERTIES, findings)?;
         check_devcontainer_id(&obj, &FEATURE_DEVCONTAINER_ID_PROPERTIES, false, findings)?;
+        check_object_mount_keys(&obj, findings)?;
     }
     Ok(())
 }
@@ -649,15 +650,32 @@ fn check_closed_objects(obj: &Map<String, Value>, findings: Findings<'_>) -> Res
             }
         }
     }
+    check_object_mount_keys(obj, findings)?;
+    Ok(())
+}
+
+/// An object-form mount may carry only `type`, `source` and `target`
+/// (`devContainer.base.schema.json`, `Mount`; the Feature schema uses the same
+/// definition). The reference's `generateMountCommand` drops any other key, so
+/// does deacon by default (`mount::convert_object_mount_to_string`) — and a
+/// dropped `readonly` leaves the mount WRITABLE, which is what the default-mode
+/// warning says. `--strict` refuses it. The string form keeps every option.
+fn check_object_mount_keys(obj: &Map<String, Value>, findings: Findings<'_>) -> Result<()> {
     if let Some(Value::Array(mounts)) = obj.get("mounts") {
         for (index, mount) in mounts.iter().enumerate() {
             if let Value::Object(mount) = mount {
+                let effect = if mount.get("readonly").and_then(Value::as_bool) == Some(true) {
+                    "dropped, as the reference CLI does, so the mount is WRITABLE"
+                } else {
+                    "dropped, as the reference CLI does"
+                };
                 check_keys(
                     &format!("mounts[{index}]"),
                     mount,
                     &["type", "source", "target"],
-                    "the object form allows only type, source and target",
-                    "passed to Docker as a mount option; the reference CLI drops it",
+                    "the object form allows only type, source and target; write the mount as \
+                     a string (\"type=bind,source=…,target=…,readonly\") to keep other options",
+                    effect,
                     findings,
                 )?;
             }
@@ -1165,6 +1183,53 @@ pub(crate) mod tests {
         // `port_and_host_requirement_templates_are_judged_after_substitution`.
     }
 
+    /// The default-mode warning for an object-form `readonly` says the mount is
+    /// writable, because deacon drops the key exactly as the reference does; a
+    /// dropped key that is not `readonly: true` does not say so.
+    #[test]
+    fn object_mount_readonly_warning_says_the_mount_is_writable() {
+        let (config, warnings) = load(
+            r#"{"image": "a", "mounts": [{"type": "bind", "source": "/a", "target": "/b", "readonly": true}]}"#,
+            Strictness::Reference,
+        );
+        config.unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("dropped, as the reference CLI does, so the mount is WRITABLE"),
+            "{warnings:#?}"
+        );
+        let (config, warnings) = load(
+            r#"{"image": "a", "mounts": [{"type": "bind", "source": "/a", "target": "/b", "consistency": "cached"}]}"#,
+            Strictness::Reference,
+        );
+        config.unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(!warnings[0].contains("WRITABLE"), "{warnings:#?}");
+    }
+
+    /// A Feature's object-form mount is held to the same keys.
+    #[test]
+    fn feature_metadata_object_mount_keys_are_checked() {
+        let text = r#"{"id": "f", "version": "1.0.0",
+            "mounts": [{"type": "volume", "source": "c", "target": "/c", "readonly": true}]}"#;
+        let path = std::path::Path::new("/tmp/f/devcontainer-feature.json");
+        let ((), warnings) = capturing_warnings(|| {
+            check_feature_metadata(text, path, Strictness::Reference).unwrap()
+        });
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("`mounts[0].readonly`"),
+            "{warnings:#?}"
+        );
+        let message = check_feature_metadata(text, path, Strictness::Strict)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("rejected because strict mode is on"),
+            "{message}"
+        );
+    }
+
     #[test]
     fn unknown_keys_in_closed_nested_objects_warn_by_default_and_are_rejected_when_strict() {
         // #1022, one row at a time.
@@ -1197,7 +1262,7 @@ pub(crate) mod tests {
         );
         let config = one_warning_then_rejected(
             r#"{"image": "a", "mounts": [{"type": "bind", "source": "/a", "target": "/b", "readonly": true}]}"#,
-            "unknown property `mounts[0].readonly`; the object form allows only type, source and target",
+            "unknown property `mounts[0].readonly`; the object form allows only type, source and target; write the mount as a string (\"type=bind,source=…,target=…,readonly\") to keep other options",
         );
         // Nothing dropped or changed by default.
         assert_eq!(
