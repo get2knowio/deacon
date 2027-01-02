@@ -827,7 +827,7 @@ where
                 }
             };
 
-            config_remote_user = resolved.remote_user.clone();
+            config_remote_user = resolved.effective_remote_user();
             config_remote_env = Some(resolved.remote_env().clone());
             substituted_config = Some(resolved);
         } else {
@@ -846,7 +846,7 @@ where
                 .and_then(|meta| meta.map(substitute_without_workspace).transpose())
                 {
                     Ok(Some(meta)) => {
-                        config_remote_user = meta.remote_user.clone();
+                        config_remote_user = meta.effective_remote_user();
                         config_remote_env = Some(meta.remote_env().clone());
                         substituted_config = Some(meta);
                     }

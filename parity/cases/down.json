@@ -409,6 +409,93 @@
         "tempdir": true
       },
       "notes": "Error-path tier, teardown stage: `down --remove --all` against a workspace whose resources were ALREADY removed by the preceding teardown. Every operation runs past configuration read, and the input is one both implementations accept — the tier's premise. The second teardown is the case's subject: `down` derives what to remove from labels and the resolved configuration, and encountering a container that is no longer there is an error path it must absorb, because `down` is used as a cleanup step whose whole value is that it can be run when the state is unknown. The failure the case records is the exec's: a `down` exit code cannot distinguish a teardown that removed something from one that removed nothing, so removal is evidenced by a command targeting the container that must no longer exist. The failing operation is that exec rather than `down` itself because the closed failure-phase set (022 data-model §8) names no teardown phase — see `phases_reachable_by`. Spec-expectation because the pinned reference has no `down` command at all.\n\n`--all` is deliberate and load-bearing. Plain `down --remove` resolves the container through the host-global workspace-state index under `$TMPDIR/deacon-state-<user>/`, which is written atomically but READ-MODIFY-WRITTEN without a lock: two concurrent `deacon up` runs clobber each other's entries, and the loser's `down` then finds no state, logs \"No running containers or compose projects found for workspace\" and exits 0 having removed nothing. Reproduced 3 runs in 4 at concurrency 4 (024 US4). `--all` takes the LABEL-driven path instead — 6 of 6 under the same load — and is also the identification the reference and the VS Code extension use, so it is the more spec-faithful teardown to pin. The state-index defect is deacon's to fix and is not characterized away here; it is reported as a runtime bug, and the pre-existing `case-down-*` cases that still use plain `down --remove` remain intermittent because of it."
+    },
+    {
+      "id": "case-down-extends-base-finding-strict-rejected",
+      "behaviors": [
+        "bhv-down-resolves-extends"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-down",
+          "subcommand": "down",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-down-extends-base-finding"
+          ],
+          "expectFailurePhase": "config-resolution",
+          "env": {
+            "DEACON_STRICT": "1"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-down",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-down",
+          "assertion": {
+            "contains": "`portsAttributes.3000.onAutoForward`: \"bogus\" is not one of \"silent\", \"notify\", \"openBrowser\", \"openBrowserOnce\", \"openPreview\", \"ignore\" (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#1120](https://github.com/get2knowio/deacon/issues/1120): `down` loads its configuration through the shared loader, so it reads the `extends` chain's BASE document as `up` does. The base here carries a literal `onAutoForward` outside the closed enum (`parity/spec/c95ffeed/devContainer.base.schema.json:102-109`), which `--strict` rejects after substitution. deacon used to load the entry document alone with `ConfigLoader::load_from_path`, so it never saw the base and went on to the runtime. Hermetic: the load fails before any runtime is reached. Perturbed: with `down` back on `load_from_path`, the stderr assertion fails; the exit-code one need not, since `down` may then fail on an absent runtime instead (the CLI test `down_reads_the_base_configuration_of_an_extends_chain` pins the same, and the default-mode warning)."
+    },
+    {
+      "id": "case-down-extends-missing-base-rejected",
+      "behaviors": [
+        "bhv-down-resolves-extends"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-down",
+          "subcommand": "down",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-down-extends-missing-base"
+          ],
+          "expectFailurePhase": "config-resolution"
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-down",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-down",
+          "assertion": {
+            "contains": "base.json) not found"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "[#1120](https://github.com/get2knowio/deacon/issues/1120): an `extends` naming a document that does not exist fails `down` in default mode, as it fails `up` and every command on the shared loader. deacon used to load the entry document alone, so a missing base was not noticed and `down` went on to the runtime. Hermetic: the load fails before any runtime is reached. Perturbed: with `down` back on `load_from_path`, the stderr assertion fails; the exit-code one need not, since `down` may then fail on an absent runtime instead (`down_fails_on_a_missing_base_configuration` pins the same)."
     }
   ]
 }

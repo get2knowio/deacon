@@ -1612,8 +1612,18 @@ impl DevContainerConfig {
     ///   never picked and is dropped;
     /// - the last-truthy-wins properties (see [`MetadataMergeRule::LastTruthy`]) are
     ///   `reversed.find(entry => entry.X)`, so a falsy set-aside value is skipped and is
-    ///   dropped here; a truthy one is kept to win in [`Self::shadow_for_metadata_entry`].
+    ///   dropped here; a truthy one is kept to win in [`Self::shadow_for_metadata_entry`];
+    /// - `remoteEnv` is `Object.assign`ed, so a set-aside value is folded into the typed
+    ///   map ([`Self::fold_set_aside_remote_env`], #1120) and the earlier entries' names
+    ///   it does not set are kept.
     fn canonicalize_for_metadata_merge(&mut self) {
+        // A set-aside `remoteEnv` is `Object.assign`ed over the earlier entries' (#1120).
+        // Folded here, before the merge drops a set-aside value a typed one shadows.
+        // An entry read off a label is `JSON.parse`d there, so an object value is
+        // `"[object Object]"` rather than a failure.
+        let Ok(()) = self.fold_set_aside_remote_env(|_, entry| {
+            Ok::<_, std::convert::Infallible>(crate::reference_merge::to_js_string(entry))
+        });
         let keys: Vec<String> = self.extra.keys().cloned().collect();
         for key in keys {
             let Some(rule) = MetadataMergeRule::of(&key) else {
@@ -1714,6 +1724,57 @@ impl DevContainerConfig {
         truthy.then_some(ContainerProbeMode::PlainShell)
     }
 
+    /// The `remoteUser` this configuration runs commands as, as the reference reads it.
+    ///
+    /// A string is the typed field. A value that did not type is kept verbatim in the
+    /// passthrough by default (#916), and after an image-metadata merge it can be the
+    /// winner (#1116). The reference never types it: it hands `mergedConfig.remoteUser`
+    /// to `createContainerProperties` (`src/spec-node/utils.ts:521`, 0.93.0), whose
+    /// `remoteUser || …` skips a falsy value and whose `docker exec -u` argument
+    /// (`src/spec-shutdown/dockerUtils.ts:455-456`) Node's `spawn` stringifies. So a
+    /// truthy value is its JavaScript `String(v)` (`7` is `"7"`, `true` is `"true"`, a
+    /// list is joined with `,`) and a falsy one is no user at all (#1120).
+    pub fn effective_remote_user(&self) -> Option<String> {
+        Self::user_as_reference_reads(self.remote_user.as_ref(), self.extra.get("remoteUser"))
+    }
+
+    /// The `containerUser` this configuration creates the container as, as the
+    /// reference reads it: [`Self::effective_remote_user`] for `containerUser`, which
+    /// the reference passes to `docker run -u` (`src/spec-node/singleContainer.ts:356`)
+    /// and interpolates into the Feature build's `_CONTAINER_USER`
+    /// (`src/spec-node/containerFeatures.ts:398`) without typing it (#1120).
+    pub fn effective_container_user(&self) -> Option<String> {
+        Self::user_as_reference_reads(
+            self.container_user.as_ref(),
+            self.extra.get("containerUser"),
+        )
+    }
+
+    fn user_as_reference_reads(
+        typed: Option<&String>,
+        set_aside: Option<&serde_json::Value>,
+    ) -> Option<String> {
+        if let Some(user) = typed {
+            return Some(user.clone());
+        }
+        set_aside
+            .filter(|value| crate::reference_merge::is_truthy(value))
+            .map(crate::reference_merge::to_js_string)
+    }
+
+    /// Whether this configuration's `waitFor` is a truthy value that did not type
+    /// (#916): the reference compares `config.waitFor || defaultWaitFor` with each
+    /// phase name by `===` (`src/spec-common/injectHeadless.ts:370-405`, 0.93.0), so
+    /// such a value matches no phase and every lifecycle command runs, with
+    /// `--skip-non-blocking-commands` too. A falsy one selects the default (#1120).
+    pub fn wait_for_set_aside_matches_no_phase(&self) -> bool {
+        self.wait_for.is_none()
+            && self
+                .extra
+                .get("waitFor")
+                .is_some_and(crate::reference_merge::is_truthy)
+    }
+
     /// `features` the way the reference CLI iterates it, when it is not an object.
     ///
     /// The reference reads Feature ids with `Object.keys(config.features || {})`
@@ -1777,6 +1838,9 @@ impl DevContainerConfig {
     ///   `C=true`, #953), a list joined with `,`, a string spreads to index keys (`0=a`,
     ///   `1=b`, #954), and an object value fails the run (`Cannot convert object to
     ///   primitive value`). deacon does the same.
+    /// - merges `remoteEnv` the same way, and interpolates each value into the
+    ///   `docker exec -e NAME=value` of every command it runs (#1120). deacon folds it
+    ///   into the typed map the same way ([`Self::fold_set_aside_remote_env`]).
     ///
     /// Strict mode never gets here: the loader rejects these at read. Called by `up`
     /// on its runtime configuration only, after the identity snapshot, so the label
@@ -1837,6 +1901,47 @@ impl DevContainerConfig {
             if !adopted.is_empty() {
                 self.container_env.get_or_insert_default().extend(adopted);
             }
+        }
+        self.fold_set_aside_remote_env(|name, entry| {
+            js::try_to_js_string(entry).map_err(|e| {
+                refused(format!(
+                    "`remoteEnv.{name}` holds an object, which cannot be passed to a command \
+                     as a string ({entry}); the reference CLI fails on it too: {e}"
+                ))
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Fold a `remoteEnv` that did not type and was set aside (#916) into the typed
+    /// map, as the reference's merge does: `Object.assign({}, ...entries.map(entry =>
+    /// entry.remoteEnv))` (`src/spec-node/imageMetadata.ts:189`, 0.93.0), so a string
+    /// spreads to index keys (`"ab"` is `0=a`, `1=b`), a list to its elements under
+    /// their index, an object contributes its entries and anything else nothing
+    /// (#1120). Each value then reaches a command as `-e NAME=${value}`
+    /// (`src/spec-shutdown/dockerUtils.ts:458-460`): `null` is `"null"`, as a typed
+    /// `null` already is, and every other value goes through `stringify`.
+    ///
+    /// Materializes `remoteEnv` only when the value contributes a name.
+    fn fold_set_aside_remote_env<E>(
+        &mut self,
+        mut stringify: impl FnMut(&str, &serde_json::Value) -> std::result::Result<String, E>,
+    ) -> std::result::Result<(), E> {
+        let Some(value) = self.extra.get("remoteEnv") else {
+            return Ok(());
+        };
+        let assigned = crate::reference_merge::object_assign_source(value);
+        let mut adopted = IndexMap::with_capacity(assigned.len());
+        for (name, entry) in &assigned {
+            let text = match entry {
+                serde_json::Value::Null => None,
+                other => Some(stringify(name, other)?),
+            };
+            adopted.insert(name.clone(), text);
+        }
+        self.extra.remove("remoteEnv");
+        if !adopted.is_empty() {
+            self.remote_env.get_or_insert_default().extend(adopted);
         }
         Ok(())
     }
@@ -10257,6 +10362,137 @@ mod reference_leniency {
         );
         let err = load(text, Strictness::Strict).await.unwrap_err();
         assert!(err.to_string().contains("unknown variant"), "{err}");
+    }
+
+    /// #1120: a set-aside `remoteUser` / `containerUser` is used as the reference uses
+    /// it, `String(v)` when truthy and no user when falsy, and a truthy set-aside
+    /// `waitFor` matches no phase, so every lifecycle command runs.
+    #[tokio::test]
+    async fn set_aside_users_and_wait_for_are_read_as_the_reference_reads_them() {
+        use crate::lifecycle::{LifecyclePhase, config_wait_for_phase};
+        let text = r#"{"image": "alpine:3.20", "remoteUser": 7, "containerUser": ["a", "b"],
+            "waitFor": ["postCreateCommand"]}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        assert_eq!(config.effective_remote_user().as_deref(), Some("7"));
+        assert_eq!(config.effective_container_user().as_deref(), Some("a,b"));
+        // `["postCreateCommand"] === 'postCreateCommand'` is false in the reference,
+        // even though its `String` form names the phase.
+        assert_eq!(
+            config_wait_for_phase(&config, Strictness::Reference).unwrap(),
+            LifecyclePhase::PostAttach
+        );
+
+        let falsy = r#"{"image": "alpine:3.20", "remoteUser": 0, "containerUser": false,
+            "waitFor": 0}"#;
+        let config = load(falsy, Strictness::Reference).await.expect("tolerated");
+        assert_eq!(config.effective_remote_user(), None);
+        assert_eq!(config.effective_container_user(), None);
+        assert_eq!(
+            config_wait_for_phase(&config, Strictness::Reference).unwrap(),
+            LifecyclePhase::UpdateContent
+        );
+
+        let typed =
+            r#"{"image": "alpine:3.20", "remoteUser": "node", "waitFor": "onCreateCommand"}"#;
+        let config = load(typed, Strictness::Reference).await.unwrap();
+        assert_eq!(config.effective_remote_user().as_deref(), Some("node"));
+        assert_eq!(
+            config_wait_for_phase(&config, Strictness::Reference).unwrap(),
+            LifecyclePhase::OnCreate
+        );
+    }
+
+    /// #1120: the configuration's truthy set-aside `remoteUser` that wins the
+    /// image-metadata merge (#1116) is the user a consumer runs as, `"7"`, where the
+    /// image's typed `vscode` used to be dropped for no user at all.
+    #[test]
+    fn a_winning_set_aside_user_is_the_effective_user_after_the_merge() {
+        use serde_json::json;
+        let typed: Vec<DevContainerConfig> = [
+            json!({"remoteUser": "vscode", "containerUser": "vscode"}),
+            json!({"remoteUser": 7, "containerUser": true}),
+        ]
+        .into_iter()
+        .map(|entry| type_metadata_entry(entry).unwrap())
+        .collect();
+        let merged = ConfigMerger::merge_image_metadata(&typed);
+        assert_eq!(merged.effective_remote_user().as_deref(), Some("7"));
+        assert_eq!(merged.effective_container_user().as_deref(), Some("true"));
+        // The merge result still REPORTS the value as written.
+        let reported = serde_json::to_value(&merged).unwrap();
+        assert_eq!(reported["remoteUser"], json!(7));
+    }
+
+    /// #1120: a set-aside `remoteEnv` is `Object.assign`ed over the image's, as the
+    /// reference's merge does, so a string spreads to index keys beside the image's
+    /// names, and each value is what `-e NAME=${value}` interpolates.
+    #[test]
+    fn a_set_aside_remote_env_is_assigned_over_the_image_remote_env() {
+        use serde_json::json;
+        let merged = |config: serde_json::Value| {
+            let typed: Vec<DevContainerConfig> =
+                [json!({"remoteEnv": {"A": "1", "0": "z"}}), config]
+                    .into_iter()
+                    .map(|entry| type_metadata_entry(entry).unwrap())
+                    .collect();
+            let merged = ConfigMerger::merge_image_metadata(&typed);
+            assert!(!merged.extra.contains_key("remoteEnv"));
+            merged
+                .remote_env()
+                .iter()
+                .map(|(k, v)| (k.clone(), crate::config::remote_env_value(v.as_deref())))
+                .collect::<Vec<_>>()
+        };
+        let pairs = |items: &[(&str, &str)]| {
+            items
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            merged(json!({"remoteEnv": "ab"})),
+            pairs(&[("A", "1"), ("0", "a"), ("1", "b")])
+        );
+        assert_eq!(
+            merged(json!({"remoteEnv": 7})),
+            pairs(&[("A", "1"), ("0", "z")])
+        );
+        assert_eq!(
+            merged(json!({"remoteEnv": {"B": 2, "C": null, "D": [1, 2]}})),
+            pairs(&[
+                ("A", "1"),
+                ("0", "z"),
+                ("B", "2"),
+                ("C", "null"),
+                ("D", "1,2")
+            ])
+        );
+    }
+
+    /// #1120: `up` adopts its own configuration's set-aside `remoteEnv` the same way, and
+    /// fails on an object value, which the reference cannot interpolate.
+    #[tokio::test]
+    async fn up_adopts_a_set_aside_remote_env_and_fails_on_an_object_value() {
+        let mut config = load(
+            r#"{"image": "alpine:3.20", "remoteEnv": "ab"}"#,
+            Strictness::Reference,
+        )
+        .await
+        .expect("tolerated");
+        config.adopt_set_aside_container_properties().unwrap();
+        assert!(!config.extra.contains_key("remoteEnv"));
+        assert_eq!(
+            config.remote_env().get("1").cloned().flatten().as_deref(),
+            Some("b")
+        );
+        let mut config = load(
+            r#"{"image": "alpine:3.20", "remoteEnv": {"A": {"x": 1}}}"#,
+            Strictness::Reference,
+        )
+        .await
+        .expect("tolerated");
+        let err = config.adopt_set_aside_container_properties().unwrap_err();
+        assert!(err.to_string().contains("remoteEnv.A"), "{err}");
     }
 
     /// Run `load` under a tracing subscriber and return the WARN lines it logged.

@@ -1,0 +1,4 @@
+{
+	"extends": "./base.json",
+	"forwardPorts": [3000]
+}

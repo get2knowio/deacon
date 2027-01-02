@@ -1137,9 +1137,9 @@ pub(crate) async fn execute_compose_up(
     // The same rule as the single-container path, from one helper (#842).
     let remote_user = super::helpers::reported_remote_user(
         config
-            .remote_user
-            .as_deref()
-            .or(config.container_user.as_deref()),
+            .effective_remote_user()
+            .or_else(|| config.effective_container_user())
+            .as_deref(),
         &primary_inspect,
     );
 
@@ -1346,9 +1346,8 @@ async fn execute_compose_lifecycle(
         container_id,
         None,
         config
-            .remote_user
-            .clone()
-            .or_else(|| config.container_user.clone()),
+            .effective_remote_user()
+            .or_else(|| config.effective_container_user()),
         config
             .effective_user_env_probe()
             .unwrap_or(args.default_user_env_probe),

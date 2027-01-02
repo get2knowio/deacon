@@ -147,7 +147,9 @@ async fn execute_config_substitute(args: ConfigSubstituteArgs) -> Result<()> {
         }
     };
 
-    let base_config = ConfigLoader::load_from_path(&base_path, args.strictness).await?;
+    // The base resolves its `extends` chain, as the shared loader's does (#1120); each
+    // `--merge-config` fragment is one document, as there.
+    let base_config = ConfigLoader::load_with_extends(&base_path, args.strictness).await?;
     let mut configs = vec![base_config];
     // Deep-overlay each CLI `--merge-config` fragment in order (later wins).
     for merge_path in &args.cli_merge_paths {

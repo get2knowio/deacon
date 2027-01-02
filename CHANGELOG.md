@@ -11,6 +11,22 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **Commands act on a configuration value that does not type as the reference CLI does, and
+  `down` and `config substitute` resolve `extends`**
+  ([#1120](https://github.com/get2knowio/deacon/issues/1120)). A `remoteUser` or
+  `containerUser` kept as written because it does not type (`"remoteUser": 7`) is now the user
+  `up`, `exec`, `run-user-commands`, `set-up` and `build` run as, create as and install Features
+  for, in JavaScript's string form (`7`), where deacon used no user from the configuration. A
+  falsy one (`0`, `false`) still means no user. A `waitFor` that does not type runs every
+  lifecycle command, with `--skip-non-blocking-commands` too. A `remoteEnv` or `portsAttributes`
+  that does not type is merged with the image's metadata by `Object.assign`, as `containerEnv`
+  already was (#954). So a string `"ab"` becomes the names `0` and `1` beside the image's, in
+  `mergedConfiguration` and in the environment of every command; `up` fails on an object value
+  in it. `down` and `config substitute` used to read only the named document. They now read its
+  `extends` chain, so a mistake in a base is reported, a missing base is an error, and
+  `config substitute` prints the merged configuration. `--strict` still rejects every such
+  value at load.
+
 - **An object-form mount passes only `type`, `source` and `target` to Docker, as the reference
   CLI does.** Any other key — `readonly`, `consistency`, a Docker option — is dropped, for a
   configuration's and a Feature's object mounts alike, with one warning at load. When the dropped

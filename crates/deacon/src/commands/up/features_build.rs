@@ -908,8 +908,8 @@ pub(crate) async fn prepare_dockerfile_feature_build(
             )
         }
         _ => FeatureInstallEnv::resolve(
-            config.remote_user.as_deref(),
-            config.container_user.as_deref(),
+            config.effective_remote_user().as_deref(),
+            config.effective_container_user().as_deref(),
             dockerfile_user.as_deref(),
         ),
     };

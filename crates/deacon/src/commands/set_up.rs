@@ -734,9 +734,8 @@ async fn execute_lifecycle_hooks(
     );
 
     let user = merged_config
-        .remote_user
-        .clone()
-        .or_else(|| merged_config.container_user.clone());
+        .effective_remote_user()
+        .or_else(|| merged_config.effective_container_user());
 
     // Two different uses of one path, split by #513.
     //

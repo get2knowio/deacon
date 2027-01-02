@@ -3207,9 +3207,9 @@ impl ContainerOps for CliRuntime {
         // defaulting to `containerUser` when unset — never the other way
         // around. Pushed before `runArgs` below so a user-supplied `--user` in
         // `runArgs` still wins (Docker CLI honors the last `--user` flag).
-        if let Some(ref container_user) = config.container_user {
+        if let Some(container_user) = config.effective_container_user() {
             args.push("--user".to_string());
-            args.push(container_user.clone());
+            args.push(container_user);
         }
 
         // Every container starts with the reference's keep-alive: `--entrypoint /bin/sh`
@@ -3239,10 +3239,9 @@ impl ContainerOps for CliRuntime {
         // effective remote user is non-root. Resolve that user the way upstream
         // does: config remoteUser → a `--user` runArg → containerUser.
         let effective_user = config
-            .remote_user
-            .clone()
+            .effective_remote_user()
             .or_else(|| Self::find_user_arg(config.run_args()))
-            .or_else(|| config.container_user.clone());
+            .or_else(|| config.effective_container_user());
         args.extend(Self::podman_create_args(
             self.is_podman(),
             effective_user.as_deref(),
