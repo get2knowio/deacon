@@ -31,6 +31,18 @@ The 1.0 release is being assembled across a series of PRs tracked in
   `mergedConfiguration` also reports a string `hostRequirements.cpus` as the reference does
   (`"2"` becomes `2`), where deacon reported `0`.
 
+- **A templated `onAutoForward` is judged after substitution, and `extends` merges templated
+  values by what they substitute to** ([#1114](https://github.com/get2knowio/deacon/issues/1114)).
+  `portsAttributes.<port>.onAutoForward` and `otherPortsAttributes.onAutoForward` written as
+  `"${localEnv:X}"` used to fail typing before substitution: one spurious `unknown variant`
+  warning by default, and a rejection under `--strict` whatever `X` held. A value that
+  substitutes to a valid action is now typed with no warning in either mode. One that names no
+  action is kept as written, as the reference keeps it, with one warning (an error under
+  `--strict`). Across an `extends` chain, `hostRequirements` now takes each resource's maximum
+  of the substituted values. A template used to count as zero, so the other document's smaller
+  value won or the key disappeared. A later document's templated `userEnvProbe` or
+  `onAutoForward` now wins over an earlier literal, which used to be kept.
+
 - **`up`, `build` and `features resolve-dependencies` check `devcontainer-lock.json` the way
   `outdated` does** ([#1029](https://github.com/get2knowio/deacon/issues/1029)). These commands
   read the lockfile only for its `integrity` pins, as the reference CLI does, so a lockfile that

@@ -1,0 +1,7 @@
+{
+  "image": "alpine:3.19",
+  "userEnvProbe": "none",
+  "forwardPorts": [3000],
+  "portsAttributes": {"3000": {"onAutoForward": "notify"}},
+  "hostRequirements": {"cpus": 2, "memory": "2gb", "gpu": {"memory": "1gb"}}
+}

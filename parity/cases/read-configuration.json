@@ -2464,6 +2464,125 @@
       "notes": "FR-031 merge precedence over a THREE-link chain, where two links is not enough to distinguish 'the child wins' from 'the last file read wins'. `LAYER` is set at every link and the child's value survives; keys unique to a link all survive; `postCreateCommand` comes from the middle link because the child does not declare one, and `onCreateCommand` from the base because neither of the other two does. The union of `forwardPorts` is checked by its own assertion path rather than asserted as an ordered array, which a subset match cannot pin."
     },
     {
+      "id": "case-readconfig-extends-templates-merged-after-substitution",
+      "behaviors": [
+        "bhv-readconfig-extends-templates-merged-after-substitution"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration",
+            "--docker-path",
+            "/nonexistent/deacon-parity-no-container-runtime"
+          ],
+          "fixtures": [
+            "fx-readconfig-extends-templates-merged"
+          ],
+          "env": {
+            "CONFORMANCE_UP": "loginShell",
+            "CONFORMANCE_OAF": "silent",
+            "CONFORMANCE_MEM": "8gb",
+            "CONFORMANCE_STORAGE": "10gb"
+          }
+        },
+        {
+          "id": "op-read-strict",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration",
+            "--docker-path",
+            "/nonexistent/deacon-parity-no-container-runtime"
+          ],
+          "fixtures": [
+            "fx-readconfig-extends-templates-merged"
+          ],
+          "env": {
+            "DEACON_STRICT": "1",
+            "CONFORMANCE_UP": "loginShell",
+            "CONFORMANCE_OAF": "silent",
+            "CONFORMANCE_MEM": "8gb",
+            "CONFORMANCE_STORAGE": "10gb"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "userEnvProbe": "loginShell",
+                "portsAttributes": {
+                  "3000": {
+                    "onAutoForward": "silent"
+                  }
+                },
+                "hostRequirements": {
+                  "cpus": 2,
+                  "memory": "8589934592",
+                  "storage": "10737418240",
+                  "gpu": {
+                    "memory": "8589934592"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read-strict",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read-strict",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "userEnvProbe": "loginShell",
+                "portsAttributes": {
+                  "3000": {
+                    "onAutoForward": "silent"
+                  }
+                },
+                "hostRequirements": {
+                  "cpus": 2,
+                  "memory": "8589934592",
+                  "storage": "10737418240",
+                  "gpu": {
+                    "memory": "8589934592"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`extends` is a deacon extension (`ext-extends-resolution`), so there is no reference to compare against. The chain is merged BEFORE it is substituted, and a templated value in the child must still be merged by what it substitutes to. `hostRequirements` merges by taking each resource's maximum: the child's `memory` / `gpu.memory` template (`8gb`) beats the base's `2gb` / `1gb`, and its `storage` template survives beside the base's `cpus`; deacon used to count each template as zero, so the base's smaller values won and `storage` disappeared. `userEnvProbe` and `onAutoForward` are last-wins: the child's template (`loginShell`, `silent`) beats the base's literal `none` / `notify`; deacon used to keep the base's. Both modes: every substituted value is valid, so `--strict` accepts it too."
+    },
+    {
       "id": "case-readconfig-lockfile-present",
       "behaviors": [
         "bhv-readconfig-basic-parse"
@@ -6360,6 +6479,189 @@
         "tempdir": true
       },
       "notes": "The `mergedConfiguration` half of `case-readconfig-port-host-fields-substituted-differential` ([#1110](https://github.com/get2knowio/deacon/issues/1110)): the substituted values are merged. MEASURED at oracle 0.93.0, the reference's `Math.max` converts the substituted `cpus` string with `Number()`, so `\"2\"` is reported as the number `2` (deacon reported `0` for ANY string `cpus`, template or not), and `memory` becomes the byte string. With the variables unset, `cpus` is `0` and `memory` absent. Docker-backed because the merge inspects the image."
+    },
+    {
+      "id": "case-readconfig-on-auto-forward-template-strict",
+      "behaviors": [
+        "bhv-readconfig-on-auto-forward-template-judged-after-substitution"
+      ],
+      "context": [],
+      "oracleType": "spec-expectation",
+      "operations": [
+        {
+          "id": "op-valid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-template"
+          ],
+          "env": {
+            "DEACON_STRICT": "1",
+            "CONFORMANCE_OAF": "openBrowserOnce",
+            "CONFORMANCE_OTHER_OAF": "silent"
+          }
+        },
+        {
+          "id": "op-invalid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-template"
+          ],
+          "env": {
+            "DEACON_STRICT": "1",
+            "CONFORMANCE_OAF": "bogus",
+            "CONFORMANCE_OTHER_OAF": "silent"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-valid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-valid",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "portsAttributes": {
+                  "3000": {
+                    "onAutoForward": "openBrowserOnce",
+                    "label": "web"
+                  }
+                },
+                "otherPortsAttributes": {
+                  "onAutoForward": "silent"
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-invalid",
+          "assertion": {
+            "nonZero": true
+          }
+        },
+        {
+          "channel": "chan-stderr",
+          "operation": "op-invalid",
+          "assertion": {
+            "contains": "`portsAttributes.3000.onAutoForward`: \"bogus\" is not one of \"silent\", \"notify\", \"openBrowser\", \"openBrowserOnce\", \"openPreview\", \"ignore\" (rejected because strict mode is on: --strict / DEACON_STRICT)"
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "`portsAttributes.<port>.onAutoForward` and `otherPortsAttributes.onAutoForward` are closed enums (`parity/spec/c95ffeed/devContainer.base.schema.json:102-109`, `:168-176`), and deacon types them when the document is read, before substitution. The reference substitutes the whole document before anything reads it, so a template is valid or not only once it is substituted. Under `--strict`, `${localEnv:CONFORMANCE_OAF}` substituting to `openBrowserOnce` is accepted and typed, and substituting to `bogus` is rejected with the one post-substitution finding. deacon used to reject the template itself, whatever it substituted to (`Deserialization error: unknown variant `${localEnv:CONFORMANCE_OAF}``), which fails `op-valid`. Default mode: `case-readconfig-on-auto-forward-template-differential`."
+    },
+    {
+      "id": "case-readconfig-on-auto-forward-template-differential",
+      "behaviors": [
+        "bhv-readconfig-on-auto-forward-template-judged-after-substitution"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "operations": [
+        {
+          "id": "op-valid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-template"
+          ],
+          "env": {
+            "CONFORMANCE_OAF": "openBrowserOnce",
+            "CONFORMANCE_OTHER_OAF": "silent"
+          }
+        },
+        {
+          "id": "op-invalid",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}"
+          ],
+          "fixtures": [
+            "fx-readconfig-on-auto-forward-template"
+          ],
+          "env": {
+            "CONFORMANCE_OAF": "bogus",
+            "CONFORMANCE_OTHER_OAF": "silent"
+          }
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-valid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-valid",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "portsAttributes": {
+                  "3000": {
+                    "onAutoForward": "openBrowserOnce",
+                    "label": "web"
+                  }
+                },
+                "otherPortsAttributes": {
+                  "onAutoForward": "silent"
+                }
+              }
+            }
+          }
+        },
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-invalid",
+          "assertion": {
+            "equals": 0
+          }
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-invalid",
+          "assertion": {
+            "jsonSubset": {
+              "configuration": {
+                "portsAttributes": {
+                  "3000": {
+                    "onAutoForward": "bogus",
+                    "label": "web"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "tempdir": true
+      },
+      "notes": "Default mode of `case-readconfig-on-auto-forward-template-strict`. MEASURED at oracle 0.93.0: the reference reports the substituted `onAutoForward` in `configuration` (`openBrowserOnce`, `silent`; and `bogus`, kept as written, exit 0). deacon's output already matched, because the template failed typing and the whole `portsAttributes` was set aside into the substituted passthrough; what changed is that it is now typed after substitution, so a valid value draws no spurious `unknown variant` warning (stderr is not compared) and the typed `portsAttributes` reaches `up`. A value that substitutes to no action draws one warning. No tolerance."
     },
     {
       "id": "case-readconfig-compose-service-substituted-differential",

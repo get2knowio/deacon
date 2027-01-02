@@ -342,6 +342,10 @@ impl PortForwardingManager {
                         event.port
                     );
                 }
+                OnAutoForward::Unresolved(_) => {
+                    // A value outside the enum, already reported when the
+                    // configuration was loaded: no action, as for an unset one.
+                }
             }
         }
     }

@@ -1,0 +1,9 @@
+{
+  "name": "ConformanceOnAutoForwardTemplate",
+  "image": "alpine:3.19",
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": {"onAutoForward": "${localEnv:CONFORMANCE_OAF}", "label": "web"}
+  },
+  "otherPortsAttributes": {"onAutoForward": "${localEnv:CONFORMANCE_OTHER_OAF}"}
+}
