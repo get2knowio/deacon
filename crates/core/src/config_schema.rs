@@ -24,7 +24,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
-use crate::config::DevContainerConfig;
+use crate::config::{DevContainerConfig, OnAutoForward, PortAttributes};
 use crate::errors::{ConfigError, DeaconError, Result};
 use crate::strict::{StrictViolation, Strictness};
 
@@ -409,7 +409,68 @@ fn check_substituted_ports_and_host(
         }
     }
     check_ports(&obj, findings)?;
-    check_host_requirements(&obj, findings)
+    check_substituted_on_auto_forward(config, findings)?;
+    if config.host_requirements_layers.is_empty() {
+        return check_host_requirements(&obj, findings);
+    }
+    // An extends chain whose values held a template: the merged value is a computed
+    // maximum, so judge each templated document's own substituted value instead. The
+    // others were judged as written, in their own document.
+    for layer in config
+        .host_requirements_layers
+        .iter()
+        .filter(|layer| layer.templated)
+    {
+        let mut obj = Map::new();
+        if let Ok(value) = serde_json::to_value(&layer.requirements) {
+            obj.insert("hostRequirements".to_string(), value);
+        }
+        check_host_requirements(&obj, findings)?;
+    }
+    Ok(())
+}
+
+/// An `onAutoForward` template that substituted to no action (the schema's closed
+/// enum, `devContainer.base.schema.json:102-109` and `:168-176`;
+/// `devcontainerjson-reference.md:99`). A literal value outside the enum is a typing
+/// error, reported when the document is typed; only a template reaches here as
+/// [`OnAutoForward::Unresolved`], and it is judged once it holds no `${`.
+fn check_substituted_on_auto_forward(
+    config: &DevContainerConfig,
+    findings: Findings<'_>,
+) -> Result<()> {
+    let expected = OnAutoForward::NAMES
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut entries: Vec<(String, &PortAttributes)> = config
+        .ports_attributes
+        .iter()
+        .flatten()
+        .map(|(port, entry)| (format!("portsAttributes.{port}"), entry))
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    entries.extend(
+        config
+            .other_ports_attributes
+            .iter()
+            .map(|entry| ("otherPortsAttributes".to_string(), entry)),
+    );
+    for (at, entry) in entries {
+        if let Some(OnAutoForward::Unresolved(text)) = &entry.on_auto_forward {
+            if !is_template(text) {
+                findings.report(
+                    format!(
+                        "`{at}.onAutoForward`: {} is not one of {expected}",
+                        shown(&Value::String(text.clone()))
+                    ),
+                    KEPT,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `forwardPorts` strings, `portsAttributes.*.protocol`, `otherPortsAttributes`'
@@ -1085,6 +1146,58 @@ pub(crate) mod tests {
             r#"{"image": "a", "forwardPorts": ["${containerEnv:PORT}"],
                 "hostRequirements": {"memory": "${containerEnv:MEM}"}}"#,
         );
+    }
+
+    /// `onAutoForward` is a closed enum, typed at load; a template in it is valid or
+    /// not only once substituted, as the reference substitutes the whole document
+    /// before anything reads it. `DEACON_TEST_OAF_UNSET` is never set.
+    #[test]
+    fn an_on_auto_forward_template_is_judged_after_substitution() {
+        use crate::config::OnAutoForward;
+        const UNSET: &str = "${localEnv:DEACON_TEST_OAF_UNSET}";
+        let document = |ports: &str, other: &str| {
+            format!(
+                r#"{{"image": "a", "forwardPorts": [3000],
+                    "portsAttributes": {{"3000": {{"onAutoForward": "{ports}", "label": "web"}}}},
+                    "otherPortsAttributes": {{"onAutoForward": "{other}"}}}}"#
+            )
+        };
+        // A valid result: no warning in default mode, accepted when strict, typed.
+        let config = accepted_silently(&document(
+            &format!("{UNSET}openBrowserOnce"),
+            &format!("silent{UNSET}"),
+        ));
+        let port = &config.ports_attributes()["3000"];
+        assert_eq!(port.on_auto_forward, Some(OnAutoForward::OpenBrowserOnce));
+        assert_eq!(port.label.as_deref(), Some("web"));
+        assert_eq!(
+            config
+                .other_ports_attributes
+                .as_ref()
+                .unwrap()
+                .on_auto_forward,
+            Some(OnAutoForward::Silent)
+        );
+
+        // An invalid result: one finding, the substituted value kept as written.
+        let config = one_warning_then_rejected(
+            &document(&format!("{UNSET}bogus"), "silent"),
+            "`portsAttributes.3000.onAutoForward`: \"bogus\" is not one of",
+        );
+        let written = serde_json::to_value(&config.ports_attributes()["3000"]).unwrap();
+        assert_eq!(written["onAutoForward"], "bogus");
+        assert_eq!(written["label"], "web");
+        one_warning_then_rejected(
+            &document("notify", &format!("{UNSET}bogus")),
+            "`otherPortsAttributes.onAutoForward`: \"bogus\" is not one of",
+        );
+        one_warning_then_rejected(
+            &document("notify", &format!("{UNSET}openBrowserOnce")),
+            "`otherPortsAttributes.onAutoForward`: \"openBrowserOnce\" is only valid in",
+        );
+
+        // What this pass does not resolve (`${containerEnv:…}`) is not judged.
+        accepted_silently(&document("${containerEnv:OAF}", "${containerEnv:OAF}"));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+{
+  "name": "ConformanceExtendsTemplatesMerged",
+  "extends": "./base.json",
+  "userEnvProbe": "${localEnv:CONFORMANCE_UP}",
+  "portsAttributes": {"3000": {"onAutoForward": "${localEnv:CONFORMANCE_OAF}"}},
+  "hostRequirements": {
+    "memory": "${localEnv:CONFORMANCE_MEM}",
+    "storage": "${localEnv:CONFORMANCE_STORAGE}",
+    "gpu": {"memory": "${localEnv:CONFORMANCE_MEM}"}
+  }
+}

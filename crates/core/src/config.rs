@@ -386,12 +386,18 @@ impl AppPort {
 }
 
 /// Action to take when a port is auto-forwarded.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// A closed enum, except that its value may be a template: the reference substitutes
+/// the whole document before anything reads it, so `"${localEnv:X}"` is valid when
+/// `X` names a valid action. A string holding `${` is therefore typed as
+/// [`OnAutoForward::Unresolved`] at load, and substitution replaces it with the
+/// action it names. Any other string outside the enum is still a typing error.
+/// Serialized as the string it was written as.
+#[derive(Debug, Clone, PartialEq)]
 pub enum OnAutoForward {
     /// Do nothing when port is auto-forwarded
     Silent,
-    /// Show a notification when port is auto-forwarded  
+    /// Show a notification when port is auto-forwarded
     Notify,
     /// Open the port in a browser every time it is auto-forwarded
     OpenBrowser,
@@ -401,6 +407,73 @@ pub enum OnAutoForward {
     OpenPreview,
     /// Ignore the port (don't auto-forward)
     Ignore,
+    /// A value known only once substituted: a template at load, or what a template
+    /// substituted to when that is not an action. Kept as written, as the reference
+    /// keeps it; no action is taken for it, and
+    /// [`ConfigLoader::validate_substituted`] reports it once it holds no `${`.
+    Unresolved(String),
+}
+
+impl OnAutoForward {
+    /// The spec's values, in the schema's order (`devContainer.base.schema.json:102-109`).
+    pub const NAMES: &'static [&'static str] = &[
+        "silent",
+        "notify",
+        "openBrowser",
+        "openBrowserOnce",
+        "openPreview",
+        "ignore",
+    ];
+
+    /// The action a spec value names.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "silent" => Self::Silent,
+            "notify" => Self::Notify,
+            "openBrowser" => Self::OpenBrowser,
+            "openBrowserOnce" => Self::OpenBrowserOnce,
+            "openPreview" => Self::OpenPreview,
+            "ignore" => Self::Ignore,
+            _ => return None,
+        })
+    }
+
+    /// The value as written.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Silent => "silent",
+            Self::Notify => "notify",
+            Self::OpenBrowser => "openBrowser",
+            Self::OpenBrowserOnce => "openBrowserOnce",
+            Self::OpenPreview => "openPreview",
+            Self::Ignore => "ignore",
+            Self::Unresolved(text) => text,
+        }
+    }
+
+    /// What a substituted value is: the action it names, or itself, unresolved.
+    fn from_substituted(text: String) -> Self {
+        Self::from_name(&text).unwrap_or(Self::Unresolved(text))
+    }
+}
+
+impl Serialize for OnAutoForward {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for OnAutoForward {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if let Some(action) = Self::from_name(&text) {
+            return Ok(action);
+        }
+        if text.contains("${") {
+            return Ok(Self::Unresolved(text));
+        }
+        Err(serde::de::Error::unknown_variant(&text, Self::NAMES))
+    }
 }
 
 /// Attributes for port configuration.
@@ -635,6 +708,36 @@ pub struct HostRequirements {
     /// GPU requirement. Supports boolean, string, or object forms per spec.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu: Option<serde_json::Value>,
+}
+
+impl HostRequirements {
+    /// Whether any value is a template, known only once substituted.
+    pub fn has_template(&self) -> bool {
+        fn holds_template(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::String(text) => text.contains("${"),
+                serde_json::Value::Array(items) => items.iter().any(holds_template),
+                serde_json::Value::Object(entries) => entries.values().any(holds_template),
+                _ => false,
+            }
+        }
+        [&self.cpus, &self.memory, &self.storage]
+            .into_iter()
+            .flatten()
+            .any(|spec| matches!(spec, ResourceSpec::String(text) if text.contains("${")))
+            || self.gpu.as_ref().is_some_and(holds_template)
+    }
+}
+
+/// One document's `hostRequirements`, kept through an `extends` merge
+/// ([`DevContainerConfig::host_requirements_layers`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostRequirementsLayer {
+    /// The document's value; substituted with the rest of the configuration.
+    pub requirements: HostRequirements,
+    /// Whether a value held a template at load. Only such a layer is judged against
+    /// the schema after substitution; the others were judged as written.
+    pub templated: bool,
 }
 
 /// Parse a resource string with unit suffix to bytes.
@@ -1148,6 +1251,22 @@ pub struct DevContainerConfig {
     #[serde(skip)]
     pub metadata_lifecycle_layers: Vec<LifecycleHookLayer>,
 
+    /// Each document's `hostRequirements`, when an `extends` merge could not take
+    /// the maximum because a value is a template.
+    ///
+    /// Two documents' `hostRequirements` merge by taking the maximum of each
+    /// resource ([`ConfigMerger`]), and the chain is merged BEFORE it is substituted.
+    /// A `"${localEnv:MEM}"` is no size until it is substituted, so comparing it
+    /// then would count it as zero and keep the other document's smaller value, or
+    /// drop the key. Instead the merge keeps every document's value here, in chain
+    /// order, and substitution takes the maximum of the substituted values.
+    /// `host_requirements` holds that maximum once substituted.
+    ///
+    /// Empty when no document's value is a template. Not serialized: this is merge
+    /// provenance, not an authored property.
+    #[serde(skip)]
+    pub host_requirements_layers: Vec<HostRequirementsLayer>,
+
     /// `customizations` contributed by metadata layers that sit BELOW this
     /// configuration in precedence — today, a container's
     /// `devcontainer.metadata` label — kept as one entry per contributing
@@ -1489,7 +1608,8 @@ impl DevContainerConfig {
     ///
     /// The fields are typed, so each string is substituted in place and every type is
     /// kept exactly: a `PortSpec::String` stays a string, a `ResourceSpec::Number`
-    /// is never touched, and `onAutoForward` is a closed enum with no string to change.
+    /// is never touched, and an `onAutoForward` template ([`OnAutoForward::Unresolved`])
+    /// becomes the action it substitutes to, or stays unresolved when it names none.
     fn substitute_port_and_host_strings<E>(
         &mut self,
         substitute: &mut dyn FnMut(&str) -> std::result::Result<String, E>,
@@ -1507,6 +1627,10 @@ impl DevContainerConfig {
             .flatten()
             {
                 *text = substitute(text)?;
+            }
+            if let Some(OnAutoForward::Unresolved(text)) = attributes.on_auto_forward.as_ref() {
+                attributes.on_auto_forward =
+                    Some(OnAutoForward::from_substituted(substitute(text)?));
             }
             Ok(())
         }
@@ -1545,7 +1669,10 @@ impl DevContainerConfig {
         if let Some(other) = self.other_ports_attributes.as_mut() {
             attributes(other, substitute)?;
         }
-        if let Some(requirements) = self.host_requirements.as_mut() {
+        fn requirements<E>(
+            requirements: &mut HostRequirements,
+            substitute: &mut dyn FnMut(&str) -> std::result::Result<String, E>,
+        ) -> std::result::Result<(), E> {
             for resource in [
                 &mut requirements.cpus,
                 &mut requirements.memory,
@@ -1561,6 +1688,26 @@ impl DevContainerConfig {
             if let Some(gpu) = requirements.gpu.as_mut() {
                 leaves(gpu, substitute)?;
             }
+            Ok(())
+        }
+        if let Some(merged) = self.host_requirements.as_mut() {
+            requirements(merged, substitute)?;
+        }
+        // An extends chain whose `hostRequirements` held a template: take the maximum
+        // now that every document's value is known (`host_requirements_layers`).
+        if !self.host_requirements_layers.is_empty() {
+            for layer in &mut self.host_requirements_layers {
+                requirements(&mut layer.requirements, substitute)?;
+            }
+            self.host_requirements =
+                self.host_requirements_layers
+                    .iter()
+                    .fold(None, |merged, layer| {
+                        ConfigMerger::merge_host_requirements(
+                            merged.as_ref(),
+                            Some(&layer.requirements),
+                        )
+                    });
         }
         Ok(())
     }
@@ -2562,6 +2709,7 @@ impl Default for DevContainerConfig {
             security_opt: None,
             secrets: None,
             metadata_lifecycle_layers: Vec::new(),
+            host_requirements_layers: Vec::new(),
             metadata_customizations_layers: Vec::new(),
             authored_nulls: Vec::new(),
             extra: serde_json::Map::new(),
@@ -2731,7 +2879,15 @@ impl ConfigMerger {
             update_remote_user_uid: overlay
                 .update_remote_user_uid
                 .or(base.update_remote_user_uid),
-            user_env_probe: overlay.user_env_probe.or(base.user_env_probe),
+            // A `userEnvProbe` the overlay set aside in `extra` (a template, #939, or a
+            // value outside the enum, #916) is the overlay's value and wins over a typed
+            // base one; keeping the base's would make `drop_shadowed_extra` discard the
+            // overlay's. A template then becomes the typed field on substitution.
+            user_env_probe: if overlay.extra.contains_key("userEnvProbe") {
+                None
+            } else {
+                overlay.user_env_probe.or(base.user_env_probe)
+            },
 
             // runArgs: concatenate arrays
             run_args: combine_if_authored(&base.run_args, &overlay.run_args, || {
@@ -2762,6 +2918,7 @@ impl ConfigMerger {
                 base.host_requirements.as_ref(),
                 overlay.host_requirements.as_ref(),
             ),
+            host_requirements_layers: Self::merge_host_requirements_layers(base, overlay),
 
             // Security options: OR semantics for privileged and init; set-union for cap_add /
             // security_opt to match upstream `unionOrUndefined` in
@@ -3043,6 +3200,38 @@ impl ConfigMerger {
         }
     }
 
+    /// The per-document `hostRequirements` a merge keeps for substitution
+    /// ([`DevContainerConfig::host_requirements_layers`]): every document's, in
+    /// chain order, once either side holds a template or already carries layers;
+    /// none otherwise.
+    fn merge_host_requirements_layers(
+        base: &DevContainerConfig,
+        overlay: &DevContainerConfig,
+    ) -> Vec<HostRequirementsLayer> {
+        let layers_of = |config: &DevContainerConfig| -> Vec<HostRequirementsLayer> {
+            if !config.host_requirements_layers.is_empty() {
+                return config.host_requirements_layers.clone();
+            }
+            config
+                .host_requirements
+                .iter()
+                .map(|requirements| HostRequirementsLayer {
+                    templated: requirements.has_template(),
+                    requirements: requirements.clone(),
+                })
+                .collect()
+        };
+        let (base_layers, overlay_layers) = (layers_of(base), layers_of(overlay));
+        let deferred = base_layers
+            .iter()
+            .chain(overlay_layers.iter())
+            .any(|layer| layer.templated);
+        if !deferred {
+            return Vec::new();
+        }
+        base_layers.into_iter().chain(overlay_layers).collect()
+    }
+
     /// Take the max of two optional CPU specifications (in cores). Unparseable inputs are
     /// treated as 0; the result is emitted as `ResourceSpec::Number` when > 0, else `None`.
     fn merge_max_cpus(a: Option<&ResourceSpec>, b: Option<&ResourceSpec>) -> Option<ResourceSpec> {
@@ -3088,7 +3277,12 @@ impl ConfigMerger {
         fn cores_of(v: Option<&serde_json::Value>) -> f64 {
             v.and_then(|v| v.as_object())
                 .and_then(|m| m.get("cores"))
-                .and_then(|v| v.as_f64())
+                // A string (what a `"${localEnv:CORES}"` substitutes to) counts as the
+                // number it spells, as `cpus` does (`ResourceSpec::parse_cpu_cores`).
+                .and_then(|v| {
+                    v.as_f64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                })
                 .unwrap_or(0.0)
         }
         fn memory_bytes_of(v: Option<&serde_json::Value>) -> u64 {
@@ -6411,6 +6605,305 @@ mod tests {
             serde_json::json!("${localEnv:UP}")
         );
         assert_eq!(config.shutdown_action.as_deref(), Some("${localEnv:SA}"));
+    }
+
+    /// Write each `(file name, text)` into one `.devcontainer` directory, load the
+    /// LAST one through its extends chain, and substitute it with `env` as
+    /// `${localEnv:*}`, running the post-substitution checks.
+    async fn load_chain_substituted(
+        documents: &[(&str, &str)],
+        env: &[(&str, &str)],
+        strictness: Strictness,
+    ) -> Result<DevContainerConfig> {
+        let dir = TempDir::new().unwrap();
+        let config_dir = dir.path().join(".devcontainer");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        for (name, text) in documents {
+            std::fs::write(config_dir.join(name), text).unwrap();
+        }
+        let path = config_dir.join(documents.last().unwrap().0);
+        let config = ConfigLoader::load_with_extends(&path, strictness).await?;
+        let mut context = SubstitutionContext::new(dir.path()).unwrap();
+        for (name, value) in env {
+            context
+                .local_env
+                .insert((*name).to_string(), (*value).to_string());
+        }
+        let (substituted, _) = config.apply_variable_substitution(&context);
+        ConfigLoader::validate_substituted(&substituted, &path, strictness)?;
+        Ok(substituted)
+    }
+
+    /// A template `userEnvProbe` is set aside until it is substituted (#939); across
+    /// an `extends` chain the later document still wins, whichever side holds the
+    /// template.
+    #[tokio::test]
+    async fn a_template_user_env_probe_survives_extends_merging() {
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            for (base, overlay, expected) in [
+                (
+                    r#""userEnvProbe": "none""#,
+                    r#""userEnvProbe": "${localEnv:UP}""#,
+                    ContainerProbeMode::LoginShell,
+                ),
+                (
+                    r#""userEnvProbe": "${localEnv:UP}""#,
+                    r#""userEnvProbe": "none""#,
+                    ContainerProbeMode::None,
+                ),
+            ] {
+                let config = load_chain_substituted(
+                    &[
+                        ("base.json", &format!(r#"{{"image": "a", {base}}}"#)),
+                        (
+                            "devcontainer.json",
+                            &format!(r#"{{"extends": "./base.json", {overlay}}}"#),
+                        ),
+                    ],
+                    &[("UP", "loginShell")],
+                    strictness,
+                )
+                .await
+                .unwrap();
+                assert_eq!(config.user_env_probe, Some(expected), "{base} <- {overlay}");
+                assert!(!config.extra.contains_key("userEnvProbe"));
+            }
+        }
+    }
+
+    /// Both substitution passes resolve an `onAutoForward` template to the action it
+    /// names, and leave one that names none unresolved, as substituted.
+    #[test]
+    fn both_substitution_passes_resolve_an_on_auto_forward_template() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut context = SubstitutionContext::new(temp_dir.path()).unwrap();
+        let attributes: PortAttributes =
+            serde_json::from_value(serde_json::json!({"onAutoForward": "${localEnv:OAF}"}))
+                .unwrap();
+        assert_eq!(
+            attributes.on_auto_forward,
+            Some(OnAutoForward::Unresolved("${localEnv:OAF}".to_string()))
+        );
+        let config = DevContainerConfig {
+            ports_attributes: Some(HashMap::from([("3000".to_string(), attributes.clone())])),
+            other_ports_attributes: Some(attributes),
+            ..Default::default()
+        };
+        for (value, expected) in [
+            ("ignore", OnAutoForward::Ignore),
+            ("bogus", OnAutoForward::Unresolved("bogus".to_string())),
+        ] {
+            context
+                .local_env
+                .insert("OAF".to_string(), value.to_string());
+            let mut report = SubstitutionReport::new();
+            for substituted in [
+                config.apply_variable_substitution(&context).0,
+                config
+                    .apply_variable_substitution_advanced(
+                        &context,
+                        &crate::variable::SubstitutionOptions::default(),
+                        &mut report,
+                    )
+                    .unwrap(),
+            ] {
+                assert_eq!(
+                    substituted.ports_attributes()["3000"].on_auto_forward,
+                    Some(expected.clone())
+                );
+                assert_eq!(
+                    substituted.other_ports_attributes.unwrap().on_auto_forward,
+                    Some(expected.clone())
+                );
+            }
+        }
+        // A literal outside the enum is still a typing error.
+        let error =
+            serde_json::from_value::<PortAttributes>(serde_json::json!({"onAutoForward": "bogus"}))
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("unknown variant `bogus`"),
+            "{error}"
+        );
+    }
+
+    /// `onAutoForward` is a closed enum, but a template is valid or not only once it is
+    /// substituted. Across an `extends` chain the later document wins, whichever side
+    /// holds the template, in both modes.
+    #[tokio::test]
+    async fn a_template_on_auto_forward_survives_extends_merging() {
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            for (base, overlay, expected) in [
+                ("notify", "${localEnv:OAF}", OnAutoForward::Silent),
+                ("${localEnv:OAF}", "notify", OnAutoForward::Notify),
+            ] {
+                let document = |value: &str, extends: &str| {
+                    format!(
+                        r#"{{{extends}"forwardPorts": [3000],
+                            "portsAttributes": {{"3000": {{"onAutoForward": "{value}"}}}},
+                            "otherPortsAttributes": {{"onAutoForward": "{value}"}}}}"#
+                    )
+                };
+                let config = load_chain_substituted(
+                    &[
+                        ("base.json", &document(base, r#""image": "a", "#)),
+                        (
+                            "devcontainer.json",
+                            &document(overlay, r#""extends": "./base.json", "#),
+                        ),
+                    ],
+                    &[("OAF", "silent")],
+                    strictness,
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    config.ports_attributes()["3000"].on_auto_forward,
+                    Some(expected.clone())
+                );
+                assert_eq!(
+                    config
+                        .other_ports_attributes
+                        .as_ref()
+                        .unwrap()
+                        .on_auto_forward,
+                    Some(expected)
+                );
+            }
+        }
+    }
+
+    /// `hostRequirements` merges across an `extends` chain by taking the maximum of
+    /// each resource. A templated value is compared by what it substitutes to, not
+    /// counted as zero before it is known.
+    #[tokio::test]
+    async fn templated_host_requirements_are_compared_after_substitution() {
+        let env = [
+            ("MEM", "8gb"),
+            ("SMALL", "1gb"),
+            ("STO", "10gb"),
+            ("GMEM", "4gb"),
+        ];
+        let chain = |base: &str, overlay: &str| {
+            vec![
+                (
+                    "base.json".to_string(),
+                    format!(r#"{{"image": "a", "hostRequirements": {base}}}"#),
+                ),
+                (
+                    "devcontainer.json".to_string(),
+                    format!(r#"{{"extends": "./base.json", "hostRequirements": {overlay}}}"#),
+                ),
+            ]
+        };
+        let gib = |n: u64| ResourceSpec::String((n * 1024 * 1024 * 1024).to_string());
+        for strictness in [Strictness::Reference, Strictness::Strict] {
+            for (documents, memory, storage, gpu) in [
+                // The templated side is the larger one.
+                (
+                    chain(
+                        r#"{"memory": "2gb", "cpus": 2, "gpu": {"memory": "1gb"}}"#,
+                        r#"{"memory": "${localEnv:MEM}", "storage": "${localEnv:STO}",
+                            "gpu": {"memory": "${localEnv:GMEM}"}}"#,
+                    ),
+                    gib(8),
+                    Some(gib(10)),
+                    serde_json::json!({"memory": (4u64 << 30).to_string()}),
+                ),
+                // The templated side is the smaller one, in either document.
+                (
+                    chain(
+                        r#"{"memory": "${localEnv:SMALL}", "cpus": 2, "gpu": {"memory": "${localEnv:GMEM}"}}"#,
+                        r#"{"memory": "2gb", "gpu": {"memory": "1gb"}}"#,
+                    ),
+                    gib(2),
+                    None,
+                    serde_json::json!({"memory": (4u64 << 30).to_string()}),
+                ),
+            ] {
+                let documents: Vec<(&str, &str)> = documents
+                    .iter()
+                    .map(|(name, text)| (name.as_str(), text.as_str()))
+                    .collect();
+                let config = load_chain_substituted(&documents, &env, strictness)
+                    .await
+                    .unwrap();
+                let requirements = config.host_requirements.as_ref().unwrap();
+                assert_eq!(requirements.memory.as_ref(), Some(&memory));
+                assert_eq!(requirements.storage, storage);
+                assert_eq!(requirements.cpus, Some(ResourceSpec::Number(2.0)));
+                assert_eq!(requirements.gpu.as_ref(), Some(&gpu));
+            }
+        }
+
+        // A templated value the other document does not set survives verbatim, as a
+        // literal one does.
+        let config = load_chain_substituted(
+            &[
+                ("base.json", r#"{"image": "a", "hostRequirements": {"cpus": 2}}"#),
+                (
+                    "devcontainer.json",
+                    r#"{"extends": "./base.json", "hostRequirements": {"memory": "${localEnv:MEM}"}}"#,
+                ),
+            ],
+            &env,
+            Strictness::Strict,
+        )
+        .await
+        .unwrap();
+        let requirements = config.host_requirements.unwrap();
+        assert_eq!(requirements.memory, Some(gib(8)));
+        assert_eq!(requirements.cpus, Some(ResourceSpec::Number(2.0)));
+
+        // A templated count substitutes to a string, which the schema does not allow
+        // (strict rejects it); by default it still counts as the number it spells.
+        let config = load_chain_substituted(
+            &[
+                (
+                    "base.json",
+                    r#"{"image": "a", "hostRequirements": {"cpus": 2, "gpu": {"cores": 2}}}"#,
+                ),
+                (
+                    "devcontainer.json",
+                    r#"{"extends": "./base.json",
+                        "hostRequirements": {"cpus": "${localEnv:N}", "gpu": {"cores": "${localEnv:N}"}}}"#,
+                ),
+            ],
+            &[("N", "8")],
+            Strictness::Reference,
+        )
+        .await
+        .unwrap();
+        let requirements = config.host_requirements.unwrap();
+        assert_eq!(requirements.cpus, Some(ResourceSpec::Number(8.0)));
+        assert_eq!(requirements.gpu.unwrap()["cores"], serde_json::json!(8.0));
+
+        // A templated value is still judged by what it substitutes to: `8GB` is not
+        // the schema's lowercase size, even when the other document's value is larger.
+        let documents = [
+            (
+                "base.json",
+                r#"{"image": "a", "hostRequirements": {"memory": "16gb"}}"#,
+            ),
+            (
+                "devcontainer.json",
+                r#"{"extends": "./base.json", "hostRequirements": {"memory": "${localEnv:UPPER}"}}"#,
+            ),
+        ];
+        let upper = [("UPPER", "8GB")];
+        let error = load_chain_substituted(&documents, &upper, Strictness::Strict)
+            .await
+            .expect_err("strict mode judges the substituted value");
+        assert!(
+            error
+                .to_string()
+                .contains("`hostRequirements.memory`: \"8GB\""),
+            "{error}"
+        );
+        let config = load_chain_substituted(&documents, &upper, Strictness::Reference)
+            .await
+            .unwrap();
+        assert_eq!(config.host_requirements.unwrap().memory, Some(gib(16)));
     }
 
     #[test]
