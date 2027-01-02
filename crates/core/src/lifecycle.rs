@@ -209,7 +209,11 @@ pub fn config_wait_for_phase(
     if config.wait_for_set_aside_matches_no_phase() {
         return Ok(LifecyclePhase::PostAttach);
     }
-    wait_for_phase_with(config.wait_for.as_deref(), strictness)
+    // `config.waitFor || defaultWaitFor` (`src/spec-common/injectHeadless.ts:370`,
+    // 0.93.0): an empty string selects the default, as if unset (#1124). Strict mode
+    // has already refused it (`config_schema::check_wait_for`).
+    let wait_for = config.wait_for.as_deref().filter(|value| !value.is_empty());
+    wait_for_phase_with(wait_for, strictness)
 }
 
 fn lifecycle_wait_rank(phase: LifecyclePhase) -> u8 {

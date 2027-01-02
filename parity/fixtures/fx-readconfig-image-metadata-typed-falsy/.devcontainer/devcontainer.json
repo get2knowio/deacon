@@ -1,0 +1,12 @@
+{
+	"name": "image-metadata-typed-falsy",
+	"image": "deacon-parity-image-metadata-typed-falsy:local",
+	"remoteUser": "",
+	"containerUser": "",
+	"shutdownAction": "",
+	"waitFor": "",
+	"otherPortsAttributes": {},
+	"overrideCommand": false,
+	"updateRemoteUserUID": false,
+	"init": false
+}

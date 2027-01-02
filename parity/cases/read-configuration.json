@@ -1237,6 +1237,60 @@
       "notes": "#1116 follow-up: a configuration's SET-ASIDE value (#916) beside a typed value from the image's `devcontainer.metadata`. NOT RUN LOCALLY: written in a container with no Docker daemon, so neither side has been measured on this fixture; the first nightly run is the measurement.\n\nThe expected values are read off the reference's source at 0.93.0, `src/spec-node/imageMetadata.ts` `mergeConfiguration` (the configuration's own entry is the LAST entry, `getDevcontainerMetadata`): `remoteUser`, `containerUser` and `shutdownAction` are `reversed.find(entry => entry.X)?.X`, so the configuration's truthy `7` and `5` win over the image's typed values and its falsy `0` is skipped for the image's `imageuser`; `init` is `imageMetadata.some(entry => entry.init)`, so `\"yes\"` makes it `true`; `overrideCommand` is `reversed.find(entry => typeof entry.overrideCommand === 'boolean')`, so `\"yes\"` is never picked and the image's `false` stands. Before the fix deacon's merge kept the image's typed value for each of them (`imageuser`, `none`, `false`, `false`) and dropped the configuration's. The `assertion` pins deacon's side to those values on top of the comparison.\n\nDifferential only, for the reason `case-up-image-metadata-same-phase-differential` gives: the base is a `:local` image built from the sibling Dockerfile by `scripts/parity/prepull-fixture-images.sh`, which only the nightly and release lanes run. Default mode only: `--strict` rejects each set-aside value at load, which other cases cover."
     },
     {
+      "id": "case-readconfig-image-metadata-typed-falsy-differential",
+      "behaviors": [
+        "bhv-readconfig-image-metadata-typed-falsy-merged"
+      ],
+      "context": [],
+      "oracleType": "live-differential",
+      "resourceGroup": "docker-shared",
+      "operations": [
+        {
+          "id": "op-read",
+          "subcommand": "read-configuration",
+          "argv": [
+            "--workspace-folder",
+            "${WORKSPACE}",
+            "--include-merged-configuration"
+          ],
+          "fixtures": [
+            "fx-readconfig-image-metadata-typed-falsy"
+          ]
+        }
+      ],
+      "expected": [
+        {
+          "channel": "chan-exit-code",
+          "operation": "op-read"
+        },
+        {
+          "channel": "chan-structured-output",
+          "operation": "op-read",
+          "assertion": {
+            "jsonSubset": {
+              "mergedConfiguration": {
+                "remoteUser": "imageuser",
+                "containerUser": "imageuser",
+                "shutdownAction": "none",
+                "waitFor": "postCreateCommand",
+                "overrideCommand": false,
+                "updateRemoteUserUID": false,
+                "init": true
+              }
+            }
+          }
+        }
+      ],
+      "cleanup": {
+        "containers": true,
+        "images": false,
+        "networks": true,
+        "volumes": true,
+        "tempdir": true
+      },
+      "notes": "#1124: a configuration's TYPED falsy value beside a truthy value from the image's `devcontainer.metadata`. NOT RUN LOCALLY: written in a container with no Docker daemon, so neither side has been measured on this fixture; the first nightly run is the measurement.\n\nThe expected values are read off the reference's source at 0.93.0, `src/spec-node/imageMetadata.ts` `mergeConfiguration` (the configuration's own entry is the LAST entry, `getDevcontainerMetadata`): `remoteUser`, `containerUser`, `shutdownAction`, `waitFor` and `otherPortsAttributes` are `reversed.find(entry => entry.X)?.X` (lines 185-188, 193, 195), so the configuration's `\"\"` is skipped for the image's value, while its `{}` for `otherPortsAttributes` is truthy in JavaScript and wins (the structured comparison checks it; a `jsonSubset` of `{}` would match any object, so the assertion leaves it out); `init` is `imageMetadata.some(entry => entry.init)`, so the image's `true` stands over `false`; `overrideCommand` and `updateRemoteUserUID` are `reversed.find(entry => typeof entry.X === 'boolean')`, so the configuration's `false` wins. Before the fix deacon's merge kept the configuration's `\"\"` for the four string properties, measured by the unit test `a_typed_falsy_value_is_skipped_by_the_image_metadata_merge`. The `assertion` pins deacon's side to the values read off the source on top of the comparison.\n\nDifferential only, for the reason `case-up-image-metadata-same-phase-differential` gives: the base is a `:local` image built from the sibling Dockerfile by `scripts/parity/prepull-fixture-images.sh`, which only the nightly and release lanes run. Default mode only: `--strict` rejects the empty `shutdownAction` and `waitFor`, which other cases cover."
+    },
+    {
       "id": "case-merged-decl-ports-mixed",
       "behaviors": [
         "bhv-readconfig-features-configuration-omitted-when-none",

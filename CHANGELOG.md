@@ -11,6 +11,15 @@ The 1.0 release is being assembled across a series of PRs tracked in
 
 ### Changed
 
+- **An empty `remoteUser`, `containerUser`, `waitFor` or `shutdownAction` no longer hides the
+  image's value** ([#1124](https://github.com/get2knowio/deacon/issues/1124)). The merge with
+  the image's and Features' `devcontainer.metadata` skips a typed `""` for these properties, as
+  the reference CLI does, so `"containerUser": ""` beside an image's `vscode` now creates the
+  container as `vscode`, where deacon used `""`. An empty user is also read as no user, and an
+  empty `waitFor` as the default phase, wherever deacon reads a configuration outside that
+  merge. `otherPortsAttributes: {}` still wins, because an empty object is truthy in JavaScript.
+  An `extends` overlay's `""` still replaces its base's value, and the result then meets the
+  image-metadata merge like any configuration.
 - **A Compose devcontainer's primary service runs as `containerUser`**
   ([#1122](https://github.com/get2knowio/deacon/issues/1122)). The override deacon hands
   `docker compose up` now writes the merged configuration's `containerUser` (image and Feature

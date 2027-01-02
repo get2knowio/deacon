@@ -1612,7 +1612,12 @@ impl DevContainerConfig {
     ///   never picked and is dropped;
     /// - the last-truthy-wins properties (see [`MetadataMergeRule::LastTruthy`]) are
     ///   `reversed.find(entry => entry.X)`, so a falsy set-aside value is skipped and is
-    ///   dropped here; a truthy one is kept to win in [`Self::shadow_for_metadata_entry`];
+    ///   dropped here; a truthy one is kept to win in [`Self::shadow_for_metadata_entry`].
+    ///   A TYPED falsy value is skipped the same way (#1124): the string properties can
+    ///   type as `""`, which is dropped so an earlier entry's value wins. `userEnvProbe` types
+    ///   only as a non-empty enum value and `otherPortsAttributes` only as an object
+    ///   (truthy in JavaScript, even `{}`), so neither can be falsy once typed; `null`
+    ///   types as absent everywhere;
     /// - `remoteEnv` is `Object.assign`ed, so a set-aside value is folded into the typed
     ///   map ([`Self::fold_set_aside_remote_env`], #1120) and the earlier entries' names
     ///   it does not set are kept.
@@ -1624,6 +1629,16 @@ impl DevContainerConfig {
         let Ok(()) = self.fold_set_aside_remote_env(|_, entry| {
             Ok::<_, std::convert::Infallible>(crate::reference_merge::to_js_string(entry))
         });
+        for typed in [
+            &mut self.wait_for,
+            &mut self.remote_user,
+            &mut self.container_user,
+            &mut self.shutdown_action,
+        ] {
+            if typed.as_deref() == Some("") {
+                *typed = None;
+            }
+        }
         let keys: Vec<String> = self.extra.keys().cloned().collect();
         for key in keys {
             let Some(rule) = MetadataMergeRule::of(&key) else {
@@ -1754,8 +1769,11 @@ impl DevContainerConfig {
         typed: Option<&String>,
         set_aside: Option<&serde_json::Value>,
     ) -> Option<String> {
+        // A typed `""` is falsy to every reference consumer (`remoteUser || …`,
+        // `containerUser ? ['-u', containerUser] : []`, the Compose `user ? … : ''`), and
+        // the image-metadata merge skips it (#1124), so it is no user at all here too.
         if let Some(user) = typed {
-            return Some(user.clone());
+            return (!user.is_empty()).then(|| user.clone());
         }
         set_aside
             .filter(|value| crate::reference_merge::is_truthy(value))
@@ -7345,6 +7363,86 @@ mod tests {
         }
     }
 
+    /// A TYPED falsy value for a last-truthy-wins property is skipped as the reference's
+    /// `reversed.find(entry => entry.X)` skips it, so an earlier entry's truthy value
+    /// wins: `"containerUser": ""` beside an image's `"vscode"` is `"vscode"`
+    /// (`src/spec-node/imageMetadata.ts:185-195`, 0.93.0). `null` is falsy too. An empty
+    /// object is truthy in JavaScript, so a typed `"otherPortsAttributes": {}` still wins.
+    #[test]
+    fn a_typed_falsy_value_is_skipped_by_the_image_metadata_merge() {
+        use serde_json::json;
+        for (key, typed) in [
+            ("remoteUser", json!("vscode")),
+            ("containerUser", json!("vscode")),
+            ("shutdownAction", json!("none")),
+            ("waitFor", json!("postCreateCommand")),
+            ("userEnvProbe", json!("loginShell")),
+            ("otherPortsAttributes", json!({"onAutoForward": "silent"})),
+        ] {
+            let mut falsy = vec![json!(null)];
+            if typed.is_string() {
+                falsy.push(json!(""));
+            }
+            for value in falsy {
+                let merged = merged_image_metadata(&[json!({ key: typed }), json!({ key: value })]);
+                assert_eq!(merged[key], typed, "`{key}`: {typed} <- {value}");
+                // A Feature's entry between the image's and the configuration's.
+                let merged = merged_image_metadata(&[
+                    json!({}),
+                    json!({ key: typed }),
+                    json!({ key: value }),
+                ]);
+                assert_eq!(merged[key], typed, "`{key}`: feature {typed} <- {value}");
+                let alone = merged_image_metadata(&[json!({}), json!({ key: value })]);
+                assert!(alone.get(key).is_none(), "`{key}`: {value} alone: {alone}");
+                let only = merged_image_metadata(&[json!({ key: value })]);
+                assert!(only.get(key).is_none(), "`{key}`: {value} only: {only}");
+            }
+        }
+        // `{}` is truthy: the configuration's empty object wins over the image's.
+        let merged = merged_image_metadata(&[
+            json!({"otherPortsAttributes": {"onAutoForward": "silent"}}),
+            json!({"otherPortsAttributes": {}}),
+        ]);
+        assert_eq!(merged["otherPortsAttributes"], json!({}));
+    }
+
+    /// The effective users read the merge's result, so a typed `""` falls through to
+    /// the image's user for `docker run -u`, the Compose `user:` and `docker exec -u`.
+    #[test]
+    fn a_typed_empty_user_leaves_the_image_user_effective() {
+        use serde_json::json;
+        let typed: Vec<DevContainerConfig> = [
+            json!({"remoteUser": "vscode", "containerUser": "node"}),
+            json!({"remoteUser": "", "containerUser": ""}),
+        ]
+        .into_iter()
+        .map(|entry| type_metadata_entry(entry).unwrap())
+        .collect();
+        let merged = ConfigMerger::merge_image_metadata(&typed);
+        assert_eq!(merged.effective_remote_user().as_deref(), Some("vscode"));
+        assert_eq!(merged.effective_container_user().as_deref(), Some("node"));
+        let alone = ConfigMerger::merge_image_metadata(&typed[1..]);
+        assert_eq!(alone.effective_remote_user(), None);
+        assert_eq!(alone.effective_container_user(), None);
+    }
+
+    /// The boolean rules are unchanged by a falsy value: `overrideCommand` /
+    /// `updateRemoteUserUID` take the last BOOLEAN, so a typed `false` wins over an
+    /// image's `true`; `init` / `privileged` are `some(...)`, so it does not.
+    #[test]
+    fn a_typed_false_merges_image_metadata_as_the_reference_reads_it() {
+        use serde_json::json;
+        for key in ["overrideCommand", "updateRemoteUserUID"] {
+            let merged = merged_image_metadata(&[json!({ key: true }), json!({ key: false })]);
+            assert_eq!(merged[key], json!(false), "`{key}`");
+        }
+        for key in ["init", "privileged"] {
+            let merged = merged_image_metadata(&[json!({ key: true }), json!({ key: false })]);
+            assert_eq!(merged[key], json!(true), "`{key}`");
+        }
+    }
+
     /// `init` / `privileged` are `some(entry => entry.X)`, so a set-aside value counts
     /// as its truthiness; `overrideCommand` / `updateRemoteUserUID` take the last
     /// BOOLEAN, so a set-aside value is never picked (#1116).
@@ -10400,6 +10498,27 @@ mod reference_leniency {
             config_wait_for_phase(&config, Strictness::Reference).unwrap(),
             LifecyclePhase::OnCreate
         );
+    }
+
+    /// #1124: outside a merge too, a typed `""` user is no user and a typed `""`
+    /// `waitFor` is the default phase, as the reference's `||` reads them.
+    #[tokio::test]
+    async fn typed_empty_users_and_wait_for_are_read_as_unset() {
+        use crate::lifecycle::{LifecyclePhase, config_wait_for_phase};
+        let text = r#"{"image": "alpine:3.20", "remoteUser": "", "containerUser": "",
+            "waitFor": ""}"#;
+        let config = load(text, Strictness::Reference).await.expect("tolerated");
+        assert_eq!(config.effective_remote_user(), None);
+        assert_eq!(config.effective_container_user(), None);
+        assert_eq!(
+            config_wait_for_phase(&config, Strictness::Reference).unwrap(),
+            LifecyclePhase::UpdateContent
+        );
+        // Strict mode still refuses the empty `waitFor`, in the post-substitution pass
+        // every command runs.
+        let path = std::path::Path::new("devcontainer.json");
+        assert!(ConfigLoader::validate_substituted(&config, path, Strictness::Strict).is_err());
+        assert!(ConfigLoader::validate_substituted(&config, path, Strictness::Reference).is_ok());
     }
 
     /// #1120: the configuration's truthy set-aside `remoteUser` that wins the
