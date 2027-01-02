@@ -387,12 +387,15 @@ impl AppPort {
 
 /// Action to take when a port is auto-forwarded.
 ///
-/// A closed enum, except that its value may be a template: the reference substitutes
-/// the whole document before anything reads it, so `"${localEnv:X}"` is valid when
-/// `X` names a valid action. A string holding `${` is therefore typed as
-/// [`OnAutoForward::Unresolved`] at load, and substitution replaces it with the
-/// action it names. Any other string outside the enum is still a typing error.
-/// Serialized as the string it was written as.
+/// A closed enum, but only the VALUE is judged, never the object around it. The
+/// reference substitutes the whole document before anything reads it, so
+/// `"${localEnv:X}"` is valid when `X` names a valid action; and it echoes a value
+/// outside the enum as written. Any string that names no action is therefore typed as
+/// [`OnAutoForward::Unresolved`] — a template at load, which substitution replaces
+/// with the action it names, or a literal such as `"bogus"`. Either way the rest of
+/// `portsAttributes` / `otherPortsAttributes` stays typed, and the value gets its one
+/// finding once substituted ([`ConfigLoader::validate_substituted`]). A value that is
+/// not a string is still a typing error. Serialized as the string it was written as.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OnAutoForward {
     /// Do nothing when port is auto-forwarded
@@ -407,9 +410,9 @@ pub enum OnAutoForward {
     OpenPreview,
     /// Ignore the port (don't auto-forward)
     Ignore,
-    /// A value known only once substituted: a template at load, or what a template
-    /// substituted to when that is not an action. Kept as written, as the reference
-    /// keeps it; no action is taken for it, and
+    /// A string that names no action: a template at load, a literal outside the
+    /// enum, or what a template substituted to when that is not an action. Kept as
+    /// written, as the reference keeps it; no action is taken for it, and
     /// [`ConfigLoader::validate_substituted`] reports it once it holds no `${`.
     Unresolved(String),
 }
@@ -466,13 +469,7 @@ impl Serialize for OnAutoForward {
 impl<'de> Deserialize<'de> for OnAutoForward {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        if let Some(action) = Self::from_name(&text) {
-            return Ok(action);
-        }
-        if text.contains("${") {
-            return Ok(Self::Unresolved(text));
-        }
-        Err(serde::de::Error::unknown_variant(&text, Self::NAMES))
+        Ok(Self::from_substituted(text))
     }
 }
 
@@ -1440,6 +1437,108 @@ impl DevContainerConfig {
     /// Compose services to start alongside the primary one, empty when unauthored.
     pub fn run_services(&self) -> &[String] {
         self.run_services.as_deref().unwrap_or(&[])
+    }
+
+    /// Forget this configuration's value for the top-level property `key`, typed or
+    /// set aside in the passthrough (#916), with anything recorded alongside it.
+    /// Returns `false`, changing nothing, when `key` names no modelled property:
+    /// an unmodelled key is passthrough data, merged as such.
+    fn clear_modelled_property(&mut self, key: &str) -> bool {
+        match key {
+            "extends" => self.extends = None,
+            "name" => self.name = None,
+            "image" => self.image = None,
+            "dockerFile" => self.dockerfile = None,
+            "build" => self.build = None,
+            "dockerComposeFile" => self.docker_compose_file = None,
+            "service" => self.service = None,
+            "runServices" => self.run_services = None,
+            "features" => self.features = None,
+            "overrideFeatureInstallOrder" => self.override_feature_install_order = None,
+            "customizations" => {
+                self.customizations = None;
+                self.metadata_customizations_layers.clear();
+            }
+            "workspaceFolder" => self.workspace_folder = None,
+            "workspaceMount" => self.workspace_mount = None,
+            "mounts" => self.mounts = None,
+            "containerEnv" => {
+                self.container_env = None;
+                self.authored_nulls
+                    .retain(|path| path.first().map(String::as_str) != Some("containerEnv"));
+            }
+            "remoteEnv" => self.remote_env = None,
+            "containerUser" => self.container_user = None,
+            "remoteUser" => self.remote_user = None,
+            "updateRemoteUserUID" => self.update_remote_user_uid = None,
+            "userEnvProbe" => self.user_env_probe = None,
+            "forwardPorts" => self.forward_ports = None,
+            "appPort" => self.app_port = None,
+            "portsAttributes" => self.ports_attributes = None,
+            "otherPortsAttributes" => self.other_ports_attributes = None,
+            "runArgs" => self.run_args = None,
+            "shutdownAction" => self.shutdown_action = None,
+            "overrideCommand" => self.override_command = None,
+            "waitFor" => self.wait_for = None,
+            "onCreateCommand" => self.on_create_command = None,
+            "postStartCommand" => self.post_start_command = None,
+            "postCreateCommand" => self.post_create_command = None,
+            "postAttachCommand" => self.post_attach_command = None,
+            "initializeCommand" => self.initialize_command = None,
+            "updateContentCommand" => self.update_content_command = None,
+            "hostRequirements" => {
+                self.host_requirements = None;
+                self.host_requirements_layers.clear();
+            }
+            "privileged" => self.privileged = None,
+            "init" => self.init = None,
+            "capAdd" => self.cap_add = None,
+            "securityOpt" => self.security_opt = None,
+            "secrets" => self.secrets = None,
+            _ => return false,
+        }
+        self.extra.remove(key);
+        true
+    }
+
+    /// Forget every value of this configuration that a later document `overlay`
+    /// shadows outright: each modelled property `overlay` set aside (#916), whatever
+    /// this configuration holds for it, and this configuration's own set-aside value
+    /// for each modelled property `overlay` authored.
+    ///
+    /// A value that did not type cannot be combined with another, so for these the
+    /// later document wins whole, as it does for any last-wins property. Properties
+    /// both documents typed are left to [`ConfigMerger`]'s per-property rules.
+    fn shadow_for_overlay(&mut self, overlay: &DevContainerConfig) {
+        let set_aside_by_overlay: Vec<&str> = overlay
+            .extra
+            .keys()
+            .map(String::as_str)
+            .chain(
+                overlay
+                    .features
+                    .as_ref()
+                    .filter(|features| !features.is_object())
+                    .map(|_| "features"),
+            )
+            .collect();
+        for key in set_aside_by_overlay {
+            self.clear_modelled_property(key);
+        }
+        let authored_by_overlay: Vec<String> = match serde_json::to_value(overlay) {
+            Ok(serde_json::Value::Object(document)) => document.keys().cloned().collect(),
+            _ => Vec::new(),
+        };
+        for key in authored_by_overlay {
+            let set_aside_here = if key == "features" {
+                self.features.as_ref().is_some_and(|f| !f.is_object())
+            } else {
+                self.extra.contains_key(&key)
+            };
+            if set_aside_here {
+                self.clear_modelled_property(&key);
+            }
+        }
     }
 
     /// Features to install, an empty object when unauthored.
@@ -2760,6 +2859,36 @@ impl ConfigMerger {
         result
     }
 
+    /// Merge the documents of ONE configuration in order, the later document
+    /// winning: an `extends` chain (base first), then any merge fragments.
+    ///
+    /// This is [`ConfigMerger::merge_configs`] plus one rule for a property a
+    /// document set aside because it did not type (#916): the later document's value
+    /// for it, typed or set aside, shadows the earlier one's whole (see
+    /// `DevContainerConfig::shadow_for_overlay`). A set-aside value cannot be combined
+    /// with another, and without this rule the earlier typed value would survive and
+    /// the later set-aside one be dropped. `extends` is a deacon extension
+    /// (`ext-extends-resolution`), so this follows deacon's overlay-wins semantics.
+    ///
+    /// Image-metadata merges keep [`ConfigMerger::merge_configs`]: there the
+    /// reference folds a set-aside `forwardPorts`/`capAdd`/`securityOpt`/`mounts`/
+    /// `containerEnv` into the earlier entries' values
+    /// (`merge_set_aside_array_properties`), which needs those values kept.
+    pub fn merge_documents(configs: &[DevContainerConfig]) -> DevContainerConfig {
+        // One document is taken as it is, as `merge_configs` takes it: merging it into
+        // an empty configuration would, for one, fold two versions of one Feature.
+        if let [only] = configs {
+            return only.clone();
+        }
+        let mut result = DevContainerConfig::default();
+        for config in configs {
+            let mut base = result;
+            base.shadow_for_overlay(config);
+            result = Self::merge_two_configs(&base, config);
+        }
+        result
+    }
+
     /// Merge two configurations with the second taking precedence.
     fn merge_two_configs(
         base: &DevContainerConfig,
@@ -3834,7 +3963,7 @@ impl ConfigLoader {
         );
 
         // Merge all configurations in order (base to overlay)
-        let merged = ConfigMerger::merge_configs(&configs);
+        let merged = ConfigMerger::merge_documents(&configs);
 
         debug!("Configuration loading with extends complete");
         Ok(merged)
@@ -4360,7 +4489,7 @@ impl ConfigLoader {
         );
 
         // Merge all configurations in order (base to overlay to override)
-        let merged = ConfigMerger::merge_configs(&configs);
+        let merged = ConfigMerger::merge_documents(&configs);
 
         // Apply variable substitution with secrets
         let mut substitution_context = crate::variable::SubstitutionContext::new(workspace_path)?;
@@ -6671,6 +6800,215 @@ mod tests {
         }
     }
 
+    /// The top-level properties a document can set aside, each with a value that types
+    /// and one that does not (#916). Every modelled property a document can author is
+    /// listed; `set_aside_values_cover_every_modelled_property` keeps it complete.
+    fn set_aside_samples() -> Vec<(&'static str, serde_json::Value, serde_json::Value)> {
+        use serde_json::json;
+        vec![
+            ("name", json!("a"), json!(5)),
+            ("image", json!("alpine:3.20"), json!(5)),
+            ("dockerFile", json!("Dockerfile"), json!(5)),
+            ("service", json!("app"), json!(5)),
+            ("runServices", json!(["app"]), json!("app")),
+            (
+                "features",
+                json!({"ghcr.io/devcontainers/features/git:1": {}}),
+                json!("git"),
+            ),
+            ("overrideFeatureInstallOrder", json!(["a"]), json!("a")),
+            ("customizations", json!({"vscode": {}}), json!("vscode")),
+            ("workspaceFolder", json!("/w"), json!(5)),
+            (
+                "workspaceMount",
+                json!("type=bind,source=/a,target=/w"),
+                json!(5),
+            ),
+            (
+                "mounts",
+                json!(["type=volume,source=a,target=/a"]),
+                json!("type=volume,source=b,target=/b"),
+            ),
+            ("containerEnv", json!({"A": "1"}), json!({"B": 5})),
+            ("remoteEnv", json!({"A": "1"}), json!({"B": 5})),
+            ("containerUser", json!("a"), json!(5)),
+            ("remoteUser", json!("a"), json!(5)),
+            ("updateRemoteUserUID", json!(true), json!("yes")),
+            ("userEnvProbe", json!("none"), json!(5)),
+            ("forwardPorts", json!([8080]), json!("3000")),
+            ("appPort", json!(8080), json!({"a": 1})),
+            (
+                "portsAttributes",
+                json!({"3000": {"label": "a"}}),
+                json!({"3000": {"label": 5}}),
+            ),
+            (
+                "otherPortsAttributes",
+                json!({"label": "a"}),
+                json!({"label": 5}),
+            ),
+            ("runArgs", json!(["--x"]), json!("--y")),
+            ("shutdownAction", json!("none"), json!(5)),
+            ("overrideCommand", json!(true), json!("yes")),
+            ("waitFor", json!("postCreateCommand"), json!(5)),
+            ("hostRequirements", json!({"cpus": 2}), json!("big")),
+            ("privileged", json!(true), json!("yes")),
+            ("init", json!(true), json!("yes")),
+            ("capAdd", json!(["SYS_PTRACE"]), json!("SYS_PTRACE")),
+            (
+                "securityOpt",
+                json!(["seccomp=unconfined"]),
+                json!("seccomp=unconfined"),
+            ),
+            (
+                "secrets",
+                json!({"A": {"description": "a"}}),
+                json!({"A": 5}),
+            ),
+        ]
+    }
+
+    /// Load `base <- overlay` through `extends` in default mode and return the merged
+    /// document as `read-configuration` serializes it.
+    async fn merged_across_extends(
+        base: &serde_json::Value,
+        overlay: &serde_json::Value,
+        strictness: Strictness,
+    ) -> Result<serde_json::Value> {
+        let mut overlay = overlay.as_object().cloned().unwrap_or_default();
+        overlay.insert("extends".to_string(), serde_json::json!("./base.json"));
+        let config = load_chain_substituted(
+            &[
+                ("base.json", &base.to_string()),
+                (
+                    "devcontainer.json",
+                    &serde_json::Value::Object(overlay).to_string(),
+                ),
+            ],
+            &[],
+            strictness,
+        )
+        .await?;
+        Ok(serde_json::to_value(&config).unwrap())
+    }
+
+    /// The sample list names every modelled property whose value can fail to type:
+    /// every schema property that does not land in the passthrough, except those
+    /// typed as any JSON (`build`, `dockerComposeFile`, the lifecycle commands).
+    #[test]
+    fn set_aside_samples_cover_every_modelled_property() {
+        use serde_json::json;
+        let sampled: HashSet<&str> = set_aside_samples().iter().map(|(key, ..)| *key).collect();
+        let types = |key: &str, value: serde_json::Value| {
+            serde_json::from_value::<DevContainerConfig>(json!({ key: value }))
+        };
+        for key in SCHEMA_TOP_LEVEL_PROPERTIES {
+            let unmodelled = matches!(
+                types(key, json!("probe")),
+                Ok(config) if config.extra.contains_key(*key)
+            );
+            let any_json = [json!("s"), json!(5), json!({"a": [1]}), json!([true])]
+                .into_iter()
+                .all(|value| matches!(types(key, value), Ok(config) if config.extra.is_empty()));
+            if unmodelled || any_json {
+                assert!(!sampled.contains(key), "`{key}` cannot be set aside");
+            } else {
+                assert!(sampled.contains(key), "no set-aside sample for `{key}`");
+            }
+        }
+        for (key, typed, untyped) in set_aside_samples() {
+            assert!(SCHEMA_TOP_LEVEL_PROPERTIES.contains(&key), "`{key}`");
+            assert!(
+                matches!(types(key, typed.clone()), Ok(config) if config.extra.is_empty()),
+                "`{key}`: {typed} does not type"
+            );
+            assert!(
+                types(key, untyped.clone()).is_err(),
+                "`{key}`: {untyped} types"
+            );
+        }
+    }
+
+    /// A property the overlay sets aside (#916) shadows the base's value for it, typed
+    /// or set aside, as a typed overlay value does: the later document wins. In strict
+    /// mode a value that does not type is refused instead.
+    #[tokio::test]
+    async fn an_overlay_set_aside_property_wins_across_extends() {
+        for (key, typed, untyped) in set_aside_samples() {
+            let document = |value: &serde_json::Value| {
+                let mut doc = serde_json::Map::new();
+                if key != "image" {
+                    doc.insert("image".to_string(), serde_json::json!("alpine:3.20"));
+                }
+                doc.insert(key.to_string(), value.clone());
+                serde_json::Value::Object(doc)
+            };
+            // Overlay set aside, base typed or set aside: the overlay's value, as written.
+            for base in [&typed, &untyped] {
+                let merged = merged_across_extends(
+                    &document(base),
+                    &document(&untyped),
+                    Strictness::Reference,
+                )
+                .await
+                .unwrap();
+                assert_eq!(merged[key], untyped, "`{key}`: {base} <- {untyped}");
+            }
+            // Overlay typed, base set aside: the overlay's typed value, and nothing of
+            // the base's.
+            let merged = merged_across_extends(
+                &document(&untyped),
+                &document(&typed),
+                Strictness::Reference,
+            )
+            .await
+            .unwrap();
+            let alone: DevContainerConfig = serde_json::from_value(document(&typed)).unwrap();
+            assert_eq!(
+                merged[key],
+                serde_json::to_value(&alone).unwrap()[key],
+                "`{key}`: {untyped} <- {typed}"
+            );
+            // Strict mode refuses the value that does not type, whichever side holds it.
+            // (Both documents setting a property aside is covered below.)
+            for (base, overlay) in [(&typed, &untyped), (&untyped, &typed)] {
+                assert!(
+                    merged_across_extends(&document(base), &document(overlay), Strictness::Strict)
+                        .await
+                        .is_err(),
+                    "`{key}`: strict mode accepted {base} <- {overlay}"
+                );
+            }
+        }
+    }
+
+    /// When both documents set one property aside, the overlay's value replaces the
+    /// base's whole: two values that did not type are not deep-merged either.
+    #[tokio::test]
+    async fn an_overlay_set_aside_object_replaces_a_base_set_aside_one() {
+        use serde_json::json;
+        let merged = merged_across_extends(
+            &json!({"image": "a", "portsAttributes": {"3000": {"label": 5}},
+                    "otherPortsAttributes": {"label": 5}}),
+            &json!({"portsAttributes": {"4000": {"label": 6}},
+                    "otherPortsAttributes": {"protocol": 6}}),
+            Strictness::Reference,
+        )
+        .await
+        .unwrap();
+        assert_eq!(merged["portsAttributes"], json!({"4000": {"label": 6}}));
+        assert_eq!(merged["otherPortsAttributes"], json!({"protocol": 6}));
+        // An unmodelled property is passthrough data and still deep-merges.
+        let merged = merged_across_extends(
+            &json!({"image": "a", "x-tool": {"a": 1}}),
+            &json!({"x-tool": {"b": 2}}),
+            Strictness::Reference,
+        )
+        .await
+        .unwrap();
+        assert_eq!(merged["x-tool"], json!({"a": 1, "b": 2}));
+    }
+
     /// Both substitution passes resolve an `onAutoForward` template to the action it
     /// names, and leave one that names none unresolved, as substituted.
     #[test]
@@ -6717,13 +7055,86 @@ mod tests {
                 );
             }
         }
-        // A literal outside the enum is still a typing error.
+        // A literal outside the enum types as unresolved, as a template that
+        // substituted to it does; a value that is not a string is a typing error.
+        let literal: PortAttributes =
+            serde_json::from_value(serde_json::json!({"onAutoForward": "bogus"})).unwrap();
+        assert_eq!(
+            literal.on_auto_forward,
+            Some(OnAutoForward::Unresolved("bogus".to_string()))
+        );
         let error =
-            serde_json::from_value::<PortAttributes>(serde_json::json!({"onAutoForward": "bogus"}))
+            serde_json::from_value::<PortAttributes>(serde_json::json!({"onAutoForward": 5}))
                 .unwrap_err();
+        assert!(error.to_string().contains("invalid type"), "{error}");
+    }
+
+    /// A literal `onAutoForward` outside the enum leaves only that value unrecognized:
+    /// the rest of `portsAttributes` and `otherPortsAttributes` stays typed, and the
+    /// value is echoed as written. Default mode warns once; strict mode refuses it.
+    #[tokio::test]
+    async fn a_literal_on_auto_forward_outside_the_enum_keeps_the_typed_attributes() {
+        let document = r#"{"image": "a", "forwardPorts": [3000],
+            "portsAttributes": {"3000": {"label": "web", "onAutoForward": "bogus"},
+                                "4000": {"label": "api"}},
+            "otherPortsAttributes": {"label": "other", "onAutoForward": "bogus"}}"#;
+        let config = load_chain_substituted(
+            &[("devcontainer.json", document)],
+            &[],
+            Strictness::Reference,
+        )
+        .await
+        .unwrap();
+        assert!(config.extra.is_empty(), "{:?}", config.extra);
+        let web = &config.ports_attributes()["3000"];
+        assert_eq!(web.label.as_deref(), Some("web"));
+        assert_eq!(
+            web.on_auto_forward,
+            Some(OnAutoForward::Unresolved("bogus".to_string()))
+        );
+        assert_eq!(
+            config.ports_attributes()["4000"].label.as_deref(),
+            Some("api")
+        );
+        let other = config.other_ports_attributes.as_ref().unwrap();
+        assert_eq!(other.label.as_deref(), Some("other"));
+        let echoed = serde_json::to_value(&config).unwrap();
+        assert_eq!(
+            echoed["portsAttributes"]["3000"],
+            serde_json::json!({"label": "web", "onAutoForward": "bogus"})
+        );
+        assert_eq!(
+            echoed["otherPortsAttributes"],
+            serde_json::json!({"label": "other", "onAutoForward": "bogus"})
+        );
+
+        let error =
+            load_chain_substituted(&[("devcontainer.json", document)], &[], Strictness::Strict)
+                .await
+                .unwrap_err()
+                .to_string();
         assert!(
-            error.to_string().contains("unknown variant `bogus`"),
+            error.contains("`portsAttributes.3000.onAutoForward`: \"bogus\" is not one of"),
             "{error}"
+        );
+
+        // A value that is not a string is still a typing error: the object is set
+        // aside by default and refused in strict mode.
+        let number =
+            r#"{"image": "a", "portsAttributes": {"3000": {"label": "web", "onAutoForward": 5}}}"#;
+        let config =
+            load_chain_substituted(&[("devcontainer.json", number)], &[], Strictness::Reference)
+                .await
+                .unwrap();
+        assert!(config.ports_attributes.is_none());
+        assert_eq!(
+            config.extra["portsAttributes"],
+            serde_json::json!({"3000": {"label": "web", "onAutoForward": 5}})
+        );
+        assert!(
+            load_chain_substituted(&[("devcontainer.json", number)], &[], Strictness::Strict)
+                .await
+                .is_err()
         );
     }
 
@@ -9160,8 +9571,8 @@ pub mod merge {
                 .map(|(config, _)| config)
                 .collect();
 
-            // Use existing merge logic
-            let merged_config = super::ConfigMerger::merge_configs(
+            // The documents of one configuration: the later document wins.
+            let merged_config = super::ConfigMerger::merge_documents(
                 &configs.into_iter().cloned().collect::<Vec<_>>(),
             );
 

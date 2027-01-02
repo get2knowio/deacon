@@ -431,11 +431,11 @@ fn check_substituted_ports_and_host(
     Ok(())
 }
 
-/// An `onAutoForward` template that substituted to no action (the schema's closed
-/// enum, `devContainer.base.schema.json:102-109` and `:168-176`;
-/// `devcontainerjson-reference.md:99`). A literal value outside the enum is a typing
-/// error, reported when the document is typed; only a template reaches here as
-/// [`OnAutoForward::Unresolved`], and it is judged once it holds no `${`.
+/// An `onAutoForward` that names no action (the schema's closed enum,
+/// `devContainer.base.schema.json:102-109` and `:168-176`;
+/// `devcontainerjson-reference.md:99`): a literal outside the enum, or a template
+/// that substituted to one. Both type as [`OnAutoForward::Unresolved`], so the rest
+/// of the object stays typed, and each is judged here, once it holds no `${`.
 fn check_substituted_on_auto_forward(
     config: &DevContainerConfig,
     findings: Findings<'_>,

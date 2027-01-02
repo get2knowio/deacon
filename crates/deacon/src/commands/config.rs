@@ -154,7 +154,7 @@ async fn execute_config_substitute(args: ConfigSubstituteArgs) -> Result<()> {
         configs.push(ConfigLoader::load_from_path(merge_path, args.strictness).await?);
     }
 
-    let merged = deacon_core::config::ConfigMerger::merge_configs(&configs);
+    let merged = deacon_core::config::ConfigMerger::merge_documents(&configs);
 
     // Apply variable substitution with secrets and advanced options
     let (config, substitution_report) = {

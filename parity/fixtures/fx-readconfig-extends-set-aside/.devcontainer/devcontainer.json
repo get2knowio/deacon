@@ -1,0 +1,11 @@
+{
+  "name": "ConformanceExtendsSetAside",
+  "extends": "./base.json",
+  "forwardPorts": "3000",
+  "shutdownAction": 5,
+  "runArgs": "--overlay",
+  "remoteUser": 7,
+  "portsAttributes": {"3000": {"label": 5}},
+  "otherPortsAttributes": {"protocol": 6},
+  "waitFor": "postCreateCommand"
+}
