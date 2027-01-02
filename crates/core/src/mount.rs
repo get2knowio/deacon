@@ -695,78 +695,55 @@ fn normalize_mount_to_string(mount: &Mount) -> String {
     parts.join(",")
 }
 
-/// Convert an object-based mount specification to Docker CLI string format
+/// Convert an object-form mount to the `--mount` value the reference CLI builds.
 ///
-/// Converts a JSON object mount specification like:
-/// ```json
-/// {
-///   "type": "bind",
-///   "source": "/host/path",
-///   "target": "/container/path",
-///   "consistency": "cached"
-/// }
-/// ```
-///
-/// to Docker CLI format:
-/// ```text
-/// type=bind,source=/host/path,target=/container/path,consistency=cached
-/// ```
-fn convert_object_mount_to_string(
+/// The reference's `generateMountCommand` (`dockerfileUtils.ts`) keeps only
+/// `type`, `source` and `target` — `type=<type>,src=<source>,dst=<target>`,
+/// with `src` omitted when there is no source — and drops every other key.
+/// deacon does the same, because the spec's schema allows only those three
+/// keys in the object form. A dropped `readonly` leaves the mount WRITABLE;
+/// the load-time schema check warns about that (and `--strict` refuses it)
+/// before this runs. The string form keeps `readonly`, `consistency` and any
+/// other Docker option.
+pub(crate) fn convert_object_mount_to_string(
     obj: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<String> {
-    let mut parts = Vec::new();
-
-    // Extract type (required)
     let mount_type =
         obj.get("type")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ConfigError::Validation {
                 message: "Mount object must have 'type' field".to_string(),
             })?;
-    parts.push(format!("type={}", mount_type));
-
-    // Extract source (optional, but required for bind/volume)
-    if let Some(source) = obj.get("source").and_then(|v| v.as_str()) {
-        parts.push(format_mount_field("source", source));
-    }
-
-    // Extract target (required)
     let target =
         obj.get("target")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ConfigError::Validation {
                 message: "Mount object must have 'target' field".to_string(),
             })?;
+
+    let mut parts = vec![format!("type={mount_type}")];
+    if let Some(source) = obj.get("source").and_then(|v| v.as_str()) {
+        // An empty source is kept, so the parse below rejects it as before.
+        parts.push(format_mount_field("source", source));
+    }
     parts.push(format_mount_field("target", target));
 
-    // Extract consistency (optional)
-    if let Some(consistency) = obj.get("consistency").and_then(|v| v.as_str()) {
-        parts.push(format!("consistency={}", consistency));
-    }
-
-    // Extract readonly flag (optional)
-    if let Some(readonly) = obj.get("readonly").and_then(|v| v.as_bool()) {
-        if readonly {
-            parts.push("ro".to_string());
-        }
-    }
-
-    // Handle any additional fields as options
-    for (key, value) in obj {
-        match key.as_str() {
-            "type" | "source" | "target" | "consistency" | "readonly" => {
-                // Already handled above
-                continue;
-            }
-            _ => {
-                // Add as additional option
-                if let Some(str_value) = value.as_str() {
-                    parts.push(format_mount_field(key, str_value));
-                } else if value.is_boolean() && value.as_bool() == Some(true) {
-                    parts.push(key.clone());
-                }
-            }
-        }
+    // The user-facing warning is the load-time schema finding
+    // (`config_schema::check_object_mount_keys`), which covers configuration
+    // and Feature metadata documents, says when the drop leaves a mount
+    // writable, and is where `--strict` refuses. Here the drop is only traced,
+    // so a mount is not reported twice.
+    let dropped: Vec<&str> = obj
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !matches!(*key, "type" | "source" | "target"))
+        .collect();
+    if !dropped.is_empty() {
+        debug!(
+            target = %target,
+            dropped = ?dropped,
+            "object-form mount: passing only type, source and target to Docker, as the reference CLI does"
+        );
     }
 
     Ok(parts.join(","))
@@ -2251,35 +2228,61 @@ mod merge_mounts_tests {
     }
 
     #[test]
-    fn test_merge_mounts_object_format_with_readonly() {
-        // Object format with readonly flag
-        let config_mounts = vec![serde_json::json!({
-            "type": "bind",
-            "source": "/host/path",
-            "target": "/container/path",
-            "readonly": true
-        })];
+    fn test_merge_mounts_object_format_drops_readonly_as_the_reference_does() {
+        // The reference's generateMountCommand keeps only type, source and
+        // target, so an object-form `readonly` does not reach Docker. The
+        // string form keeps it.
+        let config_mounts = vec![
+            serde_json::json!({
+                "type": "bind",
+                "source": "/host/path",
+                "target": "/container/path",
+                "readonly": true
+            }),
+            serde_json::Value::String("type=bind,source=/host/b,target=/b,readonly".to_string()),
+        ];
         let features = vec![];
 
         let result = merge_mounts(&config_mounts, &features, None).unwrap();
-        assert_eq!(result.mounts.len(), 1);
-        assert!(result.mounts[0].contains("ro"));
+        assert_eq!(
+            result.mounts,
+            vec![
+                "type=bind,source=/host/path,target=/container/path".to_string(),
+                "type=bind,source=/host/b,target=/b,ro".to_string(),
+            ]
+        );
+    }
+
+    /// A Feature's object-form mount takes the same shape: the reference merges
+    /// Feature mounts into the configuration's before rendering them. Before,
+    /// a boolean `readonly` here was an error ("values must be strings").
+    #[test]
+    fn test_feature_object_mount_takes_the_reference_shape() {
+        let rendered = crate::features::feature_mount_to_string(&serde_json::json!({
+            "type": "volume", "source": "cache", "target": "/cache", "readonly": true
+        }))
+        .unwrap();
+        assert_eq!(rendered, "type=volume,source=cache,target=/cache");
     }
 
     #[test]
-    fn test_merge_mounts_object_format_with_consistency() {
-        // Object format with consistency option
+    fn test_merge_mounts_object_format_drops_other_keys_as_the_reference_does() {
+        // `consistency` and any other key besides type, source and target are
+        // dropped from the object form, as the reference does.
         let config_mounts = vec![serde_json::json!({
             "type": "bind",
             "source": "/host/path",
             "target": "/container/path",
-            "consistency": "cached"
+            "consistency": "cached",
+            "bind-propagation": "rshared"
         })];
         let features = vec![];
 
         let result = merge_mounts(&config_mounts, &features, None).unwrap();
-        assert_eq!(result.mounts.len(), 1);
-        assert!(result.mounts[0].contains("consistency=cached"));
+        assert_eq!(
+            result.mounts,
+            vec!["type=bind,source=/host/path,target=/container/path".to_string()]
+        );
     }
 
     #[test]

@@ -7672,7 +7672,7 @@
           "channel": "chan-stderr",
           "operation": "op-run",
           "assertion": {
-            "contains": "unknown property `mounts[1].readonly`; the object form allows only type, source and target (rejected because strict mode is on: --strict / DEACON_STRICT)"
+            "contains": "unknown property `mounts[1].readonly`; the object form allows only type, source and target; write the mount as a string (\"type=bind,source=…,target=…,readonly\") to keep other options (rejected because strict mode is on: --strict / DEACON_STRICT)"
           }
         }
       ],
